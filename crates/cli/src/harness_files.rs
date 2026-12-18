@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use altium_format::error::Error;
 use altium_format::harness_file::HarnessFile;
 use altium_format::prj::Project;
 use signex_altium_convert::Report;
@@ -31,11 +32,17 @@ pub fn read<'a>(
         let name = crate::file_name(&path);
         match HarnessFile::open(&path) {
             Ok(f) => files.push((name, f)),
-            Err(e) => report.warn_detail(
-                "project.harness_file_unreadable",
-                format!("{name}: harness definitions not read"),
-                serde_json::json!({ "file": name, "error": e.to_string() }),
-            ),
+            Err(e) => {
+                let why = match &e {
+                    Error::Malformed(why) => format!(": {why}"),
+                    _ => String::new(),
+                };
+                report.warn_detail(
+                    "project.harness_file_unreadable",
+                    format!("{name}: harness definitions not read{why}"),
+                    serde_json::json!({ "file": name, "error": e.to_string() }),
+                );
+            }
         }
     }
     files

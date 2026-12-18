@@ -1,9 +1,13 @@
 //! `<sheet>.Harness`: the harness types a sheet uses, one per line as
 //! `TYPE=ENTRY1,ENTRY2,...`.
 
+use std::io::Read;
 use std::path::Path;
 
 use crate::error::{Error, Result};
+
+/// Larger files are refused: 4 MiB. Definitions are a few kilobytes.
+pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HarnessDef {
@@ -21,10 +25,17 @@ pub struct HarnessFile {
 impl HarnessFile {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let bytes = std::fs::read(path).map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|source| Error::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        if bytes.len() as u64 > MAX_BYTES {
+            let limit = MAX_BYTES / (1024 * 1024);
+            return Err(Error::Malformed(format!("larger than {limit} MiB")));
+        }
         Ok(Self::parse(&crate::prj::decode(&bytes)))
     }
 
