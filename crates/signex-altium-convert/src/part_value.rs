@@ -187,9 +187,22 @@ impl<'a> PartValue<'a> {
                 serde_json::json!({ "owner": owner, "value": chosen, "hidden": old }),
             );
         }
+        let text = text.map(|p| &p.text);
+        // The value is drawn in place of the unit's own visible `Comment`.
+        let covers_comment = seen.comment_shown
+            && comment.is_some_and(|c| text.is_some_and(|t| std::ptr::eq(t, &c.text)));
+        let own = seen.comment.as_ref().filter(|c| **c != chosen);
+        if let Some(own) = own.filter(|_| covers_comment) {
+            let owner = comp.designator.as_ref().map_or("", |d| d.text.as_str());
+            report.warn_detail(
+                "sch.unit_value_replaced",
+                "a unit's visible Comment differs from its part's value, which is drawn in its place; the unit's own is in field Comment",
+                serde_json::json!({ "owner": owner, "value": chosen, "comment": own }),
+            );
+        }
         Self {
             value: chosen,
-            text: text.map(|p| &p.text),
+            text,
             comment: seen.comment,
             replaced,
         }

@@ -166,6 +166,37 @@ fn a_unit_with_its_own_value_keeps_it_in_a_field() {
 }
 
 #[test]
+fn a_unit_whose_own_comment_is_not_shown_is_reported() {
+    let comment = |text: &str| parameter("Comment", text, false, 200.0);
+    let hidden = |text: &str| parameter("Value", text, true, 100.0);
+    // Without a Value, with the part's value hidden, and with another one.
+    for (own, reports) in [
+        (None, &["sch.unit_value_replaced"][..]),
+        (Some("DUAL-A"), &["sch.unit_value_replaced"]),
+        (
+            Some("10k"),
+            &["sch.value_from_comment", "sch.unit_value_replaced"],
+        ),
+    ] {
+        let mut second = vec![comment("DUAL-B")];
+        second.extend(own.map(hidden));
+        let units = vec![
+            unit(1, "U1", vec![comment("DUAL-A")]),
+            unit(2, "U1", second),
+        ];
+        let (sheet, report) = run(&on_sheet(units));
+        let values: Vec<&str> = sheet.symbols.iter().map(|s| s.value.as_str()).collect();
+        assert_eq!(values, ["DUAL-A", "DUAL-A"]);
+        assert_eq!(sheet.symbols[1].fields["Comment"], "DUAL-B");
+        assert_eq!(codes(&report), reports, "{own:?}");
+        let detail = &report.items().last().unwrap().detail;
+        assert_eq!(detail["owner"], "U1");
+        assert_eq!(detail["value"], "DUAL-A");
+        assert_eq!(detail["comment"], "DUAL-B");
+    }
+}
+
+#[test]
 fn parts_that_only_share_a_designator_keep_their_values() {
     // Two of the same unit, and two that are not numbered yet.
     for (ids, designator) in [([1, 1], "U1"), ([1, 2], "U?")] {
