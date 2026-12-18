@@ -2,7 +2,7 @@
 
 use altium_format::sch::{Component, Parameter, Port, PowerPort, Pt, SchDoc, Shape, Text};
 use signex_altium_convert::Report;
-use signex_altium_convert::sch::{SchOptions, convert};
+use signex_altium_convert::sch::{SchOptions, convert, part_values};
 use signex_types::schematic::{
     HAlign, SchematicDefaults, SchematicSheet, Symbol, SymbolPrimitive, VAlign,
     field_effective_style, lower_symbol,
@@ -97,6 +97,94 @@ fn a_visible_value_wins_over_the_comment() {
     ]);
     shown(&s, "10k", 2.54);
     assert_eq!(s.fields["Comment"], "PART-10");
+}
+
+/// Unit `id` of the two-unit part U1.
+fn unit(id: i32, designator: &str, parameters: Vec<Parameter>) -> Component {
+    Component {
+        lib_reference: "GATE".into(),
+        part_count: 2,
+        current_part_id: id,
+        designator: Some(Text {
+            text: designator.into(),
+            ..Default::default()
+        }),
+        parameters,
+        ..Default::default()
+    }
+}
+
+/// A hidden `Value` of 10k, and a `Comment` that shows or not.
+fn texts(comment_hidden: bool) -> Vec<Parameter> {
+    vec![
+        parameter("Value", "10k", true, 100.0),
+        parameter("Comment", "PART-10", comment_hidden, 200.0),
+    ]
+}
+
+fn on_sheet(components: Vec<Component>) -> SchDoc {
+    SchDoc {
+        components,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_units_of_a_part_get_one_value() {
+    // The comment shows on one unit only, whichever comes first.
+    for shown in [1, 2] {
+        let units = [1, 2].map(|id| unit(id, "U1", texts(id != shown)));
+        let (sheet, _) = run(&on_sheet(units.to_vec()));
+        for s in &sheet.symbols {
+            assert_eq!(s.value, "PART-10", "unit {}, shown on {shown}", s.unit);
+            assert_eq!(s.fields["SourceValue"], "10k");
+        }
+    }
+}
+
+#[test]
+fn the_units_of_a_part_on_two_sheets_get_one_value() {
+    let one = on_sheet(vec![unit(1, "U1", texts(true))]);
+    let two = on_sheet(vec![unit(2, "U1", texts(false))]);
+    let mut opts = SchOptions::default();
+    opts.part_values = Some(part_values([&one, &two], &opts));
+    for doc in [&one, &two] {
+        let sheet = convert(doc, &opts, &mut Report::default());
+        assert_eq!(sheet.symbols[0].value, "PART-10");
+    }
+}
+
+#[test]
+fn a_unit_with_its_own_value_keeps_it_in_a_field() {
+    let value = |text: &str| vec![parameter("Value", text, false, 100.0)];
+    let units = vec![unit(1, "U1", value("10k")), unit(2, "U1", value("22k"))];
+    let (sheet, report) = run(&on_sheet(units));
+    let values: Vec<&str> = sheet.symbols.iter().map(|s| s.value.as_str()).collect();
+    assert_eq!(values, ["10k", "10k"]);
+    assert_eq!(sheet.symbols[1].fields["SourceValue"], "22k");
+    assert_eq!(codes(&report), ["sch.unit_value_replaced"]);
+}
+
+#[test]
+fn parts_that_only_share_a_designator_keep_their_values() {
+    // Two of the same unit, and two that are not numbered yet.
+    for (ids, designator) in [([1, 1], "U1"), ([1, 2], "U?")] {
+        let units = [(ids[0], true), (ids[1], false)];
+        let units = units.map(|(id, hidden)| unit(id, designator, texts(hidden)));
+        let (sheet, _) = run(&on_sheet(units.to_vec()));
+        let values: Vec<&str> = sheet.symbols.iter().map(|s| s.value.as_str()).collect();
+        assert_eq!(values, ["10k", "PART-10"], "{designator}");
+    }
+}
+
+#[test]
+fn a_source_value_field_of_the_part_is_not_the_hidden_value() {
+    let mut parameters = texts(false);
+    parameters.push(parameter("SourceValue", "mine", true, 0.0));
+    let (s, _) = part(parameters);
+    assert_eq!(s.value, "PART-10");
+    assert_eq!(s.fields["SourceValue"], "mine");
+    assert_eq!(s.fields["SourceValue_2"], "10k");
 }
 
 #[test]

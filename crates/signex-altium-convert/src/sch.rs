@@ -17,7 +17,8 @@ use signex_types::schematic::{
 };
 use uuid::Uuid;
 
-use crate::part_value::{PartValue, report_undrawn};
+use crate::part_value::{PartValue, keep_source_value, report_undrawn};
+pub use crate::part_value::{PartValues, part_values};
 use crate::port_end::Contacts;
 use crate::refs::{Params, resolve_shape};
 use crate::report::Report;
@@ -48,6 +49,9 @@ pub struct SchOptions {
     /// Harness entries written with another name, from
     /// [`crate::harness::entry_names`]. Empty for a sheet converted alone.
     pub harness_entry_names: HashMap<String, String>,
+    /// The value of each part with several units, from [`part_values`].
+    /// `None` for a sheet converted alone.
+    pub part_values: Option<PartValues>,
     /// The sheet's name, for the report.
     pub sheet_name: String,
 }
@@ -66,9 +70,13 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     let params = Params::new(doc, opts);
     sheet.title_block = title_block(&params);
 
+    let parts = match &opts.part_values {
+        Some(values) => values.clone(),
+        None => part_values([doc], opts),
+    };
     let mut libs = LibTable::default();
     for comp in &doc.components {
-        let symbol = component(comp, &frame, &doc.setup, &params, &mut libs, report);
+        let symbol = component(comp, &frame, &doc.setup, &params, &parts, &mut libs, report);
         sheet.symbols.push(symbol);
     }
     for pp in doc.power_ports.iter().filter(|p| !p.cross_sheet) {
@@ -324,6 +332,7 @@ fn component(
     frame: &Frame,
     setup: &altium_format::sch::SheetSetup,
     params: &Params,
+    parts: &PartValues,
     libs: &mut LibTable,
     report: &mut Report,
 ) -> Symbol {
@@ -370,7 +379,7 @@ fn component(
         text: value_source,
         comment,
         replaced,
-    } = PartValue::of(comp, params, report);
+    } = PartValue::of(comp, params, parts, report);
     report_undrawn(comp, params, value_source, report);
     let footprint = comp.footprint().unwrap_or_default().to_string();
 
@@ -427,7 +436,7 @@ fn component(
     }
 
     if let Some(hidden) = replaced {
-        fields.entry("SourceValue".into()).or_insert(hidden);
+        keep_source_value(&mut fields, hidden);
     }
 
     let turn = placement(comp.orientation, comp.mirrored);

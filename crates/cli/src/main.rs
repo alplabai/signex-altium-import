@@ -32,7 +32,7 @@ use clap::{Parser, ValueEnum};
 use signex_altium_convert::Report;
 use signex_altium_convert::check::{EndCheck, track_ends};
 use signex_altium_convert::harness;
-use signex_altium_convert::sch::{PortScope, SchOptions, base_name, snx_sheet_name};
+use signex_altium_convert::sch::{PortScope, SchOptions, base_name, part_values, snx_sheet_name};
 use signex_types::format::{SnxPcb, SnxSchematic};
 use signex_types::project::{ProjectData, SchematicDesignSettings, SheetEntry};
 
@@ -334,6 +334,7 @@ fn convert_project(
         harness_entry_names: harness::entry_names(sheets.iter().map(|(_, d)| d)),
         ..Default::default()
     };
+    opts.part_values = Some(part_values(sheets.iter().map(|(_, d)| d), &opts));
     let harness_files = harness_files::read(
         &prj,
         project_dir,

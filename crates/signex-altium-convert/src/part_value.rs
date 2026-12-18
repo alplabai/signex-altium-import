@@ -3,10 +3,13 @@
 //! `Value` and `Comment` decides. Rules: `docs/CONVERSION.md`, "Text on a
 //! sheet".
 
-use altium_format::sch::{Component, Parameter, Text};
+use std::collections::{HashMap, HashSet};
+
+use altium_format::sch::{Component, Parameter, SchDoc, Text};
 
 use crate::refs::Params;
 use crate::report::Report;
+use crate::sch::SchOptions;
 
 pub(crate) struct PartValue<'a> {
     pub value: String,
@@ -14,8 +17,58 @@ pub(crate) struct PartValue<'a> {
     pub text: Option<&'a Text>,
     /// The resolved `Comment`.
     pub comment: Option<String>,
-    /// A hidden `Value` that the visible `Comment` replaced.
+    /// The unit's own `Value` when the part has another value.
     pub replaced: Option<String>,
+}
+
+/// The value of one part, the same for all its units.
+#[derive(Debug, Clone)]
+struct Choice {
+    value: String,
+    from_comment: bool,
+}
+
+/// A part on the sheets: its designator and library reference.
+type PartKey = (String, String);
+
+/// The value of each part that has several units on the sheets.
+#[derive(Debug, Clone, Default)]
+pub struct PartValues(HashMap<PartKey, Choice>);
+
+fn key(comp: &Component) -> Option<PartKey> {
+    let designator = comp.designator.as_ref()?.text.trim();
+    // `U?` is a part that has no number yet, not one part.
+    let one = comp.part_count > 1 && !designator.is_empty() && !designator.contains('?');
+    one.then(|| (designator.to_string(), comp.lib_reference.clone()))
+}
+
+/// The values of the parts of `docs` with several units, so that each unit
+/// gets the same one. `opts` gives the project's parameters.
+pub fn part_values<'a>(
+    docs: impl IntoIterator<Item = &'a SchDoc>,
+    opts: &SchOptions,
+) -> PartValues {
+    let mut units: HashMap<PartKey, Vec<(i32, Seen)>> = HashMap::new();
+    for doc in docs {
+        let params = Params::new(doc, opts);
+        for comp in &doc.components {
+            if let Some(key) = key(comp) {
+                let unit = (comp.current_part_id, Seen::of(comp, &params));
+                units.entry(key).or_default().push(unit);
+            }
+        }
+    }
+    let choices = units.into_iter().filter_map(|(key, mut units)| {
+        // Two of one unit are two parts with one designator.
+        let ids: HashSet<i32> = units.iter().map(|(id, _)| *id).collect();
+        if units.len() < 2 || ids.len() != units.len() {
+            return None;
+        }
+        units.sort_by_key(|(id, _)| *id);
+        let units: Vec<Seen> = units.into_iter().map(|(_, seen)| seen).collect();
+        Some((key, choose(&units)))
+    });
+    PartValues(choices.collect())
 }
 
 fn find<'a>(comp: &'a Component, name: &str) -> Option<&'a Parameter> {
@@ -28,44 +81,136 @@ fn is_blank(text: &str) -> bool {
     text.is_empty() || text == "*"
 }
 
-impl<'a> PartValue<'a> {
-    pub(crate) fn of(comp: &'a Component, params: &Params, report: &mut Report) -> Self {
-        let value = find(comp, "Value");
-        let comment = find(comp, "Comment");
-        let mut resolve =
-            |p: Option<&Parameter>| p.map(|p| params.resolve(&p.text.text, Some(comp), report));
-        let (v, c) = (resolve(value), resolve(comment));
-        let shown = |p: Option<&Parameter>, text: &Option<String>| {
-            p.is_some_and(|p| !p.text.hidden) && text.as_deref().is_some_and(|t| !is_blank(t))
+/// The two texts of one unit, resolved.
+struct Seen {
+    value: Option<String>,
+    comment: Option<String>,
+    value_shown: bool,
+    comment_shown: bool,
+    /// Whether `comment` is not a reference that nothing answers.
+    comment_resolved: bool,
+}
+
+impl Seen {
+    fn of(comp: &Component, params: &Params) -> Self {
+        let read = |name: &str| {
+            let p = find(comp, name)?;
+            let found = params.find(&p.text.text, Some(comp));
+            let text = found.unwrap_or(&p.text.text).to_string();
+            let shown = !p.text.hidden && !is_blank(&text);
+            Some((text, shown, found.is_some()))
         };
-        // A `Comment` that names no parameter is no value to replace one with.
-        let resolved = comment.is_some_and(|p| params.find(&p.text.text, Some(comp)).is_some());
-        let old = v.as_deref().filter(|v| !is_blank(v));
-        let comment_wins = shown(comment, &c) && !shown(value, &v) && (resolved || old.is_none());
-        if !comment_wins {
-            return Self {
-                value: v.or_else(|| c.clone()).unwrap_or_default(),
-                text: value.or(comment).map(|p| &p.text),
-                comment: c,
-                replaced: None,
-            };
+        let (value, comment) = (read("Value"), read("Comment"));
+        Self {
+            value_shown: value.as_ref().is_some_and(|v| v.1),
+            comment_shown: comment.as_ref().is_some_and(|c| c.1),
+            comment_resolved: comment.as_ref().is_some_and(|c| c.2),
+            value: value.map(|v| v.0),
+            comment: comment.map(|c| c.0),
         }
-        let replaced = old.filter(|old| Some(*old) != c.as_deref());
-        if let (Some(old), Some(new)) = (replaced, &c) {
+    }
+
+    /// Its `Value`, unless that says nothing.
+    fn own(&self) -> Option<&String> {
+        self.value.as_ref().filter(|v| !is_blank(v))
+    }
+}
+
+/// The value of a part with these units: what a visible `Value` says, else a
+/// visible `Comment`, else a hidden `Value`, else a hidden `Comment`.
+fn choose(units: &[Seen]) -> Choice {
+    let has_value = units.iter().any(|u| u.own().is_some());
+    let mut comments = units.iter().filter(|u| u.comment_shown);
+    // A `Comment` that names no parameter is no value to replace one with.
+    let comment = comments.find(|u| u.comment_resolved || !has_value);
+    if let Some(u) = comment
+        && !units.iter().any(|u| u.value_shown)
+    {
+        return Choice {
+            value: u.comment.clone().unwrap_or_default(),
+            from_comment: true,
+        };
+    }
+    let shown = units.iter().filter(|u| u.value_shown);
+    let mut values = shown.filter_map(|u| u.own());
+    let value = values
+        .next()
+        .or_else(|| units.iter().find_map(|u| u.own()))
+        .or_else(|| units.iter().find_map(|u| u.value.as_ref()))
+        .or_else(|| units.iter().find_map(|u| u.comment.as_ref()));
+    Choice {
+        value: value.cloned().unwrap_or_default(),
+        from_comment: false,
+    }
+}
+
+impl<'a> PartValue<'a> {
+    pub(crate) fn of(
+        comp: &'a Component,
+        params: &Params,
+        parts: &PartValues,
+        report: &mut Report,
+    ) -> Self {
+        let (value, comment) = (find(comp, "Value"), find(comp, "Comment"));
+        for p in [value, comment].into_iter().flatten() {
+            // For the report of a reference that nothing answers.
+            params.resolve(&p.text.text, Some(comp), report);
+        }
+        let seen = Seen::of(comp, params);
+        let part = key(comp).and_then(|key| parts.0.get(&key).cloned());
+        let Choice {
+            value: chosen,
+            from_comment,
+        } = part.unwrap_or_else(|| choose(std::slice::from_ref(&seen)));
+        let text = if from_comment {
+            comment.or(value)
+        } else {
+            value.or(comment)
+        };
+        let replaced = seen.own().filter(|v| **v != chosen).cloned();
+        if let Some(old) = &replaced {
             let owner = comp.designator.as_ref().map_or("", |d| d.text.as_str());
+            let (code, message) = if from_comment {
+                (
+                    "sch.value_from_comment",
+                    "visible Comment differs from the hidden Value; the part's value is the Comment, the hidden one is in field SourceValue",
+                )
+            } else {
+                (
+                    "sch.unit_value_replaced",
+                    "a unit's Value differs from the other units'; all have the part's value, the unit's own is in field SourceValue",
+                )
+            };
             report.warn_detail(
-                "sch.value_from_comment",
-                "visible Comment differs from the hidden Value; the part's value is the Comment, the hidden one is in field SourceValue",
-                serde_json::json!({ "owner": owner, "value": new, "hidden": old }),
+                code,
+                message,
+                serde_json::json!({ "owner": owner, "value": chosen, "hidden": old }),
             );
         }
         Self {
-            value: c.clone().unwrap_or_default(),
-            text: comment.map(|p| &p.text),
-            replaced: replaced.map(str::to_string),
-            comment: c,
+            value: chosen,
+            text: text.map(|p| &p.text),
+            comment: seen.comment,
+            replaced,
         }
     }
+}
+
+/// Keep `value` in the field `SourceValue`, or in the first free
+/// `SourceValue_2`, `SourceValue_3` when the part has a field of that name.
+pub(crate) fn keep_source_value(fields: &mut HashMap<String, String>, value: String) {
+    let mut name = "SourceValue".to_string();
+    for number in 2.. {
+        let mut same = fields
+            .iter()
+            .filter(|(k, _)| k.trim().eq_ignore_ascii_case(&name));
+        match same.next() {
+            None => break,
+            Some((_, v)) if *v == value => return,
+            Some(_) => name = format!("SourceValue_{number}"),
+        }
+    }
+    fields.insert(name, value);
 }
 
 /// Signex draws no field but the designator and the value. Report the other
