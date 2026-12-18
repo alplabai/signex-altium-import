@@ -5,6 +5,8 @@
 //! both freely, so a connector with uneven gaps becomes several, and a harness
 //! wire runs from each Signex tip to the point the source used.
 
+use std::collections::VecDeque;
+
 use altium_format::sch_harness::{HarnessConnector as Source, HarnessEntry as SourceEntry};
 use signex_types::schematic::{
     DEFAULT_HARNESS_ENTRY_PITCH_MM, HARNESS_TIP_MM, HarnessConnector, HarnessEntry, HarnessWire,
@@ -63,6 +65,34 @@ fn even_runs(entries: &[SourceEntry]) -> Vec<Vec<&SourceEntry>> {
     runs
 }
 
+/// Place `out` so that its point `at`, taken at the origin, comes to `want`
+/// and every entry to its one of `points` (in reverse when `backwards`), by
+/// the whole micrometres Signex joins by. A point halfway between two can
+/// round either way, so a tenth more or less is tried too. Returns whether all
+/// of them fit.
+fn settle(
+    out: &mut HarnessConnector,
+    at: Point,
+    want: Point,
+    points: &[Point],
+    backwards: bool,
+) -> bool {
+    const NUDGES: [f64; 3] = [0.0, 1e-4, -1e-4];
+    for dx in NUDGES {
+        for dy in NUDGES {
+            out.position = Point::new(tidy(want.x - at.x) + dx, tidy(want.y - at.y) + dy);
+            let fits = points.iter().enumerate().all(|(i, p)| {
+                let entry = if backwards { points.len() - 1 - i } else { i };
+                out.entry_point(entry).um_key() == p.um_key()
+            });
+            if fits {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The Signex connectors of `c`, and the harness wires that tie their tips to
 /// the point where the source's harness leaves.
 pub(super) fn convert(
@@ -85,11 +115,11 @@ pub(super) fn convert(
 
     let mut connectors = Vec::new();
     let mut wires = Vec::new();
-    let mut runs = even_runs(&c.entries);
+    let mut runs = VecDeque::from(even_runs(&c.entries));
     if runs.is_empty() {
-        runs.push(Vec::new());
+        runs.push_back(Vec::new());
     }
-    for run in runs {
+    while let Some(run) = runs.pop_front() {
         let pitch = match (run.first(), run.last()) {
             (Some(a), Some(b)) if run.len() > 1 => {
                 tidy((b.distance - a.distance) / (run.len() - 1) as f64 * MM_PER_MIL)
@@ -127,7 +157,19 @@ pub(super) fn convert(
             Some(e) => (out.entry_point(first), frame.world(c.entry_point(e))),
             None => (out.tip_point(), source_tip),
         };
-        out.position = Point::new(tidy(want.x - at.x), tidy(want.y - at.y));
+        let points: Vec<Point> = run.iter().map(|e| frame.world(c.entry_point(e))).collect();
+        if !settle(&mut out, at, want, &points, backwards) {
+            if run.len() > 1 {
+                for e in run.into_iter().rev() {
+                    runs.push_front(vec![e]);
+                }
+                continue;
+            }
+            // Alone, it can sit in the middle of its micrometre.
+            let (x, y) = want.um_key();
+            let middle = Point::new(x as f64 / 1000.0, y as f64 / 1000.0);
+            out.position = Point::new(middle.x - at.x, middle.y - at.y);
+        }
 
         let tip = out.tip_point();
         let corner = if sideways {
@@ -136,7 +178,7 @@ pub(super) fn convert(
             Point::new(tip.x, source_tip.y)
         };
         for (a, b) in [(tip, corner), (corner, source_tip)] {
-            if (a.x - b.x).hypot(a.y - b.y) > 1e-4 {
+            if a.um_key() != b.um_key() {
                 wires.push(wire(a, b));
             }
         }

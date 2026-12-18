@@ -94,8 +94,8 @@ display modes other than the one in use.
 - **Connectors.** Every entry stays where its signal wire ends, and the
   harness still leaves at the source's point. Signex spaces entries evenly and
   puts the harness's point in the middle of the side, so a connector with
-  uneven gaps becomes several of the same type
-  (`sch.harness_connector_split`), and where the middle is not the source's
+  uneven gaps, or one whose entries would miss their wires by a micrometre,
+  becomes several of the same type (`sch.harness_connector_split`), and where the middle is not the source's
   point a harness wire joins the two. A connector without a type text becomes
   `HARNESS` (`sch.harness_type_missing`).
 - **Ports.** Signex has no harness type on a port. The port is a label on a
