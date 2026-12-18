@@ -7,6 +7,7 @@
 //! - [`sch`] — `.SchDoc` / `.SchLib` into a typed record model.
 //! - [`pcb`] — `.PcbDoc` / `.PcbLib` into a typed primitive model.
 //! - [`prj`] — `.PrjPcb` project files (INI text).
+//! - [`harness_file`] — `.Harness` harness definitions (text).
 //!
 //! Nothing here knows about Signex; the conversion lives in
 //! `signex-altium-convert`. Format notes and provenance: `docs/FORMAT_NOTES.md`.
@@ -14,12 +15,14 @@
 pub mod bin;
 pub mod container;
 pub mod error;
+pub mod harness_file;
 pub mod intlib;
 pub mod limits;
 pub mod params;
 pub mod pcb;
 pub mod prj;
 pub mod sch;
+pub mod sch_harness;
 pub mod sch_stream;
 
 pub use container::Container;

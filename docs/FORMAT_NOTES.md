@@ -83,6 +83,36 @@ the name.
 index][u32 len][zlib]`. Inflated, it gives three `i32` values (x, y,
 length) in 1/100000 units.
 
+### Signal harnesses
+
+Observed: the records are in the `Additional` stream of a `.SchDoc`, framed
+like `FileHeader`, header frame first. The tests use synthetic records.
+
+**Owners.** The records of `Additional` are numbered from 0 on their own.
+`OwnerIndexAdditionalList=T` says that `OwnerIndex` counts in that list, and
+`OwnerIndex` is left out when it is 0.
+
+| `RECORD` | Object | Keys |
+|---|---|---|
+| 215 | connector | `Location` (top left), `XSize`, `YSize`, `HarnessConnectorSide`, `PrimaryConnectionPosition` |
+| 216 | entry, owned by a 215 | `Name`, `DistanceFromTop`, `DistanceFromTop_Frac1` |
+| 217 | type text, owned by a 215 | `Text` |
+| 218 | harness line | `LocationCount`, `X1`, `Y1`, … as on a wire |
+
+- `DistanceFromTop` counts 100-mil steps, on sheet entries too.
+  `DistanceFromTop_Frac1` adds 1/10000 mil (`500000` is 50 mil). The entries
+  are not always stored from top to bottom.
+- `PrimaryConnectionPosition` is in 10-mil units from the top edge.
+- `HarnessConnectorSide` is the side the harness leaves at, and the entries
+  are on the opposite one. Observed: 1 (right). Not observed: 0 left, 2 top
+  and 3 bottom, which follow the sheet-entry numbering.
+- A port that carries a harness has `HarnessType`. The same key is read on
+  sheet entries and on 216, where it has not been observed.
+- Record 225 also occurs in `Additional`. It is not decoded.
+
+A `<sheet>.Harness` file beside the sheet holds its types, one
+`TYPE=ENTRY1,ENTRY2` per line.
+
 ### Integrated library (`.IntLib`)
 
 Observed in a private corpus file (two integrated libraries; no sample is

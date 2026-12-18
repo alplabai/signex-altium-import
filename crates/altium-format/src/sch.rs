@@ -11,6 +11,7 @@ use crate::bin::Reader;
 use crate::container::Container;
 use crate::error::{Error, Result};
 use crate::params::Params;
+use crate::sch_harness::{Harnesses, distance_from_top, harness_type, is_harness_record};
 use crate::sch_stream::{Frame, frames};
 
 /// A point in mils, Y up.
@@ -62,6 +63,10 @@ pub mod kind {
     pub const IMPLEMENTATION: i64 = 45;
     pub const MAP_DEFINER_LIST: i64 = 46;
     pub const MAP_DEFINER: i64 = 47;
+    pub const HARNESS_CONNECTOR: i64 = 215;
+    pub const HARNESS_ENTRY: i64 = 216;
+    pub const HARNESS_TYPE: i64 = 217;
+    pub const HARNESS_WIRE: i64 = 218;
 }
 
 /// Pin electrical type, as stored.
@@ -431,6 +436,8 @@ pub struct SheetEntry {
     /// Offset from the symbol's top (or left) edge, in mils.
     pub distance: f64,
     pub io_type: u8,
+    /// The harness type of an entry that carries a harness.
+    pub harness_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -464,6 +471,8 @@ pub struct Port {
     pub io_type: u8,
     /// Port style: 0..=3 horizontal shapes, 4..=7 vertical.
     pub style: i64,
+    /// The harness type of a port that carries a harness.
+    pub harness_type: Option<String>,
 }
 
 /// Page setup from the `RECORD=31` sheet record.
@@ -522,6 +531,9 @@ pub struct SchDoc {
     /// Graphics owned by the sheet template (title block artwork).
     pub template_shapes: Vec<Shape>,
     pub parameters: Vec<Parameter>,
+    pub harness: Harnesses,
+    /// Why the `Additional` stream (harnesses) could not be read.
+    pub additional_unreadable: Option<String>,
     /// Records this model does not lift, by `RECORD=` number.
     pub skipped: HashMap<i64, usize>,
 }
@@ -530,14 +542,34 @@ impl SchDoc {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
         let mut c = Container::open(path)?;
         let stream = c.stream("FileHeader")?;
-        Self::from_stream(&stream)
+        match c.stream_opt("Additional") {
+            Ok(additional) => Self::from_streams(&stream, additional.as_deref()),
+            Err(e) => Ok(SchDoc {
+                additional_unreadable: Some(e.to_string()),
+                ..Self::from_stream(&stream)?
+            }),
+        }
     }
 
     pub fn from_stream(stream: &[u8]) -> Result<Self> {
+        Self::from_streams(stream, None)
+    }
+
+    /// The `FileHeader` stream and, when the file has one, `Additional`. A
+    /// damaged `Additional` costs the sheet its harnesses, not the sheet.
+    pub fn from_streams(stream: &[u8], additional: Option<&[u8]>) -> Result<Self> {
         let all = frames(stream, "FileHeader")?;
         // Frame 0 is the file header; `OwnerIndex` counts from frame 1.
         let records: Vec<Frame> = all.into_iter().skip(1).collect();
         let mut doc = SchDoc::default();
+        let extra: Vec<Frame> = match frames(additional.unwrap_or_default(), "Additional") {
+            Ok(all) => all.into_iter().skip(1).collect(),
+            Err(e) => {
+                doc.additional_unreadable = Some(e.to_string());
+                Vec::new()
+            }
+        };
+        doc.harness = crate::sch_harness::lift(&records, &extra, &mut doc.skipped);
         // Owner index -> slot in `doc.components` / `doc.sheet_symbols`.
         let mut comp_slot: HashMap<usize, usize> = HashMap::new();
         let mut sheet_slot: HashMap<usize, usize> = HashMap::new();
@@ -560,6 +592,15 @@ impl SchDoc {
                 }
             };
             let rec = p.i64("RECORD").unwrap_or(-1);
+            if is_harness_record(rec) {
+                continue; // read by `sch_harness::lift`
+            }
+            if p.bool("OwnerIndexAdditionalList") {
+                // The owner is in the other list; here its index names an
+                // unrelated record.
+                *doc.skipped.entry(rec).or_default() += 1;
+                continue;
+            }
             let owner = p.i64("OwnerIndex").and_then(|o| usize::try_from(o).ok());
             let owner_comp = owner.and_then(|o| comp_slot.get(&o).copied());
             let part = p.i32_or("OwnerPartId", -1);
@@ -643,6 +684,7 @@ impl SchDoc {
                     height: p.sch_mils("Height"),
                     io_type: p.i64("IOType").unwrap_or(0) as u8,
                     style: p.i64("Style").unwrap_or(0),
+                    harness_type: harness_type(p),
                 }),
                 kind::SHEET_SYMBOL => {
                     sheet_slot.insert(index, doc.sheet_symbols.len());
@@ -661,9 +703,9 @@ impl SchDoc {
                         kind::SHEET_ENTRY => s.entries.push(SheetEntry {
                             name: p.string("Name"),
                             side: p.i64("Side").unwrap_or(0) as u8 & 3,
-                            // Stored in 100-mil steps plus a fraction.
-                            distance: p.sch_mils("DistanceFromTop") * 10.0,
+                            distance: distance_from_top(p),
                             io_type: p.i64("IOType").unwrap_or(0) as u8,
+                            harness_type: harness_type(p),
                         }),
                         kind::SHEET_NAME => s.name = p.string("Text"),
                         _ => s.file_name = p.string("Text"),
@@ -913,15 +955,18 @@ fn sheet_setup(p: &Params) -> SheetSetup {
     }
 }
 
-fn loc(p: &Params, base: &str) -> Pt {
+pub(crate) fn loc(p: &Params, base: &str) -> Pt {
     Pt::new(
         p.sch_mils(&format!("{base}.X")),
         p.sch_mils(&format!("{base}.Y")),
     )
 }
 
-fn points(p: &Params) -> Vec<Pt> {
-    let n = p.i64("LocationCount").unwrap_or(0).max(0);
+pub(crate) fn points(p: &Params) -> Vec<Pt> {
+    // A zero coordinate has no key, but a record cannot hold more points than
+    // it has keys; a corrupt count must not allocate without limit.
+    let keys = i64::try_from(p.iter().count()).unwrap_or(i64::MAX);
+    let n = p.i64("LocationCount").unwrap_or(0).clamp(0, keys);
     (1..=n)
         .map(|i| Pt::new(p.sch_mils(&format!("X{i}")), p.sch_mils(&format!("Y{i}"))))
         .collect()

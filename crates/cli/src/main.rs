@@ -11,6 +11,7 @@
 //! `--json` summary; `docs/APP_INTEGRATION.md` is that contract.
 
 mod contract;
+mod harness_files;
 mod ledger;
 mod library_cmd;
 mod library_db;
@@ -30,9 +31,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use signex_altium_convert::Report;
 use signex_altium_convert::check::{EndCheck, track_ends};
-use signex_altium_convert::sch::{PortScope, SchOptions, base_name, snx_sheet_name};
+use signex_altium_convert::harness;
+use signex_altium_convert::sch::{PortScope, SchOptions, base_name, part_values, snx_sheet_name};
 use signex_types::format::{SnxPcb, SnxSchematic};
-use signex_types::project::{ProjectData, SheetEntry};
+use signex_types::project::{ProjectData, SchematicDesignSettings, SheetEntry};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -144,6 +146,7 @@ fn run(cli: &Cli) -> Result<Summary> {
             let doc = SchDoc::open(&input)?;
             let opts = SchOptions {
                 port_scope: port_scope(cli.ports, !doc.sheet_symbols.is_empty()),
+                sheet_name: stem(&input),
                 ..Default::default()
             };
             let name = snx_sheet_name(&file_name(&input));
@@ -311,18 +314,35 @@ fn convert_project(
     targets.push(project_name.clone());
     out.check_free(&targets)?;
 
-    let opts = SchOptions {
-        port_scope: port_scope(
-            ports,
-            sheets.iter().any(|(_, d)| !d.sheet_symbols.is_empty()),
-        ),
+    let scope = port_scope(
+        ports,
+        sheets.iter().any(|(_, d)| !d.sheet_symbols.is_empty()),
+    );
+    let mut opts = SchOptions {
+        port_scope: scope,
+        harness_net_names: if scope == PortScope::Global {
+            harness::port_signal_names(sheets.iter().map(|(_, d)| d))
+        } else {
+            HashMap::new()
+        },
         sheet_files: sheets
             .iter()
             .zip(&sheet_names)
             .map(|((p, _), n)| (file_name(p).to_ascii_lowercase(), n.clone()))
             .collect::<HashMap<_, _>>(),
         project_parameters: prj.parameters.clone(),
+        harness_entry_names: harness::entry_names(sheets.iter().map(|(_, d)| d)),
+        ..Default::default()
     };
+    opts.part_values = Some(part_values(sheets.iter().map(|(_, d)| d), &opts));
+    let harness_files = harness_files::read(
+        &prj,
+        project_dir,
+        sheets.iter().map(|(p, _)| p.as_path()),
+        report,
+    );
+    let harness_definitions =
+        harness::definitions(&harness_files, sheets.iter().map(|(_, d)| d), report);
     // The root sheet is the one no sheet symbol points at.
     let children: HashSet<String> = sheets
         .iter()
@@ -338,6 +358,7 @@ fn convert_project(
     let mut root = None;
     let mut texts: Vec<(&String, String)> = Vec::new();
     for ((path, doc), name) in sheets.iter().zip(&sheet_names) {
+        opts.sheet_name = stem(path);
         let sheet = signex_altium_convert::sch::convert(doc, &opts, report);
         entries.push(SheetEntry {
             name: stem(path),
@@ -396,7 +417,10 @@ fn convert_project(
         schematic_defaults: Default::default(),
         project_defaults: Default::default(),
         agent_journal: Default::default(),
-        schematic_design: Default::default(),
+        schematic_design: SchematicDesignSettings {
+            harness_definitions,
+            ..Default::default()
+        },
         fab_outputs: None,
         requirements: Vec::new(),
         bom_alternates: Default::default(),

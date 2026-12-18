@@ -41,21 +41,144 @@ Each approximation is also counted in the run's report.
 | Net label | `Label` (net) |
 | Power port | Power `Symbol` with `lib_id` `power:<style>` and the net name as value. |
 | Off-sheet connector | global `Label` |
-| Port | `Label`, hierarchical when the design has sheet symbols, otherwise global. Override with `--ports`. Placed at whichever end of the port something touches. |
+| Port | `Label`, hierarchical when the design has sheet symbols, otherwise global. Override with `--ports`. Placed at whichever end of the port something touches, its body over the port's. |
 | Sheet symbol and entries | `ChildSheet` and `SheetPin`, file name rewritten to the converted `.snxsch` |
+| Harness connector, its entries and its type | `HarnessConnector` with `HarnessEntry` rows ("Signal harnesses" below) |
+| Signal harness line | `HarnessWire` |
+| Harness type of a port or sheet entry | the type of the harness it lies on; a sheet entry's is also stored in `entry_types` |
+| `.Harness` files of a project | `harness_definitions` in the `.snxprj` |
 | No ERC | no-ERC directive |
 | Lines, polylines, polygons, rectangles, arcs, ellipses, text | drawings and text notes |
-| Sheet parameters | title block (`title`, `rev`, `date`, `company`, …), and the source for `=Name` special strings |
+| Sheet parameters | title block (`title`, `rev`, `date`, `company`, …), and the source for parameter references |
+
+**Parameter references.** A text `=Name` or `="Name With Spaces"` shows the
+value of the parameter of that name, case ignored. Component texts look at
+the component's own parameters first, then the sheet's, then the project's;
+sheet text looks at the sheet's and the project's; a library symbol and a
+library part have only their own. A value that is a reference itself is
+followed. A reference nothing answers stays as it is written and is reported
+(`sch.reference_unresolved`, `symbol.reference_unresolved`,
+`part.reference_unresolved`); a title block field that holds one stays empty.
+
+**Text on a sheet.**
+
+- *Value.* Signex draws one text beside a part's designator: its value. The
+  source often hides `Value` and shows a `Comment` of `=Value`. The value is
+  the visible one of the two, and its text takes that one's place, angle and
+  font. With both visible or both hidden it is `Value`, else `Comment`. A
+  visible `Comment` that says something else than a hidden `Value` becomes
+  the part's value, also in the BOM; the hidden value stays in the field
+  `SourceValue` (`SourceValue_2` when the part has a field of that name), and
+  each such part is reported (`sch.value_from_comment`).
+- *Parts with several units* get one value, decided over all their units on
+  all sheets of the project: a text counts as visible when one unit shows it.
+  Units are one part when they have the same designator and library reference
+  and different unit numbers. A unit whose own `Value` is another one keeps it
+  in `SourceValue` (`sch.unit_value_replaced`). So is a unit reported whose own
+  `Comment`, visible or the only value it has, says something else than the
+  part's value; its text stays in the field `Comment`. A `.SchDoc` converted
+  alone knows only the units on its sheet.
+- *Other visible parameters* (a tolerance, a rating) stay in the part's
+  fields. Signex has no way to draw them on the sheet, so each is reported
+  (`sch.parameter_not_drawn`).
+- *Angle.* The source turns text counter-clockwise on the sheet, whatever the
+  turn of its part. Signex turns and mirrors a part's text with the part, so
+  the angle and justification written for a field or a text in a symbol's
+  body undo that. Text covers the source's box in all 8 placements. A part's
+  vertical text always reads down in Signex; one that reads up in the source
+  covers the same box but reads down. Upside-down text is written upright.
 
 **Contact connections.** Altium connects objects that merely touch: a
 power port dropped on a pin, two pins tip to tip, a label on a pin.
 Signex connects only through wires. The converter adds a zero-length wire
 at every point where two or more connectable objects meet without a wire,
-so connectivity survives and the drawing stays exactly as it was.
+so connectivity survives and the drawing stays exactly as it was. Signex
+joins points by whole micrometres. Two objects at one point can round to two
+of them, on a 2.5 mil grid for example; a wire one micrometre long joins those.
 
-**Not imported:** images, harnesses, the sheet template's artwork
-(Signex draws its own title block), rounded-rectangle corner radii
-(imported square), and alternate display modes other than the one in use.
+**Not imported:** images, the sheet template's artwork (Signex draws its own
+title block), rounded-rectangle corner radii (imported square), and alternate
+display modes other than the one in use.
+
+### Signal harnesses
+
+- **Connectors.** Every entry stays where its signal wire ends, and the
+  harness still leaves at the source's point. Signex spaces entries evenly and
+  puts the harness's point in the middle of the side, so a connector with
+  uneven gaps, or one whose entries would miss their wires by a micrometre,
+  becomes several of the same type (`sch.harness_connector_split`), and where
+  the middle is not the source's point a harness wire joins the two. A
+  connector without a type text becomes `HARNESS`
+  (`sch.harness_type_missing`).
+- **Ports.** Signex has no harness type on a port. The port is a label on a
+  harness wire, and its type is that of the connectors and sheet entries on
+  the same harness. When none of them has it, that is reported
+  (`sch.harness_port_type_dropped`). A port that touches a connector directly
+  gets a zero-length harness wire to lie on. A port is placed at the end of its
+  body that touches something. A location on a wire, at its end or on its
+  middle, comes before a harness at the other end. A port that has a harness
+  type differs in two ways: a harness that ends at its other end comes before a
+  location on the middle of a wire, and it can be placed on the middle of a
+  harness line.
+- **Between sheets, with sheet symbols.** A harness sheet entry keeps its type
+  and joins the port of the same name on the child sheet.
+- **Harnesses without a connector.** Signex passes a harness on from a port to
+  a sheet entry. It carries nothing between two sheet entries or two ports, or
+  from a connector's entry straight to either. The objects are written as
+  drawn and each such harness is reported (`sch.harness_not_carried`); a
+  connector in the line, added in Signex, joins it.
+- **Sides.** The entries of a connector are on the side opposite the one its
+  harness leaves at. That has been observed only for a harness leaving right,
+  so an entry that touches nothing while a wire ends straight across its
+  connector is reported (`sch.harness_entry_side`).
+- **Names.** Signex joins the signals of a harness by their entry names with
+  dots between. An entry `X.A`, and an entry `A` of a harness under an entry
+  `X`, would be one net there, also when one is on a parent sheet and the other
+  on its child. When any two harnesses of the project have such names, the entry
+  with the dot becomes `X_A` on every sheet, or `X_A_2` when `X_A` is already
+  part of a name. Of several entries without a name on one connector the
+  first stays so, and the next become `UNNAMED_2`, `UNNAMED_3`. Both are
+  reported (`sch.harness_entry_renamed`).
+- **Lines over an entry.** A harness line joins an entry only where it ends.
+  Signex also joins an entry to a line that runs over it, and takes the line's
+  harness for the one the entry carries. Moving the line clear of the entry
+  would change the drawing, so it is written as drawn and reported
+  (`sch.harness_line_over_entry`); moving it in Signex separates the two.
+- **Wires.** An entry on the middle of a wire gets a junction, since Signex
+  joins an entry only to a wire that ends on it. Where wires cross at an entry
+  without a junction, one would join them too, and whether the source does is
+  not known. None is written, the entry is joined to neither wire, only to a
+  third one that ends there, and it is reported with its place
+  (`sch.harness_entry_crossing`). On a flat design such an entry gets no global
+  label, so it is not joined to the other sheets.
+- **Buses.** An entry is one net in Signex, so a bus that ends on an entry
+  joins nothing there (`sch.harness_bus_dropped`).
+- **Between sheets, flat.** Signex does not join harnesses by port name, so
+  each signal of a harness port gets a global label
+  (`sch.harness_port_labels`). When a net label on the entry's wire already
+  has the text, that label becomes the global one. A label where two wires meet
+  without a junction is on one of them in Signex: the one that ends there, else
+  the one whose ends come first. Where wires cross at such a label and the other
+  one gets a global label of that name, the name makes them one net, and that is
+  reported (`sch.harness_label_crossing`). Otherwise the global label goes to
+  the nearest loose end of the wire, pointing away from it, and only when
+  there is none to the entry, pointing away from the connector. Its text is
+  the net label the sheets already put on that net, so the nets keep matching
+  the board, when all sheets agree on one and no other net could claim it;
+  otherwise it is `PORT.ENTRY` (`PORT.ENTRY.ENTRY` for a harness in a
+  harness). When another net has that name, through a net label, a port, a
+  power port or another harness signal, it gets a number: `PORT.ENTRY_2`
+  (`sch.harness_name_changed`). A harness port on a sheet without a connector
+  cannot be joined this way (`sch.harness_port_unjoined`). The name choice
+  needs the whole project: a `.SchDoc` converted alone with `--ports global`
+  uses `PORT.ENTRY`, numbered only against the names on that sheet.
+- **Definitions.** The source defines a harness type in a `.Harness` file per
+  sheet, Signex once per project. The files the project lists and the one
+  beside each sheet are read, then the connectors on the sheets add what the
+  files lack. Files that differ on a type are merged
+  (`project.harness_definition_merged`). A file larger than 4 MiB is refused
+  (`project.harness_file_unreadable`). A `.SchDoc` converted alone has no
+  project file to hold definitions; its connectors still carry their types.
 
 ## Libraries
 
@@ -322,6 +445,33 @@ requires parameters the part lacks, one `info` item lists them
   Solder|Top Paste`, ...), not the editor's (`F.Cu`, ...), in every
   `.snxfpt` this tool writes, the single-file `.PcbLib` conversion included:
   the editor spelling made a footprint unplaceable on a board.
+- Parameter references with a quoted name resolve, chains of references are
+  followed, and library symbols, part fields and text drawn in a symbol
+  resolve too. Those kept the raw text before.
+- Signal harnesses are imported. On a flat design this adds global labels.
+- A record of the main stream whose owner is in the harness stream
+  (`OwnerIndexAdditionalList=T`) is reported as `sch.record_dropped`. Its
+  owner index was looked up in the main stream before, which could give the
+  record to an unrelated object.
+- A wire or other run of points has at most as many points as its record has
+  keys. `LocationCount` was taken as it was before, and points beyond the
+  record's own were read as (0, 0).
+- A library parameter whose reference resolves to a blank value or `*` is left
+  out, as one that says so itself always was. Its reference was kept before.
+- The units of a part get one value, and an existing `SourceValue` field is
+  kept beside the hidden value.
+- Objects that touch at a point halfway between two micrometres are joined.
+- A part whose visible `Comment` differs from its hidden `Value` takes the
+  `Comment` as its value, in the BOM too. The value was the hidden one before;
+  it is now in the field `SourceValue`, and the part is reported.
+- A part's value text is visible when the source shows it through `Comment`.
+- Text of turned and mirrored parts, vertical net labels and notes, and the
+  flags of ports and off-sheet connectors point and sit as in the source. A
+  symbol with text in its body may get more numbered variants (`import:R~2`),
+  one per placement.
+- Other parameters visible on the source sheet are reported.
+- Sheet entries between two 100-mil steps land at their own height; the
+  fraction was ignored before.
 
 ## Database libraries
 
@@ -393,12 +543,32 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `symbol.display_mode_dropped` | dropped | A pin or graphic of a display mode beyond the two Signex bodies |
 | `symbol.pin_decoration_merged` | approximated | A pin with an inner and an outer edge symbol keeps both; placement shows the outer |
 | `symbol.text_sanitized` | approximated | Control characters or a triple apostrophe in a pin text replaced |
+| `symbol.reference_unresolved` | approximated | A parameter reference in a library symbol names none of its parameters; its text is kept (detail `reference`, `owner`) |
 | `footprint.text_sanitized` | approximated | Control characters or a triple apostrophe in a pad number replaced |
 | `part.pin_map_unread` | error | A footprint model has a pin map this reader cannot decode; part skipped |
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
 | `sch.bezier_polygon` | approximated | Sheet bezier imported as its control polygon |
 | `sch.image_dropped` | dropped | Embedded image not imported |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
+| `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
+| `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
+| `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
+| `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is only a field (detail `owner`, `parameter`) |
+| `sch.additional_unreadable` | dropped | The stream that holds the sheet's harnesses is damaged; no harness imported |
+| `sch.harness_type_missing` | approximated | A harness object without a type imported as `HARNESS` |
+| `sch.harness_connector_split` | approximated | A connector with unevenly spaced entries imported as several on one harness (detail `harness`, `connectors`) |
+| `sch.harness_port_type_dropped` | dropped | A port's harness type is on no connector or sheet entry of its harness (detail `port`, `harness`) |
+| `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
+| `sch.harness_bus_dropped` | dropped | A bus on a harness connector's entry is drawn but not joined to the entry (detail `harness`, `entry`) |
+| `sch.harness_entry_side` | dropped | A connector's entry touches nothing and a wire ends straight across the connector; the entry's side may be read wrongly (detail `harness`, `entry`, `side`) |
+| `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction; the entry is joined to none of them, only to another wire that ends there (detail `harness`, `entry`, `wire_ends`: whether one does, and the place `x`, `y` in mm) |
+| `sch.harness_line_over_entry` | dropped | A line of another harness runs over a connector's entry; Signex joins the two, the source does not (detail `harness`, `entry`, `line`: the line's type) |
+| `sch.harness_entry_renamed` | approximated | A connector's entry got another name, since Signex would join it to another harness signal (detail `harness`, `entry`, `written`) |
+| `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
+| `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
+| `sch.harness_label_crossing` | approximated | A net label is where wires cross without a junction, and the wire Signex does not give it to got a global label of the same name; both wires are one net (detail `label`, and the place `x`, `y` in mm) |
+| `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
+| `sch.harness_too_deep` | dropped | Harnesses nested more than 64 deep under a port of a flat design are not followed, their signals not joined (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
 | `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer the format has no list for (mechanical, assembly beyond fab, ...) dropped; tracked as signex #3133 (detail `layer`) |
 | `footprint.copper_track_dropped` | dropped | Copper track inside a library footprint not imported |
@@ -430,6 +600,9 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.pad_rotation_dropped` | approximated | Pad turned off a quarter turn from its footprint imported unrotated |
 | `pcb.pad_octagon_rect` | approximated | Octagonal pad imported as a rectangle |
 | `project.several_boards` | info | Project has several PCB documents; the first is the project's board |
+| `project.harness_definition_merged` | approximated | Several `.Harness` files define a type with different entries; merged (detail `harness`) |
+| `project.harness_line_unread` | dropped | A line of a `.Harness` file defines no type (detail `file`, `lines`) |
+| `project.harness_file_unreadable` | dropped | A `.Harness` file could not be read (detail `file`, `error`) |
 | `part.pn_collision` | approximated | A part number was taken; the part got a `~n` suffix |
 | `part.footprint_missing` | error | A named footprint is in none of the given PcbLibs; part skipped |
 | `part.footprint_no_current` | info | No footprint is marked current; the first is the default |
@@ -437,6 +610,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `part.param_ambiguous` | info | A parameter value kept as text or not imported because it is unclear |
 | `part.param_dropped` | dropped | A parameter without a usable name, or one that repeats another |
 | `part.text_sanitized` | info | Control characters or a triple apostrophe in a value replaced |
+| `part.reference_unresolved` | approximated | A parameter reference in a part field names none of the component's parameters; its text is kept (detail `reference`, `owner`) |
 | `part.ansi_pipe_assumed` | info | A record of the part has a value with byte `0x8E` and no UTF-8 form; read as `\|` (an escaped `\|`, not `Ž`), once per record |
 | `part.template_incomplete` | info | The class template wants parameters the part lacks |
 | `part.row_invalid` | error | The part row failed the writer's checks; part not written |
@@ -472,4 +646,4 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `library.storage_skipped` | info | A footprint library's root storage with data is not in its footprint list (for example its version info); skipped |
 | `library.input_unreadable` | error | An input file could not be read (library runs) |
 
-84 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.
+107 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.

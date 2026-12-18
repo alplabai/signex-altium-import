@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use altium_format::sch::{
-    Component, Electrical, Justification, Pin as APin, PinSymbols, Port, PowerPort, Pt, SchDoc,
-    Shape, SheetSymbol, Text,
+    Component, Electrical, Pin as APin, PinSymbols, Port, PowerPort, Pt, SchDoc, Shape,
+    SheetSymbol, Text,
 };
 use signex_types::schematic::{
     Bus, BusEntry, ChildSheet, FillType, Graphic, HAlign, Junction, Label, LabelType, LibGraphic,
@@ -17,7 +17,12 @@ use signex_types::schematic::{
 };
 use uuid::Uuid;
 
+use crate::part_value::{PartValue, keep_source_value, report_undrawn};
+pub use crate::part_value::{PartValues, part_values};
+use crate::port_end::Contacts;
+use crate::refs::{Params, resolve_shape};
 use crate::report::Report;
+use crate::sheet_text;
 use crate::units::{MM_PER_PT, deg, mm};
 
 /// How Altium ports map onto Signex labels.
@@ -38,6 +43,17 @@ pub struct SchOptions {
     pub sheet_files: HashMap<String, String>,
     /// Project-level parameters, used to resolve `=Name` special strings.
     pub project_parameters: Vec<(String, String)>,
+    /// Net names of harness port signals on a flat design, from
+    /// [`crate::harness::port_signal_names`]. Empty for a sheet converted alone.
+    pub harness_net_names: HashMap<String, String>,
+    /// Harness entries written with another name, from
+    /// [`crate::harness::entry_names`]. Empty for a sheet converted alone.
+    pub harness_entry_names: HashMap<String, String>,
+    /// The value of each part with several units, from [`part_values`].
+    /// `None` for a sheet converted alone.
+    pub part_values: Option<PartValues>,
+    /// The sheet's name, for the report.
+    pub sheet_name: String,
 }
 
 pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> SchematicSheet {
@@ -54,9 +70,13 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     let params = Params::new(doc, opts);
     sheet.title_block = title_block(&params);
 
+    let parts = match &opts.part_values {
+        Some(values) => values.clone(),
+        None => part_values([doc], opts),
+    };
     let mut libs = LibTable::default();
     for comp in &doc.components {
-        let symbol = component(comp, &frame, &doc.setup, &params, &mut libs, report);
+        let symbol = component(comp, &frame, &doc.setup, &params, &parts, &mut libs, report);
         sheet.symbols.push(symbol);
     }
     for pp in doc.power_ports.iter().filter(|p| !p.cross_sheet) {
@@ -94,14 +114,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
         });
     }
     for j in &doc.junctions {
-        sheet.junctions.push(Junction {
-            unknown: Default::default(),
-            uuid: Uuid::new_v4(),
-            position: frame.world(*j),
-            diameter: 0.0,
-            minted: false,
-            unknown_columns: Default::default(),
-        });
+        sheet.junctions.push(junction(frame.world(*j)));
     }
     for nl in &doc.net_labels {
         sheet
@@ -109,26 +122,28 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
             .push(label(nl, LabelType::Net, "", &frame, &doc.setup));
     }
     for pp in doc.power_ports.iter().filter(|p| p.cross_sheet) {
+        let (rotation, justify) = sheet_text::flag(pp.orientation);
         sheet.labels.push(Label {
             font_family: None,
             locked: false,
             uuid: Uuid::new_v4(),
             text: pp.text.clone(),
             position: frame.world(pp.location),
-            rotation: f64::from(pp.orientation) * 90.0,
+            rotation,
             label_type: LabelType::Global,
             shape: "passive".into(),
             font_size: signex_types::schematic::SCHEMATIC_TEXT_MM,
-            justify: HAlign::Left,
+            justify,
             justify_v: VAlign::Bottom,
             unknown_columns: Default::default(),
         });
     }
-    let endpoints = connection_points(doc);
+    let contacts = Contacts::new(doc);
+    let mut port_labels = Vec::new();
     for port in &doc.ports {
-        sheet
-            .labels
-            .push(port_label(port, opts.port_scope, &endpoints, &frame));
+        let label = port_label(port, opts.port_scope, &contacts, &frame);
+        port_labels.push(label.uuid);
+        sheet.labels.push(label);
     }
     for p in &doc.no_ercs {
         sheet
@@ -138,7 +153,8 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     for s in &doc.sheet_symbols {
         sheet.child_sheets.push(child_sheet(s, &frame, opts));
     }
-    bridge_contacts(&mut sheet);
+    let on_harness = crate::harness::convert(doc, opts, &frame, &port_labels, &mut sheet, report);
+    crate::contacts::bridge(&mut sheet, &on_harness);
     for shape in &doc.shapes {
         sheet_shape(shape, &frame, &doc.setup, &params, &mut sheet, report);
     }
@@ -158,71 +174,24 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     sheet
 }
 
-/// Altium connects anything that merely touches: a power port dropped on
-/// a pin, two pins tip to tip, a label on a pin. Signex connects only
-/// through wires. Each such bare contact gets a zero-length wire, which
-/// keeps the drawing exact and the connection real.
-fn bridge_contacts(sheet: &mut SchematicSheet) {
-    let key = |p: Point| ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64);
-    let mut touches: HashMap<(i64, i64), (Point, usize)> = HashMap::new();
-    let mut bump = |p: Point| touches.entry(key(p)).or_insert((p, 0)).1 += 1;
-    for sym in &sheet.symbols {
-        let Some(lib) = sheet.lib_symbols.get(&sym.lib_id) else {
-            continue;
-        };
-        let t = signex_types::schematic::SymbolTransform::from_symbol(sym);
-        for lp in lib
-            .pins
-            .iter()
-            .filter(|p| p.unit == 0 || p.unit == sym.unit)
-        {
-            bump(t.apply(lp.pin.position));
-        }
-    }
-    for l in &sheet.labels {
-        bump(l.position);
-    }
-    for c in &sheet.child_sheets {
-        for p in &c.pins {
-            bump(p.position);
-        }
-    }
-    let on_wire = |p: Point| {
-        sheet.wires.iter().any(|w| {
-            let (dx, dy) = (w.end.x - w.start.x, w.end.y - w.start.y);
-            let len2 = dx * dx + dy * dy;
-            let t = if len2 > 0.0 {
-                (((p.x - w.start.x) * dx + (p.y - w.start.y) * dy) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let (cx, cy) = (w.start.x + t * dx, w.start.y + t * dy);
-            (p.x - cx).hypot(p.y - cy) < 1e-4
-        })
-    };
-    let mut bridges: Vec<Point> = touches
-        .into_values()
-        .filter(|(p, n)| *n >= 2 && !on_wire(*p))
-        .map(|(p, _)| p)
-        .collect();
-    bridges.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    for p in bridges {
-        sheet.wires.push(Wire {
-            uuid: Uuid::new_v4(),
-            start: p,
-            end: p,
-            ..Default::default()
-        });
+pub(crate) fn junction(position: Point) -> Junction {
+    Junction {
+        unknown: Default::default(),
+        uuid: Uuid::new_v4(),
+        position,
+        diameter: 0.0,
+        minted: false,
+        unknown_columns: Default::default(),
     }
 }
 
 /// Altium sheet -> Signex sheet coordinates.
-struct Frame {
-    height: f64,
+pub(crate) struct Frame {
+    pub(crate) height: f64,
 }
 
 impl Frame {
-    fn world(&self, p: Pt) -> Point {
+    pub(crate) fn world(&self, p: Pt) -> Point {
         Point::new(mm(p.x), mm(self.height - p.y))
     }
 }
@@ -247,42 +216,6 @@ fn paper_name(size: Pt) -> &'static str {
         .map_or("A0", |(n, _, _)| *n)
 }
 
-/// Sheet + project parameters for `=Name` special strings.
-struct Params {
-    map: HashMap<String, String>,
-}
-
-impl Params {
-    fn new(doc: &SchDoc, opts: &SchOptions) -> Self {
-        let mut map = HashMap::new();
-        for (k, v) in &opts.project_parameters {
-            map.insert(k.to_ascii_lowercase(), v.clone());
-        }
-        for p in &doc.parameters {
-            let v = p.text.text.trim();
-            if !v.is_empty() && v != "*" {
-                map.insert(p.name.to_ascii_lowercase(), v.to_string());
-            }
-        }
-        Self { map }
-    }
-
-    /// Resolve `=Name` against these parameters and `extra`, one level
-    /// deep (enough for `Comment = =Value`). Anything else is literal.
-    fn resolve(&self, text: &str, extra: &[(&str, &str)]) -> String {
-        let Some(name) = text.strip_prefix('=') else {
-            return text.to_string();
-        };
-        let key = name.trim().to_ascii_lowercase();
-        extra
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&key))
-            .map(|(_, v)| v.to_string())
-            .or_else(|| self.map.get(&key).cloned())
-            .unwrap_or_else(|| text.to_string())
-    }
-}
-
 fn title_block(params: &Params) -> HashMap<String, String> {
     let mut tb = HashMap::new();
     for (signex, altium) in [
@@ -293,10 +226,9 @@ fn title_block(params: &Params) -> HashMap<String, String> {
         ("comment1", "documentnumber"),
         ("comment2", "author"),
     ] {
-        if let Some(v) = params.map.get(altium)
-            && !v.starts_with('=')
-        {
-            tb.insert(signex.to_string(), v.clone());
+        // A reference nothing answers leaves its field empty.
+        if let Some(v) = params.get(altium).and_then(|v| params.find(v, None)) {
+            tb.insert(signex.to_string(), v.to_string());
         }
     }
     tb
@@ -382,7 +314,7 @@ impl Placement {
 }
 
 /// Signex `(rotation, mirror_x, mirror_y)` reproducing an Altium placement.
-fn placement(orientation: u8, mirrored: bool) -> (f64, bool, bool) {
+pub(crate) fn placement(orientation: u8, mirrored: bool) -> (f64, bool, bool) {
     let theta = f64::from(orientation & 3) * 90.0;
     if mirrored {
         (deg(-theta), false, true)
@@ -400,6 +332,7 @@ fn component(
     frame: &Frame,
     setup: &altium_format::sch::SheetSetup,
     params: &Params,
+    parts: &PartValues,
     libs: &mut LibTable,
     report: &mut Report,
 ) -> Symbol {
@@ -416,7 +349,8 @@ fn component(
         if !in_mode(*mode) {
             continue;
         }
-        for g in lib_graphic(shape, &place, setup, report) {
+        let shape = resolve_shape(shape, |t| params.resolve(t, Some(comp), report));
+        for g in lib_graphic(&shape, &place, setup, report) {
             graphics.push(LibGraphic {
                 unit: unit_of(*part),
                 body_style: 1,
@@ -440,19 +374,13 @@ fn component(
         .as_ref()
         .map(|d| d.text.clone())
         .unwrap_or_default();
-    let param_pairs: Vec<(&str, &str)> = comp
-        .parameters
-        .iter()
-        .map(|p| (p.name.as_str(), p.text.text.as_str()))
-        .collect();
-    let comment = comp
-        .parameter("Comment")
-        .map(|c| params.resolve(c, &param_pairs));
-    let value = comp
-        .parameter("Value")
-        .map(|v| params.resolve(v, &param_pairs))
-        .or_else(|| comment.clone())
-        .unwrap_or_default();
+    let PartValue {
+        value,
+        text: value_source,
+        comment,
+        replaced,
+    } = PartValue::of(comp, params, parts, report);
+    report_undrawn(comp, params, value_source, report);
     let footprint = comp.footprint().unwrap_or_default().to_string();
 
     let lib = LibSymbol {
@@ -487,7 +415,7 @@ fn component(
         {
             continue;
         }
-        let text = params.resolve(&p.text.text, &param_pairs);
+        let text = params.resolve(&p.text.text, Some(comp), report);
         if text.is_empty() || text == "*" {
             continue;
         }
@@ -507,17 +435,13 @@ fn component(
         fields.insert("Comment".into(), c.clone());
     }
 
-    let (rotation, mirror_x, mirror_y) = placement(comp.orientation, comp.mirrored);
-    let value_text = comp
-        .parameters
-        .iter()
-        .find(|p| p.name.eq_ignore_ascii_case("Value"))
-        .or_else(|| {
-            comp.parameters
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case("Comment"))
-        })
-        .map(|p| text_prop(&p.text, frame, setup));
+    if let Some(hidden) = replaced {
+        keep_source_value(&mut fields, hidden);
+    }
+
+    let turn = placement(comp.orientation, comp.mirrored);
+    let (rotation, mirror_x, mirror_y) = turn;
+    let field = |t: &Text| sheet_text::field(t, turn, frame, setup);
     Symbol {
         uuid: Uuid::new_v4(),
         lib_id,
@@ -533,8 +457,8 @@ fn component(
             .ok()
             .filter(|&u| u > 0)
             .unwrap_or(1),
-        ref_text: comp.designator.as_ref().map(|d| text_prop(d, frame, setup)),
-        val_text: value_text,
+        ref_text: comp.designator.as_ref().map(field),
+        val_text: value_source.map(field),
         fields_user_placed: true,
         fields,
         ..Default::default()
@@ -552,33 +476,6 @@ fn designator_prefix(designator: &str) -> String {
     } else {
         prefix
     }
-}
-
-fn text_prop(t: &Text, frame: &Frame, setup: &altium_format::sch::SheetSetup) -> TextProp {
-    let (h, v) = justify(t.justification);
-    TextProp {
-        font_family: None,
-        position: frame.world(t.location),
-        rotation: f64::from(t.orientation) * 90.0,
-        font_size: setup.font_size(t.font_id) * MM_PER_PT,
-        justify_h: h,
-        justify_v: v,
-        hidden: t.hidden,
-    }
-}
-
-fn justify(j: Justification) -> (HAlign, VAlign) {
-    let h = match j.horizontal() {
-        -1 => HAlign::Left,
-        0 => HAlign::Center,
-        _ => HAlign::Right,
-    };
-    let v = match j.vertical() {
-        -1 => VAlign::Bottom,
-        0 => VAlign::Center,
-        _ => VAlign::Top,
-    };
-    (h, v)
 }
 
 fn lib_pin(p: &APin, place: &Placement) -> Pin {
@@ -778,12 +675,12 @@ fn lib_graphic(
             fill: FillType::None,
         },
         Shape::Label(t) => {
-            let (h, v) = justify(t.justification);
-            let turns = place.local_turns(t.orientation);
+            let turn = placement(place.quarter_turns, place.mirrored);
+            let (rotation, h, v) = sheet_text::on_part(t, turn);
             Graphic::Text {
                 text: t.text.clone(),
                 position: l(t.location),
-                rotation: f64::from(turns) * 90.0,
+                rotation,
                 font_size: setup.font_size(t.font_id) * MM_PER_PT,
                 bold: false,
                 italic: false,
@@ -898,39 +795,9 @@ fn io_direction(io: u8) -> &'static str {
     }
 }
 
-/// Every point a port could attach to: wire ends and pin hot ends.
-fn connection_points(doc: &SchDoc) -> Vec<Pt> {
-    let mut pts: Vec<Pt> = doc
-        .wires
-        .iter()
-        .flat_map(|w| [w.first().copied(), w.last().copied()])
-        .flatten()
-        .collect();
-    pts.extend(
-        doc.components
-            .iter()
-            .flat_map(|c| c.pins.iter().map(APin::hot_end)),
-    );
-    pts
-}
-
-fn port_label(port: &Port, scope: PortScope, endpoints: &[Pt], frame: &Frame) -> Label {
-    // A port connects at either end of its body; use the end something
-    // touches, defaulting to its location.
-    let far = if port.style >= 4 {
-        Pt::new(port.location.x, port.location.y + port.width)
-    } else {
-        Pt::new(port.location.x + port.width, port.location.y)
-    };
-    let near = |a: Pt, b: Pt| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5;
-    let at_far = endpoints.iter().any(|e| near(*e, far))
-        && !endpoints.iter().any(|e| near(*e, port.location));
-    let (position, rotation) = match (port.style >= 4, at_far) {
-        (false, false) => (port.location, 180.0),
-        (false, true) => (far, 0.0),
-        (true, false) => (port.location, 270.0),
-        (true, true) => (far, 90.0),
-    };
+fn port_label(port: &Port, scope: PortScope, contacts: &Contacts, frame: &Frame) -> Label {
+    let (position, turns) = contacts.end_of(port);
+    let (rotation, justify) = sheet_text::flag(turns);
     Label {
         font_family: None,
         locked: false,
@@ -944,7 +811,7 @@ fn port_label(port: &Port, scope: PortScope, endpoints: &[Pt], frame: &Frame) ->
         },
         shape: io_direction(port.io_type).into(),
         font_size: signex_types::schematic::SCHEMATIC_TEXT_MM,
-        justify: HAlign::Left,
+        justify,
         justify_v: VAlign::Bottom,
         unknown_columns: Default::default(),
     }
@@ -957,14 +824,14 @@ fn label(
     frame: &Frame,
     setup: &altium_format::sch::SheetSetup,
 ) -> Label {
-    let (h, v) = justify(t.justification);
+    let (rotation, h, v) = sheet_text::free(t);
     Label {
         font_family: None,
         locked: false,
         uuid: Uuid::new_v4(),
         text: t.text.clone(),
         position: frame.world(t.location),
-        rotation: f64::from(t.orientation) * 90.0,
+        rotation,
         label_type,
         shape: shape.into(),
         font_size: setup.font_size(t.font_id) * MM_PER_PT,
@@ -1053,6 +920,8 @@ fn sheet_shape(
     sheet: &mut SchematicSheet,
     report: &mut Report,
 ) {
+    let shape = resolve_shape(shape, |t| params.resolve(t, None, report));
+    let shape: &Shape = &shape;
     let w = |p: Pt| frame.world(p);
     let poly = |pts: &[Pt]| pts.iter().map(|p| w(*p)).collect::<Vec<_>>();
     let id = Uuid::new_v4;
@@ -1174,14 +1043,14 @@ fn sheet_shape(
             }
         }
         Shape::Label(t) => {
-            let (h, v) = justify(t.justification);
+            let (rotation, h, v) = sheet_text::free(t);
             sheet.text_notes.push(TextNote {
                 font_family: None,
                 locked: false,
                 uuid: id(),
-                text: params.resolve(&t.text, &[]),
+                text: t.text.clone(),
                 position: w(t.location),
-                rotation: f64::from(t.orientation) * 90.0,
+                rotation,
                 font_size: setup.font_size(t.font_id) * MM_PER_PT,
                 justify_h: h,
                 justify_v: v,
