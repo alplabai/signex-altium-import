@@ -3,39 +3,38 @@
 
 use altium_format::sch::{Pin, Port, Pt, SchDoc};
 
-use crate::harness::on_run;
+use crate::geom::{PointIndex, SegmentIndex, run_ends, segments};
 
 /// What a port of a sheet can attach to.
-pub(crate) struct Contacts<'a> {
-    /// Wire ends, pin hot ends, and the ends of harness lines, connectors and
-    /// their entries.
-    points: Vec<Pt>,
-    harness_lines: &'a [Vec<Pt>],
+pub(crate) struct Contacts {
+    /// Wire ends and pin hot ends (`false`), and the ends of harness lines,
+    /// connectors and their entries (`true`).
+    points: PointIndex<bool>,
+    wires: SegmentIndex,
+    harness_lines: SegmentIndex,
 }
 
-impl<'a> Contacts<'a> {
-    pub(crate) fn new(doc: &'a SchDoc) -> Self {
-        let runs = doc.wires.iter().chain(&doc.harness.wires);
-        let ends = runs.flat_map(|w| [w.first().copied(), w.last().copied()]);
-        let mut points: Vec<Pt> = ends.flatten().collect();
-        points.extend(
-            doc.components
-                .iter()
-                .flat_map(|c| c.pins.iter().map(Pin::hot_end)),
-        );
-        for c in &doc.harness.connectors {
-            points.push(c.tip());
-            points.extend(c.entries.iter().map(|e| c.entry_point(e)));
-        }
+impl Contacts {
+    pub(crate) fn new(doc: &SchDoc) -> Self {
+        let wire_ends = run_ends(&doc.wires).map(|(p, _)| p);
+        let pins = doc.components.iter().flat_map(|c| &c.pins);
+        let signal = wire_ends.chain(pins.map(Pin::hot_end));
+        let connectors = doc.harness.connectors.iter().flat_map(|c| {
+            let entries = c.entries.iter().map(|e| c.entry_point(e));
+            entries.chain([c.tip()])
+        });
+        let line_ends = run_ends(&doc.harness.wires).map(|(p, _)| p);
+        let harness = line_ends.chain(connectors);
+        let points = signal.map(|p| (p, false)).chain(harness.map(|p| (p, true)));
         Self {
-            points,
-            harness_lines: &doc.harness.wires,
+            points: PointIndex::new(points),
+            wires: SegmentIndex::new(segments(&doc.wires)),
+            harness_lines: SegmentIndex::new(segments(&doc.harness.wires)),
         }
     }
 
     /// The connected end of `port` and the direction (quarter turns) its body
-    /// runs from there. An end on a point comes before one that lies on the
-    /// middle of a harness line; the default is the port's location.
+    /// runs from there. The default is the port's location.
     pub(crate) fn end_of(&self, port: &Port) -> (Pt, u8) {
         let vertical = port.style >= 4;
         let far = if vertical {
@@ -43,16 +42,34 @@ impl<'a> Contacts<'a> {
         } else {
             Pt::new(port.location.x + port.width, port.location.y)
         };
-        let near = |a: Pt, b: Pt| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5;
-        let on_point = |end: Pt| self.points.iter().any(|p| near(*p, end));
-        let on_line = |end: Pt| self.harness_lines.iter().any(|run| on_run(end, run));
-        let at_far = !on_point(port.location)
-            && (on_point(far) || (!on_line(port.location) && on_line(far)));
-        match (vertical, at_far) {
+        match (vertical, self.at_far(port, far)) {
             (false, false) => (port.location, 0),
             (false, true) => (far, 2),
             (true, false) => (port.location, 1),
             (true, true) => (far, 3),
         }
+    }
+
+    fn at_far(&self, port: &Port, far: Pt) -> bool {
+        let on_point = |end: Pt, harness: bool| {
+            let mut found = self.points.around(end, 0.5);
+            found.any(|(p, h)| {
+                h == harness && (p.x - end.x).abs() < 0.5 && (p.y - end.y).abs() < 0.5
+            })
+        };
+        let at = port.location;
+        if on_point(at, false) || on_point(at, true) {
+            return false;
+        }
+        if on_point(far, false) {
+            return true;
+        }
+        // A location on the middle of a wire is attached there, whatever
+        // harness the far end is on.
+        if !self.wires.at(at).is_empty() {
+            return false;
+        }
+        let on_line = |end: Pt| !self.harness_lines.at(end).is_empty();
+        on_point(far, true) || (port.harness_type.is_some() && !on_line(at) && on_line(far))
     }
 }

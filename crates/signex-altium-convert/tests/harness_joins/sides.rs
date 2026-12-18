@@ -1,4 +1,4 @@
-//! Only connectors leaving right were seen in a real file, so a wrong guess
+//! Only connectors leaving right have been observed, so a wrong guess
 //! about the other sides must not pass in silence.
 
 use signex_altium_convert::sch::SchOptions;

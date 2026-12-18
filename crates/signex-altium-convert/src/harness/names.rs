@@ -6,9 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use altium_format::sch::{Pin, Pt, SchDoc};
+use altium_format::sch::{Pt, SchDoc};
 
-use super::bundles::{Bundles, Leaf, near, on_run, on_segment};
+use super::bundles::{Bundles, Leaf};
+use super::entry_names::entry_names;
+use super::wiring::Wiring;
+use crate::geom::PointIndex;
 
 /// `PORT.ENTRY` (`PORT.ENTRY.ENTRY` when nested): the name a signal gets when
 /// nothing else claims it.
@@ -41,67 +44,49 @@ pub(super) fn by_path(leaves: &[Leaf]) -> BTreeMap<&[String], Vec<Pt>> {
     out
 }
 
-/// Whether anything that makes a net touches the connector entry at `at`.
-pub(super) fn is_wired(doc: &SchDoc, bundles: &Bundles<'_>, at: Pt) -> bool {
-    let connectors = doc.harness.connectors.iter();
-    let entries = connectors.flat_map(|c| c.entries.iter().map(|e| c.entry_point(e)));
-    doc.wires.iter().any(|run| on_run(at, run))
-        || doc.net_labels.iter().any(|l| near(l.location, at))
-        || bundles.ports.iter().any(|p| near(*p, at))
-        || bundles.entries.iter().any(|e| near(e.at, at))
-        || entries.filter(|p| near(*p, at)).count() > 1
-        || doc.power_ports.iter().any(|p| near(p.location, at))
-        || doc
-            .components
-            .iter()
-            .flat_map(|c| c.pins.iter().map(Pin::hot_end))
-            .any(|p| near(p, at))
+/// The net labels of a sheet by the net they name.
+struct NetLabels<'a> {
+    wiring: Wiring,
+    /// The net of each of the wiring's segments.
+    net: Vec<usize>,
+    on_net: HashMap<usize, BTreeSet<&'a str>>,
+    by_place: PointIndex<&'a str>,
 }
 
-/// The net labels on the wires reached from `points`.
-fn labels_at(doc: &SchDoc, segments: &[(Pt, Pt)], points: &[Pt]) -> BTreeSet<String> {
-    let mut reached = vec![false; segments.len()];
-    let mut todo: Vec<usize> = Vec::new();
-    for (i, s) in segments.iter().enumerate() {
-        if points.iter().any(|p| on_segment(*p, s.0, s.1)) {
-            reached[i] = true;
-            todo.push(i);
-        }
-    }
-    while let Some(i) = todo.pop() {
-        let a = segments[i];
-        let dots: Vec<Pt> = doc
-            .junctions
-            .iter()
-            .copied()
-            .filter(|j| on_segment(*j, a.0, a.1))
-            .collect();
-        for (k, b) in segments.iter().enumerate() {
-            let joined = !reached[k]
-                && (on_segment(a.0, b.0, b.1)
-                    || on_segment(a.1, b.0, b.1)
-                    || on_segment(b.0, a.0, a.1)
-                    || on_segment(b.1, a.0, a.1)
-                    || dots.iter().any(|j| on_segment(*j, b.0, b.1)));
-            if joined {
-                reached[k] = true;
-                todo.push(k);
+impl<'a> NetLabels<'a> {
+    fn new(doc: &'a SchDoc, bundles: &Bundles<'_>) -> Self {
+        let wiring = Wiring::new(doc, bundles);
+        let net = wiring.source_nets(doc);
+        let labels = doc.net_labels.iter().map(|l| (l.location, l.text.trim()));
+        let labels: Vec<(Pt, &str)> = labels.filter(|(_, text)| !text.is_empty()).collect();
+        let mut on_net: HashMap<usize, BTreeSet<&str>> = HashMap::new();
+        for (at, text) in &labels {
+            for segment in wiring.at(*at) {
+                on_net.entry(net[segment]).or_default().insert(*text);
             }
         }
+        Self {
+            wiring,
+            net,
+            on_net,
+            by_place: PointIndex::new(labels),
+        }
     }
-    let on_net = |p: Pt| {
-        points.iter().any(|q| near(*q, p))
-            || segments
-                .iter()
-                .zip(&reached)
-                .any(|(s, r)| *r && on_segment(p, s.0, s.1))
-    };
-    doc.net_labels
-        .iter()
-        .filter(|l| on_net(l.location))
-        .map(|l| l.text.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .collect()
+
+    /// The labels on the nets joined to the entries at `points`.
+    fn at(&self, points: &[Pt], bundles: &Bundles<'_>) -> BTreeSet<String> {
+        let mut out: BTreeSet<&str> = BTreeSet::new();
+        for p in points {
+            if self.wiring.crossed(*p, bundles) {
+                continue;
+            }
+            out.extend(self.by_place.at(*p));
+            for segment in self.wiring.at(*p) {
+                out.extend(self.on_net.get(&self.net[segment]).into_iter().flatten());
+            }
+        }
+        out.into_iter().map(str::to_string).collect()
+    }
 }
 
 /// One sheet's part of a port signal.
@@ -134,6 +119,7 @@ pub(super) fn sheet_signal_names(doc: &SchDoc) -> HashMap<String, String> {
 }
 
 fn names(docs: &[&SchDoc], from_labels: bool) -> HashMap<String, String> {
+    let renamed = entry_names(docs.iter().copied());
     let mut signals: BTreeMap<String, Signal> = BTreeMap::new();
     let mut global_names: HashSet<&str> = HashSet::new();
     let mut net_labels: Vec<HashSet<&str>> = Vec::new();
@@ -141,27 +127,25 @@ fn names(docs: &[&SchDoc], from_labels: bool) -> HashMap<String, String> {
         global_names.extend(doc.ports.iter().map(|p| p.name.trim()));
         global_names.extend(doc.power_ports.iter().map(|p| p.text.trim()));
         net_labels.push(doc.net_labels.iter().map(|l| l.text.trim()).collect());
-        let bundles = Bundles::new(doc);
-        let segments: Vec<(Pt, Pt)> = doc
-            .wires
-            .iter()
-            .flat_map(|run| run.windows(2).map(|s| (s[0], s[1])))
-            .collect();
-        for (i, port) in doc.ports.iter().enumerate() {
-            let class = bundles.port_class(i);
-            if !bundles.is_harness(class) {
+        let bundles = Bundles::new(doc, &renamed);
+        let on_nets = NetLabels::new(doc, &bundles);
+        for (_, parts) in bundles.harnesses() {
+            let Some(&first) = parts.ports.first() else {
                 continue;
-            }
-            for (path, points) in by_path(&bundles.leaves(class)) {
-                let signal = signals.entry(signal_key(&port.name, path));
-                let signal = signal.or_insert_with(|| Signal {
-                    fallback: fallback(&port.name, path),
-                    seen: Vec::new(),
-                });
-                signal.seen.push(Seen {
-                    sheet,
-                    labels: labels_at(doc, &segments, &points),
-                });
+            };
+            let leaves = bundles.leaves(bundles.port_class(first));
+            for (path, points) in by_path(&leaves) {
+                let labels = on_nets.at(&points, &bundles);
+                for &i in &parts.ports {
+                    let port = &doc.ports[i].name;
+                    let signal = signals.entry(signal_key(port, path));
+                    let signal = signal.or_insert_with(|| Signal {
+                        fallback: fallback(port, path),
+                        seen: Vec::new(),
+                    });
+                    let labels = labels.clone();
+                    signal.seen.push(Seen { sheet, labels });
+                }
             }
         }
     }

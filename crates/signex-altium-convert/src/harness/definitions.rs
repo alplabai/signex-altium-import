@@ -8,6 +8,7 @@ use altium_format::sch::SchDoc;
 use signex_types::schematic::{HarnessDefinition, HarnessDefinitionEntry};
 
 use super::bundles::Bundles;
+use super::entry_names::entry_names;
 use crate::report::Report;
 
 #[derive(Default)]
@@ -15,46 +16,57 @@ struct Definitions {
     list: Vec<HarnessDefinition>,
     /// Type name -> its place in `list`.
     at: HashMap<String, usize>,
+    /// For each of `list`, entry name -> its place there.
+    entries: Vec<HashMap<String, usize>>,
 }
 
 impl Definitions {
-    fn get(&mut self, name: &str) -> &mut HarnessDefinition {
-        let next = self.list.len();
-        let i = *self.at.entry(name.to_string()).or_insert(next);
-        if i == next {
-            self.list.push(HarnessDefinition {
-                name: name.to_string(),
-                description: String::new(),
-                entries: Vec::new(),
-            });
+    /// The place of type `name`, added when new.
+    fn get(&mut self, name: &str) -> usize {
+        if let Some(i) = self.at.get(name) {
+            return *i;
         }
-        &mut self.list[i]
+        let i = self.list.len();
+        self.at.insert(name.to_string(), i);
+        self.entries.push(HashMap::new());
+        self.list.push(HarnessDefinition {
+            name: name.to_string(),
+            description: String::new(),
+            entries: Vec::new(),
+        });
+        i
     }
-}
 
-fn add_entry(def: &mut HarnessDefinition, name: &str, harness: Option<&str>) {
-    match def.entries.iter_mut().find(|e| e.name == name) {
-        Some(e) => {
+    /// Add entry `name` to the type at `def`, unless it is there.
+    fn add_entry(&mut self, def: usize, name: &str, harness: Option<&str>) {
+        let entries = &mut self.list[def].entries;
+        if let Some(i) = self.entries[def].get(name) {
+            let e = &mut entries[*i];
             if e.harness.is_none() {
                 e.harness = harness.map(str::to_string);
             }
+            return;
         }
-        None => def.entries.push(HarnessDefinitionEntry {
+        self.entries[def].insert(name.to_string(), entries.len());
+        entries.push(HarnessDefinitionEntry {
             name: name.to_string(),
             harness: harness.map(str::to_string),
-        }),
+        });
     }
 }
 
 /// One definition per harness type, in first-seen order: the files (each with
 /// the name to report it by) first, then the connectors of `docs`. The source
 /// defines a type per sheet and Signex once per project, so files that differ
-/// on one are merged, and reported.
+/// on one are merged, and reported. Entries have the names they are written
+/// with.
 pub fn definitions<'a>(
     files: &[(String, HarnessFile)],
     docs: impl IntoIterator<Item = &'a SchDoc>,
     report: &mut Report,
 ) -> Vec<HarnessDefinition> {
+    let docs: Vec<&SchDoc> = docs.into_iter().collect();
+    let renamed = entry_names(docs.iter().copied());
     let mut defs = Definitions::default();
     let mut sets: HashMap<&str, BTreeSet<&str>> = HashMap::new();
     let mut differing: BTreeSet<&str> = BTreeSet::new();
@@ -74,7 +86,7 @@ pub fn definitions<'a>(
             }
             let def = defs.get(&d.name);
             for e in &d.entries {
-                add_entry(def, e, None);
+                defs.add_entry(def, renamed.get(e).unwrap_or(e), None);
             }
         }
     }
@@ -89,20 +101,19 @@ pub fn definitions<'a>(
         if doc.harness.connectors.is_empty() {
             continue;
         }
-        let bundles = Bundles::new(doc);
+        let bundles = Bundles::new(doc, &renamed);
         for (i, c) in doc.harness.connectors.iter().enumerate() {
             if c.harness_type.is_empty() {
                 continue;
             }
             let own = bundles.connector_class(i);
             let def = defs.get(&c.harness_type);
-            for e in &c.entries {
+            for (e, name) in c.entries.iter().zip(&bundles.names[i]) {
                 let nested = e.harness_type.as_deref().or_else(|| {
-                    bundles
-                        .nested_at(c.entry_point(e), own)
-                        .and_then(|n| bundles.type_of(n))
+                    let nested = bundles.nested_at(c.entry_point(e), own)?;
+                    bundles.parts(nested).harness_type
                 });
-                add_entry(def, &e.name, nested);
+                defs.add_entry(def, name, nested);
             }
         }
     }

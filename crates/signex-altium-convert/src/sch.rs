@@ -4,7 +4,7 @@
 //! are mm, Y down, origin top-left, so `world(p) = (mm(x), mm(H - y))`
 //! with `H` the Altium sheet height. Library symbols stay Y up, in mm.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use altium_format::sch::{
     Component, Electrical, Pin as APin, PinSymbols, Port, PowerPort, Pt, SchDoc, Shape,
@@ -45,6 +45,9 @@ pub struct SchOptions {
     /// Net names of harness port signals on a flat design, from
     /// [`crate::harness::port_signal_names`]. Empty for a sheet converted alone.
     pub harness_net_names: HashMap<String, String>,
+    /// Harness entries written with another name, from
+    /// [`crate::harness::entry_names`]. Empty for a sheet converted alone.
+    pub harness_entry_names: HashMap<String, String>,
     /// The sheet's name, for the report.
     pub sheet_name: String,
 }
@@ -143,7 +146,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
         sheet.child_sheets.push(child_sheet(s, &frame, opts));
     }
     let on_harness = crate::harness::convert(doc, opts, &frame, &port_labels, &mut sheet, report);
-    bridge_contacts(&mut sheet, &on_harness);
+    crate::contacts::bridge(&mut sheet, &on_harness);
     for shape in &doc.shapes {
         sheet_shape(shape, &frame, &doc.setup, &params, &mut sheet, report);
     }
@@ -172,74 +175,6 @@ pub(crate) fn junction(position: Point) -> Junction {
         minted: false,
         unknown_columns: Default::default(),
     }
-}
-
-/// Altium connects anything that merely touches: a power port dropped on
-/// a pin, two pins tip to tip, a label on a pin. Signex connects only
-/// through wires. Each such bare contact gets a zero-length wire, which
-/// keeps the drawing exact and the connection real. The objects `on_harness`
-/// are joined by their harness instead.
-fn bridge_contacts(sheet: &mut SchematicSheet, on_harness: &HashSet<Uuid>) {
-    let key = |p: Point| ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64);
-    let mut touches: HashMap<(i64, i64), (Point, usize)> = HashMap::new();
-    let mut bump = |p: Point| touches.entry(key(p)).or_insert((p, 0)).1 += 1;
-    for sym in &sheet.symbols {
-        let Some(lib) = sheet.lib_symbols.get(&sym.lib_id) else {
-            continue;
-        };
-        let t = signex_types::schematic::SymbolTransform::from_symbol(sym);
-        for lp in lib
-            .pins
-            .iter()
-            .filter(|p| p.unit == 0 || p.unit == sym.unit)
-        {
-            bump(t.apply(lp.pin.position));
-        }
-    }
-    let labels = sheet.labels.iter().map(|l| (l.uuid, l.position));
-    let sheet_pins = sheet
-        .child_sheets
-        .iter()
-        .flat_map(|c| c.pins.iter().map(|p| (p.uuid, p.position)));
-    let harness_entries = sheet.harness.connectors.iter().flat_map(|c| {
-        let entries = c.entries.iter().enumerate();
-        entries.map(|(i, e)| (e.uuid, c.entry_point(i)))
-    });
-    labels
-        .chain(sheet_pins)
-        .chain(harness_entries)
-        .filter(|(id, _)| !on_harness.contains(id))
-        .for_each(|(_, p)| bump(p));
-    let on_wire = |p: Point| {
-        let mut wires = sheet.wires.iter();
-        wires.any(|w| on_wire_segment(p, w.start, w.end))
-    };
-    let mut bridges: Vec<Point> = touches
-        .into_values()
-        .filter(|(p, n)| *n >= 2 && !on_wire(*p))
-        .map(|(p, _)| p)
-        .collect();
-    bridges.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    for p in bridges {
-        sheet.wires.push(Wire {
-            uuid: Uuid::new_v4(),
-            start: p,
-            end: p,
-            ..Default::default()
-        });
-    }
-}
-
-fn on_wire_segment(p: Point, a: Point, b: Point) -> bool {
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 > 0.0 {
-        (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let (cx, cy) = (a.x + t * dx, a.y + t * dy);
-    (p.x - cx).hypot(p.y - cy) < 1e-4
 }
 
 /// Altium sheet -> Signex sheet coordinates.
@@ -851,7 +786,7 @@ fn io_direction(io: u8) -> &'static str {
     }
 }
 
-fn port_label(port: &Port, scope: PortScope, contacts: &Contacts<'_>, frame: &Frame) -> Label {
+fn port_label(port: &Port, scope: PortScope, contacts: &Contacts, frame: &Frame) -> Label {
     let (position, turns) = contacts.end_of(port);
     let (rotation, justify) = sheet_text::flag(turns);
     Label {

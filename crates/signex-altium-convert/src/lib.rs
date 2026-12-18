@@ -12,7 +12,9 @@
 
 pub mod check;
 pub mod codes;
+mod contacts;
 pub mod dblib;
+mod geom;
 pub mod harness;
 mod keepouts;
 pub mod library;

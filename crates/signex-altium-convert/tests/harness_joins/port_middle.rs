@@ -30,6 +30,33 @@ fn a_port_is_placed_at_its_end_on_an_entry() {
 }
 
 #[test]
+fn a_port_inside_a_wire_stays_there() {
+    // Its location is on the middle of a wire, its far end on a harness line,
+    // at the middle or at the end.
+    let wire = "|RECORD=27|LocationCount=2|X1=120|Y1=460|X2=120|Y2=480|";
+    let port = "|RECORD=18|Name=X|Location.X=120|Location.Y=470|Width=50|";
+    let typed = "|RECORD=18|Name=X|HarnessType=Z|Location.X=120|Location.Y=470|Width=50|";
+    let middle = "|RECORD=218|LocationCount=2|X1=170|Y1=520|X2=170|Y2=450|";
+    let end = "|RECORD=218|LocationCount=2|X1=170|Y1=470|X2=170|Y2=450|";
+    for port in [port, typed] {
+        for line in [middle, end] {
+            let out = sheet(&doc(&[port, wire], &[line]), &SchOptions::default());
+            let key = at(1200.0, 4700.0).um_key();
+            assert_eq!(out.labels[0].position.um_key(), key, "{port} {line}");
+        }
+    }
+}
+
+#[test]
+fn only_a_harness_port_is_placed_on_the_middle_of_a_line() {
+    let port = "|RECORD=18|Name=X|Location.X=120|Location.Y=470|Width=50|";
+    let line = "|RECORD=218|LocationCount=2|X1=170|Y1=520|X2=170|Y2=450|";
+    let out = sheet(&doc(&[port], &[line]), &SchOptions::default());
+    let key = at(1200.0, 4700.0).um_key();
+    assert_eq!(out.labels[0].position.um_key(), key);
+}
+
+#[test]
 fn a_wire_end_comes_before_a_line_passing_by() {
     // The left end is wired, the right end only lies on the line.
     let port = "|RECORD=18|Name=X|Location.X=120|Location.Y=470|Width=50|";

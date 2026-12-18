@@ -4,13 +4,15 @@
 mod bundles;
 mod connector;
 mod definitions;
+mod entry_names;
 mod junctions;
 mod labels;
 mod lost;
 mod members;
 mod names;
+mod wiring;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use altium_format::sch::{Pt, SchDoc};
 use signex_types::schematic::{FALLBACK_HARNESS_TYPE, SchematicSheet};
@@ -19,9 +21,10 @@ use crate::report::Report;
 use crate::sch::{Frame, PortScope, SchOptions, junction};
 use bundles::Bundles;
 use uuid::Uuid;
+use wiring::Wiring;
 
-pub(crate) use bundles::on_run;
 pub use definitions::definitions;
+pub use entry_names::entry_names;
 pub use names::port_signal_names;
 
 /// Fill `sheet.harness`, and join a flat design's harness ports. The sheet's
@@ -51,8 +54,18 @@ pub(crate) fn convert(
     if doc.harness.is_empty() && !typed {
         return HashSet::new();
     }
-    let bundles = Bundles::new(doc);
-    connectors(doc, frame, sheet, report);
+    // Empty when no entry of the project needs another name, which this sheet
+    // then does not either, or when the sheet is alone.
+    let own;
+    let renamed = if opts.harness_entry_names.is_empty() {
+        own = entry_names([doc]);
+        &own
+    } else {
+        &opts.harness_entry_names
+    };
+    let bundles = Bundles::new(doc, renamed);
+    let wiring = Wiring::new(doc, &bundles);
+    connectors(doc, &bundles, frame, sheet, report);
     for run in &doc.harness.wires {
         for s in run.windows(2) {
             sheet
@@ -64,19 +77,28 @@ pub(crate) fn convert(
     sheet_entries(&bundles, sheet, report);
     ports(doc, &bundles, frame, sheet, report);
     lost::bundles(doc, opts, &bundles, report);
-    lost::buses(doc, report);
-    lost::sides(doc, &bundles, report);
-    for at in junctions::missing(doc, &bundles) {
-        sheet.junctions.push(junction(frame.world(at)));
+    lost::contacts(doc, &bundles, &wiring, report);
+    lost::lines_over(doc, &bundles, report);
+    junctions::crossings(doc, &bundles, &wiring, frame, report);
+    let dots = junctions::missing(doc, &bundles, &wiring);
+    for at in &dots {
+        sheet.junctions.push(junction(frame.world(*at)));
     }
     if opts.port_scope == PortScope::Global {
-        global_signals(doc, opts, &bundles, frame, sheet, report);
+        let placer = labels::Placer::new(doc, &bundles, &wiring, &dots, frame, sheet);
+        global_signals(doc, opts, &bundles, &wiring, placer, sheet, report);
     }
     members::of(doc, &bundles, port_labels, frame, sheet)
 }
 
-fn connectors(doc: &SchDoc, frame: &Frame, sheet: &mut SchematicSheet, report: &mut Report) {
-    for c in &doc.harness.connectors {
+fn connectors(
+    doc: &SchDoc,
+    bundles: &Bundles<'_>,
+    frame: &Frame,
+    sheet: &mut SchematicSheet,
+    report: &mut Report,
+) {
+    for (c, names) in doc.harness.connectors.iter().zip(&bundles.names) {
         let harness_type = if c.harness_type.is_empty() {
             report.warn(
                 "sch.harness_type_missing",
@@ -86,7 +108,26 @@ fn connectors(doc: &SchDoc, frame: &Frame, sheet: &mut SchematicSheet, report: &
         } else {
             c.harness_type.as_str()
         };
-        let (connectors, wires) = connector::convert(c, harness_type, frame);
+        let mut c = c.clone();
+        for (e, name) in c.entries.iter_mut().zip(names) {
+            if e.name == *name {
+                continue;
+            }
+            report.warn_detail(
+                "sch.harness_entry_renamed",
+                format!(
+                    "entry {:?} of harness connector {harness_type} renamed {name}: Signex would join it to another signal of its harness",
+                    e.name
+                ),
+                serde_json::json!({
+                    "harness": harness_type,
+                    "entry": e.name,
+                    "written": name,
+                }),
+            );
+            e.name.clone_from(name);
+        }
+        let (connectors, wires) = connector::convert(&c, harness_type, frame);
         if connectors.len() > 1 {
             report.warn_detail(
                 "sch.harness_connector_split",
@@ -117,7 +158,9 @@ fn sheet_entries(bundles: &Bundles<'_>, sheet: &mut SchematicSheet, report: &mut
         else {
             continue;
         };
-        let harness_type = bundles.entry_type(i).or_else(|| bundles.type_of(class));
+        let harness_type = bundles
+            .entry_type(i)
+            .or_else(|| bundles.parts(class).harness_type);
         if harness_type.is_none() {
             report.warn(
                 "sch.harness_type_missing",
@@ -140,34 +183,57 @@ fn ports(
     sheet: &mut SchematicSheet,
     report: &mut Report,
 ) {
-    for (i, port) in doc.ports.iter().enumerate() {
-        let class = bundles.port_class(i);
-        if !bundles.is_harness(class) {
-            continue;
+    for (_, parts) in bundles.harnesses() {
+        let mut kept: BTreeSet<&str> = parts.connector_types.clone();
+        for &k in &parts.entries {
+            // An untyped entry took the bundle's type above.
+            kept.extend(bundles.entry_type(k).or(parts.harness_type));
         }
-        let at = bundles.ports[i];
-        // A port dropped straight on a tip or a sheet entry needs a wire to
-        // lie on; a zero-length one leaves the drawing as it was.
-        if bundles.port_is_joined(i) && !doc.harness.wires.iter().any(|run| on_run(at, run)) {
-            let p = frame.world(at);
-            sheet.harness.wires.push(connector::wire(p, p));
-        }
-        let Some(wanted) = port.harness_type.as_deref() else {
-            continue;
-        };
-        let mut kept: BTreeSet<&str> = bundles.connector_types(class);
-        for k in 0..bundles.entries.len() {
-            if bundles.entry_class(k) == class {
-                // An untyped entry took the bundle's type above.
-                kept.extend(bundles.entry_type(k).or_else(|| bundles.type_of(class)));
+        for &i in &parts.ports {
+            let (port, at) = (&doc.ports[i], bundles.ports[i]);
+            // A port dropped straight on a tip or a sheet entry needs a wire
+            // to lie on; a zero-length one leaves the drawing as it was.
+            if bundles.port_is_joined(i) && !bundles.on_line(at) {
+                let p = frame.world(at);
+                sheet.harness.wires.push(connector::wire(p, p));
+            }
+            let Some(wanted) = port.harness_type.as_deref() else {
+                continue;
+            };
+            if !kept.contains(wanted) {
+                report.warn_detail(
+                    "sch.harness_port_type_dropped",
+                    format!("harness type {wanted} of port {} not kept", port.name),
+                    serde_json::json!({ "port": port.name, "harness": wanted }),
+                );
             }
         }
-        if !kept.contains(wanted) {
-            report.warn_detail(
-                "sch.harness_port_type_dropped",
-                format!("harness type {wanted} of port {} not kept", port.name),
-                serde_json::json!({ "port": port.name, "harness": wanted }),
-            );
+    }
+}
+
+/// The signals of one bundle, for the ports on it.
+struct Signals {
+    /// Whether some of them have no connector here.
+    through: bool,
+    too_deep: bool,
+    /// Each path that has a net, with its entries on it.
+    wired: Vec<(Vec<String>, Vec<Pt>)>,
+}
+
+impl Signals {
+    fn of(class: usize, bundles: &Bundles<'_>, wiring: &Wiring) -> Self {
+        let leaves = bundles.leaves(class);
+        let mut wired = Vec::new();
+        for (path, mut points) in names::by_path(&leaves) {
+            points.retain(|p| wiring.is_wired(*p, bundles));
+            if !points.is_empty() {
+                wired.push((path.to_vec(), points));
+            }
+        }
+        Self {
+            through: leaves.is_empty() || leaves.iter().any(|l| l.through),
+            too_deep: leaves.iter().any(|l| l.too_deep),
+            wired,
         }
     }
 }
@@ -179,7 +245,8 @@ fn global_signals(
     doc: &SchDoc,
     opts: &SchOptions,
     bundles: &Bundles<'_>,
-    frame: &Frame,
+    wiring: &Wiring,
+    mut placer: labels::Placer<'_>,
     sheet: &mut SchematicSheet,
     report: &mut Report,
 ) {
@@ -192,14 +259,16 @@ fn global_signals(
     } else {
         &opts.harness_net_names
     };
-    let placer = labels::Placer::new(doc, bundles, frame);
+    let mut by_class: HashMap<usize, Signals> = HashMap::new();
     for (i, port) in doc.ports.iter().enumerate() {
         let class = bundles.port_class(i);
         if !bundles.is_harness(class) || port.name.trim().is_empty() {
             continue;
         }
-        let leaves = bundles.leaves(class);
-        if leaves.is_empty() || leaves.iter().any(|l| l.through) {
+        let signals = by_class
+            .entry(class)
+            .or_insert_with(|| Signals::of(class, bundles, wiring));
+        if signals.through {
             report.warn_detail(
                 "sch.harness_port_unjoined",
                 format!(
@@ -209,7 +278,7 @@ fn global_signals(
                 serde_json::json!({ "port": port.name }),
             );
         }
-        if leaves.iter().any(|l| l.too_deep) {
+        if signals.too_deep {
             report.warn_detail(
                 "sch.harness_too_deep",
                 format!(
@@ -219,13 +288,7 @@ fn global_signals(
                 serde_json::json!({ "port": port.name }),
             );
         }
-        let mut labelled = 0;
-        for (path, points) in names::by_path(&leaves) {
-            let wired = |p: &Pt| names::is_wired(doc, bundles, *p);
-            let points: Vec<Pt> = points.into_iter().filter(wired).collect();
-            if points.is_empty() {
-                continue; // no net here to join
-            }
+        for (path, points) in &signals.wired {
             let plain = names::fallback(&port.name, path);
             let name = signal_names.get(&names::signal_key(&port.name, path));
             let text = name.cloned().unwrap_or_else(|| plain.clone());
@@ -236,17 +299,16 @@ fn global_signals(
                     serde_json::json!({ "port": port.name, "name": plain, "written": text }),
                 );
             }
-            placer.name_net(text, &points, sheet);
-            labelled += 1;
+            placer.name_net(text, points, sheet);
         }
-        if labelled > 0 {
+        if !signals.wired.is_empty() {
             report.warn_detail(
                 "sch.harness_port_labels",
                 format!(
                     "harness port {}: its signals joined across sheets by global labels",
                     port.name
                 ),
-                serde_json::json!({ "port": port.name, "labels": labelled }),
+                serde_json::json!({ "port": port.name, "labels": signals.wired.len() }),
             );
         }
     }

@@ -14,7 +14,7 @@ use signex_types::schematic::{
 };
 use uuid::Uuid;
 
-use super::bundles::NEAR;
+use crate::geom::NEAR;
 use crate::sch::Frame;
 use crate::units::MM_PER_MIL;
 

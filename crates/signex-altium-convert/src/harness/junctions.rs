@@ -1,25 +1,53 @@
-//! Junctions at connector entries. The source joins an entry to a wire that
+//! Entries on the middle of a wire. The source joins an entry to a wire that
 //! runs through its point; Signex only to one that ends there, or at a dot.
 
 use altium_format::sch::{Pt, SchDoc};
 
-use super::bundles::{Bundles, near, on_segment};
+use super::bundles::Bundles;
+use super::wiring::Wiring;
+use crate::geom::PointIndex;
+use crate::report::Report;
+use crate::sch::Frame;
 
-/// The entry points on the middle of a wire that have no junction. An entry
-/// whose harness goes on is not joined to the wires under it.
-pub(super) fn missing(doc: &SchDoc, bundles: &Bundles<'_>) -> Vec<Pt> {
-    let inside = |p: Pt| {
-        let mut segments = doc.wires.iter().flat_map(|run| run.windows(2));
-        segments.any(|s| on_segment(p, s[0], s[1]) && !near(p, s[0]) && !near(p, s[1]))
-    };
-    let mut out: Vec<Pt> = Vec::new();
+/// The entry points that need a junction, each once.
+pub(super) fn missing(doc: &SchDoc, bundles: &Bundles<'_>, wiring: &Wiring) -> Vec<Pt> {
+    let connectors = doc.harness.connectors.iter();
+    let points = connectors.flat_map(|c| c.entries.iter().map(|e| c.entry_point(e)));
+    let wanted: Vec<Pt> = points.filter(|at| wiring.needs_dot(*at, bundles)).collect();
+    let index = PointIndex::new(wanted.iter().copied().zip(0..));
+    let first = |i: &usize| index.at(wanted[*i]).min() == Some(*i);
+    let firsts = (0..wanted.len()).filter(first);
+    firsts.map(|i| wanted[i]).collect()
+}
+
+/// Report each entry where wires cross: it is joined to none of them.
+pub(super) fn crossings(
+    doc: &SchDoc,
+    bundles: &Bundles<'_>,
+    wiring: &Wiring,
+    frame: &Frame,
+    report: &mut Report,
+) {
     for c in &doc.harness.connectors {
-        for at in c.entries.iter().map(|e| c.entry_point(e)) {
-            let mut dots = doc.junctions.iter().chain(&out);
-            if !dots.any(|j| near(*j, at)) && inside(at) && !bundles.harness_ends_at(at) {
-                out.push(at);
+        for e in &c.entries {
+            let at = c.entry_point(e);
+            if !wiring.crossed(at, bundles) {
+                continue;
             }
+            let place = frame.world(at);
+            report.warn_detail(
+                "sch.harness_entry_crossing",
+                format!(
+                    "wires cross at entry {} of harness connector {}, at x {} y {} mm; the entry is not joined to them",
+                    e.name, c.harness_type, place.x, place.y
+                ),
+                serde_json::json!({
+                    "harness": c.harness_type,
+                    "entry": e.name,
+                    "x": place.x,
+                    "y": place.y,
+                }),
+            );
         }
     }
-    out
 }

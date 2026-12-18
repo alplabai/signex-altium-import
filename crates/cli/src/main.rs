@@ -331,7 +331,8 @@ fn convert_project(
             .map(|((p, _), n)| (file_name(p).to_ascii_lowercase(), n.clone()))
             .collect::<HashMap<_, _>>(),
         project_parameters: prj.parameters.clone(),
-        sheet_name: String::new(),
+        harness_entry_names: harness::entry_names(sheets.iter().map(|(_, d)| d)),
+        ..Default::default()
     };
     let harness_files = harness_files::read(
         &prj,
