@@ -85,9 +85,8 @@ length) in 1/100000 units.
 
 ### Signal harnesses
 
-Observed in a private corpus file (no sample in the tree has one; the tests
-use synthetic records). The records are in the `Additional` stream of a
-`.SchDoc`, framed like `FileHeader`, header frame first.
+Observed: the records are in the `Additional` stream of a `.SchDoc`, framed
+like `FileHeader`, header frame first. The tests use synthetic records.
 
 **Owners.** The records of `Additional` are numbered from 0 on their own.
 `OwnerIndexAdditionalList=T` says that `OwnerIndex` counts in that list, and
@@ -105,10 +104,10 @@ use synthetic records). The records are in the `Additional` stream of a
   are not always stored from top to bottom.
 - `PrimaryConnectionPosition` is in 10-mil units from the top edge.
 - `HarnessConnectorSide` is the side the harness leaves at, and the entries
-  are on the opposite one. Only 1 (right) is observed; 0 left, 2 top and
-  3 bottom follow the sheet-entry numbering and are not confirmed.
+  are on the opposite one. Observed: 1 (right). Not observed: 0 left, 2 top
+  and 3 bottom, which follow the sheet-entry numbering.
 - A port that carries a harness has `HarnessType`. The same key is read on
-  sheet entries and on 216, where no observed file has one.
+  sheet entries and on 216, where it has not been observed.
 - Record 225 also occurs in `Additional`. It is not decoded.
 
 A `<sheet>.Harness` file beside the sheet holds its types, one
