@@ -17,9 +17,10 @@ use signex_types::schematic::{FALLBACK_HARNESS_TYPE, SchematicSheet};
 
 use crate::report::Report;
 use crate::sch::{Frame, PortScope, SchOptions, junction};
-use bundles::{Bundles, on_run};
+use bundles::Bundles;
 use uuid::Uuid;
 
+pub(crate) use bundles::on_run;
 pub use definitions::definitions;
 pub use names::port_signal_names;
 

@@ -1,0 +1,41 @@
+//! A port on the middle of a harness line.
+
+use signex_altium_convert::sch::SchOptions;
+use signex_types::schematic::HAlign;
+
+use crate::support::*;
+
+#[test]
+fn a_port_is_placed_at_its_end_on_the_line() {
+    // The line runs down through (1700, 4700), where the port's right end is.
+    let port = "|RECORD=18|Name=P|HarnessType=BUS|Location.X=120|Location.Y=470|Width=50|";
+    let down = "|RECORD=218|LocationCount=2|X1=170|Y1=520|X2=170|Y2=450|";
+    let out = sheet(
+        &doc(&[port], &with_connector(&[down])),
+        &SchOptions::default(),
+    );
+    let port = &out.labels[0];
+    assert_eq!(port.position.um_key(), at(1700.0, 4700.0).um_key());
+    // Its body runs left from there.
+    assert_eq!((port.rotation, port.justify), (180.0, HAlign::Right));
+}
+
+#[test]
+fn a_port_is_placed_at_its_end_on_an_entry() {
+    let port = "|RECORD=18|Name=N|Location.X=50|Location.Y=495|Width=50|";
+    let out = sheet(&doc(&[PORT, port], &with_connector(&[])), &flat());
+    let port = out.labels.iter().find(|l| l.text == "N").unwrap();
+    assert_eq!(port.position.um_key(), entry(&out, "A").um_key());
+    assert!(out.labels.iter().any(|l| l.text == "P.A"));
+}
+
+#[test]
+fn a_wire_end_comes_before_a_line_passing_by() {
+    // The left end is wired, the right end only lies on the line.
+    let port = "|RECORD=18|Name=X|Location.X=120|Location.Y=470|Width=50|";
+    let wire = "|RECORD=27|LocationCount=2|X1=90|Y1=470|X2=120|Y2=470|";
+    let down = "|RECORD=218|LocationCount=2|X1=170|Y1=520|X2=170|Y2=450|";
+    let out = sheet(&doc(&[port, wire], &[down]), &SchOptions::default());
+    let key = at(1200.0, 4700.0).um_key();
+    assert_eq!(out.labels[0].position.um_key(), key);
+}

@@ -20,6 +20,7 @@ pub mod libset;
 mod part_value;
 pub mod paths;
 pub mod pcb;
+mod port_end;
 mod refs;
 pub mod report;
 pub mod sch;

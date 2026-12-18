@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashSet};
 use altium_format::sch::{Pt, SchDoc};
 use altium_format::sch_harness::side_point;
 
-use crate::sch::{connection_points, port_end};
+use crate::port_end::Contacts;
 
 /// Points closer than this (mils) are one point: half a micrometre.
 pub(super) const NEAR: f64 = 0.02;
@@ -28,7 +28,7 @@ pub(super) fn on_segment(p: Pt, a: Pt, b: Pt) -> bool {
     near(p, Pt::new(a.x + t * dx, a.y + t * dy))
 }
 
-pub(super) fn on_run(p: Pt, run: &[Pt]) -> bool {
+pub(crate) fn on_run(p: Pt, run: &[Pt]) -> bool {
     run.windows(2).any(|s| on_segment(p, s[0], s[1]))
 }
 
@@ -80,8 +80,8 @@ fn union(parent: &mut [usize], a: usize, b: usize) {
 
 impl<'a> Bundles<'a> {
     pub(super) fn new(doc: &'a SchDoc) -> Self {
-        let ends = connection_points(doc);
-        let ports: Vec<Pt> = doc.ports.iter().map(|p| port_end(p, &ends).0).collect();
+        let contacts = Contacts::new(doc);
+        let ports: Vec<Pt> = doc.ports.iter().map(|p| contacts.end_of(p).0).collect();
         let mut entries = Vec::new();
         for (symbol, s) in doc.sheet_symbols.iter().enumerate() {
             for (entry, e) in s.entries.iter().enumerate() {

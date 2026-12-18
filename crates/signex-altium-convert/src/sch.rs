@@ -18,6 +18,7 @@ use signex_types::schematic::{
 use uuid::Uuid;
 
 use crate::part_value::{PartValue, report_undrawn};
+use crate::port_end::Contacts;
 use crate::refs::{Params, resolve_shape};
 use crate::report::Report;
 use crate::sheet_text;
@@ -126,10 +127,10 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
             unknown_columns: Default::default(),
         });
     }
-    let endpoints = connection_points(doc);
+    let contacts = Contacts::new(doc);
     let mut port_labels = Vec::new();
     for port in &doc.ports {
-        let label = port_label(port, opts.port_scope, &endpoints, &frame);
+        let label = port_label(port, opts.port_scope, &contacts, &frame);
         port_labels.push(label.uuid);
         sheet.labels.push(label);
     }
@@ -850,47 +851,8 @@ fn io_direction(io: u8) -> &'static str {
     }
 }
 
-/// Every point a port could attach to: wire ends, pin hot ends, and the ends
-/// of harness lines and connectors.
-pub(crate) fn connection_points(doc: &SchDoc) -> Vec<Pt> {
-    let mut pts: Vec<Pt> = doc
-        .wires
-        .iter()
-        .chain(&doc.harness.wires)
-        .flat_map(|w| [w.first().copied(), w.last().copied()])
-        .flatten()
-        .collect();
-    pts.extend(
-        doc.components
-            .iter()
-            .flat_map(|c| c.pins.iter().map(APin::hot_end)),
-    );
-    pts.extend(doc.harness.connectors.iter().map(|c| c.tip()));
-    pts
-}
-
-/// The connected end of a port and the direction (quarter turns) its body runs
-/// from there. A port connects at either end of its body; this is the end
-/// something touches, defaulting to its location.
-pub(crate) fn port_end(port: &Port, endpoints: &[Pt]) -> (Pt, u8) {
-    let far = if port.style >= 4 {
-        Pt::new(port.location.x, port.location.y + port.width)
-    } else {
-        Pt::new(port.location.x + port.width, port.location.y)
-    };
-    let near = |a: Pt, b: Pt| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5;
-    let at_far = endpoints.iter().any(|e| near(*e, far))
-        && !endpoints.iter().any(|e| near(*e, port.location));
-    match (port.style >= 4, at_far) {
-        (false, false) => (port.location, 0),
-        (false, true) => (far, 2),
-        (true, false) => (port.location, 1),
-        (true, true) => (far, 3),
-    }
-}
-
-fn port_label(port: &Port, scope: PortScope, endpoints: &[Pt], frame: &Frame) -> Label {
-    let (position, turns) = port_end(port, endpoints);
+fn port_label(port: &Port, scope: PortScope, contacts: &Contacts<'_>, frame: &Frame) -> Label {
+    let (position, turns) = contacts.end_of(port);
     let (rotation, justify) = sheet_text::flag(turns);
     Label {
         font_family: None,
