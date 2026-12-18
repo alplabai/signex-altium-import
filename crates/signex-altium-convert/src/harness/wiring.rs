@@ -90,7 +90,12 @@ impl Wiring {
     /// Whether wires cross at the entry at `at` without a junction. Whether
     /// the source joins them there is not known, and a junction would.
     pub(super) fn crossed(&self, at: Pt, bundles: &Bundles<'_>) -> bool {
-        !bundles.harness_ends_at(at) && self.through(at) > 1
+        !bundles.harness_ends_at(at) && self.crossing(at)
+    }
+
+    /// Whether wires cross at `at` without a junction.
+    pub(super) fn crossing(&self, at: Pt) -> bool {
+        self.through(at) > 1
     }
 
     /// Whether anything that makes a net is joined to the entry at `at`.

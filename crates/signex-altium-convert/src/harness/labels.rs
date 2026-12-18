@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::bundles::Bundles;
 use super::wiring::Wiring;
 use crate::geom::{PointIndex, SegmentIndex, near};
+use crate::report::Report;
 use crate::sch::Frame;
 use crate::sheet_text::flag;
 
@@ -35,6 +36,8 @@ pub(super) struct Placer<'a> {
     /// have a flag.
     written: HashMap<Key, Vec<usize>>,
     flags: HashSet<Key>,
+    /// The nets that got a label of their own, with its text.
+    added: HashSet<(usize, String)>,
 }
 
 impl<'a> Placer<'a> {
@@ -64,6 +67,7 @@ impl<'a> Placer<'a> {
             loose: loose_ends(doc, bundles, wiring),
             written: HashMap::new(),
             flags: HashSet::new(),
+            added: HashSet::new(),
         };
         for (i, l) in doc.net_labels.iter().enumerate() {
             if let Some(n) = out.net_at(l.location) {
@@ -104,9 +108,37 @@ impl<'a> Placer<'a> {
             };
             (points[0], turns)
         });
+        self.added
+            .extend(self.net_at(at).map(|net| (net, text.clone())));
         let label = self.label(text, at, turns);
         self.note(&label, sheet.labels.len());
         sheet.labels.push(label);
+    }
+
+    /// Report each net label of the source on crossing wires when the wire
+    /// Signex does not give it to got a global label of the same name.
+    pub(super) fn label_crossings(&self, report: &mut Report) {
+        for l in &self.doc.net_labels {
+            let name = l.text.trim();
+            if !self.wiring.crossing(l.location) {
+                continue;
+            }
+            let own = self.net_at(l.location);
+            let wires = self.wiring.at(l.location);
+            let mut others = wires.iter().map(|s| self.net[*s]);
+            if !others.any(|n| Some(n) != own && self.added.contains(&(n, name.to_string()))) {
+                continue;
+            }
+            let place = self.frame.world(l.location);
+            report.warn_detail(
+                "sch.harness_label_crossing",
+                format!(
+                    "net label {name} is where wires cross without a junction, at x {} y {} mm; both wires now carry the name and are one net",
+                    place.x, place.y
+                ),
+                serde_json::json!({ "label": name, "x": place.x, "y": place.y }),
+            );
+        }
     }
 
     /// The one net Signex gives an object at `at`: that of a wire ending

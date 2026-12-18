@@ -75,9 +75,9 @@ followed. A reference nothing answers stays as it is written and is reported
   Units are one part when they have the same designator and library reference
   and different unit numbers. A unit whose own `Value` is another one keeps it
   in `SourceValue` (`sch.unit_value_replaced`). So is a unit reported whose own
-  visible `Comment` says something else than the value drawn in its place; its
-  text stays in the field `Comment`. A `.SchDoc` converted alone knows only the
-  units on its sheet.
+  `Comment`, visible or the only value it has, says something else than the
+  part's value; its text stays in the field `Comment`. A `.SchDoc` converted
+  alone knows only the units on its sheet.
 - *Other visible parameters* (a tolerance, a rating) stay in the part's
   fields. Signex has no way to draw them on the sheet, so each is reported
   (`sch.parameter_not_drawn`).
@@ -158,7 +158,9 @@ display modes other than the one in use.
   (`sch.harness_port_labels`). When a net label on the entry's wire already
   has the text, that label becomes the global one. A label where two wires meet
   without a junction is on one of them in Signex: the one that ends there, else
-  the one whose ends come first. Otherwise the global label goes to
+  the one whose ends come first. Where wires cross at such a label and the other
+  one gets a global label of that name, the name makes them one net, and that is
+  reported (`sch.harness_label_crossing`). Otherwise the global label goes to
   the nearest loose end of the wire, pointing away from it, and only when
   there is none to the entry, pointing away from the connector. Its text is
   the net label the sheets already put on that net, so the nets keep matching
@@ -550,7 +552,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
-| `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its visible `Comment` does (detail `owner`, `value`, `comment`) |
+| `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
 | `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is only a field (detail `owner`, `parameter`) |
 | `sch.additional_unreadable` | dropped | The stream that holds the sheet's harnesses is damaged; no harness imported |
 | `sch.harness_type_missing` | approximated | A harness object without a type imported as `HARNESS` |
@@ -564,6 +566,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_entry_renamed` | approximated | A connector's entry got another name, since Signex would join it to another harness signal (detail `harness`, `entry`, `written`) |
 | `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
 | `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
+| `sch.harness_label_crossing` | approximated | A net label is where wires cross without a junction, and the wire Signex does not give it to got a global label of the same name; both wires are one net (detail `label`, and the place `x`, `y` in mm) |
 | `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
 | `sch.harness_too_deep` | dropped | Harnesses nested more than 64 deep under a port of a flat design are not followed, their signals not joined (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |

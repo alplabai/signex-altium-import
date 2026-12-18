@@ -197,6 +197,27 @@ fn a_unit_whose_own_comment_is_not_shown_is_reported() {
 }
 
 #[test]
+fn a_unit_whose_hidden_comment_was_its_value_is_reported() {
+    let first = || unit(1, "U1", vec![parameter("Value", "10k", false, 100.0)]);
+    let hidden = |text: &str| vec![parameter("Comment", text, true, 200.0)];
+    let (sheet, report) = run(&on_sheet(vec![first(), unit(2, "U1", hidden("DUAL-B"))]));
+    assert_eq!(sheet.symbols[1].value, "10k");
+    assert_eq!(sheet.symbols[1].fields["Comment"], "DUAL-B");
+    assert_eq!(codes(&report), ["sch.unit_value_replaced"]);
+    let detail = &report.items()[0].detail;
+    assert_eq!(detail["value"], "10k");
+    assert_eq!(detail["comment"], "DUAL-B");
+
+    // A unit that says nothing, or whose own Value is the part's, loses none.
+    let mut same = hidden("DUAL-B");
+    same.push(parameter("Value", "10k", true, 100.0));
+    for parameters in [vec![], hidden("*"), same] {
+        let (_, report) = run(&on_sheet(vec![first(), unit(2, "U1", parameters)]));
+        assert!(report.is_empty(), "{report}");
+    }
+}
+
+#[test]
 fn parts_that_only_share_a_designator_keep_their_values() {
     // Two of the same unit, and two that are not numbered yet.
     for (ids, designator) in [([1, 1], "U1"), ([1, 2], "U?")] {

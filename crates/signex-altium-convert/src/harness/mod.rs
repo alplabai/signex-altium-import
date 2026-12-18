@@ -312,4 +312,5 @@ fn global_signals(
             );
         }
     }
+    placer.label_crossings(report);
 }

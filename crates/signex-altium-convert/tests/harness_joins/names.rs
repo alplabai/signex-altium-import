@@ -75,6 +75,47 @@ fn a_label_on_the_entrys_own_wire_is_not_doubled() {
 }
 
 #[test]
+fn a_label_on_crossing_wires_that_joins_them_is_reported() {
+    let label = "|RECORD=25|Location.X=90|Location.Y=495|Text=SIG|";
+    let two = doc(&[PORT, WIRE_A, label], &with_connector(&[]));
+    // Signex gives the label to the first wire, which is not A's, so A's gets
+    // one too; to A's wire, which the second crosses; and to the third, which
+    // ends there.
+    for (other, joins) in [
+        (
+            "|RECORD=27|LocationCount=2|X1=70|Y1=505|X2=110|Y2=485|",
+            true,
+        ),
+        (
+            "|RECORD=27|LocationCount=2|X1=90|Y1=470|X2=90|Y2=520|",
+            false,
+        ),
+        (
+            "|RECORD=27|LocationCount=2|X1=90|Y1=495|X2=90|Y2=520|",
+            false,
+        ),
+    ] {
+        let one = doc(&[PORT, WIRE_A, other, label], &with_connector(&[]));
+        let opts = SchOptions {
+            harness_net_names: port_signal_names([&one, &two]),
+            ..flat()
+        };
+        let (_, report) = run(&one, &opts);
+        let items = report.items().iter();
+        let items: Vec<_> = items
+            .filter(|i| i.code == "sch.harness_label_crossing")
+            .collect();
+        assert_eq!(items.len(), usize::from(joins), "{other}");
+        for item in items {
+            assert_eq!(item.detail["label"], "SIG");
+            let place = at(900.0, 4950.0);
+            assert!((item.detail["x"].as_f64().unwrap() - place.x).abs() < 1e-6);
+            assert!((item.detail["y"].as_f64().unwrap() - place.y).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
 fn a_fallback_name_that_exists_is_not_used() {
     let harness = doc(&[PORT, WIRE_A], &with_connector(&[]));
     let far = "|RECORD=27|LocationCount=2|X1=300|Y1=300|X2=320|Y2=300|";

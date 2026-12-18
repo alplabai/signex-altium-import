@@ -73,8 +73,8 @@ fn a_sheet_with_many_harness_lines() {
 
 #[test]
 fn many_ports_on_a_harness_with_many_entries() {
-    // Four times the ports and the entries: 16 times the labels.
-    in_proportion(50, 200, 16, |count| {
+    // Eight times the ports and the entries: 64 times the labels.
+    in_proportion(25, 200, 64, |count| {
         let entry = |i: u32| HarnessEntry {
             name: format!("E{i}"),
             distance: f64::from(i) * 10.0 + 10.0,

@@ -191,12 +191,17 @@ impl<'a> PartValue<'a> {
         // The value is drawn in place of the unit's own visible `Comment`.
         let covers_comment = seen.comment_shown
             && comment.is_some_and(|c| text.is_some_and(|t| std::ptr::eq(t, &c.text)));
+        // Or the unit, taken alone, would have its `Comment` for a value.
+        let alone = choose(std::slice::from_ref(&seen)).value;
+        let is_value = !is_blank(&alone)
+            && seen.comment.as_ref() == Some(&alone)
+            && seen.own() != Some(&alone);
         let own = seen.comment.as_ref().filter(|c| **c != chosen);
-        if let Some(own) = own.filter(|_| covers_comment) {
+        if let Some(own) = own.filter(|_| covers_comment || is_value) {
             let owner = comp.designator.as_ref().map_or("", |d| d.text.as_str());
             report.warn_detail(
                 "sch.unit_value_replaced",
-                "a unit's visible Comment differs from its part's value, which is drawn in its place; the unit's own is in field Comment",
+                "a unit's Comment, its value without the other units, differs from the part's value; the unit's own is in field Comment",
                 serde_json::json!({ "owner": owner, "value": chosen, "comment": own }),
             );
         }
