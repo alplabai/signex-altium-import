@@ -7,9 +7,28 @@ use std::collections::HashSet;
 use altium_format::sch::SchDoc;
 use signex_types::schematic::FALLBACK_HARNESS_TYPE;
 
-use super::bundles::Bundles;
+use super::bundles::{Bundles, on_run};
 use crate::report::Report;
 use crate::sch::{PortScope, SchOptions};
+
+/// Report each entry that a bus ends on or runs over: a Signex entry is one net.
+pub(super) fn buses(doc: &SchDoc, report: &mut Report) {
+    for c in &doc.harness.connectors {
+        for e in &c.entries {
+            let at = c.entry_point(e);
+            if doc.buses.iter().any(|run| on_run(at, run)) {
+                report.warn_detail(
+                    "sch.harness_bus_dropped",
+                    format!(
+                        "bus on entry {} of harness connector {} not joined to it",
+                        e.name, c.harness_type
+                    ),
+                    serde_json::json!({ "harness": c.harness_type, "entry": e.name }),
+                );
+            }
+        }
+    }
+}
 
 /// Report each harness without a connector that joins two or more objects and
 /// is not one that passes from a port to a sheet entry.

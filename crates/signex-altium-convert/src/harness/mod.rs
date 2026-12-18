@@ -57,6 +57,7 @@ pub(crate) fn convert(
     sheet_entries(&bundles, sheet, report);
     ports(doc, &bundles, frame, sheet, report);
     lost::bundles(doc, opts, &bundles, report);
+    lost::buses(doc, report);
     if opts.port_scope == PortScope::Global {
         global_signals(doc, opts, &bundles, frame, sheet, report);
     }

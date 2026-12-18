@@ -110,6 +110,8 @@ display modes other than the one in use.
   from a connector's entry straight to either. The objects are written as
   drawn and each such harness is reported (`sch.harness_not_carried`); a
   connector in the line, added in Signex, joins it.
+- **Buses.** An entry is one net in Signex, so a bus that ends on an entry
+  joins nothing there (`sch.harness_bus_dropped`).
 - **Between sheets, flat.** Signex does not join harnesses by port name, so
   each signal of a harness port gets a global label
   (`sch.harness_port_labels`). When a net label on the entry's wire already
@@ -498,6 +500,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_connector_split` | approximated | A connector with unevenly spaced entries imported as several on one harness (detail `harness`, `connectors`) |
 | `sch.harness_port_type_dropped` | dropped | A port's harness type is on no connector or sheet entry of its harness (detail `port`, `harness`) |
 | `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
+| `sch.harness_bus_dropped` | dropped | A bus on a harness connector's entry is drawn but not joined to the entry (detail `harness`, `entry`) |
 | `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
 | `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
 | `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
@@ -578,4 +581,4 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `library.storage_skipped` | info | A footprint library's root storage with data is not in its footprint list (for example its version info); skipped |
 | `library.input_unreadable` | error | An input file could not be read (library runs) |
 
-100 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.
+101 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.
