@@ -11,6 +11,7 @@
 //! `--json` summary; `docs/APP_INTEGRATION.md` is that contract.
 
 mod contract;
+mod harness_files;
 mod ledger;
 mod library_cmd;
 mod library_db;
@@ -30,9 +31,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use signex_altium_convert::Report;
 use signex_altium_convert::check::{EndCheck, track_ends};
+use signex_altium_convert::harness;
 use signex_altium_convert::sch::{PortScope, SchOptions, base_name, snx_sheet_name};
 use signex_types::format::{SnxPcb, SnxSchematic};
-use signex_types::project::{ProjectData, SheetEntry};
+use signex_types::project::{ProjectData, SchematicDesignSettings, SheetEntry};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -311,11 +313,17 @@ fn convert_project(
     targets.push(project_name.clone());
     out.check_free(&targets)?;
 
+    let scope = port_scope(
+        ports,
+        sheets.iter().any(|(_, d)| !d.sheet_symbols.is_empty()),
+    );
     let opts = SchOptions {
-        port_scope: port_scope(
-            ports,
-            sheets.iter().any(|(_, d)| !d.sheet_symbols.is_empty()),
-        ),
+        port_scope: scope,
+        harness_net_names: if scope == PortScope::Global {
+            harness::port_signal_names(sheets.iter().map(|(_, d)| d))
+        } else {
+            HashMap::new()
+        },
         sheet_files: sheets
             .iter()
             .zip(&sheet_names)
@@ -323,6 +331,14 @@ fn convert_project(
             .collect::<HashMap<_, _>>(),
         project_parameters: prj.parameters.clone(),
     };
+    let harness_files = harness_files::read(
+        &prj,
+        project_dir,
+        sheets.iter().map(|(p, _)| p.as_path()),
+        report,
+    );
+    let harness_definitions =
+        harness::definitions(&harness_files, sheets.iter().map(|(_, d)| d), report);
     // The root sheet is the one no sheet symbol points at.
     let children: HashSet<String> = sheets
         .iter()
@@ -396,7 +412,10 @@ fn convert_project(
         schematic_defaults: Default::default(),
         project_defaults: Default::default(),
         agent_journal: Default::default(),
-        schematic_design: Default::default(),
+        schematic_design: SchematicDesignSettings {
+            harness_definitions,
+            ..Default::default()
+        },
         fab_outputs: None,
         requirements: Vec::new(),
         bom_alternates: Default::default(),

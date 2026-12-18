@@ -17,6 +17,7 @@ use signex_library::primitive::symbol::{
 };
 
 use crate::pcb::{LayerNames, arc_polyline, is_full};
+use crate::refs::{resolve_in_library, resolve_shape};
 use crate::report::Report;
 use crate::units::{MM_PER_PT, deg, mm};
 
@@ -98,6 +99,9 @@ fn sanitize_footprint(fp: &mut Footprint, report: &mut Report) {
 }
 
 fn symbol(c: &Component, report: &mut Report) -> Symbol {
+    let resolve = |text: &str, report: &mut Report| {
+        resolve_in_library(text, c, "symbol.reference_unresolved", report)
+    };
     let mut s = Symbol::empty(c.lib_reference.clone());
     s.description = c.description.clone();
     s.part_count = u8::try_from(c.part_count).unwrap_or(u8::MAX).max(1);
@@ -113,7 +117,7 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
         .find(|p| p.name.eq_ignore_ascii_case("Comment"))
     {
         if !p.text.text.is_empty() {
-            s.comment = p.text.text.clone();
+            s.comment = resolve(&p.text.text, report);
         }
         s.comment_pos = Some(xy(p.text.location));
     }
@@ -122,7 +126,11 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
         if p.name.eq_ignore_ascii_case("Comment") || p.text.text.is_empty() || p.text.text == "*" {
             continue;
         }
-        params.insert(p.name.clone(), ParamValue::Text(p.text.text.clone()));
+        let text = resolve(&p.text.text, report);
+        if text.is_empty() || text == "*" {
+            continue;
+        }
+        params.insert(p.name.clone(), ParamValue::Text(text));
     }
     if let Some(fp) = c.footprint() {
         params.insert("Footprint".into(), ParamValue::Text(fp.to_string()));
@@ -145,7 +153,8 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
     for (part, mode, shape) in &c.shapes {
         match body_style(*mode) {
             Some(style) => {
-                let mut gs = graphics(shape, part_of(*part), report);
+                let shape = resolve_shape(shape, |t| resolve(t, report));
+                let mut gs = graphics(&shape, part_of(*part), report);
                 for g in &mut gs {
                     g.body_style = style;
                 }

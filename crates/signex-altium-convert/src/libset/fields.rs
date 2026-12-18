@@ -12,6 +12,7 @@ use signex_library::templates::{ParamKind, ParameterTemplate};
 use signex_library::{DatasheetDoc, DatasheetRef};
 use signex_types::quantity::{quantity_from_parts, split_unit_string, unit_string_matches};
 
+use crate::refs::resolve_in_library;
 use crate::report::Report;
 
 /// What the parameters of one component say.
@@ -144,12 +145,18 @@ pub fn map_fields(
     let mut description = String::new();
 
     for p in &comp.parameters {
-        let (text, changed) = clean(&p.text.text);
+        let n = norm(&p.name);
+        // The comment is the symbol's, which resolves and reports it.
+        let source = if n == "comment" {
+            p.text.text.clone()
+        } else {
+            resolve_in_library(&p.text.text, comp, "part.reference_unresolved", report)
+        };
+        let (text, changed) = clean(&source);
         sanitized |= changed;
         if text.is_empty() || text == "*" {
             continue;
         }
-        let n = norm(&p.name);
         if n == "comment" {
             continue;
         }
@@ -543,6 +550,28 @@ mod tests {
             ParamValue::Text("a b\u{2019}\u{2019}\u{2019}c".into())
         );
         assert_eq!(r.items()[0].code, "part.text_sanitized");
+    }
+
+    #[test]
+    fn references_resolve_before_the_fields_are_read() {
+        let (f, r) = map(
+            "generic",
+            &[
+                ("Manufacturer Part Number", "=\"Part Number\""),
+                ("Part Number", "ABC-1"),
+                ("Note", "=\"No Such\""),
+            ],
+        );
+        assert_eq!(f.primary.mpn, "ABC-1");
+        assert_eq!(
+            f.parameters["Note"],
+            ParamValue::Text("=\"No Such\"".into())
+        );
+        assert!(
+            r.items()
+                .iter()
+                .any(|i| i.code == "part.reference_unresolved")
+        );
     }
 
     #[test]

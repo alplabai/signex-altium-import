@@ -1,0 +1,180 @@
+//! Parameter references: a text `=Name` or `="Name With Spaces"` stands for
+//! the parameter of that name, case ignored.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use altium_format::sch::{Component, SchDoc, Shape, Text};
+
+use crate::report::Report;
+use crate::sch::SchOptions;
+
+/// References followed before a chain counts as circular.
+const MAX_HOPS: usize = 8;
+
+/// The parameter name `text` refers to, `None` for literal text.
+pub(crate) fn name_of(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('=')?.trim();
+    let name = rest
+        .strip_prefix('"')
+        .and_then(|r| r.strip_suffix('"'))
+        .unwrap_or(rest)
+        .trim();
+    // `=== Heading ===` is a heading, not a reference.
+    (!name.is_empty() && !name.starts_with('=')).then_some(name)
+}
+
+/// `text` with its reference followed, through parameters that are references
+/// themselves. `None` when a name is missing or the chain does not end.
+fn follow<'a>(text: &'a str, find: impl Fn(&str) -> Option<&'a str>) -> Option<&'a str> {
+    let mut text = text;
+    for _ in 0..=MAX_HOPS {
+        match name_of(text) {
+            Some(name) => text = find(name)?,
+            None => return Some(text),
+        }
+    }
+    None
+}
+
+fn report_unresolved(code: &'static str, text: &str, owner: &str, report: &mut Report) {
+    report.warn_detail(
+        code,
+        format!("parameter reference {text} not resolved; kept as text"),
+        serde_json::json!({ "reference": text, "owner": owner }),
+    );
+}
+
+/// A component's own parameters, by name.
+fn own<'a>(comp: &'a Component, name: &str) -> Option<&'a str> {
+    comp.parameters
+        .iter()
+        .find(|p| p.name.trim().eq_ignore_ascii_case(name))
+        .map(|p| p.text.text.as_str())
+}
+
+/// `text` of a library component, resolved against its own parameters. An
+/// unresolved reference is reported under `code` and stays as it is.
+pub(crate) fn resolve_in_library(
+    text: &str,
+    comp: &Component,
+    code: &'static str,
+    report: &mut Report,
+) -> String {
+    match follow(text, |name| own(comp, name)) {
+        Some(found) => found.to_string(),
+        None => {
+            report_unresolved(code, text, &comp.lib_reference, report);
+            text.to_string()
+        }
+    }
+}
+
+/// Sheet parameters over project parameters.
+pub(crate) struct Params {
+    map: HashMap<String, String>,
+}
+
+impl Params {
+    pub(crate) fn new(doc: &SchDoc, opts: &SchOptions) -> Self {
+        let mut map = HashMap::new();
+        for (k, v) in &opts.project_parameters {
+            map.insert(k.trim().to_ascii_lowercase(), v.clone());
+        }
+        for p in &doc.parameters {
+            let v = p.text.text.trim();
+            if !v.is_empty() && v != "*" {
+                map.insert(p.name.trim().to_ascii_lowercase(), v.to_string());
+            }
+        }
+        Self { map }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
+        self.map.get(&name.to_ascii_lowercase()).map(String::as_str)
+    }
+
+    /// `text` resolved against the parameters of `comp`, then these; `None`
+    /// for a reference nothing answers.
+    pub(crate) fn find<'a>(
+        &'a self,
+        text: &'a str,
+        comp: Option<&'a Component>,
+    ) -> Option<&'a str> {
+        follow(text, |name| {
+            comp.and_then(|c| own(c, name)).or_else(|| self.get(name))
+        })
+    }
+
+    /// As [`Params::find`]; an unresolved reference is reported and stays as
+    /// it is.
+    pub(crate) fn resolve(
+        &self,
+        text: &str,
+        comp: Option<&Component>,
+        report: &mut Report,
+    ) -> String {
+        match self.find(text, comp) {
+            Some(found) => found.to_string(),
+            None => {
+                let owner = comp
+                    .and_then(|c| c.designator.as_ref())
+                    .map_or("", |d| d.text.as_str());
+                report_unresolved("sch.reference_unresolved", text, owner, report);
+                text.to_string()
+            }
+        }
+    }
+}
+
+/// `shape` with the text it shows passed through `resolve`.
+pub(crate) fn resolve_shape<'a>(
+    shape: &'a Shape,
+    mut resolve: impl FnMut(&str) -> String,
+) -> Cow<'a, Shape> {
+    match shape {
+        Shape::Label(t) if name_of(&t.text).is_some() => Cow::Owned(Shape::Label(Text {
+            text: resolve(&t.text),
+            ..t.clone()
+        })),
+        Shape::TextFrame { a, b, text, filled } if name_of(text).is_some() => {
+            Cow::Owned(Shape::TextFrame {
+                a: *a,
+                b: *b,
+                text: resolve(text),
+                filled: *filled,
+            })
+        }
+        _ => Cow::Borrowed(shape),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_and_quoted_names() {
+        assert_eq!(name_of("=Value"), Some("Value"));
+        assert_eq!(name_of("= Value "), Some("Value"));
+        assert_eq!(name_of("=\"Part Number\""), Some("Part Number"));
+        assert_eq!(name_of("10k"), None);
+        assert_eq!(name_of("="), None);
+        assert_eq!(name_of("=\"\""), None);
+        assert_eq!(name_of("== Notes =="), None);
+    }
+
+    #[test]
+    fn a_chain_is_followed_and_a_circle_is_not() {
+        let find = |name: &str| match name {
+            "A" => Some("=\"B C\""),
+            "B C" => Some("end"),
+            "Loop" => Some("=Loop"),
+            _ => None,
+        };
+        assert_eq!(follow("=A", find), Some("end"));
+        assert_eq!(follow("=Loop", find), None);
+        assert_eq!(follow("=Missing", find), None);
+        assert_eq!(follow("literal", find), Some("literal"));
+    }
+}

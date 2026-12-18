@@ -15,12 +15,20 @@ pub const CODES: &[(&str, Severity)] = &[
     ("symbol.display_mode_dropped", D),
     ("symbol.pin_decoration_merged", A),
     ("symbol.text_sanitized", A),
+    ("symbol.reference_unresolved", A),
     ("footprint.text_sanitized", A),
     // Schematic sheets.
     ("sch.rounded_rect_square", A),
     ("sch.bezier_polygon", A),
     ("sch.image_dropped", D),
     ("sch.record_dropped", D),
+    ("sch.reference_unresolved", A),
+    ("sch.additional_unreadable", D),
+    ("sch.harness_type_missing", A),
+    ("sch.harness_connector_split", A),
+    ("sch.harness_port_type_dropped", D),
+    ("sch.harness_port_labels", A),
+    ("sch.harness_port_unjoined", D),
     // Library footprints.
     ("footprint.courtyard_text_dropped", D),
     ("footprint.graphic_layer_unmapped", D),
@@ -55,6 +63,9 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pad_octagon_rect", A),
     // Projects.
     ("project.several_boards", I),
+    ("project.harness_definition_merged", A),
+    ("project.harness_line_unread", D),
+    ("project.harness_file_unreadable", D),
     // Parts of a library run.
     ("part.pn_collision", A),
     ("part.footprint_missing", E),
@@ -64,6 +75,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("part.param_ambiguous", I),
     ("part.param_dropped", D),
     ("part.text_sanitized", I),
+    ("part.reference_unresolved", A),
     ("part.ansi_pipe_assumed", I),
     ("part.template_incomplete", I),
     ("part.row_invalid", E),

@@ -83,7 +83,7 @@ fn flush(prj: &mut Project, pending: &mut Option<(String, String)>) {
 }
 
 /// UTF-8 with or without BOM; anything else is read as Windows-1252.
-fn decode(bytes: &[u8]) -> String {
+pub(crate) fn decode(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),

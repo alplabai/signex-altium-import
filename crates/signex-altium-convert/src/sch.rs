@@ -17,6 +17,7 @@ use signex_types::schematic::{
 };
 use uuid::Uuid;
 
+use crate::refs::{Params, resolve_shape};
 use crate::report::Report;
 use crate::units::{MM_PER_PT, deg, mm};
 
@@ -38,6 +39,9 @@ pub struct SchOptions {
     pub sheet_files: HashMap<String, String>,
     /// Project-level parameters, used to resolve `=Name` special strings.
     pub project_parameters: Vec<(String, String)>,
+    /// Net names of harness port signals on a flat design, from
+    /// [`crate::harness::port_signal_names`].
+    pub harness_net_names: HashMap<String, String>,
 }
 
 pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> SchematicSheet {
@@ -138,6 +142,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     for s in &doc.sheet_symbols {
         sheet.child_sheets.push(child_sheet(s, &frame, opts));
     }
+    crate::harness::convert(doc, opts, &frame, &mut sheet, report);
     bridge_contacts(&mut sheet);
     for shape in &doc.shapes {
         sheet_shape(shape, &frame, &doc.setup, &params, &mut sheet, report);
@@ -164,6 +169,12 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
 /// keeps the drawing exact and the connection real.
 fn bridge_contacts(sheet: &mut SchematicSheet) {
     let key = |p: Point| ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64);
+    // What lies on a harness is joined by the harness, not by a signal wire.
+    let harness = &sheet.harness;
+    let off_harness = |p: &Point| {
+        let mut wires = harness.wires.iter();
+        !wires.any(|w| on_wire_segment(*p, w.start, w.end))
+    };
     let mut touches: HashMap<(i64, i64), (Point, usize)> = HashMap::new();
     let mut bump = |p: Point| touches.entry(key(p)).or_insert((p, 0)).1 += 1;
     for sym in &sheet.symbols {
@@ -179,26 +190,23 @@ fn bridge_contacts(sheet: &mut SchematicSheet) {
             bump(t.apply(lp.pin.position));
         }
     }
-    for l in &sheet.labels {
-        bump(l.position);
-    }
-    for c in &sheet.child_sheets {
-        for p in &c.pins {
-            bump(p.position);
-        }
-    }
+    let labels = sheet.labels.iter().map(|l| l.position);
+    let sheet_pins = sheet
+        .child_sheets
+        .iter()
+        .flat_map(|c| c.pins.iter().map(|p| p.position));
+    let harness_entries = harness
+        .connectors
+        .iter()
+        .flat_map(|c| (0..c.entries.len()).map(move |i| c.entry_point(i)));
+    labels
+        .chain(sheet_pins)
+        .chain(harness_entries)
+        .filter(off_harness)
+        .for_each(&mut bump);
     let on_wire = |p: Point| {
-        sheet.wires.iter().any(|w| {
-            let (dx, dy) = (w.end.x - w.start.x, w.end.y - w.start.y);
-            let len2 = dx * dx + dy * dy;
-            let t = if len2 > 0.0 {
-                (((p.x - w.start.x) * dx + (p.y - w.start.y) * dy) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let (cx, cy) = (w.start.x + t * dx, w.start.y + t * dy);
-            (p.x - cx).hypot(p.y - cy) < 1e-4
-        })
+        let mut wires = sheet.wires.iter();
+        wires.any(|w| on_wire_segment(p, w.start, w.end))
     };
     let mut bridges: Vec<Point> = touches
         .into_values()
@@ -216,13 +224,25 @@ fn bridge_contacts(sheet: &mut SchematicSheet) {
     }
 }
 
+fn on_wire_segment(p: Point, a: Point, b: Point) -> bool {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (cx, cy) = (a.x + t * dx, a.y + t * dy);
+    (p.x - cx).hypot(p.y - cy) < 1e-4
+}
+
 /// Altium sheet -> Signex sheet coordinates.
-struct Frame {
-    height: f64,
+pub(crate) struct Frame {
+    pub(crate) height: f64,
 }
 
 impl Frame {
-    fn world(&self, p: Pt) -> Point {
+    pub(crate) fn world(&self, p: Pt) -> Point {
         Point::new(mm(p.x), mm(self.height - p.y))
     }
 }
@@ -247,42 +267,6 @@ fn paper_name(size: Pt) -> &'static str {
         .map_or("A0", |(n, _, _)| *n)
 }
 
-/// Sheet + project parameters for `=Name` special strings.
-struct Params {
-    map: HashMap<String, String>,
-}
-
-impl Params {
-    fn new(doc: &SchDoc, opts: &SchOptions) -> Self {
-        let mut map = HashMap::new();
-        for (k, v) in &opts.project_parameters {
-            map.insert(k.to_ascii_lowercase(), v.clone());
-        }
-        for p in &doc.parameters {
-            let v = p.text.text.trim();
-            if !v.is_empty() && v != "*" {
-                map.insert(p.name.to_ascii_lowercase(), v.to_string());
-            }
-        }
-        Self { map }
-    }
-
-    /// Resolve `=Name` against these parameters and `extra`, one level
-    /// deep (enough for `Comment = =Value`). Anything else is literal.
-    fn resolve(&self, text: &str, extra: &[(&str, &str)]) -> String {
-        let Some(name) = text.strip_prefix('=') else {
-            return text.to_string();
-        };
-        let key = name.trim().to_ascii_lowercase();
-        extra
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&key))
-            .map(|(_, v)| v.to_string())
-            .or_else(|| self.map.get(&key).cloned())
-            .unwrap_or_else(|| text.to_string())
-    }
-}
-
 fn title_block(params: &Params) -> HashMap<String, String> {
     let mut tb = HashMap::new();
     for (signex, altium) in [
@@ -293,10 +277,9 @@ fn title_block(params: &Params) -> HashMap<String, String> {
         ("comment1", "documentnumber"),
         ("comment2", "author"),
     ] {
-        if let Some(v) = params.map.get(altium)
-            && !v.starts_with('=')
-        {
-            tb.insert(signex.to_string(), v.clone());
+        // A reference nothing answers leaves its field empty.
+        if let Some(v) = params.get(altium).and_then(|v| params.find(v, None)) {
+            tb.insert(signex.to_string(), v.to_string());
         }
     }
     tb
@@ -416,7 +399,8 @@ fn component(
         if !in_mode(*mode) {
             continue;
         }
-        for g in lib_graphic(shape, &place, setup, report) {
+        let shape = resolve_shape(shape, |t| params.resolve(t, Some(comp), report));
+        for g in lib_graphic(&shape, &place, setup, report) {
             graphics.push(LibGraphic {
                 unit: unit_of(*part),
                 body_style: 1,
@@ -440,17 +424,12 @@ fn component(
         .as_ref()
         .map(|d| d.text.clone())
         .unwrap_or_default();
-    let param_pairs: Vec<(&str, &str)> = comp
-        .parameters
-        .iter()
-        .map(|p| (p.name.as_str(), p.text.text.as_str()))
-        .collect();
     let comment = comp
         .parameter("Comment")
-        .map(|c| params.resolve(c, &param_pairs));
+        .map(|c| params.resolve(c, Some(comp), report));
     let value = comp
         .parameter("Value")
-        .map(|v| params.resolve(v, &param_pairs))
+        .map(|v| params.resolve(v, Some(comp), report))
         .or_else(|| comment.clone())
         .unwrap_or_default();
     let footprint = comp.footprint().unwrap_or_default().to_string();
@@ -487,7 +466,7 @@ fn component(
         {
             continue;
         }
-        let text = params.resolve(&p.text.text, &param_pairs);
+        let text = params.resolve(&p.text.text, Some(comp), report);
         if text.is_empty() || text == "*" {
             continue;
         }
@@ -898,11 +877,13 @@ fn io_direction(io: u8) -> &'static str {
     }
 }
 
-/// Every point a port could attach to: wire ends and pin hot ends.
-fn connection_points(doc: &SchDoc) -> Vec<Pt> {
+/// Every point a port could attach to: wire ends, pin hot ends, and the ends
+/// of harness lines and connectors.
+pub(crate) fn connection_points(doc: &SchDoc) -> Vec<Pt> {
     let mut pts: Vec<Pt> = doc
         .wires
         .iter()
+        .chain(&doc.harness.wires)
         .flat_map(|w| [w.first().copied(), w.last().copied()])
         .flatten()
         .collect();
@@ -911,12 +892,14 @@ fn connection_points(doc: &SchDoc) -> Vec<Pt> {
             .iter()
             .flat_map(|c| c.pins.iter().map(APin::hot_end)),
     );
+    pts.extend(doc.harness.connectors.iter().map(|c| c.tip()));
     pts
 }
 
-fn port_label(port: &Port, scope: PortScope, endpoints: &[Pt], frame: &Frame) -> Label {
-    // A port connects at either end of its body; use the end something
-    // touches, defaulting to its location.
+/// The connected end of a port and the turn of its label there. A port
+/// connects at either end of its body; this is the end something touches,
+/// defaulting to its location.
+pub(crate) fn port_end(port: &Port, endpoints: &[Pt]) -> (Pt, f64) {
     let far = if port.style >= 4 {
         Pt::new(port.location.x, port.location.y + port.width)
     } else {
@@ -925,12 +908,16 @@ fn port_label(port: &Port, scope: PortScope, endpoints: &[Pt], frame: &Frame) ->
     let near = |a: Pt, b: Pt| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5;
     let at_far = endpoints.iter().any(|e| near(*e, far))
         && !endpoints.iter().any(|e| near(*e, port.location));
-    let (position, rotation) = match (port.style >= 4, at_far) {
+    match (port.style >= 4, at_far) {
         (false, false) => (port.location, 180.0),
         (false, true) => (far, 0.0),
         (true, false) => (port.location, 270.0),
         (true, true) => (far, 90.0),
-    };
+    }
+}
+
+fn port_label(port: &Port, scope: PortScope, endpoints: &[Pt], frame: &Frame) -> Label {
+    let (position, rotation) = port_end(port, endpoints);
     Label {
         font_family: None,
         locked: false,
@@ -1053,6 +1040,8 @@ fn sheet_shape(
     sheet: &mut SchematicSheet,
     report: &mut Report,
 ) {
+    let shape = resolve_shape(shape, |t| params.resolve(t, None, report));
+    let shape: &Shape = &shape;
     let w = |p: Pt| frame.world(p);
     let poly = |pts: &[Pt]| pts.iter().map(|p| w(*p)).collect::<Vec<_>>();
     let id = Uuid::new_v4;
@@ -1179,7 +1168,7 @@ fn sheet_shape(
                 font_family: None,
                 locked: false,
                 uuid: id(),
-                text: params.resolve(&t.text, &[]),
+                text: t.text.clone(),
                 position: w(t.location),
                 rotation: f64::from(t.orientation) * 90.0,
                 font_size: setup.font_size(t.font_id) * MM_PER_PT,

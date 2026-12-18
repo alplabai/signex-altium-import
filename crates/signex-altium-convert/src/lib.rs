@@ -2,6 +2,8 @@
 //!
 //! - [`sch`]: `SchDoc` -> `SchematicSheet` (symbols become embedded
 //!   `lib_symbols`, one per distinct Altium library reference).
+//! - [`harness`]: signal harnesses of the sheets and the project's harness
+//!   definitions.
 //! - [`pcb`]: `PcbDoc` -> `PcbBoard`.
 //! - [`Report`]: what was approximated or dropped, so the CLI can say so.
 //!
@@ -11,11 +13,13 @@
 pub mod check;
 pub mod codes;
 pub mod dblib;
+pub mod harness;
 mod keepouts;
 pub mod library;
 pub mod libset;
 pub mod paths;
 pub mod pcb;
+mod refs;
 pub mod report;
 pub mod sch;
 mod text;
