@@ -6,9 +6,10 @@ mod connector;
 mod definitions;
 mod labels;
 mod lost;
+mod members;
 mod names;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use altium_format::sch::{Pt, SchDoc};
 use signex_types::schematic::{FALLBACK_HARNESS_TYPE, SchematicSheet};
@@ -16,19 +17,23 @@ use signex_types::schematic::{FALLBACK_HARNESS_TYPE, SchematicSheet};
 use crate::report::Report;
 use crate::sch::{Frame, PortScope, SchOptions};
 use bundles::{Bundles, on_run};
+use uuid::Uuid;
 
 pub use definitions::definitions;
 pub use names::port_signal_names;
 
 /// Fill `sheet.harness`, and join a flat design's harness ports. The sheet's
-/// child sheets must be converted already, in the order of `doc`'s.
+/// child sheets must be converted already, in the order of `doc`'s, and so
+/// must its ports: `port_labels`. Returns the labels, sheet pins and connector
+/// entries that a harness joins, where no signal wire belongs.
 pub(crate) fn convert(
     doc: &SchDoc,
     opts: &SchOptions,
     frame: &Frame,
+    port_labels: &[Uuid],
     sheet: &mut SchematicSheet,
     report: &mut Report,
-) {
+) -> HashSet<Uuid> {
     if let Some(why) = &doc.additional_unreadable {
         report.warn(
             "sch.additional_unreadable",
@@ -42,7 +47,7 @@ pub(crate) fn convert(
             .flat_map(|s| &s.entries)
             .any(|e| e.harness_type.is_some());
     if doc.harness.is_empty() && !typed {
-        return;
+        return HashSet::new();
     }
     let bundles = Bundles::new(doc);
     connectors(doc, frame, sheet, report);
@@ -61,6 +66,7 @@ pub(crate) fn convert(
     if opts.port_scope == PortScope::Global {
         global_signals(doc, opts, &bundles, frame, sheet, report);
     }
+    members::of(doc, &bundles, port_labels, frame, sheet)
 }
 
 fn connectors(doc: &SchDoc, frame: &Frame, sheet: &mut SchematicSheet, report: &mut Report) {

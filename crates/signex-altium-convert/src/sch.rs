@@ -4,7 +4,7 @@
 //! are mm, Y down, origin top-left, so `world(p) = (mm(x), mm(H - y))`
 //! with `H` the Altium sheet height. Library symbols stay Y up, in mm.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use altium_format::sch::{
     Component, Electrical, Pin as APin, PinSymbols, Port, PowerPort, Pt, SchDoc, Shape,
@@ -134,10 +134,11 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
         });
     }
     let endpoints = connection_points(doc);
+    let mut port_labels = Vec::new();
     for port in &doc.ports {
-        sheet
-            .labels
-            .push(port_label(port, opts.port_scope, &endpoints, &frame));
+        let label = port_label(port, opts.port_scope, &endpoints, &frame);
+        port_labels.push(label.uuid);
+        sheet.labels.push(label);
     }
     for p in &doc.no_ercs {
         sheet
@@ -147,8 +148,8 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     for s in &doc.sheet_symbols {
         sheet.child_sheets.push(child_sheet(s, &frame, opts));
     }
-    crate::harness::convert(doc, opts, &frame, &mut sheet, report);
-    bridge_contacts(&mut sheet);
+    let on_harness = crate::harness::convert(doc, opts, &frame, &port_labels, &mut sheet, report);
+    bridge_contacts(&mut sheet, &on_harness);
     for shape in &doc.shapes {
         sheet_shape(shape, &frame, &doc.setup, &params, &mut sheet, report);
     }
@@ -171,15 +172,10 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
 /// Altium connects anything that merely touches: a power port dropped on
 /// a pin, two pins tip to tip, a label on a pin. Signex connects only
 /// through wires. Each such bare contact gets a zero-length wire, which
-/// keeps the drawing exact and the connection real.
-fn bridge_contacts(sheet: &mut SchematicSheet) {
+/// keeps the drawing exact and the connection real. The objects `on_harness`
+/// are joined by their harness instead.
+fn bridge_contacts(sheet: &mut SchematicSheet, on_harness: &HashSet<Uuid>) {
     let key = |p: Point| ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64);
-    // What lies on a harness is joined by the harness, not by a signal wire.
-    let harness = &sheet.harness;
-    let off_harness = |p: &Point| {
-        let mut wires = harness.wires.iter();
-        !wires.any(|w| on_wire_segment(*p, w.start, w.end))
-    };
     let mut touches: HashMap<(i64, i64), (Point, usize)> = HashMap::new();
     let mut bump = |p: Point| touches.entry(key(p)).or_insert((p, 0)).1 += 1;
     for sym in &sheet.symbols {
@@ -195,20 +191,20 @@ fn bridge_contacts(sheet: &mut SchematicSheet) {
             bump(t.apply(lp.pin.position));
         }
     }
-    let labels = sheet.labels.iter().map(|l| l.position);
+    let labels = sheet.labels.iter().map(|l| (l.uuid, l.position));
     let sheet_pins = sheet
         .child_sheets
         .iter()
-        .flat_map(|c| c.pins.iter().map(|p| p.position));
-    let harness_entries = harness
-        .connectors
-        .iter()
-        .flat_map(|c| (0..c.entries.len()).map(move |i| c.entry_point(i)));
+        .flat_map(|c| c.pins.iter().map(|p| (p.uuid, p.position)));
+    let harness_entries = sheet.harness.connectors.iter().flat_map(|c| {
+        let entries = c.entries.iter().enumerate();
+        entries.map(|(i, e)| (e.uuid, c.entry_point(i)))
+    });
     labels
         .chain(sheet_pins)
         .chain(harness_entries)
-        .filter(off_harness)
-        .for_each(&mut bump);
+        .filter(|(id, _)| !on_harness.contains(id))
+        .for_each(|(_, p)| bump(p));
     let on_wire = |p: Point| {
         let mut wires = sheet.wires.iter();
         wires.any(|w| on_wire_segment(p, w.start, w.end))

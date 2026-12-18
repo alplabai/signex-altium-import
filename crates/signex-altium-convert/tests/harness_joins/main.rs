@@ -2,6 +2,7 @@
 //! harnesses meet the rest of a sheet.
 
 mod bus;
+mod crossing;
 mod depth;
 mod lost;
 mod names;

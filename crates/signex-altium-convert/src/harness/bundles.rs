@@ -232,6 +232,20 @@ impl<'a> Bundles<'a> {
             .find(|c| *c != own && self.is_harness(*c))
     }
 
+    /// Whether a harness ends at `at`: a line, a connector, a typed port or a
+    /// typed sheet entry. A line that only runs over `at` joins nothing there.
+    pub(super) fn harness_ends_at(&self, at: Pt) -> bool {
+        let wires = self.doc.harness.wires.iter();
+        let mut ends = wires.flat_map(|run| [run.first(), run.last()]).flatten();
+        let mut tips = self.doc.harness.connectors.iter().map(|c| c.tip());
+        ends.any(|p| near(*p, at))
+            || tips.any(|p| near(p, at))
+            || (0..self.ports.len())
+                .any(|i| self.doc.ports[i].harness_type.is_some() && near(self.ports[i], at))
+            || (0..self.entries.len())
+                .any(|i| self.entry_type(i).is_some() && near(self.entries[i].at, at))
+    }
+
     /// Every signal of the bundle, nested harnesses expanded.
     pub(super) fn leaves(&self, class: usize) -> Vec<Leaf> {
         let mut out = Vec::new();
