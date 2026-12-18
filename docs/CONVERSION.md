@@ -95,9 +95,10 @@ display modes other than the one in use.
   harness still leaves at the source's point. Signex spaces entries evenly and
   puts the harness's point in the middle of the side, so a connector with
   uneven gaps, or one whose entries would miss their wires by a micrometre,
-  becomes several of the same type (`sch.harness_connector_split`), and where the middle is not the source's
-  point a harness wire joins the two. A connector without a type text becomes
-  `HARNESS` (`sch.harness_type_missing`).
+  becomes several of the same type (`sch.harness_connector_split`), and where
+  the middle is not the source's point a harness wire joins the two. A
+  connector without a type text becomes `HARNESS`
+  (`sch.harness_type_missing`).
 - **Ports.** Signex has no harness type on a port. The port is a label on a
   harness wire, and its type is that of the connectors and sheet entries on
   the same harness. When none of them has it, that is reported
@@ -409,6 +410,10 @@ requires parameters the part lacks, one `info` item lists them
   followed, and library symbols, part fields and text drawn in a symbol
   resolve too. Those kept the raw text before.
 - Signal harnesses are imported. On a flat design this adds global labels.
+- A record of the main stream whose owner is in the harness stream
+  (`OwnerIndexAdditionalList=T`) is reported as `sch.record_dropped`. Its
+  owner index was looked up in the main stream before, which could give the
+  record to an unrelated object.
 - A part whose visible `Comment` differs from its hidden `Value` takes the
   `Comment` as its value, in the BOM too. The value was the hidden one before;
   it is now in the field `SourceValue`, and the part is reported.
