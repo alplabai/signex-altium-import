@@ -65,6 +65,7 @@ pub(crate) fn convert(
     ports(doc, &bundles, frame, sheet, report);
     lost::bundles(doc, opts, &bundles, report);
     lost::buses(doc, report);
+    lost::sides(doc, &bundles, report);
     for at in junctions::missing(doc, &bundles) {
         sheet.junctions.push(junction(frame.world(at)));
     }

@@ -31,6 +31,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("sch.harness_port_type_dropped", D),
     ("sch.harness_not_carried", D),
     ("sch.harness_bus_dropped", D),
+    ("sch.harness_entry_side", D),
     ("sch.harness_name_changed", A),
     ("sch.harness_port_labels", A),
     ("sch.harness_port_unjoined", D),

@@ -4,10 +4,12 @@
 
 use std::collections::HashSet;
 
-use altium_format::sch::SchDoc;
+use altium_format::sch::{Pt, SchDoc};
+use altium_format::sch_harness::side_point;
 use signex_types::schematic::FALLBACK_HARNESS_TYPE;
 
-use super::bundles::{Bundles, on_run};
+use super::bundles::{Bundles, near, on_run};
+use super::names::is_wired;
 use crate::report::Report;
 use crate::sch::{PortScope, SchOptions};
 
@@ -26,6 +28,41 @@ pub(super) fn buses(doc: &SchDoc, report: &mut Report) {
                     serde_json::json!({ "harness": c.harness_type, "entry": e.name }),
                 );
             }
+        }
+    }
+}
+
+/// Report each entry that touches nothing while a wire ends straight across
+/// the connector: only connectors leaving right are confirmed by a real file,
+/// so the side of the others' entries may be read wrongly.
+pub(super) fn sides(doc: &SchDoc, bundles: &Bundles<'_>, report: &mut Report) {
+    let ends_at = |p: Pt| {
+        let runs = doc.wires.iter();
+        let mut ends = runs.flat_map(|run| [run.first(), run.last()]).flatten();
+        ends.any(|end| near(*end, p))
+    };
+    for (i, c) in doc.harness.connectors.iter().enumerate() {
+        for e in &c.entries {
+            let at = c.entry_point(e);
+            let touched = is_wired(doc, bundles, at)
+                || bundles.nested_at(at, bundles.connector_class(i)).is_some()
+                || doc.buses.iter().any(|run| on_run(at, run));
+            let across = side_point(c.location, c.size, c.side, e.distance);
+            if touched || !ends_at(across) {
+                continue;
+            }
+            report.warn_detail(
+                "sch.harness_entry_side",
+                format!(
+                    "entry {} of harness connector {} touches nothing, and a wire ends on the connector's other side",
+                    e.name, c.harness_type
+                ),
+                serde_json::json!({
+                    "harness": c.harness_type,
+                    "entry": e.name,
+                    "side": c.side,
+                }),
+            );
         }
     }
 }

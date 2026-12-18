@@ -110,6 +110,10 @@ display modes other than the one in use.
   from a connector's entry straight to either. The objects are written as
   drawn and each such harness is reported (`sch.harness_not_carried`); a
   connector in the line, added in Signex, joins it.
+- **Sides.** The entries of a connector are on the side opposite the one its
+  harness leaves at. Real files confirm that only for a harness leaving right,
+  so an entry that touches nothing while a wire ends straight across its
+  connector is reported (`sch.harness_entry_side`).
 - **Wires.** An entry on the middle of a wire gets a junction, since Signex
   joins an entry only to a wire that ends on it.
 - **Buses.** An entry is one net in Signex, so a bus that ends on an entry
@@ -503,6 +507,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_port_type_dropped` | dropped | A port's harness type is on no connector or sheet entry of its harness (detail `port`, `harness`) |
 | `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
 | `sch.harness_bus_dropped` | dropped | A bus on a harness connector's entry is drawn but not joined to the entry (detail `harness`, `entry`) |
+| `sch.harness_entry_side` | dropped | A connector's entry touches nothing and a wire ends straight across the connector; the entry's side may be read wrongly (detail `harness`, `entry`, `side`) |
 | `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
 | `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
 | `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
@@ -584,4 +589,4 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `library.storage_skipped` | info | A footprint library's root storage with data is not in its footprint list (for example its version info); skipped |
 | `library.input_unreadable` | error | An input file could not be read (library runs) |
 
-102 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.
+103 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.

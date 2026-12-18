@@ -9,5 +9,6 @@ mod keys;
 mod lost;
 mod names;
 mod port_middle;
+mod sides;
 mod support;
 mod wired;
