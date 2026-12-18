@@ -102,14 +102,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
         });
     }
     for j in &doc.junctions {
-        sheet.junctions.push(Junction {
-            unknown: Default::default(),
-            uuid: Uuid::new_v4(),
-            position: frame.world(*j),
-            diameter: 0.0,
-            minted: false,
-            unknown_columns: Default::default(),
-        });
+        sheet.junctions.push(junction(frame.world(*j)));
     }
     for nl in &doc.net_labels {
         sheet
@@ -167,6 +160,17 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
         }
     }
     sheet
+}
+
+pub(crate) fn junction(position: Point) -> Junction {
+    Junction {
+        unknown: Default::default(),
+        uuid: Uuid::new_v4(),
+        position,
+        diameter: 0.0,
+        minted: false,
+        unknown_columns: Default::default(),
+    }
 }
 
 /// Altium connects anything that merely touches: a power port dropped on

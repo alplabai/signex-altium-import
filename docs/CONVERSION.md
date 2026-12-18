@@ -110,6 +110,8 @@ display modes other than the one in use.
   from a connector's entry straight to either. The objects are written as
   drawn and each such harness is reported (`sch.harness_not_carried`); a
   connector in the line, added in Signex, joins it.
+- **Wires.** An entry on the middle of a wire gets a junction, since Signex
+  joins an entry only to a wire that ends on it.
 - **Buses.** An entry is one net in Signex, so a bus that ends on an entry
   joins nothing there (`sch.harness_bus_dropped`).
 - **Between sheets, flat.** Signex does not join harnesses by port name, so

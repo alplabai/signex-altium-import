@@ -4,6 +4,7 @@
 mod bundles;
 mod connector;
 mod definitions;
+mod junctions;
 mod labels;
 mod lost;
 mod members;
@@ -15,7 +16,7 @@ use altium_format::sch::{Pt, SchDoc};
 use signex_types::schematic::{FALLBACK_HARNESS_TYPE, SchematicSheet};
 
 use crate::report::Report;
-use crate::sch::{Frame, PortScope, SchOptions};
+use crate::sch::{Frame, PortScope, SchOptions, junction};
 use bundles::{Bundles, on_run};
 use uuid::Uuid;
 
@@ -63,6 +64,9 @@ pub(crate) fn convert(
     ports(doc, &bundles, frame, sheet, report);
     lost::bundles(doc, opts, &bundles, report);
     lost::buses(doc, report);
+    for at in junctions::missing(doc, &bundles) {
+        sheet.junctions.push(junction(frame.world(at)));
+    }
     if opts.port_scope == PortScope::Global {
         global_signals(doc, opts, &bundles, frame, sheet, report);
     }

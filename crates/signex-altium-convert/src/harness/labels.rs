@@ -7,6 +7,7 @@ use signex_types::schematic::{Label, LabelType, Point, SCHEMATIC_TEXT_MM, Schema
 use uuid::Uuid;
 
 use super::bundles::{Bundles, near, on_segment};
+use super::junctions;
 use crate::sch::Frame;
 use crate::sheet_text::flag;
 
@@ -16,6 +17,8 @@ pub(super) struct Placer<'a> {
     doc: &'a SchDoc,
     frame: &'a Frame,
     segments: Vec<Segment>,
+    /// The junctions written.
+    dots: Vec<Pt>,
     /// Points other than wire ends that something connects at.
     taken: Vec<Pt>,
 }
@@ -45,6 +48,7 @@ impl<'a> Placer<'a> {
             doc,
             frame,
             segments,
+            dots: [&doc.junctions[..], &junctions::missing(doc, bundles)].concat(),
             taken,
         }
     }
@@ -84,24 +88,22 @@ impl<'a> Placer<'a> {
             .map_or(0, |c| c.side ^ 1)
     }
 
-    /// The wire segments joined to `at` the way Signex joins wires: by their
-    /// ends, or where a junction lies on both. Empty when a label could be
-    /// what joins them at `at`.
+    /// The wire segments joined to the entry at `at` the way Signex joins
+    /// wires: by their ends, or where a junction lies on both. An entry inside
+    /// a segment has a junction.
     fn run_from(&self, at: Pt) -> Vec<Segment> {
         let ends_at = |s: &Segment, p: Pt| near(s.0, p) || near(s.1, p);
         let mut reached = vec![false; self.segments.len()];
         let mut todo = Vec::new();
         for (i, s) in self.segments.iter().enumerate() {
-            if ends_at(s, at) {
+            if on_segment(at, s.0, s.1) {
                 reached[i] = true;
                 todo.push(i);
-            } else if on_segment(at, s.0, s.1) {
-                return Vec::new();
             }
         }
         while let Some(i) = todo.pop() {
             let a = self.segments[i];
-            let dots = self.doc.junctions.iter().copied();
+            let dots = self.dots.iter().copied();
             let dots: Vec<Pt> = dots.filter(|j| on_segment(*j, a.0, a.1)).collect();
             for (k, b) in self.segments.iter().enumerate() {
                 let joined = ends_at(b, a.0)
@@ -182,7 +184,12 @@ impl<'a> Placer<'a> {
         } else {
             return None;
         };
-        if self.taken.iter().any(|t| near(*t, p)) {
+        let mut connectors = self.doc.harness.connectors.iter();
+        let on_connector = connectors.any(|c| {
+            let (x, y) = (p.x - c.location.x, c.location.y - p.y);
+            (0.0..=c.size.x).contains(&x) && (0.0..=c.size.y).contains(&y)
+        });
+        if on_connector || self.taken.iter().any(|t| near(*t, p)) {
             return None;
         }
         let (dx, dy) = (p.x - from.x, p.y - from.y);

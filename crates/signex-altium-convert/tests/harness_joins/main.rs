@@ -4,6 +4,7 @@
 mod bus;
 mod crossing;
 mod depth;
+mod junction;
 mod lost;
 mod names;
 mod support;
