@@ -199,7 +199,7 @@ fn global_signals(
         }
         let mut labelled = 0;
         for (path, points) in names::by_path(&leaves) {
-            let wired = |p: &Pt| names::is_wired(doc, *p);
+            let wired = |p: &Pt| names::is_wired(doc, bundles, *p);
             let points: Vec<Pt> = points.into_iter().filter(wired).collect();
             if points.is_empty() {
                 continue; // no net here to join

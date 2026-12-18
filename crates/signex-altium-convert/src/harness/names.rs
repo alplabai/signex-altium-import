@@ -41,9 +41,15 @@ pub(super) fn by_path(leaves: &[Leaf]) -> BTreeMap<&[String], Vec<Pt>> {
     out
 }
 
-/// Whether anything that makes a net touches `at`.
-pub(super) fn is_wired(doc: &SchDoc, at: Pt) -> bool {
+/// Whether anything that makes a net touches the connector entry at `at`.
+pub(super) fn is_wired(doc: &SchDoc, bundles: &Bundles<'_>, at: Pt) -> bool {
+    let connectors = doc.harness.connectors.iter();
+    let entries = connectors.flat_map(|c| c.entries.iter().map(|e| c.entry_point(e)));
     doc.wires.iter().any(|run| on_run(at, run))
+        || doc.net_labels.iter().any(|l| near(l.location, at))
+        || bundles.ports.iter().any(|p| near(*p, at))
+        || bundles.entries.iter().any(|e| near(e.at, at))
+        || entries.filter(|p| near(*p, at)).count() > 1
         || doc.power_ports.iter().any(|p| near(p.location, at))
         || doc
             .components

@@ -53,7 +53,7 @@ impl<'a> Placer<'a> {
     /// `points` is not empty.
     pub(super) fn name_net(&self, text: String, points: &[Pt], sheet: &mut SchematicSheet) {
         for at in points {
-            if self.rename(&text, &self.run_from(*at), sheet) {
+            if self.rename(&text, *at, &self.run_from(*at), sheet) {
                 return;
             }
         }
@@ -117,13 +117,13 @@ impl<'a> Placer<'a> {
         all.filter(|(_, r)| *r).map(|(s, _)| *s).collect()
     }
 
-    /// Make a net label `text` on `run` global. It keeps its point, and the
-    /// label that would have been added carries the same name, so the nets are
-    /// the same.
-    fn rename(&self, text: &str, run: &[Segment], sheet: &mut SchematicSheet) -> bool {
+    /// Make a net label `text` on the entry at `entry` or its `run` global. It
+    /// keeps its point, and the label that would have been added carries the
+    /// same name, so the nets are the same.
+    fn rename(&self, text: &str, entry: Pt, run: &[Segment], sheet: &mut SchematicSheet) -> bool {
         for source in &self.doc.net_labels {
             let at = source.location;
-            let on_net = run.iter().any(|s| on_segment(at, s.0, s.1));
+            let on_net = near(at, entry) || run.iter().any(|s| on_segment(at, s.0, s.1));
             if source.text.trim() != text || !on_net {
                 continue;
             }

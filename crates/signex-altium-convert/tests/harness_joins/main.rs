@@ -5,3 +5,4 @@ mod bus;
 mod lost;
 mod names;
 mod support;
+mod wired;
