@@ -64,12 +64,18 @@ impl Contacts {
         if on_point(far, false) {
             return true;
         }
-        // A location on the middle of a wire is attached there, whatever
-        // harness the far end is on.
+        // A harness port belongs to the harness that ends at its far end, also
+        // when its body starts over a wire. Any other location on the middle
+        // of a wire is attached there, whatever harness the far end is on.
+        let typed = port.harness_type.is_some();
+        let far_on_harness = on_point(far, true);
+        if typed && far_on_harness {
+            return true;
+        }
         if !self.wires.at(at).is_empty() {
             return false;
         }
         let on_line = |end: Pt| !self.harness_lines.at(end).is_empty();
-        on_point(far, true) || (port.harness_type.is_some() && !on_line(at) && on_line(far))
+        far_on_harness || (typed && !on_line(at) && on_line(far))
     }
 }

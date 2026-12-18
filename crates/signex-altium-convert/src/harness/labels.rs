@@ -5,12 +5,13 @@
 use std::collections::{HashMap, HashSet};
 
 use altium_format::sch::{Pin, Pt, SchDoc};
+use altium_format::sch_harness::HarnessConnector;
 use signex_types::schematic::{Label, LabelType, SCHEMATIC_TEXT_MM, SchematicSheet, VAlign};
 use uuid::Uuid;
 
 use super::bundles::Bundles;
 use super::wiring::Wiring;
-use crate::geom::{PointIndex, near};
+use crate::geom::{PointIndex, SegmentIndex, near};
 use crate::sch::Frame;
 use crate::sheet_text::flag;
 
@@ -65,7 +66,7 @@ impl<'a> Placer<'a> {
             flags: HashSet::new(),
         };
         for (i, l) in doc.net_labels.iter().enumerate() {
-            for n in out.nets_at(l.location) {
+            if let Some(n) = out.net_at(l.location) {
                 out.labels.entry(n).or_default().push(i);
             }
         }
@@ -108,21 +109,27 @@ impl<'a> Placer<'a> {
         sheet.labels.push(label);
     }
 
-    /// The nets at `at`. An entry inside a segment has a junction, so it is
-    /// joined to them.
-    fn nets_at(&self, at: Pt) -> Vec<usize> {
-        let mut nets: Vec<usize> = self.wiring.at(at).iter().map(|s| self.net[*s]).collect();
-        nets.sort_unstable();
-        nets.dedup();
-        nets
+    /// The one net Signex gives an object at `at`: that of a wire ending
+    /// there, else of the wire through it whose ends come first. An entry
+    /// inside a segment has a junction, so its wires are one net.
+    fn net_at(&self, at: Pt) -> Option<usize> {
+        let ends = |s: &usize| {
+            let (a, b) = self.wiring.segments[*s];
+            let (a, b) = (self.frame.world(a).um_key(), self.frame.world(b).um_key());
+            (a.min(b), a.max(b))
+        };
+        let on = self.wiring.at(at);
+        let ending = on.iter().find(|s| self.wiring.has_end(**s, at));
+        let anchor = ending.or_else(|| on.iter().min_by_key(|s| ends(s)));
+        anchor.map(|s| self.net[*s])
     }
 
     /// Make a net label `text` on the entry at `entry` or its wire global. It
     /// keeps its point, and the label that would have been added carries the
     /// same name, so the nets are the same.
     fn rename(&mut self, text: &str, entry: Pt, sheet: &mut SchematicSheet) -> bool {
-        let nets = self.nets_at(entry);
-        let on_wires = nets.iter().filter_map(|n| self.labels.get(n)).flatten();
+        let net = self.net_at(entry);
+        let on_wires = net.iter().filter_map(|n| self.labels.get(n)).flatten();
         let mut sources: Vec<usize> = on_wires.copied().collect();
         sources.extend(self.label_at.at(entry));
         sources.sort_unstable();
@@ -168,8 +175,8 @@ impl<'a> Placer<'a> {
     /// yet, and the direction away from its wire.
     fn free_end(&self, at: Pt) -> Option<(Pt, u8)> {
         let distance = |p: Pt| (p.x - at.x).hypot(p.y - at.y);
-        let nets = self.nets_at(at);
-        let on_net = nets.iter().filter_map(|n| self.segments.get(n)).flatten();
+        let net = self.net_at(at);
+        let on_net = net.iter().filter_map(|n| self.segments.get(n)).flatten();
         on_net
             .flat_map(|s| self.ends(*s))
             .filter_map(|(p, turns)| Some((p, turns?)))
@@ -196,6 +203,40 @@ impl<'a> Placer<'a> {
     }
 }
 
+/// The bodies of the connectors by place: the middle line of each, in units of
+/// the tallest, so that a point in a body is at most half a unit from its line.
+struct Bodies<'a> {
+    connectors: &'a [HarnessConnector],
+    unit: f64,
+    middles: SegmentIndex,
+}
+
+impl<'a> Bodies<'a> {
+    fn new(connectors: &'a [HarnessConnector]) -> Self {
+        let unit = connectors.iter().map(|c| c.size.y).fold(1.0, f64::max);
+        let middle = |c: &HarnessConnector| {
+            let y = (c.location.y - c.size.y / 2.0) / unit;
+            let (from, to) = (c.location.x, c.location.x + c.size.x);
+            (Pt::new(from / unit, y), Pt::new(to / unit, y))
+        };
+        let middles = connectors.iter().map(middle).enumerate();
+        Self {
+            connectors,
+            unit,
+            middles: SegmentIndex::with_reach(middles, 0.51),
+        }
+    }
+
+    fn cover(&self, p: Pt) -> bool {
+        let near = Pt::new(p.x / self.unit, p.y / self.unit);
+        self.middles.at(near).into_iter().any(|i| {
+            let c = &self.connectors[i];
+            let (x, y) = (p.x - c.location.x, c.location.y - p.y);
+            (0.0..=c.size.x).contains(&x) && (0.0..=c.size.y).contains(&y)
+        })
+    }
+}
+
 /// For each segment's ends that touch nothing else, the quarter turns of the
 /// direction the wire points out of it.
 fn loose_ends(doc: &SchDoc, bundles: &Bundles<'_>, wiring: &Wiring) -> Vec<[Option<u8>; 2]> {
@@ -212,17 +253,14 @@ fn loose_ends(doc: &SchDoc, bundles: &Bundles<'_>, wiring: &Wiring) -> Vec<[Opti
         .chain(bundles.entries.iter().map(|e| e.at))
         .chain(entries);
     let taken = PointIndex::new(taken.map(|p| (p, ())));
+    let bodies = Bodies::new(connectors);
     let end = |p: Pt, from: Pt| {
         let pieces = wiring.at(p).into_iter().map(|s| wiring.segments[s]);
         let alone = pieces.filter(|s| !near(s.0, s.1)).count() == 1;
         if near(p, from) || !alone || taken.has(p) {
             return None;
         }
-        let on_connector = connectors.iter().any(|c| {
-            let (x, y) = (p.x - c.location.x, c.location.y - p.y);
-            (0.0..=c.size.x).contains(&x) && (0.0..=c.size.y).contains(&y)
-        });
-        if on_connector {
+        if bodies.cover(p) {
             return None;
         }
         let (dx, dy) = (p.x - from.x, p.y - from.y);
@@ -235,4 +273,38 @@ fn loose_ends(doc: &SchDoc, bundles: &Bundles<'_>, wiring: &Wiring) -> Vec<[Opti
     };
     let segments = wiring.segments.iter();
     segments.map(|&(a, b)| [end(a, b), end(b, a)]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bodies_cover_what_a_search_through_all_finds() {
+        let body = |i: u32| HarnessConnector {
+            location: Pt::new(f64::from(i % 5) * 130.0, f64::from(i / 5) * 90.0 + 40.0),
+            size: Pt::new(
+                f64::from(i % 3) * 50.0 + 20.0,
+                f64::from(i % 4) * 60.0 + 20.0,
+            ),
+            side: 1,
+            primary: 10.0,
+            harness_type: "BUS".into(),
+            entries: Vec::new(),
+        };
+        let all: Vec<HarnessConnector> = (0..20).map(body).collect();
+        let bodies = Bodies::new(&all);
+        for x in -10..80 {
+            for y in -30..50 {
+                let p = Pt::new(f64::from(x) * 10.0, f64::from(y) * 10.0);
+                let covers = |c: &HarnessConnector| {
+                    let right = c.location.x + c.size.x;
+                    let bottom = c.location.y - c.size.y;
+                    (c.location.x..=right).contains(&p.x) && (bottom..=c.location.y).contains(&p.y)
+                };
+                assert_eq!(bodies.cover(p), all.iter().any(covers), "{p:?}");
+            }
+        }
+        assert!(!Bodies::new(&[]).cover(Pt::new(0.0, 0.0)));
+    }
 }

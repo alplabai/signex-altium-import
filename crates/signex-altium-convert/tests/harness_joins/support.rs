@@ -128,8 +128,13 @@ impl Nets {
                     w.start.um_key() == p.um_key() || w.end.um_key() == p.um_key()
                 };
                 if !sheet.wires.iter().any(|w| ends(&w)) {
-                    let mut wires = sheet.wires.iter();
-                    if let Some(w) = wires.find(|w| on_wire(p, w.start, w.end)) {
+                    let wires = sheet.wires.iter();
+                    let on = wires.filter(|w| on_wire(p, w.start, w.end));
+                    let first = on.min_by_key(|w| {
+                        let (a, b) = (w.start.um_key(), w.end.um_key());
+                        (a.min(b), a.max(b))
+                    });
+                    if let Some(w) = first {
                         nets.join(point(n, p), point(n, w.start));
                     }
                 }

@@ -43,6 +43,38 @@ fn names_with_dots_stay_apart() {
 }
 
 #[test]
+fn a_label_on_another_wire_does_not_name_the_entry() {
+    // Label SIG is on A's wire, but Signex gives it to the wire that ends
+    // there, or to the one of two crossing wires whose ends come first.
+    let label = "|RECORD=25|Location.X=90|Location.Y=495|Text=SIG|";
+    let ending = "|RECORD=27|LocationCount=2|X1=90|Y1=495|X2=90|Y2=520|";
+    let crossing = "|RECORD=27|LocationCount=2|X1=70|Y1=505|X2=110|Y2=485|";
+    let two = doc(&[PORT, WIRE_A, label], &with_connector(&[]));
+    for other in [ending, crossing] {
+        let one = doc(&[PORT, WIRE_A, other, label], &with_connector(&[]));
+        let out = project(&[&one, &two]);
+        let nets = Nets::of(&[&out[0], &out[1]]);
+        let a = [0, 1].map(|i| (i, entry(&out[i], "A")));
+        assert!(nets.joined(a[0], a[1]), "{other}");
+    }
+}
+
+#[test]
+fn a_label_on_the_entrys_own_wire_is_not_doubled() {
+    // The other wire crosses, and its ends come after those of A's wire.
+    let label = "|RECORD=25|Location.X=90|Location.Y=495|Text=SIG|";
+    let crossing = "|RECORD=27|LocationCount=2|X1=90|Y1=470|X2=90|Y2=520|";
+    let one = doc(&[PORT, WIRE_A, crossing, label], &with_connector(&[]));
+    let two = doc(&[PORT, WIRE_A, label], &with_connector(&[]));
+    let out = project(&[&one, &two]);
+    let named = out[0].labels.iter().filter(|l| l.text == "SIG");
+    assert_eq!(named.count(), 1);
+    let nets = Nets::of(&[&out[0], &out[1]]);
+    let a = [0, 1].map(|i| (i, entry(&out[i], "A")));
+    assert!(nets.joined(a[0], a[1]));
+}
+
+#[test]
 fn a_fallback_name_that_exists_is_not_used() {
     let harness = doc(&[PORT, WIRE_A], &with_connector(&[]));
     let far = "|RECORD=27|LocationCount=2|X1=300|Y1=300|X2=320|Y2=300|";

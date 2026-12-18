@@ -59,6 +59,30 @@ fn wires_that_cross_at_an_entry_are_not_joined() {
 }
 
 #[test]
+fn a_wire_that_ends_on_a_crossing_is_joined_to_the_entry() {
+    let down = "|RECORD=27|LocationCount=2|X1=100|Y1=520|X2=100|Y2=490|";
+    let ending = "|RECORD=27|LocationCount=2|X1=100|Y1=495|X2=120|Y2=520|";
+    for (main, ends) in [
+        (&[PORT, THROUGH, down][..], false),
+        (&[PORT, THROUGH, down, ending], true),
+    ] {
+        let d = doc(main, &with_connector(&[]));
+        let (out, report) = run(&d, &SchOptions::default());
+        let nets = Nets::of(&[&out]);
+        let a = (0, entry(&out, "A"));
+        assert_eq!(nets.joined(a, (0, at(1200.0, 5200.0))), ends);
+        assert!(!nets.joined(a, (0, at(800.0, 4950.0))));
+        let items = report.items().iter();
+        let crossing = items.filter(|i| i.code == "sch.harness_entry_crossing");
+        let crossing: Vec<_> = crossing.collect();
+        assert_eq!(crossing.len(), 1);
+        assert_eq!(crossing[0].detail["wire_ends"], ends);
+        let says = crossing[0].message.contains("only to the wire that ends");
+        assert_eq!(says, ends, "{}", crossing[0].message);
+    }
+}
+
+#[test]
 fn a_junction_on_a_crossing_joins_the_entry_too() {
     let down = "|RECORD=27|LocationCount=2|X1=100|Y1=520|X2=100|Y2=490|";
     let dot = "|RECORD=29|Location.X=100|Location.Y=495|";

@@ -109,3 +109,56 @@ fn names_that_stay_apart_are_kept() {
     entry(&out, "X.A");
     assert!(report.is_empty(), "{report}");
 }
+
+/// Port P on a connector UP whose entry X goes on as [`CONNECTOR`].
+fn nested() -> SchDoc {
+    let up = [
+        "|RECORD=215|Location.X=170|Location.Y=500|XSize=60|YSize=20|PrimaryConnectionPosition=10|HarnessConnectorSide=1|",
+        "|RECORD=216|OwnerIndexAdditionalList=T|OwnerIndex=5|DistanceFromTop=1|Name=X|",
+        "|RECORD=217|OwnerIndexAdditionalList=T|OwnerIndex=5|Text=UP|",
+    ];
+    let port = "|RECORD=18|Name=P|HarnessType=UP|Location.X=230|Location.Y=490|Width=50|";
+    doc(&[port, WIRE_A], &with_connector(&up))
+}
+
+/// A connector UP with the wired entry `name`, its harness on sheet entry P.
+fn parent(name: &str) -> SchDoc {
+    let name = format!("Name={name}|");
+    let up = with_connector(&[]);
+    let up = up.iter().map(|r| r.replace("Name=A|", &name));
+    let up: Vec<String> = up.map(|r| r.replace("Text=BUS", "Text=UP")).collect();
+    let up: Vec<&str> = up.iter().map(String::as_str).collect();
+    let symbol = "|RECORD=15|Location.X=170|Location.Y=500|XSize=50|YSize=50|";
+    let pin = "|RECORD=16|OwnerIndex=1|Name=P|DistanceFromTop=1|HarnessType=UP|";
+    doc(&[symbol, pin, WIRE_A], &up)
+}
+
+#[test]
+fn an_entry_with_a_dot_is_not_a_nested_one_of_another_sheet() {
+    // Signex joins the parent's sheet entry to the child's port name by name.
+    let (parent, child) = (parent("X.A"), nested());
+    for docs in [[&parent, &child], [&child, &parent]] {
+        let opts = SchOptions {
+            harness_entry_names: entry_names(docs),
+            ..Default::default()
+        };
+        let (up, report) = run(&parent, &opts);
+        entry(&up, "X_A");
+        assert_eq!(codes(&report), ["sch.harness_entry_renamed"]);
+        assert_eq!(report.items()[0].detail["entry"], "X.A");
+        assert_eq!(report.items()[0].detail["written"], "X_A");
+        let (down, report) = run(&child, &opts);
+        entry(&down, "X");
+        entry(&down, "A");
+        assert!(report.is_empty(), "{report}");
+    }
+}
+
+#[test]
+fn a_new_entry_name_is_no_piece_of_another() {
+    // A harness under X.A with entry B would become X_A.B, an entry's name.
+    let docs = [&parent("X.A"), &nested(), &parent("X_A.B")];
+    let names = entry_names(docs);
+    assert_eq!(names.len(), 1);
+    assert_eq!(names["X.A"], "X_A_2");
+}

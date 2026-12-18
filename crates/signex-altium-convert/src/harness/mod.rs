@@ -116,7 +116,7 @@ fn connectors(
             report.warn_detail(
                 "sch.harness_entry_renamed",
                 format!(
-                    "entry {:?} of harness connector {harness_type} renamed {name}: Signex would join it to another signal of its harness",
+                    "entry {:?} of harness connector {harness_type} renamed {name}: Signex would join it to another harness signal",
                     e.name
                 ),
                 serde_json::json!({

@@ -74,8 +74,10 @@ followed. A reference nothing answers stays as it is written and is reported
   all sheets of the project: a text counts as visible when one unit shows it.
   Units are one part when they have the same designator and library reference
   and different unit numbers. A unit whose own `Value` is another one keeps it
-  in `SourceValue` (`sch.unit_value_replaced`). A `.SchDoc` converted alone
-  knows only the units on its sheet.
+  in `SourceValue` (`sch.unit_value_replaced`). So is a unit reported whose own
+  visible `Comment` says something else than the value drawn in its place; its
+  text stays in the field `Comment`. A `.SchDoc` converted alone knows only the
+  units on its sheet.
 - *Other visible parameters* (a tolerance, a rating) stay in the part's
   fields. Signex has no way to draw them on the sheet, so each is reported
   (`sch.parameter_not_drawn`).
@@ -114,8 +116,10 @@ display modes other than the one in use.
   (`sch.harness_port_type_dropped`). A port that touches a connector directly
   gets a zero-length harness wire to lie on. A port is placed at the end of its
   body that touches something. A location on a wire, at its end or on its
-  middle, comes before a harness at the other end, and only a port that has a
-  harness type is placed on the middle of a harness line.
+  middle, comes before a harness at the other end. A port that has a harness
+  type differs in two ways: a harness that ends at its other end comes before a
+  location on the middle of a wire, and it can be placed on the middle of a
+  harness line.
 - **Between sheets, with sheet symbols.** A harness sheet entry keeps its type
   and joins the port of the same name on the child sheet.
 - **Harnesses without a connector.** Signex passes a harness on from a port to
@@ -129,8 +133,10 @@ display modes other than the one in use.
   connector is reported (`sch.harness_entry_side`).
 - **Names.** Signex joins the signals of a harness by their entry names with
   dots between. An entry `X.A`, and an entry `A` of a harness under an entry
-  `X`, would be one net there; the entry with the dot becomes `X_A` on every
-  sheet of the project. Of several entries without a name on one connector the
+  `X`, would be one net there, also when one is on a parent sheet and the other
+  on its child. When any two harnesses of the project have such names, the entry
+  with the dot becomes `X_A` on every sheet, or `X_A_2` when `X_A` is already
+  part of a name. Of several entries without a name on one connector the
   first stays so, and the next become `UNNAMED_2`, `UNNAMED_3`. Both are
   reported (`sch.harness_entry_renamed`).
 - **Lines over an entry.** A harness line joins an entry only where it ends.
@@ -141,14 +147,18 @@ display modes other than the one in use.
 - **Wires.** An entry on the middle of a wire gets a junction, since Signex
   joins an entry only to a wire that ends on it. Where wires cross at an entry
   without a junction, one would join them too, and whether the source does is
-  not known. None is written, the entry is joined to neither wire, and it is
-  reported with its place (`sch.harness_entry_crossing`).
+  not known. None is written, the entry is joined to neither wire, only to a
+  third one that ends there, and it is reported with its place
+  (`sch.harness_entry_crossing`). On a flat design such an entry gets no global
+  label, so it is not joined to the other sheets.
 - **Buses.** An entry is one net in Signex, so a bus that ends on an entry
   joins nothing there (`sch.harness_bus_dropped`).
 - **Between sheets, flat.** Signex does not join harnesses by port name, so
   each signal of a harness port gets a global label
   (`sch.harness_port_labels`). When a net label on the entry's wire already
-  has the text, that label becomes the global one. Otherwise the label goes to
+  has the text, that label becomes the global one. A label where two wires meet
+  without a junction is on one of them in Signex: the one that ends there, else
+  the one whose ends come first. Otherwise the global label goes to
   the nearest loose end of the wire, pointing away from it, and only when
   there is none to the entry, pointing away from the connector. Its text is
   the net label the sheets already put on that net, so the nets keep matching
@@ -540,7 +550,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
-| `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`) |
+| `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its visible `Comment` does (detail `owner`, `value`, `comment`) |
 | `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is only a field (detail `owner`, `parameter`) |
 | `sch.additional_unreadable` | dropped | The stream that holds the sheet's harnesses is damaged; no harness imported |
 | `sch.harness_type_missing` | approximated | A harness object without a type imported as `HARNESS` |
@@ -549,9 +559,9 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
 | `sch.harness_bus_dropped` | dropped | A bus on a harness connector's entry is drawn but not joined to the entry (detail `harness`, `entry`) |
 | `sch.harness_entry_side` | dropped | A connector's entry touches nothing and a wire ends straight across the connector; the entry's side may be read wrongly (detail `harness`, `entry`, `side`) |
-| `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction; the entry is joined to none of them (detail `harness`, `entry`, and the place `x`, `y` in mm) |
+| `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction; the entry is joined to none of them, only to another wire that ends there (detail `harness`, `entry`, `wire_ends`: whether one does, and the place `x`, `y` in mm) |
 | `sch.harness_line_over_entry` | dropped | A line of another harness runs over a connector's entry; Signex joins the two, the source does not (detail `harness`, `entry`, `line`: the line's type) |
-| `sch.harness_entry_renamed` | approximated | A connector's entry got another name, since Signex would join it to another signal of its harness (detail `harness`, `entry`, `written`) |
+| `sch.harness_entry_renamed` | approximated | A connector's entry got another name, since Signex would join it to another harness signal (detail `harness`, `entry`, `written`) |
 | `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
 | `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
 | `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |

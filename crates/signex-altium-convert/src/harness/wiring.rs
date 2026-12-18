@@ -43,6 +43,17 @@ impl Wiring {
         self.index.at(p)
     }
 
+    /// Whether segment `s` has an end at `p`.
+    pub(super) fn has_end(&self, s: usize, p: Pt) -> bool {
+        let (a, b) = self.segments[s];
+        near(a, p) || near(b, p)
+    }
+
+    /// Whether a wire ends at `p`.
+    pub(super) fn ends_at(&self, p: Pt) -> bool {
+        self.at(p).into_iter().any(|s| self.has_end(s, p))
+    }
+
     /// The side of its connector the entry at `at` is on.
     pub(super) fn entry_side(&self, at: Pt) -> u8 {
         self.entries.at(at).next().unwrap_or(0)
@@ -56,10 +67,10 @@ impl Wiring {
         }
         let mut directions: Vec<(f64, f64)> = Vec::new();
         for i in self.at(at) {
-            let (a, b) = self.segments[i];
-            if near(a, at) || near(b, at) {
+            if self.has_end(i, at) {
                 continue;
             }
+            let (a, b) = self.segments[i];
             let length = (b.x - a.x).hypot(b.y - a.y);
             let d = ((b.x - a.x) / length, (b.y - a.y) / length);
             let along = |o: &(f64, f64)| (o.0 * d.1 - o.1 * d.0).abs() < 1e-6;

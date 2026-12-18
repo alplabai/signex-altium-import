@@ -46,6 +46,14 @@ fn pins(sheet: &SchematicSheet) -> Vec<Point> {
     sheet.symbols.iter().flat_map(on).collect()
 }
 
+/// Whether a wire ends on the micrometre of `p`. Signex joins a pin only
+/// there, and [`Nets`] takes two objects on one micrometre for joined.
+fn wire_ends_at(sheet: &SchematicSheet, p: Point) -> bool {
+    let key = p.um_key();
+    let mut wires = sheet.wires.iter();
+    wires.any(|w| w.start.um_key() == key || w.end.um_key() == key)
+}
+
 #[test]
 fn a_pin_on_an_entry_is_joined_on_every_grid() {
     let mut split = Vec::new();
@@ -77,7 +85,7 @@ fn a_pin_on_an_entry_is_joined_on_every_grid() {
             let nets = Nets::of(&[&out]);
             for (i, pin) in pins(&out).into_iter().enumerate() {
                 let at = entry(&out, &format!("E{}", i + 1));
-                if !nets.joined((0, pin), (0, at)) {
+                if !nets.joined((0, pin), (0, at)) || !wire_ends_at(&out, pin) {
                     split.push((side, offset, i));
                 }
             }
@@ -102,7 +110,8 @@ fn a_wire_that_ends_on_a_pin_is_joined_on_every_grid() {
             };
             let out = sheet(&d, &SchOptions::default());
             let far = out.wires[0].end;
-            if !Nets::of(&[&out]).joined((0, pins(&out)[0]), (0, far)) {
+            let pin = pins(&out)[0];
+            if !Nets::of(&[&out]).joined((0, pin), (0, far)) || !wire_ends_at(&out, pin) {
                 split.push((step, turns));
             }
         }
@@ -129,7 +138,8 @@ fn pins_tip_to_tip_and_a_label_on_a_pin_are_joined_on_every_grid() {
                 let pins = pins(&out);
                 let label = out.labels.first().map(|l| l.position);
                 let other = label.unwrap_or(pins[pins.len() - 1]);
-                !Nets::of(&[&out]).joined((0, pins[0]), (0, other))
+                let wired = [pins[0], other].iter().all(|p| wire_ends_at(&out, *p));
+                !wired || !Nets::of(&[&out]).joined((0, pins[0]), (0, other))
             };
             if apart(&d) {
                 split.push((step, turns, "pin"));

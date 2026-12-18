@@ -20,7 +20,8 @@ pub(super) fn missing(doc: &SchDoc, bundles: &Bundles<'_>, wiring: &Wiring) -> V
     firsts.map(|i| wanted[i]).collect()
 }
 
-/// Report each entry where wires cross: it is joined to none of them.
+/// Report each entry where wires cross: it is joined to none of them, only to
+/// a wire that ends there.
 pub(super) fn crossings(
     doc: &SchDoc,
     bundles: &Bundles<'_>,
@@ -35,15 +36,21 @@ pub(super) fn crossings(
                 continue;
             }
             let place = frame.world(at);
+            let joined = if wiring.ends_at(at) {
+                "joined only to the wire that ends there"
+            } else {
+                "not joined to them"
+            };
             report.warn_detail(
                 "sch.harness_entry_crossing",
                 format!(
-                    "wires cross at entry {} of harness connector {}, at x {} y {} mm; the entry is not joined to them",
+                    "wires cross at entry {} of harness connector {}, at x {} y {} mm; the entry is {joined}",
                     e.name, c.harness_type, place.x, place.y
                 ),
                 serde_json::json!({
                     "harness": c.harness_type,
                     "entry": e.name,
+                    "wire_ends": wiring.ends_at(at),
                     "x": place.x,
                     "y": place.y,
                 }),
