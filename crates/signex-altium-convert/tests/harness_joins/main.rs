@@ -2,4 +2,5 @@
 //! harnesses meet the rest of a sheet.
 
 mod lost;
+mod names;
 mod support;

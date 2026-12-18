@@ -116,12 +116,15 @@ display modes other than the one in use.
   has the text, that label becomes the global one. Otherwise the label goes to
   the nearest loose end of the wire, pointing away from it, and only when
   there is none to the entry, pointing away from the connector. Its text is
-  the net label the sheets already put on that net, so the nets keep matching the board, when all sheets agree
-  on one and no other net could claim it; otherwise it is `PORT.ENTRY`
-  (`PORT.ENTRY.ENTRY` for a harness in a harness). A harness port on a sheet
-  without a connector cannot be joined this way
-  (`sch.harness_port_unjoined`). The name choice needs the whole project:
-  a `.SchDoc` converted alone with `--ports global` uses `PORT.ENTRY`.
+  the net label the sheets already put on that net, so the nets keep matching
+  the board, when all sheets agree on one and no other net could claim it;
+  otherwise it is `PORT.ENTRY` (`PORT.ENTRY.ENTRY` for a harness in a
+  harness). When another net has that name, through a net label, a port, a
+  power port or another harness signal, it gets a number: `PORT.ENTRY_2`
+  (`sch.harness_name_changed`). A harness port on a sheet without a connector
+  cannot be joined this way (`sch.harness_port_unjoined`). The name choice
+  needs the whole project: a `.SchDoc` converted alone with `--ports global`
+  uses `PORT.ENTRY`, numbered only against the names on that sheet.
 - **Definitions.** The source defines a harness type in a `.Harness` file per
   sheet, Signex once per project. The files the project lists and the one
   beside each sheet are read, then the connectors on the sheets add what the
@@ -495,6 +498,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_connector_split` | approximated | A connector with unevenly spaced entries imported as several on one harness (detail `harness`, `connectors`) |
 | `sch.harness_port_type_dropped` | dropped | A port's harness type is on no connector or sheet entry of its harness (detail `port`, `harness`) |
 | `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
+| `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
 | `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
 | `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
@@ -574,4 +578,4 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `library.storage_skipped` | info | A footprint library's root storage with data is not in its footprint list (for example its version info); skipped |
 | `library.input_unreadable` | error | An input file could not be read (library runs) |
 
-99 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.
+100 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.

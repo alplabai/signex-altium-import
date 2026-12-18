@@ -42,7 +42,7 @@ pub struct SchOptions {
     /// Project-level parameters, used to resolve `=Name` special strings.
     pub project_parameters: Vec<(String, String)>,
     /// Net names of harness port signals on a flat design, from
-    /// [`crate::harness::port_signal_names`].
+    /// [`crate::harness::port_signal_names`]. Empty for a sheet converted alone.
     pub harness_net_names: HashMap<String, String>,
     /// The sheet's name, for the report.
     pub sheet_name: String,

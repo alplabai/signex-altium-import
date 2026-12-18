@@ -10,9 +10,26 @@ use altium_format::sch::{Pin, Pt, SchDoc};
 
 use super::bundles::{Bundles, Leaf, near, on_run, on_segment};
 
-/// `PORT.ENTRY` (`PORT.ENTRY.ENTRY` when nested).
-pub(super) fn signal_key(port: &str, path: &[String]) -> String {
+/// `PORT.ENTRY` (`PORT.ENTRY.ENTRY` when nested): the name a signal gets when
+/// nothing else claims it.
+pub(super) fn fallback(port: &str, path: &[String]) -> String {
     format!("{}.{}", port.trim(), path.join("."))
+}
+
+/// As [`fallback`], with the dots inside a name escaped: port `P.X` and entry
+/// `A` are not port `P` and entry `X.A`.
+pub(super) fn signal_key(port: &str, path: &[String]) -> String {
+    let escape = |s: &str| s.replace('\\', "\\\\").replace('.', "\\.");
+    let path: Vec<String> = path.iter().map(|p| escape(p)).collect();
+    format!("{}.{}", escape(port.trim()), path.join("."))
+}
+
+/// Whether `text` is `fallback` with the number a clash adds.
+pub(super) fn is_numbered(text: &str, fallback: &str) -> bool {
+    let number = text
+        .strip_prefix(fallback)
+        .and_then(|r| r.strip_prefix('_'));
+    number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The leaves by path, with every point of each.
@@ -87,19 +104,37 @@ struct Seen {
     labels: BTreeSet<String>,
 }
 
+/// One signal of a harness port, on every sheet that has the port.
+struct Signal {
+    fallback: String,
+    seen: Vec<Seen>,
+}
+
 /// For a project whose ports are global: the net name of each harness port
-/// signal (`PORT.ENTRY`) that can keep the one its net labels give it. Only a
-/// name that no other net could claim qualifies; the rest are left out and
-/// become `PORT.ENTRY`.
+/// signal that does not become `PORT.ENTRY`. That is the one its net labels
+/// give it, where no other net could claim it, or a numbered `PORT.ENTRY`
+/// where another net has the plain one. The keys are `PORT.ENTRY` too, with a
+/// `\` before each dot that belongs to a name.
 pub fn port_signal_names<'a>(
     docs: impl IntoIterator<Item = &'a SchDoc>,
 ) -> HashMap<String, String> {
-    let docs: Vec<&SchDoc> = docs.into_iter().collect();
-    let mut signals: BTreeMap<String, Vec<Seen>> = BTreeMap::new();
+    names(&docs.into_iter().collect::<Vec<_>>(), true)
+}
+
+/// As [`port_signal_names`], for a sheet converted alone. Its net labels name
+/// no signal: another sheet may call the same net something else.
+pub(super) fn sheet_signal_names(doc: &SchDoc) -> HashMap<String, String> {
+    names(&[doc], false)
+}
+
+fn names(docs: &[&SchDoc], from_labels: bool) -> HashMap<String, String> {
+    let mut signals: BTreeMap<String, Signal> = BTreeMap::new();
     let mut global_names: HashSet<&str> = HashSet::new();
+    let mut net_labels: Vec<HashSet<&str>> = Vec::new();
     for (sheet, &doc) in docs.iter().enumerate() {
         global_names.extend(doc.ports.iter().map(|p| p.name.trim()));
         global_names.extend(doc.power_ports.iter().map(|p| p.text.trim()));
+        net_labels.push(doc.net_labels.iter().map(|l| l.text.trim()).collect());
         let bundles = Bundles::new(doc);
         let segments: Vec<(Pt, Pt)> = doc
             .wires
@@ -112,27 +147,67 @@ pub fn port_signal_names<'a>(
                 continue;
             }
             for (path, points) in by_path(&bundles.leaves(class)) {
-                signals
-                    .entry(signal_key(&port.name, path))
-                    .or_default()
-                    .push(Seen {
-                        sheet,
-                        labels: labels_at(doc, &segments, &points),
-                    });
+                let signal = signals.entry(signal_key(&port.name, path));
+                let signal = signal.or_insert_with(|| Signal {
+                    fallback: fallback(&port.name, path),
+                    seen: Vec::new(),
+                });
+                signal.seen.push(Seen {
+                    sheet,
+                    labels: labels_at(doc, &segments, &points),
+                });
             }
         }
     }
 
+    let mut out: HashMap<String, String> = HashMap::new();
+    if from_labels {
+        out = label_names(&signals, &net_labels, &global_names);
+    }
+    let mut used: HashSet<String> = out.values().cloned().collect();
+    for (key, signal) in &signals {
+        if out.contains_key(key) {
+            continue;
+        }
+        // A net label is this signal's own on a sheet where its net has it.
+        let on_another_net = |name: &str| {
+            let mut sheets = net_labels.iter().enumerate();
+            sheets.any(|(sheet, labels)| {
+                let mut seen = signal.seen.iter();
+                labels.contains(name) && !seen.any(|s| s.sheet == sheet && s.labels.contains(name))
+            })
+        };
+        let mut name = signal.fallback.clone();
+        let mut number = 2;
+        while global_names.contains(name.as_str()) || used.contains(&name) || on_another_net(&name)
+        {
+            name = format!("{}_{number}", signal.fallback);
+            number += 1;
+        }
+        used.insert(name.clone());
+        if name != signal.fallback {
+            out.insert(key.clone(), name);
+        }
+    }
+    out
+}
+
+/// The signals that can take the name their net labels agree on.
+fn label_names(
+    signals: &BTreeMap<String, Signal>,
+    net_labels: &[HashSet<&str>],
+    global_names: &HashSet<&str>,
+) -> HashMap<String, String> {
     // Which signals use a name: one shared by two would short them.
     let mut users: HashMap<&str, HashSet<&str>> = HashMap::new();
-    for (key, seen) in &signals {
-        for label in seen.iter().flat_map(|s| &s.labels) {
+    for (key, signal) in signals {
+        for label in signal.seen.iter().flat_map(|s| &s.labels) {
             users.entry(label).or_default().insert(key);
         }
     }
     signals
         .iter()
-        .filter_map(|(key, seen)| {
+        .filter_map(|(key, Signal { seen, .. })| {
             let names: BTreeSet<&String> = seen.iter().flat_map(|s| &s.labels).collect();
             let mut names = names.into_iter();
             let (Some(name), None) = (names.next(), names.next()) else {
@@ -140,13 +215,9 @@ pub fn port_signal_names<'a>(
             };
             // On a sheet where this signal's net has no such label, the same
             // name on another net would join it.
-            let taken = seen.iter().any(|s| {
-                !s.labels.contains(name)
-                    && docs[s.sheet]
-                        .net_labels
-                        .iter()
-                        .any(|l| l.text.trim() == name.as_str())
-            });
+            let mut sheets = seen.iter();
+            let taken = sheets
+                .any(|s| !s.labels.contains(name) && net_labels[s.sheet].contains(name.as_str()));
             let shared = users.get(name.as_str()).is_none_or(|u| u.len() != 1);
             // Brackets and braces would make the label a bus.
             let plain = !name.contains(['[', '{']);

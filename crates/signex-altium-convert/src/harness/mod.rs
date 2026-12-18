@@ -170,6 +170,15 @@ fn global_signals(
     sheet: &mut SchematicSheet,
     report: &mut Report,
 ) {
+    // Empty when nothing in the project needs another name than `PORT.ENTRY`,
+    // which this sheet then does not either, or when the sheet is alone.
+    let own;
+    let signal_names = if opts.harness_net_names.is_empty() {
+        own = names::sheet_signal_names(doc);
+        &own
+    } else {
+        &opts.harness_net_names
+    };
     let placer = labels::Placer::new(doc, bundles, frame);
     for (i, port) in doc.ports.iter().enumerate() {
         let class = bundles.port_class(i);
@@ -194,8 +203,16 @@ fn global_signals(
             if points.is_empty() {
                 continue; // no net here to join
             }
-            let key = names::signal_key(&port.name, path);
-            let text = opts.harness_net_names.get(&key).cloned().unwrap_or(key);
+            let plain = names::fallback(&port.name, path);
+            let name = signal_names.get(&names::signal_key(&port.name, path));
+            let text = name.cloned().unwrap_or_else(|| plain.clone());
+            if names::is_numbered(&text, &plain) {
+                report.warn_detail(
+                    "sch.harness_name_changed",
+                    format!("harness signal {plain} named {text}: another net has its name"),
+                    serde_json::json!({ "port": port.name, "name": plain, "written": text }),
+                );
+            }
             placer.name_net(text, &points, sheet);
             labelled += 1;
         }
