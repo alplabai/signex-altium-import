@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use altium_format::sch::{
-    Component, Electrical, Justification, Pin as APin, PinSymbols, Port, PowerPort, Pt, SchDoc,
-    Shape, SheetSymbol, Text,
+    Component, Electrical, Pin as APin, PinSymbols, Port, PowerPort, Pt, SchDoc, Shape,
+    SheetSymbol, Text,
 };
 use signex_types::schematic::{
     Bus, BusEntry, ChildSheet, FillType, Graphic, HAlign, Junction, Label, LabelType, LibGraphic,
@@ -17,8 +17,10 @@ use signex_types::schematic::{
 };
 use uuid::Uuid;
 
+use crate::part_value::{PartValue, report_undrawn};
 use crate::refs::{Params, resolve_shape};
 use crate::report::Report;
+use crate::sheet_text;
 use crate::units::{MM_PER_PT, deg, mm};
 
 /// How Altium ports map onto Signex labels.
@@ -113,17 +115,18 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
             .push(label(nl, LabelType::Net, "", &frame, &doc.setup));
     }
     for pp in doc.power_ports.iter().filter(|p| p.cross_sheet) {
+        let (rotation, justify) = sheet_text::flag(pp.orientation);
         sheet.labels.push(Label {
             font_family: None,
             locked: false,
             uuid: Uuid::new_v4(),
             text: pp.text.clone(),
             position: frame.world(pp.location),
-            rotation: f64::from(pp.orientation) * 90.0,
+            rotation,
             label_type: LabelType::Global,
             shape: "passive".into(),
             font_size: signex_types::schematic::SCHEMATIC_TEXT_MM,
-            justify: HAlign::Left,
+            justify,
             justify_v: VAlign::Bottom,
             unknown_columns: Default::default(),
         });
@@ -365,7 +368,7 @@ impl Placement {
 }
 
 /// Signex `(rotation, mirror_x, mirror_y)` reproducing an Altium placement.
-fn placement(orientation: u8, mirrored: bool) -> (f64, bool, bool) {
+pub(crate) fn placement(orientation: u8, mirrored: bool) -> (f64, bool, bool) {
     let theta = f64::from(orientation & 3) * 90.0;
     if mirrored {
         (deg(-theta), false, true)
@@ -424,14 +427,13 @@ fn component(
         .as_ref()
         .map(|d| d.text.clone())
         .unwrap_or_default();
-    let comment = comp
-        .parameter("Comment")
-        .map(|c| params.resolve(c, Some(comp), report));
-    let value = comp
-        .parameter("Value")
-        .map(|v| params.resolve(v, Some(comp), report))
-        .or_else(|| comment.clone())
-        .unwrap_or_default();
+    let PartValue {
+        value,
+        text: value_source,
+        comment,
+        replaced,
+    } = PartValue::of(comp, params, report);
+    report_undrawn(comp, params, value_source, report);
     let footprint = comp.footprint().unwrap_or_default().to_string();
 
     let lib = LibSymbol {
@@ -486,17 +488,13 @@ fn component(
         fields.insert("Comment".into(), c.clone());
     }
 
-    let (rotation, mirror_x, mirror_y) = placement(comp.orientation, comp.mirrored);
-    let value_text = comp
-        .parameters
-        .iter()
-        .find(|p| p.name.eq_ignore_ascii_case("Value"))
-        .or_else(|| {
-            comp.parameters
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case("Comment"))
-        })
-        .map(|p| text_prop(&p.text, frame, setup));
+    if let Some(hidden) = replaced {
+        fields.entry("SourceValue".into()).or_insert(hidden);
+    }
+
+    let turn = placement(comp.orientation, comp.mirrored);
+    let (rotation, mirror_x, mirror_y) = turn;
+    let field = |t: &Text| sheet_text::field(t, turn, frame, setup);
     Symbol {
         uuid: Uuid::new_v4(),
         lib_id,
@@ -512,8 +510,8 @@ fn component(
             .ok()
             .filter(|&u| u > 0)
             .unwrap_or(1),
-        ref_text: comp.designator.as_ref().map(|d| text_prop(d, frame, setup)),
-        val_text: value_text,
+        ref_text: comp.designator.as_ref().map(field),
+        val_text: value_source.map(field),
         fields_user_placed: true,
         fields,
         ..Default::default()
@@ -531,33 +529,6 @@ fn designator_prefix(designator: &str) -> String {
     } else {
         prefix
     }
-}
-
-fn text_prop(t: &Text, frame: &Frame, setup: &altium_format::sch::SheetSetup) -> TextProp {
-    let (h, v) = justify(t.justification);
-    TextProp {
-        font_family: None,
-        position: frame.world(t.location),
-        rotation: f64::from(t.orientation) * 90.0,
-        font_size: setup.font_size(t.font_id) * MM_PER_PT,
-        justify_h: h,
-        justify_v: v,
-        hidden: t.hidden,
-    }
-}
-
-fn justify(j: Justification) -> (HAlign, VAlign) {
-    let h = match j.horizontal() {
-        -1 => HAlign::Left,
-        0 => HAlign::Center,
-        _ => HAlign::Right,
-    };
-    let v = match j.vertical() {
-        -1 => VAlign::Bottom,
-        0 => VAlign::Center,
-        _ => VAlign::Top,
-    };
-    (h, v)
 }
 
 fn lib_pin(p: &APin, place: &Placement) -> Pin {
@@ -757,12 +728,12 @@ fn lib_graphic(
             fill: FillType::None,
         },
         Shape::Label(t) => {
-            let (h, v) = justify(t.justification);
-            let turns = place.local_turns(t.orientation);
+            let turn = placement(place.quarter_turns, place.mirrored);
+            let (rotation, h, v) = sheet_text::on_part(t, turn);
             Graphic::Text {
                 text: t.text.clone(),
                 position: l(t.location),
-                rotation: f64::from(turns) * 90.0,
+                rotation,
                 font_size: setup.font_size(t.font_id) * MM_PER_PT,
                 bold: false,
                 italic: false,
@@ -896,10 +867,10 @@ pub(crate) fn connection_points(doc: &SchDoc) -> Vec<Pt> {
     pts
 }
 
-/// The connected end of a port and the turn of its label there. A port
-/// connects at either end of its body; this is the end something touches,
-/// defaulting to its location.
-pub(crate) fn port_end(port: &Port, endpoints: &[Pt]) -> (Pt, f64) {
+/// The connected end of a port and the direction (quarter turns) its body runs
+/// from there. A port connects at either end of its body; this is the end
+/// something touches, defaulting to its location.
+pub(crate) fn port_end(port: &Port, endpoints: &[Pt]) -> (Pt, u8) {
     let far = if port.style >= 4 {
         Pt::new(port.location.x, port.location.y + port.width)
     } else {
@@ -909,15 +880,16 @@ pub(crate) fn port_end(port: &Port, endpoints: &[Pt]) -> (Pt, f64) {
     let at_far = endpoints.iter().any(|e| near(*e, far))
         && !endpoints.iter().any(|e| near(*e, port.location));
     match (port.style >= 4, at_far) {
-        (false, false) => (port.location, 180.0),
-        (false, true) => (far, 0.0),
-        (true, false) => (port.location, 270.0),
-        (true, true) => (far, 90.0),
+        (false, false) => (port.location, 0),
+        (false, true) => (far, 2),
+        (true, false) => (port.location, 1),
+        (true, true) => (far, 3),
     }
 }
 
 fn port_label(port: &Port, scope: PortScope, endpoints: &[Pt], frame: &Frame) -> Label {
-    let (position, rotation) = port_end(port, endpoints);
+    let (position, turns) = port_end(port, endpoints);
+    let (rotation, justify) = sheet_text::flag(turns);
     Label {
         font_family: None,
         locked: false,
@@ -931,7 +903,7 @@ fn port_label(port: &Port, scope: PortScope, endpoints: &[Pt], frame: &Frame) ->
         },
         shape: io_direction(port.io_type).into(),
         font_size: signex_types::schematic::SCHEMATIC_TEXT_MM,
-        justify: HAlign::Left,
+        justify,
         justify_v: VAlign::Bottom,
         unknown_columns: Default::default(),
     }
@@ -944,14 +916,14 @@ fn label(
     frame: &Frame,
     setup: &altium_format::sch::SheetSetup,
 ) -> Label {
-    let (h, v) = justify(t.justification);
+    let (rotation, h, v) = sheet_text::free(t);
     Label {
         font_family: None,
         locked: false,
         uuid: Uuid::new_v4(),
         text: t.text.clone(),
         position: frame.world(t.location),
-        rotation: f64::from(t.orientation) * 90.0,
+        rotation,
         label_type,
         shape: shape.into(),
         font_size: setup.font_size(t.font_id) * MM_PER_PT,
@@ -1163,14 +1135,14 @@ fn sheet_shape(
             }
         }
         Shape::Label(t) => {
-            let (h, v) = justify(t.justification);
+            let (rotation, h, v) = sheet_text::free(t);
             sheet.text_notes.push(TextNote {
                 font_family: None,
                 locked: false,
                 uuid: id(),
                 text: t.text.clone(),
                 position: w(t.location),
-                rotation: f64::from(t.orientation) * 90.0,
+                rotation,
                 font_size: setup.font_size(t.font_id) * MM_PER_PT,
                 justify_h: h,
                 justify_v: v,

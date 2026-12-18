@@ -14,11 +14,15 @@ fn text(text: &str) -> Text {
     }
 }
 
+/// Only the comment shows on the sheet, as on a typical part.
 fn parameters(list: &[(&str, &str)]) -> Vec<Parameter> {
     list.iter()
         .map(|(name, value)| Parameter {
             name: (*name).into(),
-            text: text(value),
+            text: Text {
+                hidden: *name != "Comment",
+                ..text(value)
+            },
         })
         .collect()
 }

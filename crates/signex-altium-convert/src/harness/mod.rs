@@ -4,19 +4,17 @@
 mod bundles;
 mod connector;
 mod definitions;
+mod labels;
 mod names;
 
 use std::collections::BTreeSet;
 
 use altium_format::sch::{Pt, SchDoc};
-use signex_types::schematic::{
-    FALLBACK_HARNESS_TYPE, HAlign, Label, LabelType, SCHEMATIC_TEXT_MM, SchematicSheet, VAlign,
-};
-use uuid::Uuid;
+use signex_types::schematic::{FALLBACK_HARNESS_TYPE, SchematicSheet};
 
 use crate::report::Report;
 use crate::sch::{Frame, PortScope, SchOptions};
-use bundles::{Bundles, near, on_run};
+use bundles::{Bundles, on_run};
 
 pub use definitions::definitions;
 pub use names::port_signal_names;
@@ -161,7 +159,7 @@ fn ports(
 
 /// Signex joins a harness port only with the sheet entry of its parent sheet.
 /// Where ports join by name instead, each signal of the port gets a global
-/// label at its entry, so its net stays one net across the sheets.
+/// label, so its net stays one net across the sheets.
 fn global_signals(
     doc: &SchDoc,
     opts: &SchOptions,
@@ -170,6 +168,7 @@ fn global_signals(
     sheet: &mut SchematicSheet,
     report: &mut Report,
 ) {
+    let placer = labels::Placer::new(doc, bundles, frame);
     for (i, port) in doc.ports.iter().enumerate() {
         let class = bundles.port_class(i);
         if !bundles.is_harness(class) || port.name.trim().is_empty() {
@@ -188,46 +187,25 @@ fn global_signals(
         }
         let mut labelled = 0;
         for (path, points) in names::by_path(&leaves) {
-            let Some(at) = points.iter().copied().find(|p| names::is_wired(doc, *p)) else {
+            let wired = |p: &Pt| names::is_wired(doc, *p);
+            let points: Vec<Pt> = points.into_iter().filter(wired).collect();
+            if points.is_empty() {
                 continue; // no net here to join
-            };
+            }
             let key = names::signal_key(&port.name, path);
             let text = opts.harness_net_names.get(&key).cloned().unwrap_or(key);
-            sheet.labels.push(signal_label(text, at, doc, frame));
+            placer.name_net(text, &points, sheet);
             labelled += 1;
         }
         if labelled > 0 {
             report.warn_detail(
                 "sch.harness_port_labels",
                 format!(
-                    "harness port {}: global labels added at its entries to join them across sheets",
+                    "harness port {}: its signals joined across sheets by global labels",
                     port.name
                 ),
                 serde_json::json!({ "port": port.name, "labels": labelled }),
             );
         }
-    }
-}
-
-fn signal_label(text: String, at: Pt, doc: &SchDoc, frame: &Frame) -> Label {
-    let side = doc
-        .harness
-        .connectors
-        .iter()
-        .find(|c| c.entries.iter().any(|e| near(c.entry_point(e), at)))
-        .map_or(1, |c| c.side);
-    Label {
-        font_family: None,
-        locked: false,
-        uuid: Uuid::new_v4(),
-        text,
-        position: frame.world(at),
-        rotation: connector::label_rotation(side),
-        label_type: LabelType::Global,
-        shape: "passive".into(),
-        font_size: SCHEMATIC_TEXT_MM,
-        justify: HAlign::Left,
-        justify_v: VAlign::Bottom,
-        unknown_columns: Default::default(),
     }
 }

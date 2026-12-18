@@ -23,6 +23,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("sch.image_dropped", D),
     ("sch.record_dropped", D),
     ("sch.reference_unresolved", A),
+    ("sch.value_from_comment", A),
+    ("sch.parameter_not_drawn", A),
     ("sch.additional_unreadable", D),
     ("sch.harness_type_missing", A),
     ("sch.harness_connector_split", A),

@@ -145,17 +145,6 @@ pub(super) fn convert(
     (connectors, wires)
 }
 
-/// Degrees a label at an entry of `side` is turned by, so that its body lies
-/// over the connector and off the signal wire.
-pub(super) fn label_rotation(side: u8) -> f64 {
-    match side {
-        0 => 0.0,
-        2 => 270.0,
-        3 => 90.0,
-        _ => 180.0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -17,11 +17,13 @@ pub mod harness;
 mod keepouts;
 pub mod library;
 pub mod libset;
+mod part_value;
 pub mod paths;
 pub mod pcb;
 mod refs;
 pub mod report;
 pub mod sch;
+mod sheet_text;
 mod text;
 mod units;
 

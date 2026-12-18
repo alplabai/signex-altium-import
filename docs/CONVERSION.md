@@ -41,7 +41,7 @@ Each approximation is also counted in the run's report.
 | Net label | `Label` (net) |
 | Power port | Power `Symbol` with `lib_id` `power:<style>` and the net name as value. |
 | Off-sheet connector | global `Label` |
-| Port | `Label`, hierarchical when the design has sheet symbols, otherwise global. Override with `--ports`. Placed at whichever end of the port something touches. |
+| Port | `Label`, hierarchical when the design has sheet symbols, otherwise global. Override with `--ports`. Placed at whichever end of the port something touches, its body over the port's. |
 | Sheet symbol and entries | `ChildSheet` and `SheetPin`, file name rewritten to the converted `.snxsch` |
 | Harness connector, its entries and its type | `HarnessConnector` with `HarnessEntry` rows ("Signal harnesses" below) |
 | Signal harness line | `HarnessWire` |
@@ -59,6 +59,25 @@ library part have only their own. A value that is a reference itself is
 followed. A reference nothing answers stays as it is written and is reported
 (`sch.reference_unresolved`, `symbol.reference_unresolved`,
 `part.reference_unresolved`); a title block field that holds one stays empty.
+
+**Text on a sheet.**
+
+- *Value.* Signex draws one text beside a part's designator: its value. The
+  source often hides `Value` and shows a `Comment` of `=Value`. The value is
+  the visible one of the two, and its text takes that one's place, angle and
+  font. With both visible or both hidden it is `Value`, else `Comment`. A
+  visible `Comment` that says something else than a hidden `Value` becomes
+  the part's value, also in the BOM; the hidden value stays in the field
+  `SourceValue`, and each such part is reported (`sch.value_from_comment`).
+- *Other visible parameters* (a tolerance, a rating) stay in the part's
+  fields. Signex has no way to draw them on the sheet, so each is reported
+  (`sch.parameter_not_drawn`).
+- *Angle.* The source turns text counter-clockwise on the sheet, whatever the
+  turn of its part. Signex turns and mirrors a part's text with the part, so
+  the angle and justification written for a field or a text in a symbol's
+  body undo that. Text covers the source's box in all 8 placements. A part's
+  vertical text always reads down in Signex; one that reads up in the source
+  covers the same box but reads down. Upside-down text is written upright.
 
 **Contact connections.** Altium connects objects that merely touch: a
 power port dropped on a pin, two pins tip to tip, a label on a pin.
@@ -87,9 +106,12 @@ display modes other than the one in use.
 - **Between sheets, with sheet symbols.** A harness sheet entry keeps its type
   and joins the port of the same name on the child sheet.
 - **Between sheets, flat.** Signex does not join harnesses by port name, so
-  each signal of a harness port gets a global label at its connector entry
-  (`sch.harness_port_labels`). Its text is the net label the sheets already
-  put on that net, so the nets keep matching the board, when all sheets agree
+  each signal of a harness port gets a global label
+  (`sch.harness_port_labels`). When a net label on the entry's wire already
+  has the text, that label becomes the global one. Otherwise the label goes to
+  the nearest loose end of the wire, pointing away from it, and only when
+  there is none to the entry, pointing away from the connector. Its text is
+  the net label the sheets already put on that net, so the nets keep matching the board, when all sheets agree
   on one and no other net could claim it; otherwise it is `PORT.ENTRY`
   (`PORT.ENTRY.ENTRY` for a harness in a harness). A harness port on a sheet
   without a connector cannot be joined this way
@@ -371,6 +393,15 @@ requires parameters the part lacks, one `info` item lists them
   followed, and library symbols, part fields and text drawn in a symbol
   resolve too. Those kept the raw text before.
 - Signal harnesses are imported. On a flat design this adds global labels.
+- A part whose visible `Comment` differs from its hidden `Value` takes the
+  `Comment` as its value, in the BOM too. The value was the hidden one before;
+  it is now in the field `SourceValue`, and the part is reported.
+- A part's value text is visible when the source shows it through `Comment`.
+- Text of turned and mirrored parts, vertical net labels and notes, and the
+  flags of ports and off-sheet connectors point and sit as in the source. A
+  symbol with text in its body may get more numbered variants (`import:R~2`),
+  one per placement.
+- Other parameters visible on the source sheet are reported.
 - Sheet entries between two 100-mil steps land at their own height; the
   fraction was ignored before.
 
@@ -452,11 +483,13 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.image_dropped` | dropped | Embedded image not imported |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
+| `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
+| `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is only a field (detail `owner`, `parameter`) |
 | `sch.additional_unreadable` | dropped | The stream that holds the sheet's harnesses is damaged; no harness imported |
 | `sch.harness_type_missing` | approximated | A harness object without a type imported as `HARNESS` |
 | `sch.harness_connector_split` | approximated | A connector with unevenly spaced entries imported as several on one harness (detail `harness`, `connectors`) |
 | `sch.harness_port_type_dropped` | dropped | A port's harness type is on no connector or sheet entry of its harness (detail `port`, `harness`) |
-| `sch.harness_port_labels` | approximated | Global labels added at the entries of a harness port of a flat design (detail `port`, `labels`) |
+| `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
 | `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
 | `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer the format has no list for (mechanical, assembly beyond fab, ...) dropped; tracked as signex #3133 (detail `layer`) |
@@ -535,4 +568,4 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `library.storage_skipped` | info | A footprint library's root storage with data is not in its footprint list (for example its version info); skipped |
 | `library.input_unreadable` | error | An input file could not be read (library runs) |
 
-96 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.
+98 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.

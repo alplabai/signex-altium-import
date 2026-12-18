@@ -9,7 +9,7 @@ use signex_altium_convert::Report;
 use signex_altium_convert::harness::{definitions, port_signal_names};
 use signex_altium_convert::sch::{PortScope, SchOptions, convert};
 use signex_types::format::SnxSchematic;
-use signex_types::schematic::{HarnessConnector, LabelType, Point, SchematicSheet};
+use signex_types::schematic::{HarnessConnector, Label, LabelType, Point, SchematicSheet};
 
 const SHEET: &str = "|RECORD=31|UseCustomSheet=T|CustomX=1000|CustomY=1000|";
 
@@ -225,8 +225,9 @@ fn a_flat_design_joins_each_signal_by_a_global_label() {
     let got = globals(&out);
     assert_eq!(got.len(), 2);
     assert_eq!((got[0].0, got[1].0), ("P.A", "P.B"));
-    same(got[0].1, at(1000.0, 4950.0));
-    same(got[1].1, at(1000.0, 4850.0));
+    // At the loose ends of the wires, off the connector.
+    same(got[0].1, at(800.0, 4950.0));
+    same(got[1].1, at(800.0, 4850.0));
     assert_eq!(codes(&report), ["sch.harness_port_labels"]);
 
     // With the net's own name, when every sheet agrees on it.
@@ -242,6 +243,127 @@ fn a_flat_design_joins_each_signal_by_a_global_label() {
     // A hierarchical design joins through its sheet entries instead.
     let (out, _) = run(&sheet, &hierarchical());
     assert!(globals(&out).is_empty());
+}
+
+/// The connector entries of `sheet` grouped by net, each net with its global
+/// names. Wires join at shared ends and junctions, labels of one name join.
+fn nets(sheet: &SchematicSheet) -> Vec<Vec<String>> {
+    let key = |p: Point| p.um_key();
+    let on = |p: Point, a: Point, b: Point| {
+        let along = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        let inside = |v: f64, a: f64, b: f64| v > a.min(b) - 1e-6 && v < a.max(b) + 1e-6;
+        along.abs() < 1e-6 && inside(p.x, a.x, b.x) && inside(p.y, a.y, b.y)
+    };
+    // Every group holds points and names; groups sharing one are merged.
+    let mut groups: Vec<std::collections::BTreeSet<String>> = Vec::new();
+    for w in &sheet.wires {
+        let ends = [w.start, w.end].map(|p| format!("at {:?}", key(p)));
+        groups.push(ends.into_iter().collect());
+    }
+    for l in &sheet.labels {
+        let name = match l.label_type {
+            LabelType::Net | LabelType::Global => format!("name {}", l.text),
+            _ => continue,
+        };
+        let mut group = std::collections::BTreeSet::from([name]);
+        group.insert(format!("at {:?}", key(l.position)));
+        for w in &sheet.wires {
+            if on(l.position, w.start, w.end) {
+                group.insert(format!("at {:?}", key(w.start)));
+            }
+        }
+        if l.label_type == LabelType::Global {
+            group.insert(format!("global {}", l.text));
+        }
+        groups.push(group);
+    }
+    for c in &sheet.harness.connectors {
+        for (i, e) in c.entries.iter().enumerate() {
+            let at = format!("at {:?}", key(c.entry_point(i)));
+            groups.push([at, format!("entry {}", e.name)].into_iter().collect());
+        }
+    }
+    let mut out: Vec<std::collections::BTreeSet<String>> = Vec::new();
+    for mut group in groups {
+        let (joined, apart): (Vec<_>, Vec<_>) =
+            out.into_iter().partition(|g| !g.is_disjoint(&group));
+        group.extend(joined.into_iter().flatten());
+        out = apart;
+        out.push(group);
+    }
+    let shown = |s: &String| s.starts_with("entry") || s.starts_with("global");
+    let mut nets: Vec<Vec<String>> = out
+        .into_iter()
+        .map(|g| g.into_iter().filter(shown).collect())
+        .collect();
+    nets.retain(|n: &Vec<String>| !n.is_empty());
+    nets.sort();
+    nets
+}
+
+/// [`nets`] as a global label right on each entry would give them.
+fn nets_with_labels_at_entries(sheet: &SchDoc, names: [(&str, &str); 2]) -> Vec<Vec<String>> {
+    let (mut plain, _) = run(sheet, &hierarchical());
+    for l in &mut plain.labels {
+        if l.label_type == LabelType::Hierarchical {
+            l.label_type = LabelType::Global;
+        }
+    }
+    for (entry, text) in names {
+        let at = entry_at(&plain, entry);
+        plain.labels.push(Label::new(text, at, LabelType::Global));
+    }
+    nets(&plain)
+}
+
+#[test]
+fn a_label_of_the_same_name_becomes_the_global_one() {
+    // P.A is at the loose end of its wire, and again on another wire.
+    let sheet = doc(
+        &[
+            PORT,
+            SIGNAL_A,
+            SIGNAL_B,
+            "|RECORD=25|Location.X=80|Location.Y=495|Text=P.A|",
+            "|RECORD=25|Location.X=300|Location.Y=300|Text=P.A|",
+            "|RECORD=27|LocationCount=2|X1=300|Y1=300|X2=320|Y2=300|",
+        ],
+        &[&RIGHT[..], &[WIRE]].concat(),
+    );
+    let (out, _) = run(&sheet, &flat());
+    let named: Vec<_> = out.labels.iter().filter(|l| l.text == "P.A").collect();
+    let types: Vec<LabelType> = named.iter().map(|l| l.label_type).collect();
+    assert_eq!(types, [LabelType::Global, LabelType::Net]);
+    same(named[0].position, at(800.0, 4950.0));
+    // The flag points away from its wire.
+    assert_eq!(named[0].rotation, 180.0);
+    let want = nets_with_labels_at_entries(&sheet, [("A", "P.A"), ("B", "P.B")]);
+    assert_eq!(nets(&out), want);
+}
+
+#[test]
+fn a_label_stays_off_wires_and_parts_at_the_far_end() {
+    // A's wire ends on another wire (a T without a junction joins nothing),
+    // B's on a port: neither end is free.
+    let sheet = doc(
+        &[
+            PORT,
+            SIGNAL_A,
+            SIGNAL_B,
+            "|RECORD=27|LocationCount=2|X1=80|Y1=520|X2=80|Y2=490|",
+            "|RECORD=18|Name=X|Location.X=30|Location.Y=485|Width=50|",
+        ],
+        &[&RIGHT[..], &[WIRE]].concat(),
+    );
+    let (out, _) = run(&sheet, &flat());
+    for (entry, text) in [("A", "P.A"), ("B", "P.B")] {
+        let l = out.labels.iter().find(|l| l.text == text).unwrap();
+        same(l.position, entry_at(&out, entry));
+        // Outwards: the connector and the entry's name are to the right.
+        assert_eq!(l.rotation, 180.0);
+    }
+    let want = nets_with_labels_at_entries(&sheet, [("A", "P.A"), ("B", "P.B")]);
+    assert_eq!(nets(&out), want);
 }
 
 #[test]
