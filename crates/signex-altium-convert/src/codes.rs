@@ -34,6 +34,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("sch.harness_name_changed", A),
     ("sch.harness_port_labels", A),
     ("sch.harness_port_unjoined", D),
+    ("sch.harness_too_deep", D),
     // Library footprints.
     ("footprint.courtyard_text_dropped", D),
     ("footprint.graphic_layer_unmapped", D),

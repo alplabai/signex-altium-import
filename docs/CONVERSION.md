@@ -504,6 +504,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
 | `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
 | `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
+| `sch.harness_too_deep` | dropped | Harnesses nested more than 64 deep under a port of a flat design are not followed, their signals not joined (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
 | `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer the format has no list for (mechanical, assembly beyond fab, ...) dropped; tracked as signex #3133 (detail `layer`) |
 | `footprint.copper_track_dropped` | dropped | Copper track inside a library footprint not imported |
@@ -581,4 +582,4 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `library.storage_skipped` | info | A footprint library's root storage with data is not in its footprint list (for example its version info); skipped |
 | `library.input_unreadable` | error | An input file could not be read (library runs) |
 
-101 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.
+102 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.

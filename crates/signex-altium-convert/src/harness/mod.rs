@@ -197,6 +197,16 @@ fn global_signals(
                 serde_json::json!({ "port": port.name }),
             );
         }
+        if leaves.iter().any(|l| l.too_deep) {
+            report.warn_detail(
+                "sch.harness_too_deep",
+                format!(
+                    "harness port {}: harnesses nested too deep not followed",
+                    port.name
+                ),
+                serde_json::json!({ "port": port.name }),
+            );
+        }
         let mut labelled = 0;
         for (path, points) in names::by_path(&leaves) {
             let wired = |p: &Pt| names::is_wired(doc, bundles, *p);

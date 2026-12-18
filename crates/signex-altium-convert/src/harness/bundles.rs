@@ -47,7 +47,13 @@ pub(super) struct Leaf {
     pub at: Pt,
     /// Another harness continues here whose signals this sheet does not show.
     pub through: bool,
+    /// That harness is not followed because of [`MAX_DEPTH`].
+    pub too_deep: bool,
 }
+
+/// Harnesses nested deeper than this are not followed. Real ones nest two or
+/// three deep; a damaged or hostile file could exhaust the stack.
+const MAX_DEPTH: usize = 64;
 
 pub(super) struct Bundles<'a> {
     doc: &'a SchDoc,
@@ -228,13 +234,21 @@ impl<'a> Bundles<'a> {
 
     /// Every signal of the bundle, nested harnesses expanded.
     pub(super) fn leaves(&self, class: usize) -> Vec<Leaf> {
-        self.leaves_under(class, &mut HashSet::new())
+        let mut out = Vec::new();
+        self.leaves_under(class, &mut HashSet::new(), &mut Vec::new(), &mut out);
+        out
     }
 
-    fn leaves_under(&self, class: usize, seen: &mut HashSet<usize>) -> Vec<Leaf> {
-        let mut out = Vec::new();
+    /// Add the leaves of `class`, which the entries of `path` lead to.
+    fn leaves_under(
+        &self,
+        class: usize,
+        seen: &mut HashSet<usize>,
+        path: &mut Vec<String>,
+        out: &mut Vec<Leaf>,
+    ) {
         if !seen.insert(class) {
-            return out;
+            return;
         }
         for (i, c) in self.doc.harness.connectors.iter().enumerate() {
             if self.connector_class(i) != class {
@@ -243,20 +257,22 @@ impl<'a> Bundles<'a> {
             for e in &c.entries {
                 let at = c.entry_point(e);
                 let nested = self.nested_at(at, class);
-                let below = nested.map_or_else(Vec::new, |n| self.leaves_under(n, seen));
-                if below.is_empty() {
+                path.push(e.name.clone());
+                let too_deep = nested.is_some() && path.len() >= MAX_DEPTH;
+                let before = out.len();
+                if let (Some(n), false) = (nested, too_deep) {
+                    self.leaves_under(n, seen, path, out);
+                }
+                if out.len() == before {
                     out.push(Leaf {
-                        path: vec![e.name.clone()],
+                        path: path.clone(),
                         at,
                         through: nested.is_some(),
+                        too_deep,
                     });
                 }
-                out.extend(below.into_iter().map(|mut leaf| {
-                    leaf.path.insert(0, e.name.clone());
-                    leaf
-                }));
+                path.pop();
             }
         }
-        out
     }
 }
