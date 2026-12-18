@@ -105,6 +105,11 @@ display modes other than the one in use.
   gets a zero-length harness wire to lie on.
 - **Between sheets, with sheet symbols.** A harness sheet entry keeps its type
   and joins the port of the same name on the child sheet.
+- **Harnesses without a connector.** Signex passes a harness on from a port to
+  a sheet entry. It carries nothing between two sheet entries or two ports, or
+  from a connector's entry straight to either. The objects are written as
+  drawn and each such harness is reported (`sch.harness_not_carried`); a
+  connector in the line, added in Signex, joins it.
 - **Between sheets, flat.** Signex does not join harnesses by port name, so
   each signal of a harness port gets a global label
   (`sch.harness_port_labels`). When a net label on the entry's wire already
@@ -489,6 +494,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_type_missing` | approximated | A harness object without a type imported as `HARNESS` |
 | `sch.harness_connector_split` | approximated | A connector with unevenly spaced entries imported as several on one harness (detail `harness`, `connectors`) |
 | `sch.harness_port_type_dropped` | dropped | A port's harness type is on no connector or sheet entry of its harness (detail `port`, `harness`) |
+| `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
 | `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
 | `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
@@ -568,4 +574,4 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `library.storage_skipped` | info | A footprint library's root storage with data is not in its footprint list (for example its version info); skipped |
 | `library.input_unreadable` | error | An input file could not be read (library runs) |
 
-98 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.
+99 codes. The catalogue lives in `crates/signex-altium-convert/src/codes.rs`.

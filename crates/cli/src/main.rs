@@ -146,6 +146,7 @@ fn run(cli: &Cli) -> Result<Summary> {
             let doc = SchDoc::open(&input)?;
             let opts = SchOptions {
                 port_scope: port_scope(cli.ports, !doc.sheet_symbols.is_empty()),
+                sheet_name: stem(&input),
                 ..Default::default()
             };
             let name = snx_sheet_name(&file_name(&input));
@@ -317,7 +318,7 @@ fn convert_project(
         ports,
         sheets.iter().any(|(_, d)| !d.sheet_symbols.is_empty()),
     );
-    let opts = SchOptions {
+    let mut opts = SchOptions {
         port_scope: scope,
         harness_net_names: if scope == PortScope::Global {
             harness::port_signal_names(sheets.iter().map(|(_, d)| d))
@@ -330,6 +331,7 @@ fn convert_project(
             .map(|((p, _), n)| (file_name(p).to_ascii_lowercase(), n.clone()))
             .collect::<HashMap<_, _>>(),
         project_parameters: prj.parameters.clone(),
+        sheet_name: String::new(),
     };
     let harness_files = harness_files::read(
         &prj,
@@ -354,6 +356,7 @@ fn convert_project(
     let mut root = None;
     let mut texts: Vec<(&String, String)> = Vec::new();
     for ((path, doc), name) in sheets.iter().zip(&sheet_names) {
+        opts.sheet_name = stem(path);
         let sheet = signex_altium_convert::sch::convert(doc, &opts, report);
         entries.push(SheetEntry {
             name: stem(path),

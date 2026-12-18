@@ -29,6 +29,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("sch.harness_type_missing", A),
     ("sch.harness_connector_split", A),
     ("sch.harness_port_type_dropped", D),
+    ("sch.harness_not_carried", D),
     ("sch.harness_port_labels", A),
     ("sch.harness_port_unjoined", D),
     // Library footprints.

@@ -44,6 +44,8 @@ pub struct SchOptions {
     /// Net names of harness port signals on a flat design, from
     /// [`crate::harness::port_signal_names`].
     pub harness_net_names: HashMap<String, String>,
+    /// The sheet's name, for the report.
+    pub sheet_name: String,
 }
 
 pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> SchematicSheet {

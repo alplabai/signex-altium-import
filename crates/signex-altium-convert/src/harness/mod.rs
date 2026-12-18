@@ -5,6 +5,7 @@ mod bundles;
 mod connector;
 mod definitions;
 mod labels;
+mod lost;
 mod names;
 
 use std::collections::BTreeSet;
@@ -55,6 +56,7 @@ pub(crate) fn convert(
     }
     sheet_entries(&bundles, sheet, report);
     ports(doc, &bundles, frame, sheet, report);
+    lost::bundles(doc, opts, &bundles, report);
     if opts.port_scope == PortScope::Global {
         global_signals(doc, opts, &bundles, frame, sheet, report);
     }

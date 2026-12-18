@@ -167,6 +167,11 @@ impl<'a> Bundles<'a> {
         self.harness.contains(&class)
     }
 
+    /// Every bundle that holds a harness object, in sheet order.
+    pub(super) fn harness_classes(&self) -> BTreeSet<usize> {
+        self.harness.iter().copied().collect()
+    }
+
     /// The types the bundle's connectors carry.
     pub(super) fn connector_types(&self, class: usize) -> BTreeSet<&'a str> {
         (0..self.doc.harness.connectors.len())
