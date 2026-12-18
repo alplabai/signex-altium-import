@@ -23,12 +23,11 @@ fn offset_sheet(side: u8, offset: f64) -> SchDoc {
         entries: (1..5).map(entry).collect(),
     };
     let away = Pt::new(0.0, 0.0);
-    let mut d = SchDoc::default();
-    d.wires = c
-        .entries
-        .iter()
-        .map(|e| vec![away, c.entry_point(e)])
-        .collect();
+    let wires = c.entries.iter().map(|e| vec![away, c.entry_point(e)]);
+    let mut d = SchDoc {
+        wires: wires.collect(),
+        ..Default::default()
+    };
     d.harness.wires.push(vec![away, c.tip()]);
     d.harness.connectors.push(c);
     d
