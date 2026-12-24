@@ -719,6 +719,50 @@ fn an_unplated_hole_with_copper_around_it_is_not_written() {
     assert_eq!(fp.pads[3].kind, PadKind::NptHole);
 }
 
+/// Copper with corners that is as large as an unplated hole reaches past
+/// it at the corners: the footprint is written, and the lost corners said.
+#[test]
+fn corners_around_an_unplated_hole_are_written_away_and_said() {
+    let hole = |shape: apcb::PadShape, slot: bool| {
+        move |f: &mut apcb::Footprint| {
+            let pin5 = &mut f.primitives.pads[3];
+            pin5.plated = false;
+            let size = if slot {
+                pin5.hole_shape = apcb::HoleShape::Slot;
+                pin5.slot_length = 80.0;
+                Pt::new(80.0, pin5.hole)
+            } else {
+                Pt::new(pin5.hole, pin5.hole)
+            };
+            (pin5.size_top, pin5.size_mid, pin5.size_bottom) = (size, size, size);
+            (pin5.shape_top, pin5.shape_bottom) = (shape, shape);
+        }
+    };
+    let corners = |report: &Report| -> Vec<String> {
+        report
+            .items()
+            .iter()
+            .filter(|i| i.code == "footprint.unplated_corners_dropped")
+            .map(|i| i.message.clone())
+            .collect()
+    };
+    let (fp, report) = written(convert_with("Four pads", hole(apcb::PadShape::Rect, false)));
+    assert_eq!(fp.pads[3].kind, PadKind::NptHole);
+    assert_eq!(
+        corners(&report),
+        [
+            "footprint Four pads: copper corners around the unplated hole of pad(s) Pin5 are not written"
+        ]
+    );
+    let (_, report) = written(convert_with(
+        "Four pads",
+        hole(apcb::PadShape::Round, false),
+    ));
+    assert!(corners(&report).is_empty());
+    let (_, report) = written(convert_with("Four pads", hole(apcb::PadShape::Rect, true)));
+    assert_eq!(corners(&report).len(), 1);
+}
+
 /// An unplated slot is judged along its own axis: copper as long and as
 /// wide as the slot is no ring; copper wider across it is, and so is inner
 /// copper larger than the slot.

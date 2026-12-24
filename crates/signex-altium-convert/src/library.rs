@@ -573,6 +573,23 @@ fn footprint(
             serde_json::json!({ "pads": zero }),
         );
     }
+    let cornered: Vec<&str> = p
+        .pads
+        .iter()
+        .filter(|x| unplated_corners_lost(x))
+        .map(|x| x.name.as_str())
+        .collect();
+    if !cornered.is_empty() {
+        report.warn_detail(
+            "footprint.unplated_corners_dropped",
+            format!(
+                "footprint {}: copper corners around the unplated hole of pad(s) {} are not written",
+                f.name,
+                cornered.join(", ")
+            ),
+            serde_json::json!({ "footprint": f.name, "pads": cornered }),
+        );
+    }
 
     let mut courtyard: Vec<([f64; 2], [f64; 2])> = Vec::new();
     let mut copper_lines = 0usize;
@@ -833,26 +850,74 @@ fn place_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
             p.name, layer.0
         ));
     }
-    // The hole's extent along the pad's own x and y: a slot is as long as
-    // its length along its axis and as wide as the drill across it.
-    let slotted = p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole;
-    let across = near_angle(p.hole_rotation, 90.0) || near_angle(p.hole_rotation, 270.0);
-    let (hx, hy) = match (slotted, across) {
-        (false, _) => (p.hole, p.hole),
-        (true, false) => (p.slot_length, p.hole),
-        (true, true) => (p.hole, p.slot_length),
-    };
-    let wider = |s: &Pt| s.x.abs() > hx + 1e-6 || s.y.abs() > hy + 1e-6;
-    let mids = p.layers.iter().flat_map(|l| l.mid_sizes.iter());
-    let mut sizes = [&p.size_top, &p.size_mid, &p.size_bottom]
-        .into_iter()
-        .chain(mids);
-    if kind == PadKind::NptHole && sizes.any(wider) {
+    let (hx, hy) = hole_extent(p);
+    let wider = |(s, _): &(Pt, bool)| s.x.abs() > hx + 1e-6 || s.y.abs() > hy + 1e-6;
+    if kind == PadKind::NptHole && copper_layers(p).iter().any(wider) {
         refusals.push(format!(
             "pad {} is an unplated hole with copper larger than the hole, which a library pad does not hold",
             p.name
         ));
     }
+}
+
+/// The hole's extent along the pad's own x and y: a slot is as long as its
+/// length along its axis and as wide as the drill across it.
+fn hole_extent(p: &apcb::Pad) -> (f64, f64) {
+    let slotted = p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole;
+    let across = near_angle(p.hole_rotation, 90.0) || near_angle(p.hole_rotation, 270.0);
+    match (slotted, across) {
+        (false, _) => (p.hole, p.hole),
+        (true, false) => (p.slot_length, p.hole),
+        (true, true) => (p.hole, p.slot_length),
+    }
+}
+
+/// Each copper layer of a pad as its size and whether its shape has
+/// corners (a rectangle, an octagon, or a rounded rectangle under 100 %):
+/// top, the main block's mid, bottom, then the per-layer block's mids.
+fn copper_layers(p: &apcb::Pad) -> Vec<(Pt, bool)> {
+    let cornered_code = |code: u8, radius: Option<u8>| match code {
+        2 | 3 => true,
+        9 => radius.is_none_or(|r| r < 100),
+        _ => false,
+    };
+    let cornered = |s: APadShape, radius: Option<u8>| match s {
+        APadShape::Round => false,
+        APadShape::Rect | APadShape::Octagonal => true,
+        APadShape::RoundedRect => radius.is_none_or(|r| r < 100),
+    };
+    let radii = p.layers.as_ref().map(|l| l.corner_radii.as_slice());
+    let radius = |i: usize| radii.and_then(|r| r.get(i).copied());
+    let mut out = vec![
+        (p.size_top, cornered(p.shape_top, Some(p.corner_radius_pct))),
+        (p.size_mid, cornered_code(p.shape_codes[1], None)),
+        (p.size_bottom, cornered(p.shape_bottom, radius(31))),
+    ];
+    if let Some(l) = &p.layers {
+        for (i, s) in l.mid_sizes.iter().enumerate() {
+            let code = l.mid_shapes.get(i).copied().unwrap_or(1);
+            let alt = l.shapes.as_ref().and_then(|a| a.get(i + 1).copied());
+            let corners = match alt {
+                Some(9) => cornered_code(9, radius(i + 1)),
+                _ => cornered_code(code, None),
+            };
+            out.push((*s, corners));
+        }
+    }
+    out
+}
+
+/// Whether an unplated hole's copper has corners that reach past the hole:
+/// a layer whose side reaches the hole's size and whose shape has corners.
+/// The pad is written as the hole alone, so those corners are lost.
+fn unplated_corners_lost(p: &apcb::Pad) -> bool {
+    if p.hole <= 0.0 || p.plated {
+        return false;
+    }
+    let (hx, hy) = hole_extent(p);
+    copper_layers(p)
+        .iter()
+        .any(|(s, corners)| *corners && (s.x.abs() >= hx - 1e-6 || s.y.abs() >= hy - 1e-6))
 }
 
 /// How close (degrees) two stored angles must be to count as the same.

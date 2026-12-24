@@ -58,6 +58,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("footprint.pad_paste_removed", A),
     ("footprint.pad_mask_removed", A),
     ("footprint.pad_mode_zero", A),
+    ("footprint.unplated_corners_dropped", D),
     ("footprint.slotted_drill", I),
     // Boards.
     ("pcb.keepout_line_no_width", D),

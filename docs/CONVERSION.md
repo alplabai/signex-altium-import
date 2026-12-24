@@ -308,6 +308,9 @@ Reported and written:
   (`footprint.pad_paste_removed`, `footprint.pad_mask_removed`, with the
   pad and the value), since the reading of the mode bytes is only partly
   proven (`docs/FORMAT_NOTES.md`);
+- an unplated hole whose copper is as large as the hole on a side and has
+  corners, once per footprint (`footprint.unplated_corners_dropped`): the
+  corners past the hole are not written;
 - pads with a mode byte of 0, once per footprint
   (`footprint.pad_mode_zero`): what 0 means is not proven, and it is read
   as following the rule;
@@ -730,6 +733,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline with regular-octagon cuts (the cut is not read from the file) |
 | `footprint.pad_paste_margin_board_rule` | approximated | A pad's own paste expansion is written as its paste margin, but a board uses its own paste rule (detail `pad`, `margin_mm`) |
 | `footprint.pad_mask_margin_board_rule` | approximated | A pad's own solder mask expansion is written as its mask margin, but a board uses its own mask rule (detail `pad`, `margin_mm`) |
+| `footprint.unplated_corners_dropped` | dropped | An unplated hole's copper is as large as the hole on a side and has corners (a rectangle, an octagon, or a rounded rectangle under 100 %): the pad is written as the hole, and the corners past it are lost. Once per footprint, naming it and the pads (detail `footprint`, `pads`) |
 | `footprint.slotted_drill` | info | A footprint has a slotted drill, written exactly: slot length, and its axis as the pad's hole rotation (Y flip negates it). A board places it and its drill file cuts it as written (signex #3128). Only quarter turns: a slot turned otherwise is not written. Once per footprint, naming it (detail `footprint`). Replaces `pad.slot_not_placeable`. |
 | `pcb.keepout_line_no_width` | dropped | Keepout line or arc with no width not imported |
 | `pcb.keepout_non_copper` | dropped | Keepout on a non-copper layer not imported |
