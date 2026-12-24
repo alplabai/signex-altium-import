@@ -202,6 +202,9 @@ pub struct Pad {
     pub hole_shape: HoleShape,
     /// Slot length for [`HoleShape::Slot`].
     pub slot_length: f64,
+    /// The slot's axis, degrees counter-clockwise from the pad's own x
+    /// axis (the pad's rotation turns it further).
+    pub hole_rotation: f64,
     /// Top-layer corner radius, percent of the shorter side's half.
     pub corner_radius_pct: u8,
     /// The pad's place among all records of its primitive stream, from 1
@@ -897,7 +900,8 @@ fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
         _ => HoleShape::Round,
     };
     pad.slot_length = coord(&mut r, "slot length")?;
-    r.skip(8, "hole rotation")?;
+    let rotation = r.f64("hole rotation")?;
+    pad.hole_rotation = if rotation.is_finite() { rotation } else { 0.0 };
     r.skip(32 * 4 * 2, "offsets")?;
     let has_alt = r.u8("alt shapes present")? != 0;
     let alt: Vec<u8> = r.take(32, "alt shapes")?.to_vec();

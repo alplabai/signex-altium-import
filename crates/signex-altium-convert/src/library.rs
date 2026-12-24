@@ -16,7 +16,8 @@ use signex_library::primitive::symbol::{
     SymbolGraphicKind, SymbolPin,
 };
 
-use crate::footprint_areas;
+use crate::footprint_areas::{self, ProveJoin};
+use crate::pad_joins::PadJoins;
 use crate::pcb::{LayerNames, arc_polyline, is_full};
 use crate::refs::{resolve_in_library, resolve_shape};
 use crate::report::Report;
@@ -445,7 +446,11 @@ fn graphics(shape: &Shape, part_number: u8, report: &mut Report) -> Vec<SymbolGr
 /// Every footprint of a PCB library, in one file.
 pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> FootprintFile {
     let names = LayerNames::from_params(&lib.params, &lib.layer_kinds);
-    let mut fps = lib.footprints.iter().map(|f| footprint(f, &names, report));
+    // A footprint library has no rows: copper joining pads stays unproven.
+    let mut fps = lib
+        .footprints
+        .iter()
+        .map(|f| footprint(f, &names, &|_| None, report));
     let first = fps
         .next()
         .unwrap_or_else(|| Footprint::empty(name.to_string()));
@@ -457,10 +462,13 @@ pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> Footprin
 
 /// Every footprint of a PCB library with the ids the caller chose (one per
 /// footprint). Report items name `<library>:<footprint>` and carry the id.
+/// `joins` holds the database rows that use each footprint, which can prove
+/// that copper joining pads of different numbers joins one net.
 pub fn footprints_scoped(
     lib: &PcbLib,
     library: &str,
     ids: &[uuid::Uuid],
+    joins: &PadJoins,
     report: &mut Report,
 ) -> Vec<Footprint> {
     let names = LayerNames::from_params(&lib.params, &lib.layer_kinds);
@@ -470,7 +478,8 @@ pub fn footprints_scoped(
         .zip(ids)
         .map(|(f, id)| {
             report.set_scope_with_id(format!("{library}:{}", f.name), id);
-            let mut fp = footprint(f, &names, report);
+            let prove = |pads: &[String]| joins.prove(library, &f.name, pads);
+            let mut fp = footprint(f, &names, &prove, report);
             fp.uuid = *id;
             fp
         })
@@ -506,7 +515,12 @@ fn slot(layer: Layer, names: &LayerNames) -> Option<Slot> {
     }
 }
 
-fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Footprint {
+fn footprint(
+    f: &apcb::Footprint,
+    names: &LayerNames,
+    prove: &ProveJoin<'_>,
+    report: &mut Report,
+) -> Footprint {
     let mut fp = Footprint::empty(f.name.clone());
     let p = &f.primitives;
     fp.pads = p.pads.iter().map(|x| pad(x, report)).collect();
@@ -603,7 +617,7 @@ fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Fo
         };
         push(&mut fp, t.common.layer, g, report);
     }
-    for (layer, g) in footprint_areas::add_areas(f, names, &mut fp, report) {
+    for (layer, g) in footprint_areas::add_areas(f, names, prove, &mut fp, report) {
         // A filled area on a courtyard layer is a closed outline.
         if matches!(slot(layer, names), Some(Slot::Courtyard))
             && let FpGraphicKind::Polygon { vertices } = &g.kind
@@ -634,9 +648,9 @@ fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Fo
         .any(|p| p.drill.as_ref().is_some_and(|d| d.slot_length.is_some()))
     {
         report.warn_detail(
-            "pad.slot_not_placeable",
+            "footprint.slotted_drill",
             format!(
-                "footprint {} has a slot: Signex cannot place this footprint on a board until slotted drills are supported (signex #3128); the footprint is written exactly",
+                "footprint {} has a slotted drill, written exactly: its length and its axis turned with the pad, which a board places and drills as written",
                 fp.name
             ),
             serde_json::json!({ "footprint": fp.name }),
@@ -775,11 +789,15 @@ fn pad(p: &apcb::Pad, report: &mut Report) -> Pad {
             );
             mm(e)
         });
+    let slotted = drilled && p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole;
     let drill = drilled.then(|| Drill {
         diameter: mm(p.hole),
-        slot_length: (p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole)
-            .then(|| mm(p.slot_length)),
+        slot_length: slotted.then(|| mm(p.slot_length)),
     });
+    // The slot's axis turns from the pad's own x axis; the Y flip negates
+    // the turn, as it does the pad's.
+    let hole_rotation_deg =
+        (slotted && deg(-p.hole_rotation) != 0.0).then(|| deg(-p.hole_rotation));
     Pad {
         number: p.name.clone(),
         kind,
@@ -789,6 +807,7 @@ fn pad(p: &apcb::Pad, report: &mut Report) -> Pad {
         rotation: deg(-p.rotation),
         layers: layers.into_iter().map(LayerId::new).collect(),
         drill,
+        hole_rotation_deg,
         corner_radius_pct: (p.shape_top == APadShape::RoundedRect)
             .then(|| f64::from(p.corner_radius_pct)),
         paste_margin,

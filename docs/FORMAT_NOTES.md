@@ -249,7 +249,9 @@ mid-layer shapes, one reserved byte, hole shape (0 round, 1 square, 2
 slot), slot length, hole rotation (f64), 32 × (x, y) offsets, a
 "per-layer shapes present" byte, 32 per-layer shapes (9 = rounded
 rectangle) and 32 corner radii (percent of half the short side), with
-index 0 for the top layer.
+index 0 for the top layer. The hole rotation turns the slot's axis from
+the pad's own x axis, counter-clockwise: in the libraries checked so far,
+slots along a tall pad's long side carry 90 or 270, the others 0.
 
 **Pad mask and paste expansion.** After the plated byte, the pad main
 block holds the paste expansion (`i32` coordinate at offset 86) and the

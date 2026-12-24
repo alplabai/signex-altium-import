@@ -14,8 +14,13 @@ use signex_types::pcb::Point;
 use signex_types::pcb_pad_shape::outline_fault;
 
 use crate::library::fxy;
+use crate::pad_joins::JoinProof;
 use crate::pcb::{LayerNames, rect_corners};
 use crate::report::Report;
+
+/// Proves that the pads of the given numbers are one net in every use of
+/// the footprint (`crate::pad_joins`); `None` when nothing proves it.
+pub(crate) type ProveJoin<'a> = dyn Fn(&[String]) -> Option<JoinProof> + 'a;
 
 /// How far (mils) a pad's box is shrunk to test that a region covers it,
 /// and grown to test that the two touch: a region drawn on the pad's own
@@ -44,6 +49,7 @@ struct Area<'a> {
 pub(crate) fn add_areas(
     f: &apcb::Footprint,
     names: &LayerNames,
+    prove: &ProveJoin<'_>,
     fp: &mut Footprint,
     report: &mut Report,
 ) -> Vec<(Layer, FpGraphic)> {
@@ -67,7 +73,7 @@ pub(crate) fn add_areas(
     });
     let mut graphics = Vec::new();
     for area in regions.chain(fills) {
-        if let Some(g) = add_area(&area, f, names, fp, report) {
+        if let Some(g) = add_area(&area, f, names, prove, fp, report) {
             graphics.push((area.common.layer, g));
         }
     }
@@ -78,6 +84,7 @@ fn add_area(
     area: &Area<'_>,
     f: &apcb::Footprint,
     names: &LayerNames,
+    prove: &ProveJoin<'_>,
     fp: &mut Footprint,
     report: &mut Report,
 ) -> Option<FpGraphic> {
@@ -105,7 +112,7 @@ fn add_area(
         return None;
     }
     if layer.is_copper() || layer == Layer::MULTI_LAYER {
-        add_copper(area, f, names, boundary, fp, report);
+        add_copper(area, f, names, prove, boundary, fp, report);
         return None;
     }
     match layer {
@@ -196,6 +203,7 @@ fn add_copper(
     area: &Area<'_>,
     f: &apcb::Footprint,
     names: &LayerNames,
+    prove: &ProveJoin<'_>,
     boundary: Polygon,
     fp: &mut Footprint,
     report: &mut Report,
@@ -257,6 +265,38 @@ fn add_copper(
                         area.what
                     ),
                     serde_json::json!({ "pad": number, "layer": label }),
+                );
+                fp.pads.push(pad);
+            }
+            Err(fault) => unconvertible(area, names, &fault, fp, report),
+        }
+        return;
+    }
+    // Pads of different numbers that every use proves one net: the copper
+    // is a pad of the first number, which a board puts on that net.
+    if numbers.len() > 1
+        && let Some(proof) = prove(&numbers)
+    {
+        match copper_pad(&numbers[0], label, &boundary) {
+            Ok(pad) => {
+                report.warn_detail(
+                    "footprint.region_pads_joined",
+                    format!(
+                        "copper {} joins pads {} of footprint {}; every one of the {} database rows that use the footprint lands them on pin {}, so it is written as a pad numbered {} with no paste, and Signex opens the solder mask over it",
+                        area.what,
+                        numbers.join(", "),
+                        fp.name,
+                        proof.rows,
+                        proof.pin,
+                        numbers[0]
+                    ),
+                    serde_json::json!({
+                        "footprint": fp.name,
+                        "pads": numbers,
+                        "pin": proof.pin,
+                        "rows": proof.rows,
+                        "layer": label,
+                    }),
                 );
                 fp.pads.push(pad);
             }

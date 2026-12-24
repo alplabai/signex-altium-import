@@ -20,6 +20,7 @@ pub mod harness;
 mod keepouts;
 pub mod library;
 pub mod libset;
+pub mod pad_joins;
 mod part_value;
 pub mod paths;
 pub mod pcb;

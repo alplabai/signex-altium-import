@@ -263,6 +263,9 @@ fn a_slotted_pad_is_written_exactly_and_reported_once_per_footprint() {
         pad.hole_shape = altium_format::pcb::HoleShape::Slot;
         pad.slot_length = 80.0;
     }
+    // The second slot runs along the pad's y axis: 90 degrees from its x
+    // axis, counter-clockwise with Y up, so 270 in the Y-down editor frame.
+    fp.primitives.pads[1].hole_rotation = 90.0;
     let mut report = Report::default();
     let file = footprint_file(&lib, "Simple", &mut report);
     let back = FootprintFile::from_toml_str(&file.to_toml_string().unwrap()).unwrap();
@@ -280,17 +283,19 @@ fn a_slotted_pad_is_written_exactly_and_reported_once_per_footprint() {
     assert_eq!(slotted.len(), 2);
     assert!((slotted[0].diameter - 1.016).abs() < 1e-6);
     assert!((slotted[0].slot_length.unwrap() - 2.032).abs() < 1e-6);
+    assert_eq!(four.pads[0].hole_rotation_deg, None);
+    assert_eq!(four.pads[1].hole_rotation_deg, Some(270.0));
     let items: Vec<_> = report
         .items()
         .iter()
-        .filter(|i| i.code == "pad.slot_not_placeable")
+        .filter(|i| i.code == "footprint.slotted_drill")
         .collect();
     assert_eq!(items.len(), 1);
     assert_eq!(
         items[0].severity,
-        signex_altium_convert::report::Severity::Approximated
+        signex_altium_convert::report::Severity::Info
     );
-    assert!(items[0].message.contains("#3128"));
+    assert!(items[0].message.contains("Four pads"));
 }
 
 #[test]

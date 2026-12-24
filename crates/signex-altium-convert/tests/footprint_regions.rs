@@ -360,7 +360,7 @@ fn a_board_pad_carries_no_paste_margin() {
 }
 
 #[test]
-fn a_slotted_footprint_is_named_with_the_word_slot() {
+fn a_slotted_footprint_is_named_and_not_approximated() {
     let (_, report) = convert_with("Four pads", |f| {
         let pad = &mut f.primitives.pads[3];
         pad.hole_shape = apcb::HoleShape::Slot;
@@ -369,9 +369,9 @@ fn a_slotted_footprint_is_named_with_the_word_slot() {
     let item = report
         .items()
         .iter()
-        .find(|i| i.code == "pad.slot_not_placeable")
+        .find(|i| i.code == "footprint.slotted_drill")
         .unwrap();
-    assert_eq!(item.severity, Severity::Approximated);
+    assert_eq!(item.severity, Severity::Info);
     assert!(
         item.message.contains("Four pads") && item.message.contains("slot"),
         "{}",

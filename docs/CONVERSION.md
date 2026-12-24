@@ -241,7 +241,8 @@ goes, by its layer and flags, to:
 | Keepout (on the keep-out layer, or flagged keepout on top or bottom copper) | A keepout of everything (`keepouts`) on that copper layer; the keep-out layer gives one on top and one on bottom copper. Per-object restrictions are not kept (`footprint.keepout_restrictions_merged`) |
 | Copper region whose `PADINDEX` names a surface pad on its layer that it covers | That pad's custom outline, in the pad's frame (`footprint.region_pad_shape`). Its mask and paste follow the outline. |
 | Other copper that belongs to one pad: its `PADINDEX` names the pad, or every pad it touches on its layer has the same number | A pad of that number with the region as its custom outline, on the copper layer and its mask, with no paste. A library pad cannot be copper alone (one listing neither mask nor paste gets both when fabricated), so Signex opens the mask over it (`footprint.region_pad_copper`) |
-| Copper that touches no pad, or pads of different numbers | A copper area (`pours`, solid, no net) (`footprint.region_copper_area`) |
+| Copper that touches pads of different numbers which every database row using the footprint lands on one pin | A pad of the first number, as the row above (`footprint.region_pads_joined`); see "Pads joined by copper" |
+| Copper that touches no pad, or pads of different numbers not proven one net | A copper area (`pours`, solid, no net) (`footprint.region_copper_area`) |
 | Top or bottom paste | A paste aperture (`paste_apertures`); see "Pad paste and paste windows" |
 | Top or bottom solder mask | A solder mask opening (`mask_openings`) |
 | Silkscreen and fab layers | A filled polygon graphic (polarity and pin-1 marks are kept) |
@@ -261,6 +262,25 @@ an outline of fewer than 3 corners, a pad outline that crosses itself, and a
 Signex keeps copper areas, keepouts, mask openings and paste apertures in the
 library but refuses to place a footprint that holds any of them on a board.
 Such a footprint gets one `footprint.not_placeable` error listing them.
+
+### Pads joined by copper
+
+A copper region or fill that touches pads of different numbers joins them.
+They count as one net only when that holds for every use of the footprint,
+which only a database library shows: every row that uses the footprint
+(default or alternate) lands each of those pads on a pin of its symbol, and
+the pins landing on them are one electrical point (one pin, or pins stacked
+at one end in one unit, in each body style). Rows carry no pin map, so pin
+`n` lands on pad `n`. Then the copper is written as a pad numbered as the
+first of those pads (in text order), with no paste, and the report item
+names the footprint, the pads, the pin and the number of rows
+(`footprint.region_pads_joined`). A row that does not land them on one
+point, a row whose symbol was not read, a footprint no row uses, and every
+footprint of a plain footprint library leave the copper a copper area, which
+keeps the footprint off a board.
+
+A part placed later whose pins put those pads on different nets gets a
+short where the pad overlaps them; the board's rule check reports it.
 
 ### Pad paste and paste windows
 
@@ -624,6 +644,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.copper_track_dropped` | dropped | Copper track inside a library footprint not imported |
 | `footprint.region_pad_shape` | info | A copper region linked to a pad became the pad's custom outline (detail `pad`) |
 | `footprint.region_pad_copper` | approximated | A copper region or fill of one pad written as a copper-only pad with the pad's number (detail `pad`, `layer`) |
+| `footprint.region_pads_joined` | approximated | Copper joining pads of different numbers that every database row lands on one pin written as a pad of the first number (detail `footprint`, `pads`, `pin`, `rows`, `layer`) |
 | `footprint.region_copper_area` | approximated | A copper region or fill that belongs to no one pad written as a footprint copper area (detail `layer`, `touches_pads`) |
 | `footprint.region_unconvertible` | error | A region or fill could not be converted and was not written; the footprint is not usable (detail `footprint`, `primitive`, `layer`, `reason`) |
 | `footprint.keepout_restrictions_merged` | approximated | A footprint keepout with per-object restrictions written as a keepout of everything (detail `restrictions`) |
@@ -631,7 +652,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline replaced by its bounding box |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline with regular-octagon cuts (the cut is not read from the file) |
 | `footprint.pad_paste_margin_board_rule` | approximated | A pad's own paste expansion is written as its paste margin, but a board uses its own paste rule (detail `pad`, `paste_margin_mm`) |
-| `pad.slot_not_placeable` | approximated | A footprint has a slotted drill. It is written exactly (slot length kept), but Signex cannot place it on a board until slotted drills are supported (signex #3128). Once per footprint, naming it (detail `footprint`). |
+| `footprint.slotted_drill` | info | A footprint has a slotted drill, written exactly: slot length, and its axis as the pad's hole rotation (Y flip negates it). A board places it and its drill file cuts it as written (signex #3128). Once per footprint, naming it (detail `footprint`). Replaces `pad.slot_not_placeable`. |
 | `pcb.keepout_line_no_width` | dropped | Keepout line or arc with no width not imported |
 | `pcb.keepout_non_copper` | dropped | Keepout on a non-copper layer not imported |
 | `pcb.footprint_keepout_moved` | approximated | Footprint keepout becomes a board keepout that does not move with the footprint |

@@ -26,6 +26,7 @@ use signex_library::{FootprintFile, LifecycleState};
 use uuid::Uuid;
 
 use crate::library::{footprints_scoped, symbols_scoped};
+use crate::pad_joins::{PadJoins, PinEnd};
 use crate::report::{Item, ItemKind, Report, Severity};
 use bind::FootprintIndex;
 use snxlib::{epoch, library_text};
@@ -318,6 +319,36 @@ pub fn slug(name: &str) -> String {
     }
 }
 
+/// The database rows that use each footprint, with the pins of each row's
+/// symbol (`crate::pad_joins`). Rows carry no pin map, so pin `n` lands on
+/// pad `n`. A row whose symbol is not among the sources proves nothing.
+/// Empty without a database: a footprint no row uses stays unproven.
+fn pad_joins(sources: &[SourceLib]) -> PadJoins {
+    let mut pins: HashMap<(String, String), Vec<PinEnd>> = HashMap::new();
+    for s in sources {
+        if let SourceBody::Sch(lib) = &s.body {
+            for c in &lib.components {
+                pins.entry((s.name.to_lowercase(), c.lib_reference.to_lowercase()))
+                    .or_insert_with(|| PinEnd::of(c));
+            }
+        }
+    }
+    let mut joins = PadJoins::default();
+    for s in sources {
+        let SourceBody::Database(d) = &s.body else {
+            continue;
+        };
+        for row in &d.rows {
+            let symbol = (row.symbol.0.to_lowercase(), row.symbol.1.to_lowercase());
+            let row_pins = pins.get(&symbol).cloned();
+            for (lib, name) in &row.footprints {
+                joins.add_use((lib.as_str(), name.as_str()), row_pins.clone());
+            }
+        }
+    }
+    joins
+}
+
 pub fn build_library(
     sources: &[SourceLib],
     opts: &LibraryOptions,
@@ -423,6 +454,8 @@ pub fn build_library(
     let mut footprint_ids: Vec<Uuid> = Vec::new();
     let mut model_counts = models::ModelCounts::default();
 
+    let joins = pad_joins(sources);
+
     // Footprints first: parts bind to them by name.
     let mut index = FootprintIndex::default();
     for s in &sorted {
@@ -449,7 +482,7 @@ pub fn build_library(
             (&filtered, kept.iter().map(|&i| all_ids[i]).collect())
         };
         source.footprints += lib.footprints.len();
-        let fps = footprints_scoped(lib, &s.name, &ids, report);
+        let fps = footprints_scoped(lib, &s.name, &ids, &joins, report);
         for (mut fp, src_fp) in fps.into_iter().zip(&lib.footprints) {
             fp.released = s.released;
             let model = models::resolve(
