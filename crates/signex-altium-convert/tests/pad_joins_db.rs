@@ -35,6 +35,10 @@ fn footprints_with(outline: &[(f64, f64)], params: &[u8]) -> SourceLib {
         .iter_mut()
         .find(|f| f.name == "Four pads")
         .unwrap();
+    // The sample stores Pin5 as an unplated hole with copper around it,
+    // which refuses the footprint; plate it, so a refusal here is the
+    // joined copper's own.
+    four.primitives.pads[3].plated = true;
     four.primitives.regions.push(Region {
         common: Common {
             layer: Layer::TOP,
@@ -171,7 +175,18 @@ fn one_row_that_keeps_the_pads_apart_keeps_the_footprint_and_its_parts_out() {
     let (b, report) = convert(&[symbols(), footprints(), database(&["Stacked", "Apart"])]);
     assert!(four_pads(&b).is_none());
     let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
-    assert!(codes.contains(&"footprint.not_written"));
+    let refusal = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.not_written")
+        .unwrap();
+    assert!(
+        refusal
+            .message
+            .contains("joins pads Pin1, Pin2, which no database row proves one net"),
+        "{}",
+        refusal.message
+    );
     assert!(!codes.contains(&"footprint.region_pads_joined"));
     // Both rows name the footprint, so neither part is written.
     assert_eq!(b.written.parts, 0);

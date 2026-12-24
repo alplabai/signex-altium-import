@@ -69,9 +69,37 @@ fn convert_with(
     name: &str,
     edit: impl FnOnce(&mut apcb::Footprint),
 ) -> (Option<Footprint>, Report) {
-    let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
+    let mut lib = sample_lib();
     edit(lib.footprints.iter_mut().find(|f| f.name == name).unwrap());
     convert_lib(&lib, name)
+}
+
+/// The sample library with "Four pads" Pin5 plated. The sample stores Pin5
+/// as an unplated hole with copper around it, which refuses the footprint
+/// (`the_unedited_sample_four_pads_is_refused_for_its_unplated_ring`); the
+/// tests here edit a footprint that is otherwise written, so each refusal
+/// they expect has their own reason.
+fn sample_lib() -> PcbLib {
+    let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
+    let four = lib
+        .footprints
+        .iter_mut()
+        .find(|f| f.name == "Four pads")
+        .unwrap();
+    assert_eq!(four.primitives.pads[3].name, "Pin5");
+    assert!(!four.primitives.pads[3].plated, "the sample changed");
+    four.primitives.pads[3].plated = true;
+    lib
+}
+
+#[test]
+fn the_unedited_sample_four_pads_is_refused_for_its_unplated_ring() {
+    let lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
+    let why = refused(convert_lib(&lib, "Four pads"), "Four pads");
+    assert!(
+        why.contains("pad Pin5 is an unplated hole with copper larger than the hole"),
+        "{why}"
+    );
 }
 
 fn convert_lib(lib: &PcbLib, name: &str) -> (Option<Footprint>, Report) {
@@ -337,7 +365,7 @@ fn a_board_cutout_region_is_a_through_cutout_and_reported() {
 
 #[test]
 fn a_region_on_a_layer_named_as_an_outline_is_never_a_cutout() {
-    let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
+    let mut lib = sample_lib();
     // Mechanical 5 named as a component outline, with no layer-kind role.
     lib.params = Params::parse(b"|LAYER61NAME=Component Outline|");
     lib.layer_kinds.clear();
@@ -451,10 +479,11 @@ fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_is_reported_once() {
         "Four pads",
     );
     assert!(why.contains("paste mode byte 3"), "{why}");
-    refused(
+    let why = refused(
         convert_with("Four pads", |f| f.primitives.pads[0].mask_mode = Some(7)),
         "Four pads",
     );
+    assert!(why.contains("mask mode byte 7"), "{why}");
     let (_, report) = written(convert_with("Four pads", |f| {
         for p in &mut f.primitives.pads {
             p.paste_mode = Some(0);
@@ -488,7 +517,7 @@ fn copper_drawn_as_lines_arcs_or_text_is_not_written() {
         "Four pads",
     );
     assert!(why.contains("1 copper track"), "{why}");
-    refused(
+    let why = refused(
         convert_with("Four pads", |f| {
             f.primitives.arcs.push(apcb::Arc {
                 common: Common {
@@ -503,7 +532,11 @@ fn copper_drawn_as_lines_arcs_or_text_is_not_written() {
         }),
         "Four pads",
     );
-    refused(
+    assert!(
+        why.contains("1 copper track(s), arc(s) or text(s)"),
+        "{why}"
+    );
+    let why = refused(
         convert_with("Four pads", |f| {
             f.primitives.texts.push(apcb::Text {
                 common: Common {
@@ -516,6 +549,10 @@ fn copper_drawn_as_lines_arcs_or_text_is_not_written() {
             });
         }),
         "Four pads",
+    );
+    assert!(
+        why.contains("1 copper track(s), arc(s) or text(s)"),
+        "{why}"
     );
 }
 
@@ -544,7 +581,7 @@ fn a_via_outside_the_pads_is_not_written() {
     );
     assert!(why.contains("1 of its 1 via(s)"), "{why}");
     // Half on Pin1, half off.
-    refused(
+    let why = refused(
         convert_with("Four pads", |f| {
             f.primitives.vias.push(apcb::Via {
                 position: Pt::new(19.0, 0.0),
@@ -554,6 +591,7 @@ fn a_via_outside_the_pads_is_not_written() {
         }),
         "Four pads",
     );
+    assert!(why.contains("1 of its 1 via(s)"), "{why}");
 }
 
 #[test]
@@ -667,6 +705,41 @@ fn an_unplated_hole_with_copper_around_it_is_not_written() {
         pin5.size_bottom = pin5.size_top;
     }));
     assert_eq!(fp.pads[3].kind, PadKind::NptHole);
+}
+
+/// An unplated slot is judged along its own axis: copper as long and as
+/// wide as the slot is no ring; copper wider across it is, and so is inner
+/// copper larger than the slot.
+#[test]
+fn an_unplated_slot_is_judged_along_its_axis_and_on_every_layer() {
+    let slot = |turn: f64, copper: Pt, mid: Pt| {
+        move |f: &mut apcb::Footprint| {
+            let pin5 = &mut f.primitives.pads[3];
+            pin5.plated = false;
+            pin5.hole_shape = apcb::HoleShape::Slot;
+            pin5.slot_length = 80.0;
+            pin5.hole_rotation = turn;
+            pin5.size_top = copper;
+            pin5.size_bottom = copper;
+            pin5.size_mid = mid;
+        }
+    };
+    let (along, across) = (Pt::new(80.0, 39.3701), Pt::new(39.3701, 80.0));
+    let (fp, _) = written(convert_with("Four pads", slot(0.0, along, along)));
+    assert_eq!(fp.pads[3].kind, PadKind::NptHole);
+    written(convert_with("Four pads", slot(90.0, across, across)));
+    // The slot runs along y, the copper along x: a ring across the slot.
+    let why = refused(
+        convert_with("Four pads", slot(90.0, along, along)),
+        "Four pads",
+    );
+    assert!(why.contains("unplated hole with copper"), "{why}");
+    // Top and bottom fit, the inner layers do not.
+    let why = refused(
+        convert_with("Four pads", slot(0.0, along, Pt::new(90.0, 50.0))),
+        "Four pads",
+    );
+    assert!(why.contains("unplated hole with copper"), "{why}");
 }
 
 #[test]
@@ -885,7 +958,8 @@ fn a_slotted_footprint_is_named_and_not_approximated() {
 fn a_slot_turned_other_than_a_quarter_turn_is_not_written() {
     let why = refused(convert_with("Four pads", slotted(45.0)), "Four pads");
     assert!(why.contains("slot turned 45"), "{why}");
-    refused(convert_with("Four pads", slotted(f64::NAN)), "Four pads");
+    let why = refused(convert_with("Four pads", slotted(f64::NAN)), "Four pads");
+    assert!(why.contains("slot turned NaN"), "{why}");
 }
 
 #[test]
@@ -990,15 +1064,16 @@ fn a_link_to_a_pad_the_region_does_not_touch_is_not_written() {
 #[test]
 fn a_link_naming_no_pad_or_no_number_is_not_written() {
     let square = square(0.0, 0.0, 30.0);
-    for link in [
-        "|KIND=0|PADINDEX=9|",
-        "|KIND=0|PADINDEX=-1|",
-        "|KIND=0|PADINDEX=x|",
+    for (link, reason) in [
+        ("|KIND=0|PADINDEX=9|", "names record 9, which is no pad"),
+        ("|KIND=0|PADINDEX=-1|", "PADINDEX=-1 is not a record number"),
+        ("|KIND=0|PADINDEX=x|", "PADINDEX=x is not a record number"),
     ] {
-        refused(
+        let why = refused(
             with_regions("Four pads", vec![region(Layer::TOP, link, &square)]),
             "Four pads",
         );
+        assert!(why.contains(reason), "{why}");
     }
 }
 
@@ -1011,11 +1086,18 @@ fn a_region_of_an_unconfirmed_kind_is_not_written() {
     );
     assert!(why.contains("cutout in a copper pour"), "{why}");
     // KIND=2 is no board cutout until a file shows it; no KIND is no kind.
-    for params in ["|KIND=2|", "|ISBOARDCUTOUT=TRUE|"] {
-        refused(
+    for (params, reason) in [
+        (
+            "|KIND=2|",
+            "its kind 2 is not one any file read so far confirms",
+        ),
+        ("|ISBOARDCUTOUT=TRUE|", "states no kind"),
+    ] {
+        let why = refused(
             with_regions("Four pads", vec![region(Layer::TOP, params, &square)]),
             "Four pads",
         );
+        assert!(why.contains(reason), "{why}");
     }
 }
 
@@ -1051,13 +1133,15 @@ fn keepouts_paste_and_mask_regions_are_not_written() {
         b: Pt::new(160.0, 10.0),
         rotation: 0.0,
     };
-    refused(
+    let why = refused(
         convert_with("Four pads", |f| f.primitives.fills.push(fill)),
         "Four pads",
     );
+    assert!(why.contains("1 keepout region(s) or fill(s)"), "{why}");
     let mut flagged = region(Layer::TOP, "|KIND=0|", &square);
     flagged.common.keepout = true;
-    refused(with_regions("Four pads", vec![flagged]), "Four pads");
+    let why = refused(with_regions("Four pads", vec![flagged]), "Four pads");
+    assert!(why.contains("1 keepout region(s) or fill(s)"), "{why}");
 }
 
 #[test]
@@ -1087,12 +1171,16 @@ fn paste_windows_on_a_pad_without_paste_are_not_written_and_say_why() {
 
 #[test]
 fn copper_on_an_inner_layer_is_not_written() {
-    refused(
+    let why = refused(
         with_regions(
             "Four pads",
             vec![region(Layer(2), "|KIND=0|", &square(0.0, 0.0, 30.0))],
         ),
         "Four pads",
+    );
+    assert!(
+        why.contains("copper on an inner layer or on every layer"),
+        "{why}"
     );
 }
 
@@ -1111,7 +1199,7 @@ fn only_the_refused_footprint_is_left_out_and_nothing_else_is_said_of_it() {
         ],
     );
     assert!(!codes(&report).contains(&"footprint.region_pad_copper"));
-    let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
+    let mut lib = sample_lib();
     let count = footprint_file(&lib, "Simple", &mut Report::default())
         .unwrap()
         .footprints
@@ -1133,7 +1221,7 @@ fn only_the_refused_footprint_is_left_out_and_nothing_else_is_said_of_it() {
 
 #[test]
 fn a_library_whose_every_footprint_is_refused_gives_no_file() {
-    let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
+    let mut lib = sample_lib();
     for f in &mut lib.footprints {
         f.primitives.skipped.insert(0, 1);
     }

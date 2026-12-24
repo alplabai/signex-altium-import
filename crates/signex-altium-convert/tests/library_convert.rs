@@ -56,23 +56,36 @@ fn pcblib_round_trips_through_snxfpt() {
     let file = footprint_file(&lib, "Simple", &mut report).unwrap();
     let text = file.to_toml_string().unwrap();
     let back = FootprintFile::from_toml_str(&text).unwrap();
-    // Two sample footprints draw copper as lines or text, which a library
-    // footprint cannot hold: they are not written, and say so.
-    let refused: Vec<String> = report
+    // Three sample footprints are not written, and say so: two draw copper
+    // as lines or text, and "Four pads" stores Pin5 as an unplated hole
+    // with copper around it.
+    let mut refused: Vec<(String, String)> = report
         .items()
         .iter()
         .filter(|i| i.code == "footprint.not_written")
-        .map(|i| i.detail["footprint"].as_str().unwrap().to_string())
+        .map(|i| {
+            (
+                i.detail["footprint"].as_str().unwrap().to_string(),
+                i.message.clone(),
+            )
+        })
         .collect();
-    assert_eq!(refused, ["Lines shifted", "Strings on Layers"]);
-    assert_eq!(back.footprints.len(), lib.footprints.len() - 2);
-
-    let four = back
-        .footprints
-        .iter()
-        .find(|f| f.name == "Four pads")
-        .unwrap();
-    assert_eq!(four.pads.len(), 4);
+    refused.sort();
+    let names: Vec<&str> = refused.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["Four pads", "Lines shifted", "Strings on Layers"]);
+    assert!(
+        refused[0]
+            .1
+            .contains("pad Pin5 is an unplated hole with copper larger than the hole")
+    );
+    assert!(refused[1].1.contains("6 copper track(s)"));
+    assert!(
+        refused[2]
+            .1
+            .contains("3 copper track(s), arc(s) or text(s)")
+    );
+    assert_eq!(back.footprints.len(), lib.footprints.len() - 3);
+    assert!(!back.footprints.iter().any(|f| f.name == "Four pads"));
 
     let cap = back
         .footprints
@@ -266,6 +279,9 @@ fn a_slotted_pad_is_written_exactly_and_reported_once_per_footprint() {
         .iter_mut()
         .find(|f| f.name == "Four pads")
         .unwrap();
+    // The sample stores Pin5 as an unplated hole with copper around it,
+    // which refuses the footprint: plate it, so the footprint is written.
+    fp.primitives.pads[3].plated = true;
     for pad in fp.primitives.pads.iter_mut().take(2) {
         pad.hole = 40.0;
         pad.plated = true;
@@ -317,6 +333,9 @@ fn an_octagonal_pad_is_a_placeable_custom_outline() {
         .iter_mut()
         .find(|f| f.name == "Four pads")
         .unwrap();
+    // The sample stores Pin5 as an unplated hole with copper around it,
+    // which refuses the footprint: plate it, so the footprint is written.
+    fp.primitives.pads[3].plated = true;
     fp.primitives.pads[0].shape_top = altium_format::pcb::PadShape::Octagonal;
     let mut report = Report::default();
     let file = footprint_file(&lib, "Simple", &mut report).unwrap();

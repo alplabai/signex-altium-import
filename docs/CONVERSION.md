@@ -292,7 +292,9 @@ inside the copper of one pad (a surface pad, or a copper region written as
 a pad); a pad mode byte above 2; a hole shape code other than round,
 square or slot; and lands a library pad cannot hold: a pad with no hole on
 any layer but top or bottom copper, a drilled pad on one layer only, an
-unplated hole with copper larger than the hole, a square hole (written
+unplated hole with copper larger than the hole on any layer (a slot is
+measured along its own axis: its length one way, the drill across it), a
+square hole (written
 round), copper offset from the hole, a per-layer block that does not read
 whole, and on a through-hole pad bottom or inner-layer copper of another
 size, shape or corner than the top.
@@ -473,7 +475,9 @@ Signex repository is the format; `docs/APP_INTEGRATION.md` the command).
   frame has +y down, so every Altium y and angle is negated and each arc's
   start and end swap. Every footprint of every PcbLib is written; parts bind
   to them by name, case-insensitive, the first definition winning
-  (`footprint.name_collision`, approximated, names both definitions).
+  (`footprint.name_collision`, approximated, names both definitions). When
+  the first definition was not written itself, the message says so: parts
+  naming the footprint without its library are skipped.
 - **Footprint binding.** A component's PCB model marked current is the
   default footprint; its other PCB models are alternates in list order. When
   none is marked current the first is the default (`part.footprint_no_current`).

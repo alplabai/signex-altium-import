@@ -832,8 +832,21 @@ fn place_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
             p.name, layer.0
         ));
     }
-    let wider = |s: Pt| s.x.abs().max(s.y.abs()) > p.hole + 1e-6;
-    if kind == PadKind::NptHole && (wider(p.size_top) || wider(p.size_bottom)) {
+    // The hole's extent along the pad's own x and y: a slot is as long as
+    // its length along its axis and as wide as the drill across it.
+    let slotted = p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole;
+    let across = near_angle(p.hole_rotation, 90.0) || near_angle(p.hole_rotation, 270.0);
+    let (hx, hy) = match (slotted, across) {
+        (false, _) => (p.hole, p.hole),
+        (true, false) => (p.slot_length, p.hole),
+        (true, true) => (p.hole, p.slot_length),
+    };
+    let wider = |s: &Pt| s.x.abs() > hx + 1e-6 || s.y.abs() > hy + 1e-6;
+    let mids = p.layers.iter().flat_map(|l| l.mid_sizes.iter());
+    let mut sizes = [&p.size_top, &p.size_mid, &p.size_bottom]
+        .into_iter()
+        .chain(mids);
+    if kind == PadKind::NptHole && sizes.any(wider) {
         refusals.push(format!(
             "pad {} is an unplated hole with copper larger than the hole, which a library pad does not hold",
             p.name

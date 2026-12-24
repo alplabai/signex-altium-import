@@ -55,6 +55,13 @@ impl FootprintIndex {
         self.put(name, None, source)
     }
 
+    /// Whether the first footprint of `name` was refused (not written).
+    pub fn first_refused(&self, name: &str) -> bool {
+        self.by_name
+            .get(&name.trim().to_lowercase())
+            .is_some_and(|(id, _)| id.is_none())
+    }
+
     fn put(&mut self, name: &str, id: Option<Uuid>, source: &str) -> Result<(), String> {
         let key = name.trim().to_lowercase();
         if let Some((_, first)) = self.by_name.get(&key) {

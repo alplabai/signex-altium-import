@@ -319,9 +319,29 @@ fn prefixes_pick_template_classes_and_repeated_names_get_suffixes() {
 
 // --- footprint binding ---------------------------------------------------
 
+/// Make the sample's "Four pads" Pin5 a plated hole, as these tests need
+/// it written (the sample stores it unplated with copper around the hole,
+/// which refuses the footprint).
+fn plate_pin5(fp: &mut altium_format::pcb::Footprint) {
+    if fp.name != "Four pads" {
+        return;
+    }
+    let pin5 = &mut fp.primitives.pads[3];
+    assert_eq!(pin5.name, "Pin5");
+    pin5.plated = true;
+}
+
 fn pcblib_with(names: &[&str]) -> SourceLib {
     let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
-    let first = lib.footprints[0].clone();
+    let mut first = lib
+        .footprints
+        .iter()
+        .find(|f| f.name == "Four pads")
+        .unwrap()
+        .clone();
+    // "Four pads" stores Pin5 as an unplated hole with copper around it,
+    // which refuses the footprint; these tests bind written footprints.
+    plate_pin5(&mut first);
     lib.footprints = names
         .iter()
         .map(|n| {
@@ -496,9 +516,18 @@ fn sim_models_are_info_only() {
 fn footprint_coordinates_are_y_down() {
     // Pads are written with +y down: the source's y is negated, x is kept.
     let src = PcbLib::open(sample("Simple.PcbLib")).unwrap();
-    let (b, _) = convert(&[pcb("Simple.PcbLib")]);
+    let (b, r) = convert(&[pcb("Simple.PcbLib")]);
+    // Refused footprints are not written; every other one must be.
+    let mut refused: Vec<String> = r
+        .items()
+        .iter()
+        .filter(|i| i.code == "footprint.not_written")
+        .map(|i| i.detail["footprint"].as_str().unwrap().to_string())
+        .collect();
+    refused.sort();
+    assert_eq!(refused, ["Four pads", "Lines shifted", "Strings on Layers"]);
     let mut asymmetric = 0;
-    for f in &src.footprints {
+    for f in src.footprints.iter().filter(|f| !refused.contains(&f.name)) {
         let out = b
             .files
             .iter()
@@ -1173,7 +1202,11 @@ fn a_model_named_outside_the_file_is_read_from_models_dir() {
 /// a name collision: parts naming the bare name bind the first.
 #[test]
 fn a_refused_namesake_of_a_written_footprint_is_a_reported_collision() {
-    let first = pcb("Simple.PcbLib");
+    // The first "Four pads" must really be written: plate its Pin5.
+    let mut first = pcb("Simple.PcbLib");
+    if let SourceBody::Pcb(lib) = &mut first.body {
+        lib.footprints.iter_mut().for_each(plate_pin5);
+    }
     let mut second = pcb("Simple.PcbLib");
     // Libraries are read in path order: this one comes second.
     second.path = "/in/Zeta.PcbLib".into();
@@ -1185,7 +1218,14 @@ fn a_refused_namesake_of_a_written_footprint_is_a_reported_collision() {
             }
         }
     }
-    let (_, r) = convert(&[first, second]);
+    let (b, r) = convert(&[first, second]);
+    assert!(
+        !r.items()
+            .iter()
+            .any(|i| i.code == "footprint.not_written" && i.source == "Simple:Four pads"),
+        "the first one is written"
+    );
+    assert!(b.written.footprints > 0);
     let item = r
         .items()
         .iter()
@@ -1193,6 +1233,42 @@ fn a_refused_namesake_of_a_written_footprint_is_a_reported_collision() {
         .expect("the collision is reported");
     assert!(
         item.message.contains("parts bind to Simple:Four pads"),
+        "{}",
+        item.message
+    );
+    // The refusal names its own reason, not the plating.
+    let refused = r
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.not_written" && i.source == "Second:Four pads")
+        .unwrap();
+    assert!(
+        refused.message.contains("end of its primitive list"),
+        "{}",
+        refused.message
+    );
+}
+
+/// When the first footprint of a name was refused itself, a later namesake
+/// is a collision whose message says parts naming it are skipped.
+#[test]
+fn a_namesake_of_a_refused_footprint_says_parts_naming_it_are_skipped() {
+    let first = pcb("Simple.PcbLib");
+    let mut second = pcb("Simple.PcbLib");
+    second.path = "/in/Zeta.PcbLib".into();
+    second.name = "Second".into();
+    if let SourceBody::Pcb(lib) = &mut second.body {
+        lib.footprints.iter_mut().for_each(plate_pin5);
+    }
+    let (_, r) = convert(&[first, second]);
+    let item = r
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.name_collision" && i.source == "Second:Four pads")
+        .expect("the collision is reported");
+    assert!(
+        item.message
+            .contains("Simple:Four pads, which was not written"),
         "{}",
         item.message
     );
@@ -1209,7 +1285,9 @@ fn a_refused_footprint_is_listed_under_the_id_its_file_would_have() {
             .iter()
             .any(|i| i.code == "footprint.not_written" && i.message.contains("Lines shifted"))
     );
-    assert_eq!(b.refused_footprint_ids.len(), 2);
+    // Four pads (an unplated hole with copper around it), Lines shifted and
+    // Strings on Layers.
+    assert_eq!(b.refused_footprint_ids.len(), 3);
     let mut fixed = pcb("Simple.PcbLib");
     if let SourceBody::Pcb(lib) = &mut fixed.body {
         for f in &mut lib.footprints {
@@ -1219,7 +1297,7 @@ fn a_refused_footprint_is_listed_under_the_id_its_file_would_have() {
         }
     }
     let (written, _) = convert(&[fixed]);
-    assert_eq!(written.refused_footprint_ids.len(), 1);
+    assert_eq!(written.refused_footprint_ids.len(), 2);
     let now_written: Vec<_> = b
         .refused_footprint_ids
         .iter()

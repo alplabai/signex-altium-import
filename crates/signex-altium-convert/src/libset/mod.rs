@@ -323,6 +323,18 @@ pub fn slug(name: &str) -> String {
     }
 }
 
+/// The message of a name collision: parts naming the bare name bind the
+/// first footprint of it, or, when that one was refused, are skipped.
+fn collision_message(index: &FootprintIndex, name: &str, here: &str, first: &str) -> String {
+    if index.first_refused(name) {
+        format!(
+            "footprint {here} repeats {first}, which was not written; parts naming {name} without its library are skipped"
+        )
+    } else {
+        format!("footprint {here} repeats {first}; parts bind to {first}")
+    }
+}
+
 /// The database rows that use each footprint, with the pins of each row's
 /// symbol (`crate::pad_joins`). Rows carry no pin map, so pin `n` lands on
 /// pad `n`. A row whose symbol is not among the sources proves nothing.
@@ -501,7 +513,7 @@ pub fn build_library(
                     report.set_scope(here.clone());
                     report.warn_detail(
                         "footprint.name_collision",
-                        format!("footprint {here} repeats {first}; parts bind to {first}"),
+                        collision_message(&index, &src_fp.name, &here, &first),
                         json!({ "first": first, "repeat": here }),
                     );
                     report.set_scope("");
@@ -548,7 +560,7 @@ pub fn build_library(
                 report.set_scope_with_id(here.clone(), fp.uuid);
                 report.warn_detail(
                     "footprint.name_collision",
-                    format!("footprint {here} repeats {first}; parts bind to {first}"),
+                    collision_message(&index, &fp.name, &here, &first),
                     json!({ "first": first, "repeat": here }),
                 );
                 report.set_scope("");

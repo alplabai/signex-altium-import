@@ -1302,6 +1302,22 @@ mod tests {
         assert_eq!(pad.hole_shape_unknown, Some(5));
         // A block cut short does not read.
         assert!(apply_size_and_shape(&b[..400], &mut Pad::default()).is_err());
+        // The y half of the offsets runs from 403 (32 x values, then 32 y
+        // values); with "shapes present" 0, the per-layer shapes are not
+        // taken, whatever they hold.
+        b[262] = 0;
+        put(&mut b, 403, 75_000); // top y offset: 7.5 mil
+        put(&mut b, 403 + 4 * 31, -25_000); // bottom y offset: -2.5 mil
+        b[531] = 0;
+        let mut pad = Pad::default();
+        apply_size_and_shape(&b, &mut pad).unwrap();
+        let l = pad.layers.as_ref().unwrap();
+        assert_eq!(l.offset(0), (0.0, 7.5));
+        assert_eq!(l.offset(31), (5.0, -2.5));
+        assert_eq!(l.shapes, None);
+        assert_eq!(pad.shape_top, PadShape::Round);
+        assert_eq!(pad.shape_bottom, PadShape::Round);
+        assert_eq!(pad.corner_radius_pct, 0);
     }
 
     #[test]
