@@ -92,23 +92,13 @@ impl LibraryReport {
         self.unaccounted() == Counts::default()
     }
 
-    /// Source parts not written because a footprint they name was not
-    /// written (`part.footprint_not_written`, one item per part).
-    pub fn refused_parts(&self) -> usize {
+    /// Items with severity `error`: source items that were not written.
+    pub fn skipped(&self) -> usize {
         self.report
             .items()
             .iter()
-            .filter(|i| i.code == "part.footprint_not_written")
+            .filter(|i| i.severity == Severity::Error)
             .count()
-    }
-
-    /// Source parts not written for any other reason. Every source part is
-    /// counted once: written, skipped or refused. Errors of other kinds (a
-    /// footprint or symbol not written) are items of the report, not parts.
-    pub fn skipped(&self) -> usize {
-        self.source
-            .parts
-            .saturating_sub(self.written.parts + self.refused_parts())
     }
 
     pub fn to_json(&self) -> Value {
@@ -237,25 +227,7 @@ mod tests {
         assert_eq!(r.unaccounted().symbols, 1);
         r.report.push(item(ItemKind::Symbol, Severity::Error));
         assert!(r.is_complete());
-        // A symbol not written is no part skipped.
-        assert_eq!(r.skipped(), 0);
-    }
-
-    #[test]
-    fn every_source_part_is_written_skipped_or_refused_once() {
-        let mut r = LibraryReport::new("t".into());
-        r.source.parts = 4;
-        r.written.parts = 2;
-        r.report.push(item(ItemKind::Footprint, Severity::Error));
-        r.report.push(Item {
-            code: "part.footprint_not_written",
-            ..item(ItemKind::Part, Severity::Error)
-        });
-        assert_eq!((r.refused_parts(), r.skipped()), (1, 1));
-        assert_eq!(
-            r.written.parts + r.skipped() + r.refused_parts(),
-            r.source.parts
-        );
+        assert_eq!(r.skipped(), 1);
     }
 
     #[test]

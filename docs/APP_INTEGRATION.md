@@ -74,9 +74,6 @@ signex-altium-import library <input>... --output <dir>
 - Exit codes: 0 `ok`, 2 `partial` (something was dropped or not written), 1
   `failed`. An unknown option, a bad value or an unusable `--output` exits 1
   with a failed summary on stdout, even without `--json`.
-- The summary's `counts` are what was written, plus two part counts: every
-  source part is counted once, as written (`parts`), `refused` (a footprint
-  it names was not written) or `skipped` (any other reason).
 
 Status: `.SchLib` and `.PcbLib` inputs convert into one library
 (`docs/CONVERSION.md`, "Library conversion"); `--update` refreshes a library

@@ -908,16 +908,25 @@ fn copper_layers(p: &apcb::Pad) -> Vec<(Pt, bool)> {
 }
 
 /// Whether an unplated hole's copper has corners that reach past the hole:
-/// a layer whose side reaches the hole's size and whose shape has corners.
-/// The pad is written as the hole alone, so those corners are lost.
+/// a layer whose shape has corners and whose corner point (half its width,
+/// half its height) lies outside the hole, round or a slot with round
+/// ends. The pad is written as the hole alone, so those corners are lost.
+/// Octagons and rounded corners are judged by the same point, which can
+/// over-report them.
 fn unplated_corners_lost(p: &apcb::Pad) -> bool {
     if p.hole <= 0.0 || p.plated {
         return false;
     }
     let (hx, hy) = hole_extent(p);
-    copper_layers(p)
-        .iter()
-        .any(|(s, corners)| *corners && (s.x.abs() >= hx - 1e-6 || s.y.abs() >= hy - 1e-6))
+    // The hole as a stadium: a radius and the half-lengths of the straight
+    // part between its round ends (0 for a round hole).
+    let r = hx.min(hy) / 2.0;
+    let (ax, ay) = (hx / 2.0 - r, hy / 2.0 - r);
+    copper_layers(p).iter().any(|(s, corners)| {
+        let dx = (s.x.abs() / 2.0 - ax).max(0.0);
+        let dy = (s.y.abs() / 2.0 - ay).max(0.0);
+        *corners && dx.hypot(dy) > r + 1e-6
+    })
 }
 
 /// How close (degrees) two stored angles must be to count as the same.

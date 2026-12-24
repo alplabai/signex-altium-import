@@ -497,9 +497,10 @@ fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_is_reported_once() {
         .filter(|i| i.code == "footprint.pad_mode_zero")
         .collect();
     assert_eq!(zero.len(), 2);
+    // `footprint_file` sets no scope: the message names the footprint.
     let four: Vec<_> = zero
         .iter()
-        .filter(|i| i.source == "Simple:Four pads")
+        .filter(|i| i.message.starts_with("footprint Four pads:"))
         .collect();
     assert_eq!(four.len(), 1);
     assert_eq!(four[0].detail["pads"], 4);
@@ -723,7 +724,8 @@ fn an_unplated_hole_with_copper_around_it_is_not_written() {
 /// it at the corners: the footprint is written, and the lost corners said.
 #[test]
 fn corners_around_an_unplated_hole_are_written_away_and_said() {
-    let hole = |shape: apcb::PadShape, slot: bool| {
+    // `scale` sizes square copper on a round hole as a share of the drill.
+    let sized = |shape: apcb::PadShape, slot: bool, scale: f64| {
         move |f: &mut apcb::Footprint| {
             let pin5 = &mut f.primitives.pads[3];
             pin5.plated = false;
@@ -732,12 +734,13 @@ fn corners_around_an_unplated_hole_are_written_away_and_said() {
                 pin5.slot_length = 80.0;
                 Pt::new(80.0, pin5.hole)
             } else {
-                Pt::new(pin5.hole, pin5.hole)
+                Pt::new(pin5.hole * scale, pin5.hole * scale)
             };
             (pin5.size_top, pin5.size_mid, pin5.size_bottom) = (size, size, size);
             (pin5.shape_top, pin5.shape_bottom) = (shape, shape);
         }
     };
+    let hole = |shape: apcb::PadShape, slot: bool| sized(shape, slot, 1.0);
     let corners = |report: &Report| -> Vec<String> {
         report
             .items()
@@ -761,6 +764,19 @@ fn corners_around_an_unplated_hole_are_written_away_and_said() {
     assert!(corners(&report).is_empty());
     let (_, report) = written(convert_with("Four pads", hole(apcb::PadShape::Rect, true)));
     assert_eq!(corners(&report).len(), 1);
+    // A square smaller than the drill still reaches past a round hole at
+    // its corners (0.75 of the drill: corners at 0.53 of it from the
+    // centre); at 0.6 of the drill they stay inside (0.42).
+    let (_, report) = written(convert_with(
+        "Four pads",
+        sized(apcb::PadShape::Rect, false, 0.75),
+    ));
+    assert_eq!(corners(&report).len(), 1);
+    let (_, report) = written(convert_with(
+        "Four pads",
+        sized(apcb::PadShape::Rect, false, 0.6),
+    ));
+    assert!(corners(&report).is_empty());
 }
 
 /// An unplated slot is judged along its own axis: copper as long and as

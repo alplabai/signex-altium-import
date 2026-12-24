@@ -774,7 +774,6 @@ fn write_report(
         files,
         counts: Some(doc.written),
         skipped: doc.skipped(),
-        refused: doc.refused_parts(),
         warnings: doc
             .report
             .warnings()
