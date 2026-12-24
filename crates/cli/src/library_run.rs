@@ -638,8 +638,6 @@ fn avoid_user_files(
     Ok(())
 }
 
-/// A stale entry that is the same file as one being written: same name in
-/// another case (case-insensitive filesystems), or the same inode.
 /// The report item for a file an earlier run wrote that this run keeps
 /// (`why`: what keeps it). Info `code` for a file that left the source; an
 /// error when it is the file of a footprint refused this run, which did not
@@ -680,6 +678,8 @@ fn kept_item(
     }
 }
 
+/// A stale entry that is the same file as one being written: same name in
+/// another case (case-insensitive filesystems), or the same inode.
 fn names_a_written_file(path: &Path, rel: &str, files: &[(String, String)], dir: &Path) -> bool {
     let folded = rel.to_lowercase();
     if files.iter().any(|(p, _)| p.to_lowercase() == folded) {

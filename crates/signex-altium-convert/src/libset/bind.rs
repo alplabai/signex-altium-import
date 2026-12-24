@@ -39,14 +39,20 @@ impl FootprintIndex {
         self.put(name, Some(id), source)
     }
 
-    /// Add a footprint that was refused, as [`FootprintIndex::insert`] and
-    /// [`FootprintIndex::insert_in`] add a written one.
-    pub fn insert_refused(&mut self, library: &str, name: &str, source: &str) {
+    /// Add a footprint that was refused, as [`FootprintIndex::insert_in`]
+    /// and [`FootprintIndex::insert`] add a written one; when the name is
+    /// taken (by any earlier footprint, written or not, this library's
+    /// included), the source of the first definition, which parts bind to.
+    pub fn insert_refused(
+        &mut self,
+        library: &str,
+        name: &str,
+        source: &str,
+    ) -> Result<(), String> {
         self.by_pair
             .entry((library.to_lowercase(), name.trim().to_lowercase()))
             .or_insert(None);
-        // A name an earlier footprint holds keeps binding to that one.
-        let _ = self.put(name, None, source);
+        self.put(name, None, source)
     }
 
     fn put(&mut self, name: &str, id: Option<Uuid>, source: &str) -> Result<(), String> {
@@ -253,7 +259,7 @@ mod tests {
     #[test]
     fn a_refused_footprint_keeps_its_name_from_a_later_library() {
         let mut ix = FootprintIndex::default();
-        ix.insert_refused("First", "SO-8", "First:SO-8");
+        assert!(ix.insert_refused("First", "SO-8", "First:SO-8").is_ok());
         // The same name, written from a later library.
         assert!(
             ix.insert("SO-8", Uuid::from_u128(9), "Second:SO-8")
@@ -272,6 +278,43 @@ mod tests {
         let first = imp("First\u{1f}SO-8", true, &[]);
         assert_eq!(bind(&comp(vec![first]), &ix, &mut r), None);
         assert!(r.items()[0].message.contains("First:SO-8"));
+    }
+
+    #[test]
+    fn a_refused_namesake_after_a_written_footprint_is_a_collision() {
+        let mut ix = FootprintIndex::default();
+        assert!(ix.insert("SO-8", Uuid::from_u128(1), "First:SO-8").is_ok());
+        ix.insert_in("First", "SO-8", Uuid::from_u128(1));
+        // The later, refused namesake: the caller reports the collision.
+        assert_eq!(
+            ix.insert_refused("Second", "SO-8", "Second:SO-8"),
+            Err("First:SO-8".to_string())
+        );
+        // A bare name binds the first, as the collision item says.
+        let mut r = Report::default();
+        let b = bind(&comp(vec![imp("SO-8", true, &[])]), &ix, &mut r).unwrap();
+        assert_eq!(b.default, Some(Uuid::from_u128(1)));
+        // The later library's own name tells its part it was not written.
+        let mut r = Report::default();
+        let named = imp("Second\u{1f}SO-8", true, &[]);
+        assert_eq!(bind(&comp(vec![named]), &ix, &mut r), None);
+        assert_eq!(r.items()[0].code, "part.footprint_not_written");
+    }
+
+    #[test]
+    fn two_footprints_of_one_name_in_one_library_are_a_collision() {
+        let mut ix = FootprintIndex::default();
+        assert!(ix.insert("SO-8", Uuid::from_u128(1), "Lib:SO-8").is_ok());
+        ix.insert_in("Lib", "SO-8", Uuid::from_u128(1));
+        assert_eq!(
+            ix.insert_refused("Lib", "SO-8", "Lib:SO-8"),
+            Err("Lib:SO-8".to_string())
+        );
+        // The qualified name keeps the first too, as the collision item says.
+        let mut r = Report::default();
+        let named = imp("Lib\u{1f}SO-8", true, &[]);
+        let b = bind(&comp(vec![named]), &ix, &mut r).unwrap();
+        assert_eq!(b.default, Some(Uuid::from_u128(1)));
     }
 
     #[test]

@@ -1169,6 +1169,35 @@ fn a_model_named_outside_the_file_is_read_from_models_dir() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A later library's refused namesake of a written footprint is reported as
+/// a name collision: parts naming the bare name bind the first.
+#[test]
+fn a_refused_namesake_of_a_written_footprint_is_a_reported_collision() {
+    let first = pcb("Simple.PcbLib");
+    let mut second = pcb("Simple.PcbLib");
+    // Libraries are read in path order: this one comes second.
+    second.path = "/in/Zeta.PcbLib".into();
+    second.name = "Second".into();
+    if let SourceBody::Pcb(lib) = &mut second.body {
+        for f in &mut lib.footprints {
+            if f.name == "Four pads" {
+                f.primitives.skipped.insert(0, 1);
+            }
+        }
+    }
+    let (_, r) = convert(&[first, second]);
+    let item = r
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.name_collision" && i.source == "Second:Four pads")
+        .expect("the collision is reported");
+    assert!(
+        item.message.contains("parts bind to Simple:Four pads"),
+        "{}",
+        item.message
+    );
+}
+
 /// A footprint refused this run is listed with the id its file would have,
 /// the one it has when written, so an update can tell it from one that left
 /// the source.

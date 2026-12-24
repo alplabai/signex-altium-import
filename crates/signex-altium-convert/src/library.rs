@@ -538,7 +538,7 @@ fn footprint(
     // The checks below compare outlines pairwise and search the courtyard
     // for loops; a footprint whose total would pass the budget is refused
     // before any of them runs.
-    let work = check_work(f, names);
+    let work = check_work(f);
     if work > MAX_WORK {
         report.not_written(
             "footprint.not_written",
@@ -546,7 +546,7 @@ fn footprint(
                 "footprint {} is not written: it is too large to check (about {work} steps, the budget is {MAX_WORK})",
                 f.name
             ),
-            serde_json::json!({ "footprint": f.name, "reasons": ["too large to check"], "steps": work }),
+            too_large_detail(&f.name, work),
         );
         return None;
     }
@@ -763,6 +763,11 @@ fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
     if drilled && p.hole_shape == apcb::HoleShape::Square {
         fault("a square hole, which a library pad holds only as round");
     }
+    if let Some(code) = p.hole_shape_unknown {
+        fault(&format!(
+            "hole shape code {code}, which no file read so far shows"
+        ));
+    }
     if p.size_and_shape_unread {
         fault("its per-layer size and shape block does not read whole");
     }
@@ -798,6 +803,35 @@ fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
     }
 }
 
+/// Pads whose layer or hole the library pad would turn into other copper:
+/// a pad with no hole on any layer but top or bottom copper (an inner,
+/// paste, mask or mechanical layer would become top copper), a drilled pad
+/// on one layer only (it would get copper on both sides), and an unplated
+/// hole whose copper is larger than the hole (the ring would be lost).
+fn place_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
+    let layer = p.common.layer;
+    let drilled = matches!(kind, PadKind::Tht | PadKind::NptHole);
+    if !drilled && layer != Layer::TOP && layer != Layer::BOTTOM {
+        refusals.push(format!(
+            "pad {} has no hole and lies on layer {}, not on top or bottom copper",
+            p.name, layer.0
+        ));
+    }
+    if drilled && layer != Layer::MULTI_LAYER {
+        refusals.push(format!(
+            "pad {} is drilled but lies on layer {} alone, not on every layer",
+            p.name, layer.0
+        ));
+    }
+    let wider = |s: Pt| s.x.abs().max(s.y.abs()) > p.hole + 1e-6;
+    if kind == PadKind::NptHole && (wider(p.size_top) || wider(p.size_bottom)) {
+        refusals.push(format!(
+            "pad {} is an unplated hole with copper larger than the hole, which a library pad does not hold",
+            p.name
+        ));
+    }
+}
+
 /// How close (degrees) two stored angles must be to count as the same.
 const ANGLE_TOL: f64 = 1e-9;
 
@@ -826,23 +860,14 @@ fn offset_from_hole(p: &apcb::Pad, kind: PadKind) -> bool {
 /// The most work (rough steps) the checks of one footprint may take.
 const MAX_WORK: u128 = 200_000_000;
 
-/// A rough count of the steps the checks of `f` take: the courtyard loop
-/// search (cubic in its lines), the pairwise tests of region and fill
-/// outlines with each other and with the pads, the outline checks, and the
-/// via tests. Counted before any of them runs.
-fn check_work(f: &apcb::Footprint, names: &LayerNames) -> u128 {
+/// A rough count of the steps the checks of `f` take: the pairwise tests
+/// of region and fill outlines with each other and with the pads, the
+/// outline checks, and the via tests. Counted before any of them runs. The
+/// courtyard is not in it: its loop search (cubic in its lines, courtyard
+/// regions' and fills' edges included) is bounded by
+/// [`MAX_COURTYARD_SEGMENTS`], past which its bounding box is used.
+fn check_work(f: &apcb::Footprint) -> u128 {
     let p = &f.primitives;
-    let courtyard = |l: Layer| matches!(slot(l, names), Some(Slot::Courtyard));
-    let lines: u128 = p
-        .tracks
-        .iter()
-        .filter(|t| courtyard(t.common.layer))
-        .count() as u128
-        + p.arcs
-            .iter()
-            .filter(|a| courtyard(a.common.layer))
-            .map(|a| arc_polyline(a.center, a.radius, a.start, a.end).len() as u128)
-            .sum::<u128>();
     let corners: u128 = p
         .regions
         .iter()
@@ -852,11 +877,24 @@ fn check_work(f: &apcb::Footprint, names: &LayerNames) -> u128 {
     // A pad outline holds at most 36 corners.
     let pad_corners = 36 * p.pads.len() as u128;
     let vias = p.vias.len() as u128;
-    lines.pow(3) + corners * corners + corners * pad_corners + vias * 32 * (corners + pad_corners)
+    corners * corners + corners * pad_corners + vias * 32 * (corners + pad_corners)
 }
 
-/// Courtyard lines past which the loop search is not run.
-const MAX_COURTYARD_SEGMENTS: usize = 2000;
+/// The detail of a footprint refused as too large to check. JSON numbers
+/// hold at most a u64: a larger count is written as `u64::MAX`.
+fn too_large_detail(name: &str, work: u128) -> serde_json::Value {
+    serde_json::json!({
+        "footprint": name,
+        "reasons": ["too large to check"],
+        "steps": u64::try_from(work).unwrap_or(u64::MAX),
+    })
+}
+
+/// Courtyard lines (tracks, arc chords, and the edges of courtyard regions
+/// and fills) past which the loop search is not run and the courtyard is
+/// their bounding box, reported: the search grows with the cube of the
+/// lines, so this keeps it near 1e8 steps.
+const MAX_COURTYARD_SEGMENTS: usize = 500;
 
 /// Records the footprint stream holds that are not read refuse it: data
 /// after the stream's end marker, and any record type not read (it may be
@@ -1046,6 +1084,7 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
         }
     }
     land_faults(p, kind, refusals);
+    place_faults(p, kind, refusals);
     let mut margin = |e: Option<f64>, what: &str, code: &'static str| {
         e.filter(|e| *e != 0.0).map(|e| {
             report.warn_detail(
@@ -1144,6 +1183,15 @@ mod tests {
             ([0.0, 2.0], [0.0, 0.0]),
         ];
         assert_eq!(chain(&segs).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_step_count_past_u64_is_written_as_the_largest_u64() {
+        let d = too_large_detail("X", u128::MAX);
+        assert_eq!(d["steps"], u64::MAX);
+        assert!(d.to_string().contains("18446744073709551615"));
+        let d = too_large_detail("X", 300_000_000);
+        assert_eq!(d["steps"], 300_000_000u64);
     }
 
     #[test]

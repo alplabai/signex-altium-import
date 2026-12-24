@@ -273,8 +273,9 @@ Not written, each a reason in the footprint's `footprint.not_written` item:
 a region of another kind (`KIND=1`, a hole in a pour; any other or no
 kind), an outline not read whole, of fewer than 3 or more than 2000
 corners, or that cannot be a pad; a footprint whose checks would take more
-than a fixed budget of steps (the courtyard loop search grows with the cube
-of its lines, the outline tests with the product of their corners); a pad
+than a fixed budget of steps (the outline and via tests grow with the
+product of their corners; the courtyard is not counted, see
+`footprint.courtyard_open_bbox`); a pad
 link that is not a record number,
 names no pad, or names a pad its region does not touch; copper on an inner
 layer or on every layer; copper of no pad, or of pads not proven one net;
@@ -288,10 +289,13 @@ centred slot lies the same after a half turn); data after
 the end of the footprint's primitive list, and any record type that is not
 read; copper drawn as tracks, arcs or text; a via that does not lie wholly
 inside the copper of one pad (a surface pad, or a copper region written as
-a pad); a pad mode byte above 2; and lands a library pad cannot hold: a
-square hole (written round), copper offset from the hole, a per-layer
-block that does not read whole, and on a through-hole pad bottom or
-inner-layer copper of another size, shape or corner than the top.
+a pad); a pad mode byte above 2; a hole shape code other than round,
+square or slot; and lands a library pad cannot hold: a pad with no hole on
+any layer but top or bottom copper, a drilled pad on one layer only, an
+unplated hole with copper larger than the hole, a square hole (written
+round), copper offset from the hole, a per-layer block that does not read
+whole, and on a through-hole pad bottom or inner-layer copper of another
+size, shape or corner than the top.
 
 Reported and written:
 
@@ -718,7 +722,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away (detail `pad`, `expansion_mm`) |
 | `footprint.pad_mode_zero` | approximated | Pads with a paste or mask mode byte of 0, read as following the rule (unproven); once per footprint (detail `pads`) |
 | `footprint.courtyard_segments_dropped` | dropped | Courtyard lines outside the largest closed courtyard loop not imported (detail `segments`) |
-| `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 2000 lines, replaced by its bounding box |
+| `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline with regular-octagon cuts (the cut is not read from the file) |
 | `footprint.pad_paste_margin_board_rule` | approximated | A pad's own paste expansion is written as its paste margin, but a board uses its own paste rule (detail `pad`, `margin_mm`) |
 | `footprint.pad_mask_margin_board_rule` | approximated | A pad's own solder mask expansion is written as its mask margin, but a board uses its own mask rule (detail `pad`, `margin_mm`) |

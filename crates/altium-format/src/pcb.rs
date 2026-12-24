@@ -202,6 +202,9 @@ pub struct Pad {
     pub hole_shape: HoleShape,
     /// Slot length for [`HoleShape::Slot`].
     pub slot_length: f64,
+    /// A hole shape code other than 0 (round), 1 (square) or 2 (slot), as
+    /// stored; the hole then reads as round.
+    pub hole_shape_unknown: Option<u8>,
     /// The slot's axis, degrees counter-clockwise from the pad's own x
     /// axis (the pad's rotation turns it further).
     pub hole_rotation: f64,
@@ -989,11 +992,14 @@ fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     }
     let mid_shapes = r.take(29, "mid shapes")?.to_vec();
     r.skip(1, "reserved")?;
-    pad.hole_shape = match r.u8("hole shape")? {
+    let code = r.u8("hole shape")?;
+    pad.hole_shape = match code {
         1 => HoleShape::Square,
         2 => HoleShape::Slot,
         _ => HoleShape::Round,
     };
+    // Read as round, and said: no file read so far shows another code.
+    pad.hole_shape_unknown = (code > 2).then_some(code);
     pad.slot_length = coord(&mut r, "slot length")?;
     // Kept as read, a value that is not finite included: the caller judges.
     pad.hole_rotation = r.f64("hole rotation")?;
@@ -1246,6 +1252,55 @@ mod tests {
                 .unwrap()
                 .outline_lossy
         );
+    }
+
+    /// The per-layer block byte by byte, at the offsets FORMAT_NOTES gives:
+    /// mid sizes (all x, then all y) at 0, mid shapes at 232, hole shape at
+    /// 262, slot length at 263, hole rotation at 267, offsets at 275, the
+    /// "shapes present" byte at 531, shapes at 532 and corner radii at 564.
+    #[test]
+    fn the_size_and_shape_block_is_read_at_its_offsets() {
+        let mut b = vec![0u8; 651];
+        let put =
+            |b: &mut Vec<u8>, at: usize, v: i32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        for i in 0..29 {
+            put(&mut b, 4 * i, 100_000 + i as i32); // x: 10 mil and up
+            put(&mut b, 116 + 4 * i, 200_000); // y: 20 mil
+            b[232 + i] = 2;
+        }
+        b[262] = 2;
+        put(&mut b, 263, 600_000);
+        b[267..275].copy_from_slice(&90.0f64.to_le_bytes());
+        put(&mut b, 275 + 4 * 31, 50_000); // bottom x offset
+        b[531] = 1;
+        b[532] = 9;
+        b[532 + 31] = 9;
+        b[564] = 40;
+        b[564 + 31] = 25;
+        let mut pad = Pad::default();
+        apply_size_and_shape(&b, &mut pad).unwrap();
+        let l = pad.layers.as_ref().unwrap();
+        assert_eq!(l.mid_sizes[0], Pt::new(10.0, 20.0));
+        assert_eq!(l.mid_sizes[28], Pt::new(10.0028, 20.0));
+        assert_eq!(l.mid_shapes, vec![2; 29]);
+        assert_eq!(pad.hole_shape, HoleShape::Slot);
+        assert_eq!(pad.slot_length, 60.0);
+        assert_eq!(pad.hole_rotation, 90.0);
+        assert_eq!(l.offset(31), (5.0, 0.0));
+        assert_eq!(l.offset(0), (0.0, 0.0));
+        assert_eq!(pad.shape_top, PadShape::RoundedRect);
+        assert_eq!(pad.corner_radius_pct, 40);
+        assert_eq!(pad.shape_bottom, PadShape::RoundedRect);
+        assert_eq!(l.corner_radii[31], 25);
+        assert_eq!(pad.hole_shape_unknown, None);
+        // A hole shape code no file shows is read as round, and kept.
+        b[262] = 5;
+        let mut pad = Pad::default();
+        apply_size_and_shape(&b, &mut pad).unwrap();
+        assert_eq!(pad.hole_shape, HoleShape::Round);
+        assert_eq!(pad.hole_shape_unknown, Some(5));
+        // A block cut short does not read.
+        assert!(apply_size_and_shape(&b[..400], &mut Pad::default()).is_err());
     }
 
     #[test]

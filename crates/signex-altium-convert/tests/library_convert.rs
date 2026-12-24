@@ -269,6 +269,8 @@ fn a_slotted_pad_is_written_exactly_and_reported_once_per_footprint() {
     for pad in fp.primitives.pads.iter_mut().take(2) {
         pad.hole = 40.0;
         pad.plated = true;
+        // A drilled pad lies on every layer.
+        pad.common.layer = altium_format::pcb::Layer::MULTI_LAYER;
         pad.hole_shape = altium_format::pcb::HoleShape::Slot;
         pad.slot_length = 80.0;
     }

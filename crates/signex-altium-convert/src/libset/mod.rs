@@ -496,11 +496,16 @@ pub fn build_library(
                 refused_footprint_ids.push(*id);
                 // Kept in the index, so a part naming it is told it was not
                 // written and never binds another library's namesake.
-                index.insert_refused(
-                    &s.name,
-                    &src_fp.name,
-                    &format!("{}:{}", s.name, src_fp.name),
-                );
+                let here = format!("{}:{}", s.name, src_fp.name);
+                if let Err(first) = index.insert_refused(&s.name, &src_fp.name, &here) {
+                    report.set_scope(here.clone());
+                    report.warn_detail(
+                        "footprint.name_collision",
+                        format!("footprint {here} repeats {first}; parts bind to {first}"),
+                        json!({ "first": first, "repeat": here }),
+                    );
+                    report.set_scope("");
+                }
                 done += 1;
                 on_item(done, total, &format!("{}:{}", s.name, src_fp.name));
                 continue;

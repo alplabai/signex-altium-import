@@ -629,24 +629,83 @@ fn copper_offset_from_the_hole_or_an_unread_layer_block_is_not_written() {
 }
 
 #[test]
-fn a_footprint_too_large_to_check_is_not_written() {
-    // A thousand courtyard lines (Mechanical 15 is the sample's courtyard):
-    // the loop search alone would take about 1e9 steps.
+fn a_pad_on_a_layer_its_kind_cannot_lie_on_is_not_written() {
+    // A pad with no hole on the paste layer would become top copper.
     let why = refused(
         convert_with("Four pads", |f| {
-            for i in 0..1000 {
-                let x = f64::from(i);
-                f.primitives.tracks.push(apcb::Track {
-                    common: Common {
-                        layer: Layer(71),
-                        ..Default::default()
-                    },
-                    a: Pt::new(x, 0.0),
-                    b: Pt::new(x + 1.0, 0.0),
-                    width: 1.0,
-                });
-            }
+            f.primitives.pads[0].common.layer = Layer::TOP_PASTE;
         }),
+        "Four pads",
+    );
+    assert!(why.contains("no hole and lies on layer 35"), "{why}");
+    // A drilled pad on one layer would get copper on both sides.
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.pads[3].common.layer = Layer::TOP;
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("drilled but lies on layer 1 alone"), "{why}");
+}
+
+#[test]
+fn an_unplated_hole_with_copper_around_it_is_not_written() {
+    // Pin5: a 1.5 mm pad around a 1 mm hole, made unplated.
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.pads[3].plated = false;
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("unplated hole with copper"), "{why}");
+    // No larger than the hole: a plain unplated hole, written.
+    let (fp, _) = written(convert_with("Four pads", |f| {
+        let pin5 = &mut f.primitives.pads[3];
+        pin5.plated = false;
+        pin5.size_top = Pt::new(pin5.hole, pin5.hole);
+        pin5.size_mid = pin5.size_top;
+        pin5.size_bottom = pin5.size_top;
+    }));
+    assert_eq!(fp.pads[3].kind, PadKind::NptHole);
+}
+
+#[test]
+fn a_courtyard_of_too_many_lines_is_its_bounding_box_not_a_refusal() {
+    // A thousand courtyard lines (Mechanical 15 is the sample's courtyard):
+    // past the limit the loop search is not run.
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        for i in 0..1000 {
+            let x = f64::from(i);
+            f.primitives.tracks.push(apcb::Track {
+                common: Common {
+                    layer: Layer(71),
+                    ..Default::default()
+                },
+                a: Pt::new(x, 0.0),
+                b: Pt::new(x + 1.0, 1.0),
+                width: 1.0,
+            });
+        }
+    }));
+    assert_eq!(fp.courtyard.points.len(), 4);
+    assert!(codes(&report).contains(&"footprint.courtyard_open_bbox"));
+}
+
+#[test]
+fn a_footprint_too_large_to_check_is_not_written() {
+    // One silkscreen region of 15000 corners: its outline tests alone would
+    // take about 2e8 steps, past the budget, before any of them runs.
+    let corners: Vec<(f64, f64)> = (0..15000)
+        .map(|i| {
+            let a = std::f64::consts::TAU * f64::from(i) / 15000.0;
+            (200.0 + 50.0 * a.cos(), 50.0 * a.sin())
+        })
+        .collect();
+    let why = refused(
+        with_regions(
+            "Four pads",
+            vec![region(Layer::TOP_OVERLAY, "|KIND=0|", &corners)],
+        ),
         "Four pads",
     );
     assert!(why.contains("too large to check"), "{why}");
@@ -709,6 +768,7 @@ fn a_half_turn_does_not_excuse_another_turned_slot_or_an_offset() {
             let pin2 = &mut f.primitives.pads[1];
             pin2.hole = 15.0;
             pin2.plated = true;
+            pin2.common.layer = Layer::MULTI_LAYER;
             pin2.hole_shape = apcb::HoleShape::Slot;
             pin2.slot_length = 30.0;
             pin2.rotation = 270.0;
