@@ -103,6 +103,16 @@ fn item(
     }
 }
 
+/// The first column name that appears twice, compared as the column map
+/// compares them (trimmed, case ignored).
+fn repeated_column(columns: &[String]) -> Option<&str> {
+    let mut seen = HashSet::new();
+    columns
+        .iter()
+        .find(|c| !seen.insert(c.trim().to_lowercase()))
+        .map(String::as_str)
+}
+
 fn stem(p: &Path) -> String {
     p.file_stem()
         .and_then(|s| s.to_str())
@@ -207,6 +217,22 @@ pub fn prepare(
             }
             Err(e) => return Err(format!("reading table {}: {e}", table.name)),
         };
+        // Two columns of one name: one's values would replace the other's in
+        // every row, and the column map could hold only one of them.
+        if let Some(col) = repeated_column(&data.columns) {
+            report.push(item(
+                ItemKind::Library,
+                "table.column_repeated",
+                Severity::Error,
+                table.name.clone(),
+                format!(
+                    "table {} names the column {col} twice; its {} rows are skipped",
+                    table.name,
+                    data.rows.len()
+                ),
+            ));
+            continue;
+        }
         for col in &data.lossy_columns {
             report.push(item(
                 ItemKind::Library,
@@ -486,4 +512,32 @@ pub fn prepare(
         mapping,
         files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repeated_column;
+
+    #[test]
+    fn a_column_named_twice_is_found_as_the_column_map_compares_names() {
+        let cols = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let split = cols(&[
+            "Voltage - Supply",
+            " Analog",
+            "Voltage - Supply",
+            " Digital",
+        ]);
+        assert_eq!(repeated_column(&split), Some("Voltage - Supply"));
+        assert_eq!(
+            repeated_column(&cols(&["Value", " value "])),
+            Some(" value ")
+        );
+        assert_eq!(
+            repeated_column(&cols(&[
+                "Voltage - Supply, Analog",
+                "Voltage - Supply, Digital"
+            ])),
+            None
+        );
+    }
 }

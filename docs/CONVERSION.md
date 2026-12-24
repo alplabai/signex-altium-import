@@ -551,7 +551,8 @@ rows name supply their symbols and footprints. A `.DbLib` is given on its own.
 
 - **Tables.** Each enabled table becomes one library table named after it; a
   disabled table is reported (`table.disabled`, info). A table the database
-  does not hold is reported (`table.missing`, error).
+  does not hold is reported (`table.missing`, error). A table that names one
+  column twice has its rows skipped (`table.column_repeated`, error).
 - **Key.** The column whose field map has `FieldType=0` is the part number.
   A repeated key gets `~2`, `~3` (`part.pn_collision`). A row without a key
   value is skipped (`row.key_missing`); a table with no key field has all its
@@ -586,6 +587,11 @@ rows name supply their symbols and footprints. A `.DbLib` is given on its own.
   Access file (`.mdb`, `.accdb`) is read by running `mdb-tables` and
   `mdb-export` (mdbtools, GPL) as separate processes; they are never linked
   or bundled, and a missing mdbtools gives an error with the install hint.
+  The export is tab-separated: `mdb-export` does not quote its header, so a
+  column name holding a comma would split in a comma-separated one and every
+  later column would carry the next one's name. An exported row whose cell
+  count differs from the header's is refused, and so is a table that names
+  one column twice (`table.column_repeated`, error).
   Direct connections through the Access driver (Windows) are not
   implemented: use `--db <folder>` there. Other database kinds: export the
   tables to CSV.
@@ -704,6 +710,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `library.kept_referenced` | info | A file that left the source is kept because a row you added still uses it |
 | `table.disabled` | info | A table disabled in the database library is skipped |
 | `table.missing` | error | An enabled table is not in the database |
+| `table.column_repeated` | error | A table names one column twice (trimmed, case ignored); its rows are skipped, since one column's values would replace the other's |
 | `table.no_key` | error | A table has no key field; its rows are skipped |
 | `table.sim_skipped` | info | Simulation fields of a table are not imported |
 | `row.key_missing` | error | A row has no key value; skipped |

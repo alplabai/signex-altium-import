@@ -110,6 +110,7 @@ pub const CODES: &[(&str, Severity)] = &[
     // Library runs (`signex-altium-import library`).
     ("table.disabled", I),
     ("table.missing", E),
+    ("table.column_repeated", E),
     ("table.no_key", E),
     ("table.sim_skipped", I),
     ("table.reserved_unknown", I),
