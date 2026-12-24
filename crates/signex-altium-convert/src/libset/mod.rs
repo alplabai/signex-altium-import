@@ -288,6 +288,10 @@ pub struct Built {
     pub row_ids: Vec<Uuid>,
     pub symbol_ids: Vec<Uuid>,
     pub footprint_ids: Vec<Uuid>,
+    /// The ids footprints that were refused (not written) would have had:
+    /// an update must not take an earlier run's file of one for a footprint
+    /// that merely left the source.
+    pub refused_footprint_ids: Vec<Uuid>,
     pub source: Counts,
     pub written: Counts,
 }
@@ -452,6 +456,7 @@ pub fn build_library(
     let mut written = Counts::default();
     let mut symbol_ids: Vec<Uuid> = Vec::new();
     let mut footprint_ids: Vec<Uuid> = Vec::new();
+    let mut refused_footprint_ids: Vec<Uuid> = Vec::new();
     let mut model_counts = models::ModelCounts::default();
 
     let joins = pad_joins(sources);
@@ -484,10 +489,11 @@ pub fn build_library(
         };
         source.footprints += lib.footprints.len();
         let fps = footprints_scoped(lib, &s.name, &ids, &joins, report);
-        for (fp, src_fp) in fps.into_iter().zip(&lib.footprints) {
+        for ((fp, src_fp), id) in fps.into_iter().zip(&lib.footprints).zip(&ids) {
             // A refused footprint is not written (its refusal is reported);
             // parts that name it are skipped as naming a missing footprint.
             let Some(mut fp) = fp else {
+                refused_footprint_ids.push(*id);
                 // Kept in the index, so a part naming it is told it was not
                 // written and never binds another library's namesake.
                 index.insert_refused(
@@ -807,6 +813,7 @@ pub fn build_library(
         row_ids,
         symbol_ids,
         footprint_ids,
+        refused_footprint_ids,
         source,
         written,
     })

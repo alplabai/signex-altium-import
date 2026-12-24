@@ -1168,3 +1168,33 @@ fn a_model_named_outside_the_file_is_read_from_models_dir() {
     assert!(r.items().iter().any(|i| i.code == "model.external"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A footprint refused this run is listed with the id its file would have,
+/// the one it has when written, so an update can tell it from one that left
+/// the source.
+#[test]
+fn a_refused_footprint_is_listed_under_the_id_its_file_would_have() {
+    let (b, r) = convert(&[pcb("Simple.PcbLib")]);
+    assert!(
+        r.items()
+            .iter()
+            .any(|i| i.code == "footprint.not_written" && i.message.contains("Lines shifted"))
+    );
+    assert_eq!(b.refused_footprint_ids.len(), 2);
+    let mut fixed = pcb("Simple.PcbLib");
+    if let SourceBody::Pcb(lib) = &mut fixed.body {
+        for f in &mut lib.footprints {
+            if f.name == "Lines shifted" {
+                f.primitives.tracks.clear();
+            }
+        }
+    }
+    let (written, _) = convert(&[fixed]);
+    assert_eq!(written.refused_footprint_ids.len(), 1);
+    let now_written: Vec<_> = b
+        .refused_footprint_ids
+        .iter()
+        .filter(|id| written.footprint_ids.contains(id))
+        .collect();
+    assert_eq!(now_written.len(), 1, "the same id once written");
+}

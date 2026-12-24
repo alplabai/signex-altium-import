@@ -21,6 +21,14 @@ fn sample(name: &str) -> std::path::PathBuf {
 /// "Four pads" with one copper region over Pin1 (at the origin) and Pin2
 /// (2 mm below), joining them.
 fn footprints() -> SourceLib {
+    footprints_with(
+        &[(-10.0, -80.0), (10.0, -80.0), (10.0, 0.0), (-10.0, 0.0)],
+        b"|KIND=0|",
+    )
+}
+
+/// "Four pads" with one copper region of `outline` and `params` added.
+fn footprints_with(outline: &[(f64, f64)], params: &[u8]) -> SourceLib {
     let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
     let four = lib
         .footprints
@@ -33,11 +41,8 @@ fn footprints() -> SourceLib {
             ..Default::default()
         },
         kind: 0,
-        outline: [(-10.0, -80.0), (10.0, -80.0), (10.0, 0.0), (-10.0, 0.0)]
-            .iter()
-            .map(|&(x, y)| Pt::new(x, y))
-            .collect(),
-        params: Params::parse(b"|KIND=0|"),
+        outline: outline.iter().map(|&(x, y)| Pt::new(x, y)).collect(),
+        params: Params::parse(params),
         outline_lossy: false,
     });
     SourceLib {
@@ -177,6 +182,40 @@ fn one_row_that_keeps_the_pads_apart_keeps_the_footprint_and_its_parts_out() {
             .count(),
         2
     );
+}
+
+/// A region linked to Pin2 (the 2nd record) that covers it and reaches up
+/// onto Pin1: the pads are proven one net, and the region becomes Pin2's
+/// outline. The items name Pin2, not the first number, and say that paste
+/// opens over the outline.
+#[test]
+fn a_linked_region_of_proven_joined_pads_names_the_pad_it_changed() {
+    let outline = [(-25.0, -95.0), (25.0, -95.0), (25.0, -10.0), (-25.0, -10.0)];
+    let (b, report) = convert(&[
+        symbols(),
+        footprints_with(&outline, b"|KIND=0|PADINDEX=2|"),
+        database(&["Stacked"]),
+    ]);
+    let fp = four_pads(&b).expect("written");
+    assert_eq!(fp.pads.len(), 4, "no extra pad");
+    assert!(matches!(
+        fp.pads[1].shape,
+        signex_library::primitive::footprint::PadShape::Custom(_)
+    ));
+    let shape = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.region_pad_shape")
+        .unwrap();
+    assert_eq!(shape.detail["pad"], "Pin2");
+    assert!(shape.message.contains("pad Pin2"), "{}", shape.message);
+    assert!(shape.message.contains("paste open"), "{}", shape.message);
+    let joined = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.region_pads_joined")
+        .unwrap();
+    assert!(!joined.message.contains("no paste"), "{}", joined.message);
 }
 
 #[test]

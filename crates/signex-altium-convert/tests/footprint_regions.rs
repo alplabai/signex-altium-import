@@ -629,6 +629,30 @@ fn copper_offset_from_the_hole_or_an_unread_layer_block_is_not_written() {
 }
 
 #[test]
+fn a_footprint_too_large_to_check_is_not_written() {
+    // A thousand courtyard lines (Mechanical 15 is the sample's courtyard):
+    // the loop search alone would take about 1e9 steps.
+    let why = refused(
+        convert_with("Four pads", |f| {
+            for i in 0..1000 {
+                let x = f64::from(i);
+                f.primitives.tracks.push(apcb::Track {
+                    common: Common {
+                        layer: Layer(71),
+                        ..Default::default()
+                    },
+                    a: Pt::new(x, 0.0),
+                    b: Pt::new(x + 1.0, 0.0),
+                    width: 1.0,
+                });
+            }
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("too large to check"), "{why}");
+}
+
+#[test]
 fn a_slot_on_a_turned_pad_is_not_written() {
     let why = refused(
         convert_with("Four pads", |f| {

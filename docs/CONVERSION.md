@@ -272,7 +272,10 @@ from 1, must name a pad that region itself touches. Then:
 Not written, each a reason in the footprint's `footprint.not_written` item:
 a region of another kind (`KIND=1`, a hole in a pour; any other or no
 kind), an outline not read whole, of fewer than 3 or more than 2000
-corners, or that cannot be a pad; a pad link that is not a record number,
+corners, or that cannot be a pad; a footprint whose checks would take more
+than a fixed budget of steps (the courtyard loop search grows with the cube
+of its lines, the outline tests with the product of their corners); a pad
+link that is not a record number,
 names no pad, or names a pad its region does not touch; copper on an inner
 layer or on every layer; copper of no pad, or of pads not proven one net;
 keepouts, paste windows and solder mask openings of their own (Signex
@@ -321,10 +324,12 @@ which only a database library shows: every row that uses the footprint
 (default or alternate) lands each of those pads on a pin of its symbol, and
 the pins landing on them are one electrical point (one pin, or pins stacked
 at one end in one unit, in each body style). Rows carry no pin map, so pin
-`n` lands on pad `n`. Then the copper is written as a pad numbered as the
-first of those pads (in text order), with no paste, and the report item
-names the footprint, the pads, the pin and the number of rows
-(`footprint.region_pads_joined`). A row that does not land them on one
+`n` lands on pad `n`. Then the copper is written as for one pad number: a
+single region naming a surface pad it covers becomes that pad's outline
+(`footprint.region_pad_shape`, naming that pad), any other copper a pad
+numbered as the first of those pads (in text order) with no paste. The
+item `footprint.region_pads_joined` names the footprint, the pads, the pin
+and the number of rows. A row that does not land them on one
 point, a row whose symbol was not read, a footprint no row uses, and every
 footprint of a plain footprint library leave the copper unproven, and the
 footprint is not written.
@@ -704,7 +709,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.not_written` | error | The footprint is not written; every reason is named (detail `footprint`, `reasons`). Parts that use it are skipped |
 | `footprint.region_pad_shape` | approximated | A copper region linked to a pad it covers became the pad's custom outline; the pad's mask and paste openings follow the outline (detail `pad`, `region`) |
 | `footprint.region_pad_copper` | approximated | A copper region or fill of one pad number written as a pad of that number, copper and mask, no paste (detail `pad`, `layer`, `region`) |
-| `footprint.region_pads_joined` | approximated | Copper joining pads of different numbers that every database row lands on one pin written as pads of the first number (detail `footprint`, `pads`, `pin`, `rows`, `layer`) |
+| `footprint.region_pads_joined` | approximated | Copper joining pads of different numbers that every database row lands on one pin, counted one net; the next item says how it is written (detail `footprint`, `pads`, `pin`, `rows`, `layer`) |
 | `footprint.cutout` | info | A board cutout region written as a cutout (detail `region`) |
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
 | `footprint.pad_paste_removed` | approximated | A pad's own paste expansion takes its paste opening away (detail `pad`, `expansion_mm`) |
@@ -766,6 +771,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `model.placement_approximated` | approximated | A 2D rotation is added to the z turn, or a bottom-side projection is not applied |
 | `library.crossref_mismatch` | info | An integrated library's cross-reference disagrees with its schematic library |
 | `library.kept_edited` | info | A file this converter wrote that left the source was edited since; kept |
+| `library.kept_refused` | error | `--update`: the file of a footprint refused this run (it did not leave the source) is kept from an earlier run, because it was edited or a part you added uses it; the kept file may be wrong (detail `file`, `kept`) |
 | `library.kept_referenced` | info | A file that left the source is kept because a row you added still uses it |
 | `table.disabled` | info | A table disabled in the database library is skipped |
 | `table.missing` | error | An enabled table is not in the database |

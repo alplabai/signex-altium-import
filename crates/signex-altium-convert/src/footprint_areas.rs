@@ -359,13 +359,12 @@ fn add_copper_group(
                 report.warn_detail(
                     "footprint.region_pads_joined",
                     format!(
-                        "{} join pads {} of footprint {}; every one of the {} database rows that use the footprint lands them on pin {}, so each is written as a pad numbered {} with no paste, and Signex opens the solder mask over it",
+                        "{} join pads {} of footprint {}; every one of the {} database rows that use the footprint lands them on pin {}, so they count as one net (the next item says how the copper is written)",
                         names.join(", "),
                         several.join(", "),
                         fp.name,
                         proof.rows,
-                        proof.pin,
-                        several[0]
+                        proof.pin
                     ),
                     serde_json::json!({
                         "footprint": fp.name,
@@ -397,14 +396,20 @@ fn add_copper_group(
         && pads[i].common.layer == layer
         && covers(&area.outline, &pad_outline(&pads[i], layer, -EDGE_MILS))
     {
+        // Name the pad that was changed: with several proven numbers it need
+        // not carry the first of them.
+        let changed = fp.pads[i].number.clone();
+        let lists = |end: &str| fp.pads[i].layers.iter().any(|l| l.as_str().ends_with(end));
+        let paste = match (lists("Solder"), lists("Paste")) {
+            (true, true) => "its solder mask and paste open over the whole outline",
+            (true, false) => "its solder mask opens over the whole outline (it has no paste)",
+            _ => "its paste opens over the whole outline (it has no mask opening)",
+        };
         match set_outline(&mut fp.pads[i], boundary) {
             Ok(()) => report.warn_detail(
                 "footprint.region_pad_shape",
-                format!(
-                    "{} became the outline of pad {number}; the pad's solder mask and paste openings follow the whole outline",
-                    area.name
-                ),
-                serde_json::json!({ "pad": number, "region": area.name }),
+                format!("{} became the outline of pad {changed}; {paste}", area.name),
+                serde_json::json!({ "pad": changed, "region": area.name }),
             ),
             Err(fault) => refusals.push(format!("{}: {fault}", area.name)),
         }

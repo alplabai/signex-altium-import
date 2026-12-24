@@ -535,6 +535,21 @@ fn footprint(
     // only the refusal, with every reason, is reported for it.
     let mark = report.items().len();
     let mut refusals: Vec<String> = Vec::new();
+    // The checks below compare outlines pairwise and search the courtyard
+    // for loops; a footprint whose total would pass the budget is refused
+    // before any of them runs.
+    let work = check_work(f, names);
+    if work > MAX_WORK {
+        report.not_written(
+            "footprint.not_written",
+            format!(
+                "footprint {} is not written: it is too large to check (about {work} steps, the budget is {MAX_WORK})",
+                f.name
+            ),
+            serde_json::json!({ "footprint": f.name, "reasons": ["too large to check"], "steps": work }),
+        );
+        return None;
+    }
     let mut fp = Footprint::empty(f.name.clone());
     let p = &f.primitives;
     fp.pads = p
@@ -786,6 +801,38 @@ fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
             fault("a bottom corner radius other than the top one, which is the one read");
         }
     }
+}
+
+/// The most work (rough steps) the checks of one footprint may take.
+const MAX_WORK: u128 = 200_000_000;
+
+/// A rough count of the steps the checks of `f` take: the courtyard loop
+/// search (cubic in its lines), the pairwise tests of region and fill
+/// outlines with each other and with the pads, the outline checks, and the
+/// via tests. Counted before any of them runs.
+fn check_work(f: &apcb::Footprint, names: &LayerNames) -> u128 {
+    let p = &f.primitives;
+    let courtyard = |l: Layer| matches!(slot(l, names), Some(Slot::Courtyard));
+    let lines: u128 = p
+        .tracks
+        .iter()
+        .filter(|t| courtyard(t.common.layer))
+        .count() as u128
+        + p.arcs
+            .iter()
+            .filter(|a| courtyard(a.common.layer))
+            .map(|a| arc_polyline(a.center, a.radius, a.start, a.end).len() as u128)
+            .sum::<u128>();
+    let corners: u128 = p
+        .regions
+        .iter()
+        .map(|r| r.outline.len() as u128)
+        .sum::<u128>()
+        + 4 * p.fills.len() as u128;
+    // A pad outline holds at most 36 corners.
+    let pad_corners = 36 * p.pads.len() as u128;
+    let vias = p.vias.len() as u128;
+    lines.pow(3) + corners * corners + corners * pad_corners + vias * 32 * (corners + pad_corners)
 }
 
 /// Courtyard lines past which the loop search is not run.

@@ -134,6 +134,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("library.crossref_mismatch", I),
     ("library.kept_referenced", I),
     ("library.kept_edited", I),
+    ("library.kept_refused", E),
 ];
 
 /// The severity of a catalogued code. An uncatalogued code is a bug in the
