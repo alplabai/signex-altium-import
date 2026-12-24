@@ -440,7 +440,8 @@ pub struct Board {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Primitive {
     Arc(Arc),
-    Pad(Pad),
+    // Boxed: a pad (with its per-layer stack) is far larger than the others.
+    Pad(Box<Pad>),
     Via(Via),
     Track(Track),
     Text(Text),
@@ -477,7 +478,7 @@ impl Primitives {
     fn push(&mut self, p: Primitive) {
         match p {
             Primitive::Arc(x) => self.arcs.push(x),
-            Primitive::Pad(x) => self.pads.push(x),
+            Primitive::Pad(x) => self.pads.push(*x),
             Primitive::Via(x) => self.vias.push(x),
             Primitive::Track(x) => self.tracks.push(x),
             Primitive::Text(x) => self.texts.push(x),
@@ -796,10 +797,10 @@ pub fn parse_primitives(
         record += 1;
         match ty {
             1 => out.push(Primitive::Arc(arc(r.block("arc")?, stream)?)),
-            2 => out.push(Primitive::Pad(Pad {
+            2 => out.push(Primitive::Pad(Box::new(Pad {
                 record,
                 ..pad(&mut r)?
-            })),
+            }))),
             3 => out.push(Primitive::Via(via(r.block("via")?, stream)?)),
             4 => out.push(Primitive::Track(track(r.block("track")?, stream)?)),
             5 => {
