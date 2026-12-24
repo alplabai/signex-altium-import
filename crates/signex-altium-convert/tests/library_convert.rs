@@ -53,17 +53,39 @@ fn every_sample_schlib_converts() {
 fn pcblib_round_trips_through_snxfpt() {
     let lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
     let mut report = Report::default();
-    let file = footprint_file(&lib, "Simple", &mut report);
+    let file = footprint_file(&lib, "Simple", &mut report).unwrap();
     let text = file.to_toml_string().unwrap();
     let back = FootprintFile::from_toml_str(&text).unwrap();
-    assert_eq!(back.footprints.len(), lib.footprints.len());
-
-    let four = back
-        .footprints
+    // Three sample footprints are not written, and say so: two draw copper
+    // as lines or text, and "Four pads" stores Pin5 as an unplated hole
+    // with copper around it.
+    let mut refused: Vec<(String, String)> = report
+        .items()
         .iter()
-        .find(|f| f.name == "Four pads")
-        .unwrap();
-    assert_eq!(four.pads.len(), 4);
+        .filter(|i| i.code == "footprint.not_written")
+        .map(|i| {
+            (
+                i.detail["footprint"].as_str().unwrap().to_string(),
+                i.message.clone(),
+            )
+        })
+        .collect();
+    refused.sort();
+    let names: Vec<&str> = refused.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["Four pads", "Lines shifted", "Strings on Layers"]);
+    assert!(
+        refused[0]
+            .1
+            .contains("pad Pin5 is an unplated hole with copper larger than the hole")
+    );
+    assert!(refused[1].1.contains("6 copper track(s)"));
+    assert!(
+        refused[2]
+            .1
+            .contains("3 copper track(s), arc(s) or text(s)")
+    );
+    assert_eq!(back.footprints.len(), lib.footprints.len() - 3);
+    assert!(!back.footprints.iter().any(|f| f.name == "Four pads"));
 
     let cap = back
         .footprints
@@ -257,14 +279,22 @@ fn a_slotted_pad_is_written_exactly_and_reported_once_per_footprint() {
         .iter_mut()
         .find(|f| f.name == "Four pads")
         .unwrap();
+    // The sample stores Pin5 as an unplated hole with copper around it,
+    // which refuses the footprint: plate it, so the footprint is written.
+    fp.primitives.pads[3].plated = true;
     for pad in fp.primitives.pads.iter_mut().take(2) {
         pad.hole = 40.0;
         pad.plated = true;
+        // A drilled pad lies on every layer.
+        pad.common.layer = altium_format::pcb::Layer::MULTI_LAYER;
         pad.hole_shape = altium_format::pcb::HoleShape::Slot;
         pad.slot_length = 80.0;
     }
+    // The second slot runs along the pad's y axis: 90 degrees from its x
+    // axis, counter-clockwise with Y up, so 270 in the Y-down editor frame.
+    fp.primitives.pads[1].hole_rotation = 90.0;
     let mut report = Report::default();
-    let file = footprint_file(&lib, "Simple", &mut report);
+    let file = footprint_file(&lib, "Simple", &mut report).unwrap();
     let back = FootprintFile::from_toml_str(&file.to_toml_string().unwrap()).unwrap();
     let four = back
         .footprints
@@ -280,17 +310,19 @@ fn a_slotted_pad_is_written_exactly_and_reported_once_per_footprint() {
     assert_eq!(slotted.len(), 2);
     assert!((slotted[0].diameter - 1.016).abs() < 1e-6);
     assert!((slotted[0].slot_length.unwrap() - 2.032).abs() < 1e-6);
+    assert_eq!(four.pads[0].hole_rotation_deg, None);
+    assert_eq!(four.pads[1].hole_rotation_deg, Some(270.0));
     let items: Vec<_> = report
         .items()
         .iter()
-        .filter(|i| i.code == "pad.slot_not_placeable")
+        .filter(|i| i.code == "footprint.slotted_drill")
         .collect();
     assert_eq!(items.len(), 1);
     assert_eq!(
         items[0].severity,
-        signex_altium_convert::report::Severity::Approximated
+        signex_altium_convert::report::Severity::Info
     );
-    assert!(items[0].message.contains("#3128"));
+    assert!(items[0].message.contains("Four pads"));
 }
 
 #[test]
@@ -301,9 +333,12 @@ fn an_octagonal_pad_is_a_placeable_custom_outline() {
         .iter_mut()
         .find(|f| f.name == "Four pads")
         .unwrap();
+    // The sample stores Pin5 as an unplated hole with copper around it,
+    // which refuses the footprint: plate it, so the footprint is written.
+    fp.primitives.pads[3].plated = true;
     fp.primitives.pads[0].shape_top = altium_format::pcb::PadShape::Octagonal;
     let mut report = Report::default();
-    let file = footprint_file(&lib, "Simple", &mut report);
+    let file = footprint_file(&lib, "Simple", &mut report).unwrap();
     let back = FootprintFile::from_toml_str(&file.to_toml_string().unwrap()).unwrap();
     let four = back
         .footprints

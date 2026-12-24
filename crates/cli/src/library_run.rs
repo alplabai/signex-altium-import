@@ -513,6 +513,13 @@ pub fn run(args: &LibraryArgs, progress: &Progress) -> LibrarySummary {
     // source no longer has, and that is still byte for byte what it wrote;
     // only plain regular files; nothing a user's row still uses.
     let mut stale: Vec<PathBuf> = Vec::new();
+    // Files of footprints refused this run: they did not leave the source,
+    // so a kept copy from an earlier run is said at error severity.
+    let refused: std::collections::HashSet<String> = built
+        .refused_footprint_ids
+        .iter()
+        .map(|id| format!("footprints/{id}.snxfpt"))
+        .collect();
     for (rel, hash) in usable.iter().flat_map(|l| l.files.iter()) {
         if ledger_files.contains_key(rel) || !crate::ledger::expected_path(rel) {
             continue;
@@ -528,30 +535,22 @@ pub fn run(args: &LibraryArgs, progress: &Progress) -> LibrarySummary {
             continue;
         };
         if crate::ledger::sha256_hex(&bytes) != *hash {
-            doc.report.push(Item {
-                kind: ItemKind::Library,
-                source: rel.clone(),
-                id: None,
-                code: "library.kept_edited",
-                severity: Severity::Info,
-                message: format!("{rel} left the source but was edited since it was written; kept"),
-                detail: serde_json::Value::Null,
-            });
+            doc.report.push(kept_item(
+                rel,
+                &refused,
+                "library.kept_edited",
+                "was edited since it was written",
+            ));
             ledger_files.insert(rel.clone(), hash.clone());
             continue;
         }
         if let Some(pn) = referenced_by_kept_row(rel, &bytes, &kept_refs) {
-            doc.report.push(Item {
-                kind: ItemKind::Library,
-                source: rel.clone(),
-                id: None,
-                code: "library.kept_referenced",
-                severity: Severity::Info,
-                message: format!(
-                    "{rel} left the source but the part {pn:?} you added still uses it; kept"
-                ),
-                detail: serde_json::Value::Null,
-            });
+            doc.report.push(kept_item(
+                rel,
+                &refused,
+                "library.kept_referenced",
+                &format!("the part {pn:?} you added still uses it"),
+            ));
             ledger_files.insert(rel.clone(), hash.clone());
             continue;
         }
@@ -637,6 +636,46 @@ fn avoid_user_files(
         }
     }
     Ok(())
+}
+
+/// The report item for a file an earlier run wrote that this run keeps
+/// (`why`: what keeps it). Info `code` for a file that left the source; an
+/// error when it is the file of a footprint refused this run, which did not
+/// leave the source: the kept copy may be wrong.
+fn kept_item(
+    rel: &str,
+    refused: &std::collections::HashSet<String>,
+    code: &'static str,
+    why: &str,
+) -> Item {
+    let (code, severity, message) = if refused.contains(rel) {
+        (
+            "library.kept_refused",
+            Severity::Error,
+            format!(
+                "{rel} was not written this run (see its footprint.not_written item), but an earlier run wrote it and it is kept ({why}); the kept file may be wrong"
+            ),
+        )
+    } else {
+        (
+            code,
+            Severity::Info,
+            format!("{rel} left the source but {why}; kept"),
+        )
+    };
+    Item {
+        kind: ItemKind::Library,
+        source: rel.to_string(),
+        id: None,
+        code,
+        severity,
+        message,
+        detail: if severity == Severity::Error {
+            serde_json::json!({ "file": rel, "kept": why })
+        } else {
+            serde_json::Value::Null
+        },
+    }
 }
 
 /// A stale entry that is the same file as one being written: same name in
@@ -741,5 +780,49 @@ fn write_report(
             .into_iter()
             .map(|(m, n)| (m.to_string(), n))
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_file_of_a_footprint_refused_this_run_is_an_error() {
+        let refused: std::collections::HashSet<String> =
+            ["footprints/a.snxfpt".to_string()].into_iter().collect();
+        let used = kept_item(
+            "footprints/a.snxfpt",
+            &refused,
+            "library.kept_referenced",
+            "the part \"P\" you added still uses it",
+        );
+        assert_eq!(used.code, "library.kept_refused");
+        assert_eq!(used.severity, Severity::Error);
+        assert!(
+            used.message.contains("not written this run"),
+            "{}",
+            used.message
+        );
+        let edited = kept_item(
+            "footprints/a.snxfpt",
+            &refused,
+            "library.kept_edited",
+            "was edited since it was written",
+        );
+        assert_eq!(edited.code, "library.kept_refused");
+        // A file that left the source keeps its info item and wording.
+        let gone = kept_item(
+            "footprints/b.snxfpt",
+            &refused,
+            "library.kept_edited",
+            "was edited since it was written",
+        );
+        assert_eq!(gone.code, "library.kept_edited");
+        assert_eq!(gone.severity, Severity::Info);
+        assert_eq!(
+            gone.message,
+            "footprints/b.snxfpt left the source but was edited since it was written; kept"
+        );
     }
 }

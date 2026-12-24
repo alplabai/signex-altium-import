@@ -87,3 +87,24 @@ pub fn schema() -> jsonschema::Validator {
         .expect("schema fixture");
     jsonschema::validator_for(&serde_json::from_str(&text).unwrap()).expect("schema compiles")
 }
+
+/// The outcome of the source's parts, read from an import report's items:
+/// written, not written for a footprint that was not written
+/// (`part.footprint_not_written`), and skipped (every other part or row
+/// item of severity `error`). Each source part is in exactly one.
+pub fn part_outcomes(report: &serde_json::Value) -> (u64, u64, u64) {
+    let written = report["counts"]["written"]["parts"].as_u64().unwrap();
+    let (mut refused, mut skipped) = (0, 0);
+    for i in report["items"].as_array().unwrap() {
+        let part = matches!(i["kind"].as_str(), Some("part" | "row"));
+        if !part || i["severity"] != "error" {
+            continue;
+        }
+        if i["code"] == "part.footprint_not_written" {
+            refused += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    (written, refused, skipped)
+}

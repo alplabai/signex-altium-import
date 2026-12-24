@@ -26,6 +26,7 @@ use signex_library::{FootprintFile, LifecycleState};
 use uuid::Uuid;
 
 use crate::library::{footprints_scoped, symbols_scoped};
+use crate::pad_joins::{PadJoins, PinEnd};
 use crate::report::{Item, ItemKind, Report, Severity};
 use bind::FootprintIndex;
 use snxlib::{epoch, library_text};
@@ -287,6 +288,10 @@ pub struct Built {
     pub row_ids: Vec<Uuid>,
     pub symbol_ids: Vec<Uuid>,
     pub footprint_ids: Vec<Uuid>,
+    /// The ids footprints that were refused (not written) would have had:
+    /// an update must not take an earlier run's file of one for a footprint
+    /// that merely left the source.
+    pub refused_footprint_ids: Vec<Uuid>,
     pub source: Counts,
     pub written: Counts,
 }
@@ -316,6 +321,48 @@ pub fn slug(name: &str) -> String {
     } else {
         out
     }
+}
+
+/// The message of a name collision: parts naming the bare name bind the
+/// first footprint of it, or, when that one was refused, are skipped.
+fn collision_message(index: &FootprintIndex, name: &str, here: &str, first: &str) -> String {
+    if index.first_refused(name) {
+        format!(
+            "footprint {here} repeats {first}, which was not written; parts naming {name} without its library are skipped"
+        )
+    } else {
+        format!("footprint {here} repeats {first}; parts bind to {first}")
+    }
+}
+
+/// The database rows that use each footprint, with the pins of each row's
+/// symbol (`crate::pad_joins`). Rows carry no pin map, so pin `n` lands on
+/// pad `n`. A row whose symbol is not among the sources proves nothing.
+/// Empty without a database: a footprint no row uses stays unproven.
+fn pad_joins(sources: &[SourceLib]) -> PadJoins {
+    let mut pins: HashMap<(String, String), Vec<PinEnd>> = HashMap::new();
+    for s in sources {
+        if let SourceBody::Sch(lib) = &s.body {
+            for c in &lib.components {
+                pins.entry((s.name.to_lowercase(), c.lib_reference.to_lowercase()))
+                    .or_insert_with(|| PinEnd::of(c));
+            }
+        }
+    }
+    let mut joins = PadJoins::default();
+    for s in sources {
+        let SourceBody::Database(d) = &s.body else {
+            continue;
+        };
+        for row in &d.rows {
+            let symbol = (row.symbol.0.to_lowercase(), row.symbol.1.to_lowercase());
+            let row_pins = pins.get(&symbol).cloned();
+            for (lib, name) in &row.footprints {
+                joins.add_use((lib.as_str(), name.as_str()), row_pins.clone());
+            }
+        }
+    }
+    joins
 }
 
 pub fn build_library(
@@ -421,10 +468,14 @@ pub fn build_library(
     let mut written = Counts::default();
     let mut symbol_ids: Vec<Uuid> = Vec::new();
     let mut footprint_ids: Vec<Uuid> = Vec::new();
+    let mut refused_footprint_ids: Vec<Uuid> = Vec::new();
     let mut model_counts = models::ModelCounts::default();
+
+    let joins = pad_joins(sources);
 
     // Footprints first: parts bind to them by name.
     let mut index = FootprintIndex::default();
+    let mut footprint_vias: HashMap<Uuid, usize> = HashMap::new();
     for s in &sorted {
         let SourceBody::Pcb(lib) = &s.body else {
             continue;
@@ -449,9 +500,34 @@ pub fn build_library(
             (&filtered, kept.iter().map(|&i| all_ids[i]).collect())
         };
         source.footprints += lib.footprints.len();
-        let fps = footprints_scoped(lib, &s.name, &ids, report);
-        for (mut fp, src_fp) in fps.into_iter().zip(&lib.footprints) {
+        let fps = footprints_scoped(lib, &s.name, &ids, &joins, report);
+        for ((fp, src_fp), id) in fps.into_iter().zip(&lib.footprints).zip(&ids) {
+            // A refused footprint is not written (its refusal is reported);
+            // parts that name it are skipped as naming a missing footprint.
+            let Some(mut fp) = fp else {
+                refused_footprint_ids.push(*id);
+                // Kept in the index, so a part naming it is told it was not
+                // written and never binds another library's namesake.
+                let here = format!("{}:{}", s.name, src_fp.name);
+                if let Err(first) = index.insert_refused(&s.name, &src_fp.name, &here) {
+                    report.set_scope(here.clone());
+                    report.warn_detail(
+                        "footprint.name_collision",
+                        collision_message(&index, &src_fp.name, &here, &first),
+                        json!({ "first": first, "repeat": here }),
+                    );
+                    report.set_scope("");
+                }
+                done += 1;
+                on_item(done, total, &format!("{}:{}", s.name, src_fp.name));
+                continue;
+            };
             fp.released = s.released;
+            // A written footprint's vias all lay inside one pad's copper;
+            // they are not imported, and each part that uses it says so.
+            if !src_fp.primitives.vias.is_empty() {
+                footprint_vias.insert(fp.uuid, src_fp.primitives.vias.len());
+            }
             let model = models::resolve(
                 src_fp,
                 lib,
@@ -484,7 +560,7 @@ pub fn build_library(
                 report.set_scope_with_id(here.clone(), fp.uuid);
                 report.warn_detail(
                     "footprint.name_collision",
-                    format!("footprint {here} repeats {first}; parts bind to {first}"),
+                    collision_message(&index, &fp.name, &here, &first),
                     json!({ "first": first, "repeat": here }),
                 );
                 report.set_scope("");
@@ -628,6 +704,7 @@ pub fn build_library(
                 templates: &templates,
                 index: &index,
                 footprint_versions: &footprint_versions,
+                footprint_vias: &footprint_vias,
             };
             parts.add(
                 &cx,
@@ -712,6 +789,7 @@ pub fn build_library(
                 templates: &templates,
                 index: &index,
                 footprint_versions: &footprint_versions,
+                footprint_vias: &footprint_vias,
             };
             parts.add(
                 &cx,
@@ -752,6 +830,7 @@ pub fn build_library(
         row_ids,
         symbol_ids,
         footprint_ids,
+        refused_footprint_ids,
         source,
         written,
     })

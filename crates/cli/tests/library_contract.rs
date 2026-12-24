@@ -1,7 +1,7 @@
 //! `describe` and `library` against the Signex library converter schema.
 
 mod common;
-use common::{Tmp, run, sample, schema};
+use common::{Tmp, part_outcomes, run, sample, schema};
 use serde_json::Value;
 use signex_altium_convert::paths::canonical;
 use std::ffi::OsStr;
@@ -194,16 +194,25 @@ fn a_real_run_writes_a_library_report_and_summary() {
         assert!(!cfg!(windows) || !f.contains('/'), "{f}");
     }
     assert!(s["counts"]["parts"].as_u64().unwrap() > 0);
-    assert_eq!(
-        s["counts"]["parts"].as_u64().unwrap() + s["counts"]["skipped"].as_u64().unwrap(),
-        serde_json::from_slice::<Value>(&std::fs::read(dir.join("import-report.json")).unwrap())
-            .unwrap()["counts"]["source"]["parts"]
-            .as_u64()
-            .unwrap()
-    );
     let report: Value =
         serde_json::from_slice(&std::fs::read(dir.join("import-report.json")).unwrap()).unwrap();
     schema().validate(&report).unwrap();
+    // Every source part once, counted from the report's items: written,
+    // refused for its footprint, or skipped. The summary's `skipped` counts
+    // every error item (footprints not written among them), not parts.
+    let (written, refused, skipped) = part_outcomes(&report);
+    assert_eq!(written, s["counts"]["parts"].as_u64().unwrap());
+    assert_eq!(
+        written + refused + skipped,
+        report["counts"]["source"]["parts"].as_u64().unwrap()
+    );
+    let errors = report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["severity"] == "error")
+        .count() as u64;
+    assert_eq!(s["counts"]["skipped"].as_u64().unwrap(), errors);
     assert!(report["library_id"].as_str().is_some());
     assert!(dir.join("import-report.md").is_file());
 }

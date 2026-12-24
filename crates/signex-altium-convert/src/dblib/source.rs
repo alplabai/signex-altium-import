@@ -195,16 +195,21 @@ impl DbSource {
         else {
             return Ok(None);
         };
-        let bytes = match self {
+        match self {
             DbSource::Csv(dir) => {
                 let p = dir.join(format!("{name}.csv"));
-                std::fs::read(&p)
-                    .map_err(|e| SourceError::Other(format!("{}: {e}", p.display())))?
+                let bytes = std::fs::read(&p)
+                    .map_err(|e| SourceError::Other(format!("{}: {e}", p.display())))?;
+                parse_csv(&bytes).map(Some)
             }
             DbSource::Access { file, tools } => {
                 let mut c = Self::tool(tools, "mdb-export");
-                // ISO dates, one header row, quoted text with embedded newlines.
+                // ISO dates, one header row, quoted text with embedded
+                // newlines. Tab-separated: mdb-export never quotes the
+                // header, so a column name holding a comma would split.
                 c.args([
+                    "-d",
+                    "\t",
                     "-D",
                     "%Y-%m-%d",
                     "-T",
@@ -215,22 +220,31 @@ impl DbSource {
                 ])
                 .arg(file)
                 .arg(&name);
-                Self::run(c)?
+                parse_table(&Self::run(c)?, b'\t', true).map(Some)
             }
-        };
-        parse_csv(&bytes).map(Some)
+        }
     }
 }
 
 /// CSV text (UTF-8, a byte-order mark tolerated; quotes, doubled quotes and
 /// line breaks inside quotes) as a header and rows.
 pub fn parse_csv(bytes: &[u8]) -> Result<TableData, SourceError> {
+    parse_table(bytes, b',', false)
+}
+
+/// As [`parse_csv`], with cells separated by `delimiter`. A row with a
+/// filled cell past the header's names is refused: it means a misread
+/// header, and no cell is dropped without a word. With `full_rows` (an
+/// export, which writes every cell of every row), so is any row whose
+/// cell count is not the header's; a hand-written CSV may leave cells out.
+pub fn parse_table(bytes: &[u8], delimiter: u8, full_rows: bool) -> Result<TableData, SourceError> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let text = String::from_utf8_lossy(bytes);
     let lossy = std::str::from_utf8(bytes).is_err();
     let mut r = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
+        .delimiter(delimiter)
         .from_reader(text.as_bytes());
     let mut it = r.records();
     let Some(head) = it.next() else {
@@ -245,6 +259,16 @@ pub fn parse_csv(bytes: &[u8]) -> Result<TableData, SourceError> {
     for rec in it {
         let rec = rec.map_err(|e| SourceError::Other(format!("csv row: {e}")))?;
         let mut row: Vec<String> = rec.iter().map(str::to_string).collect();
+        // Empty cells past the header (a trailing separator) hold nothing.
+        let too_long = row.iter().skip(columns.len()).any(|c| !c.is_empty());
+        if too_long || (full_rows && row.len() != columns.len()) {
+            return Err(SourceError::Other(format!(
+                "row {} has {} cells but the header names {} columns",
+                rows.len() + 1,
+                row.len(),
+                columns.len()
+            )));
+        }
         row.resize(columns.len(), String::new());
         rows.push(row);
     }
@@ -278,6 +302,68 @@ mod tests {
         assert_eq!(t.columns, ["A", "B"]);
         assert_eq!(t.rows[0], ["1", "x, \"y\"\nz"]);
         assert_eq!(t.rows[1], ["2", ""], "a short row is padded");
+    }
+
+    #[test]
+    fn a_tab_separated_header_keeps_a_column_name_with_a_comma_whole() {
+        let text = "Part Number\tRds On (Max) at Id, Vgs\tPackage\n\
+                    \"Q1\"\t\"25mOhm @ 5A, 10V\"\t\"SO-8\"\n";
+        let t = parse_table(text.as_bytes(), b'\t', true).unwrap();
+        assert_eq!(
+            t.columns,
+            ["Part Number", "Rds On (Max) at Id, Vgs", "Package"]
+        );
+        assert_eq!(t.rows[0], ["Q1", "25mOhm @ 5A, 10V", "SO-8"]);
+    }
+
+    #[test]
+    fn an_export_row_that_does_not_fit_its_header_is_refused() {
+        // A comma-separated reading of a header whose name holds a comma
+        // has one name too many for every row.
+        let split = "A,B, C,D\n\"1\",\"2, 3\",\"4\"\n";
+        let e = parse_table(split.as_bytes(), b',', true).unwrap_err();
+        assert!(e.to_string().contains("header names 4 columns"), "{e}");
+        // A filled cell past the header is refused for any source; an
+        // empty one (a trailing separator) is not.
+        assert!(parse_csv(b"A,B\n1,2,3\n").is_err());
+        let t = parse_csv(b"A,B\n1,2,\n").unwrap();
+        assert_eq!(t.rows[0], ["1", "2"]);
+        // An export writes exactly the header's cells, a trailing empty one
+        // included.
+        assert!(parse_table(b"A\tB\n1\t2\t\n", b'\t', true).is_err());
+        assert!(parse_table(b"A\tB\n1\n", b'\t', true).is_err());
+        assert!(parse_table(b"A\tB\n1\t2\n", b'\t', true).is_ok());
+    }
+
+    /// The Access export runs `mdb-export` tab-separated: a stand-in that
+    /// prints the header the way mdb-export does (never quoted) answers
+    /// with a comma-split header unless it is asked for tabs.
+    #[cfg(unix)]
+    #[test]
+    fn the_access_export_asks_for_tabs() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("snx-mdb-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let script = |name: &str, body: &str| {
+            let p = d.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script("mdb-tables", "echo MOSFET");
+        script(
+            "mdb-export",
+            "if [ \"$1\" = -d ] && [ \"$2\" = \"$(printf '\\t')\" ]; then \
+             printf 'Part Number\\tRds On (Max) at Id, Vgs\\n\"Q1\"\\t\"25mOhm\"\\n'; \
+             else printf 'Part Number,Rds On (Max) at Id, Vgs\\n\"Q1\",\"25mOhm\"\\n'; fi",
+        );
+        let s = DbSource::Access {
+            file: d.join("x.mdb"),
+            tools: Some(d.clone()),
+        };
+        let t = s.read("mosfet").unwrap().unwrap();
+        assert_eq!(t.columns, ["Part Number", "Rds On (Max) at Id, Vgs"]);
+        assert_eq!(t.rows[0], ["Q1", "25mOhm"]);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

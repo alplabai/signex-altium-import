@@ -16,6 +16,8 @@ use signex_library::primitive::symbol::{
     SymbolGraphicKind, SymbolPin,
 };
 
+use crate::footprint_areas::{self, ProveJoin};
+use crate::pad_joins::PadJoins;
 use crate::pcb::{LayerNames, arc_polyline, is_full};
 use crate::refs::{resolve_in_library, resolve_shape};
 use crate::report::Report;
@@ -442,26 +444,43 @@ fn graphics(shape: &Shape, part_number: u8, report: &mut Report) -> Vec<SymbolGr
 // ---------------------------------------------------------------------------
 
 /// Every footprint of a PCB library, in one file.
-pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> FootprintFile {
+/// `None` when the library holds footprints and every one was refused:
+/// no file then, rather than a blank footprint. A library that holds none
+/// gives a file with one empty footprint, as before.
+pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> Option<FootprintFile> {
     let names = LayerNames::from_params(&lib.params, &lib.layer_kinds);
-    let mut fps = lib.footprints.iter().map(|f| footprint(f, &names, report));
-    let first = fps
-        .next()
-        .unwrap_or_else(|| Footprint::empty(name.to_string()));
+    // A footprint library has no rows: copper joining pads stays unproven.
+    // A refused footprint is left out (and reported).
+    let mut fps = lib
+        .footprints
+        .iter()
+        .filter_map(|f| footprint(f, &names, &|_| None, report))
+        .collect::<Vec<_>>()
+        .into_iter();
+    let first = match fps.next() {
+        Some(fp) => fp,
+        None if lib.footprints.is_empty() => Footprint::empty(name.to_string()),
+        None => return None,
+    };
     let mut file = FootprintFile::from_footprint(first);
     file.footprints.extend(fps);
     file.display_name = name.to_string();
-    file
+    Some(file)
 }
 
 /// Every footprint of a PCB library with the ids the caller chose (one per
 /// footprint). Report items name `<library>:<footprint>` and carry the id.
+/// `joins` holds the database rows that use each footprint, which can prove
+/// that copper joining pads of different numbers joins one net. `None` for
+/// a footprint that is refused: not written, and reported
+/// (`footprint.not_written`).
 pub fn footprints_scoped(
     lib: &PcbLib,
     library: &str,
     ids: &[uuid::Uuid],
+    joins: &PadJoins,
     report: &mut Report,
-) -> Vec<Footprint> {
+) -> Vec<Option<Footprint>> {
     let names = LayerNames::from_params(&lib.params, &lib.layer_kinds);
     let out = lib
         .footprints
@@ -469,9 +488,10 @@ pub fn footprints_scoped(
         .zip(ids)
         .map(|(f, id)| {
             report.set_scope_with_id(format!("{library}:{}", f.name), id);
-            let mut fp = footprint(f, &names, report);
+            let prove = |pads: &[String]| joins.prove(library, &f.name, pads);
+            let mut fp = footprint(f, &names, &prove, report)?;
             fp.uuid = *id;
-            fp
+            Some(fp)
         })
         .collect();
     report.set_scope("");
@@ -479,7 +499,7 @@ pub fn footprints_scoped(
 }
 
 /// Footprint-local Altium (mils, Y up) -> editor mm, Y down.
-fn fxy(p: Pt) -> [f64; 2] {
+pub(crate) fn fxy(p: Pt) -> [f64; 2] {
     [mm(p.x), mm(-p.y)]
 }
 
@@ -505,12 +525,74 @@ fn slot(layer: Layer, names: &LayerNames) -> Option<Slot> {
     }
 }
 
-fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Footprint {
+fn footprint(
+    f: &apcb::Footprint,
+    names: &LayerNames,
+    prove: &ProveJoin<'_>,
+    report: &mut Report,
+) -> Option<Footprint> {
+    // Items reported for a footprint that is then refused are taken back:
+    // only the refusal, with every reason, is reported for it.
+    let mark = report.items().len();
+    let mut refusals: Vec<String> = Vec::new();
+    // The checks below compare outlines pairwise and search the courtyard
+    // for loops; a footprint whose total would pass the budget is refused
+    // before any of them runs.
+    let work = check_work(f);
+    if work > MAX_WORK {
+        report.not_written(
+            "footprint.not_written",
+            format!(
+                "footprint {} is not written: it is too large to check (about {work} steps, the budget is {MAX_WORK})",
+                f.name
+            ),
+            too_large_detail(&f.name, work),
+        );
+        return None;
+    }
     let mut fp = Footprint::empty(f.name.clone());
     let p = &f.primitives;
-    fp.pads = p.pads.iter().map(|x| pad(x, report)).collect();
+    fp.pads = p
+        .pads
+        .iter()
+        .map(|x| pad(x, report, &mut refusals))
+        .collect();
+    unread_primitives(&f.primitives, &mut refusals);
+    let zero = p
+        .pads
+        .iter()
+        .filter(|x| x.paste_mode == Some(0) || x.mask_mode == Some(0))
+        .count();
+    if zero > 0 {
+        report.warn_detail(
+            "footprint.pad_mode_zero",
+            format!(
+                "footprint {}: {zero} pad(s) have a paste or mask mode byte of 0, read as following the rule; what 0 means is not proven",
+                f.name
+            ),
+            serde_json::json!({ "pads": zero }),
+        );
+    }
+    let cornered: Vec<&str> = p
+        .pads
+        .iter()
+        .filter(|x| unplated_corners_lost(x))
+        .map(|x| x.name.as_str())
+        .collect();
+    if !cornered.is_empty() {
+        report.warn_detail(
+            "footprint.unplated_corners_dropped",
+            format!(
+                "footprint {}: copper corners around the unplated hole of pad(s) {} are not written",
+                f.name,
+                cornered.join(", ")
+            ),
+            serde_json::json!({ "footprint": f.name, "pads": cornered }),
+        );
+    }
 
     let mut courtyard: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    let mut copper_lines = 0usize;
     let push = |fp: &mut Footprint, layer: Layer, g: FpGraphic, report: &mut Report| {
         match slot(layer, names) {
             Some(Slot::SilkTop) => fp.silk_f.push(g),
@@ -539,11 +621,10 @@ fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Fo
             courtyard.push((fxy(t.a), fxy(t.b)));
             continue;
         }
-        if t.common.layer.is_copper() {
-            report.warn(
-                "footprint.copper_track_dropped",
-                "copper track inside a library footprint not imported",
-            );
+        // Copper drawn as a line has no place in a library footprint: the
+        // land it adds would be lost.
+        if t.common.layer.is_copper() || t.common.layer == Layer::MULTI_LAYER {
+            copper_lines += 1;
             continue;
         }
         let g = FpGraphic {
@@ -561,6 +642,10 @@ fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Fo
         if matches!(slot(a.common.layer, names), Some(Slot::Courtyard)) {
             let pts = arc_polyline(a.center, a.radius, a.start, a.end);
             courtyard.extend(pts.windows(2).map(|w| (fxy(w[0]), fxy(w[1]))));
+            continue;
+        }
+        if a.common.layer.is_copper() || a.common.layer == Layer::MULTI_LAYER {
+            copper_lines += 1;
             continue;
         }
         let kind = if is_full(a.start, a.end) {
@@ -589,6 +674,10 @@ fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Fo
         if t.is_designator || t.is_comment || t.text.is_empty() {
             continue;
         }
+        if t.common.layer.is_copper() || t.common.layer == Layer::MULTI_LAYER {
+            copper_lines += 1;
+            continue;
+        }
         let g = FpGraphic {
             sketch_entity: None,
             kind: FpGraphicKind::Text {
@@ -602,25 +691,59 @@ fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Fo
         };
         push(&mut fp, t.common.layer, g, report);
     }
-    for _ in &p.fills {
-        report.warn(
-            "footprint.fill_dropped",
-            "fill inside a library footprint not imported",
-        );
+    if copper_lines > 0 {
+        refusals.push(format!(
+            "{copper_lines} copper track(s), arc(s) or text(s): copper drawn as lines or text has no place in a library footprint"
+        ));
     }
-    for _ in &p.regions {
-        report.warn(
-            "footprint.region_dropped",
-            "region inside a library footprint (custom pad shape) not imported",
-        );
+    let (graphics, pad_copper) =
+        footprint_areas::add_areas(f, names, prove, &mut fp, &mut refusals, report);
+    footprint_areas::check_vias(f, &pad_copper, &mut refusals, report);
+    for (layer, g) in graphics {
+        // A filled area on a courtyard layer is a closed outline.
+        if matches!(slot(layer, names), Some(Slot::Courtyard))
+            && let FpGraphicKind::Polygon { vertices } = &g.kind
+        {
+            let n = vertices.len();
+            courtyard.extend((0..n).map(|i| (vertices[i], vertices[(i + 1) % n])));
+            continue;
+        }
+        push(&mut fp, layer, g, report);
     }
     if !courtyard.is_empty() {
-        match chain(&courtyard) {
-            Some(points) => fp.courtyard = Polygon::new(points),
+        // The search for loops tries every start: past a cap it is not run.
+        let found = (courtyard.len() <= MAX_COURTYARD_SEGMENTS)
+            .then(|| chain(&courtyard))
+            .flatten();
+        match found {
+            Some(points) => {
+                // A loop of n corners uses n segments; the rest (a centre
+                // cross, a second loop) are not in the outline.
+                let left = courtyard.len().saturating_sub(points.len());
+                if left > 0 {
+                    report.warn_detail(
+                        "footprint.courtyard_segments_dropped",
+                        format!(
+                            "{left} courtyard line(s) outside the largest closed outline not imported"
+                        ),
+                        serde_json::json!({ "segments": left }),
+                    );
+                }
+                fp.courtyard = Polygon::new(points);
+            }
             None => {
-                report.warn(
+                let lines = courtyard.len();
+                let message = if lines > MAX_COURTYARD_SEGMENTS {
+                    format!(
+                        "courtyard of {lines} lines, more than the {MAX_COURTYARD_SEGMENTS} that are searched for an outline, replaced by its bounding box"
+                    )
+                } else {
+                    format!("open courtyard outline of {lines} lines replaced by its bounding box")
+                };
+                report.warn_detail(
                     "footprint.courtyard_open_bbox",
-                    "open courtyard outline replaced by its bounding box",
+                    message,
+                    serde_json::json!({ "lines": lines, "limit": MAX_COURTYARD_SEGMENTS }),
                 );
                 fp.courtyard = Polygon::new(bounding_box(&courtyard));
             }
@@ -632,12 +755,258 @@ fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Fo
         .iter()
         .any(|p| p.drill.as_ref().is_some_and(|d| d.slot_length.is_some()))
     {
-        report.warn(
-            "pad.slot_not_placeable",
-            "Signex cannot place this footprint on a board until slotted drills are supported (signex #3128); the footprint is written exactly",
+        report.warn_detail(
+            "footprint.slotted_drill",
+            format!(
+                "footprint {} has a slotted drill, written exactly: its length and its axis turned with the pad, which a board places and drills as written",
+                fp.name
+            ),
+            serde_json::json!({ "footprint": fp.name }),
         );
     }
-    fp
+    if refusals.is_empty() {
+        return Some(fp);
+    }
+    report.truncate(mark);
+    report.not_written(
+        "footprint.not_written",
+        format!(
+            "footprint {} is not written: {}",
+            fp.name,
+            refusals.join("; ")
+        ),
+        serde_json::json!({ "footprint": fp.name, "reasons": refusals }),
+    );
+    None
+}
+
+/// Pad settings the library pad cannot hold, each a reason not to write the
+/// footprint: a square hole (written round), copper offset from the hole,
+/// a per-layer block that does not read, and, on a through-hole pad,
+/// bottom or inner-layer copper of another size or shape than the top.
+fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
+    let mut fault = |why: &str| refusals.push(format!("pad {}: {why}", p.name));
+    let drilled = matches!(kind, PadKind::Tht | PadKind::NptHole);
+    if drilled && p.hole_shape == apcb::HoleShape::Square {
+        fault("a square hole, which a library pad holds only as round");
+    }
+    if let Some(code) = p.hole_shape_unknown {
+        fault(&format!(
+            "hole shape code {code}, which no file read so far shows"
+        ));
+    }
+    if p.size_and_shape_unread {
+        fault("its per-layer size and shape block does not read whole");
+    }
+    let same = |a: Pt, b: Pt| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6;
+    let tht = kind == PadKind::Tht;
+    if tht && (!same(p.size_bottom, p.size_top) || p.shape_codes[2] != p.shape_codes[0]) {
+        fault("bottom copper of another size or shape than the top");
+    }
+    let Some(l) = &p.layers else {
+        if tht && (!same(p.size_mid, p.size_top) || p.shape_codes[1] != p.shape_codes[0]) {
+            fault("inner-layer copper of another size or shape than the top");
+        }
+        return;
+    };
+    if offset_from_hole(p, kind) {
+        fault("copper offset from its hole, which a library pad does not hold");
+    }
+    if tht
+        && (l.mid_sizes.iter().any(|s| !same(*s, p.size_top))
+            || l.mid_shapes.iter().any(|s| *s != p.shape_codes[0]))
+    {
+        fault("inner-layer copper of another size or shape than the top");
+    }
+    if let Some(shapes) = &l.shapes {
+        let differs = |i: usize| shapes[i] != shapes[0] || l.corner_radii[i] != l.corner_radii[0];
+        if tht && (1..32).any(differs) {
+            fault("a per-layer shape or corner of another kind than the top");
+        }
+        if kind == PadKind::Smd && p.common.layer == Layer::BOTTOM && shapes[31] == 9 && differs(31)
+        {
+            fault("a bottom corner radius other than the top one, which is the one read");
+        }
+    }
+}
+
+/// Pads whose layer or hole the library pad would turn into other copper:
+/// a pad with no hole on any layer but top or bottom copper (an inner,
+/// paste, mask or mechanical layer would become top copper), a drilled pad
+/// on one layer only (it would get copper on both sides), and an unplated
+/// hole whose copper is larger than the hole (the ring would be lost).
+fn place_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
+    let layer = p.common.layer;
+    let drilled = matches!(kind, PadKind::Tht | PadKind::NptHole);
+    if !drilled && layer != Layer::TOP && layer != Layer::BOTTOM {
+        refusals.push(format!(
+            "pad {} has no hole and lies on layer {}, not on top or bottom copper",
+            p.name, layer.0
+        ));
+    }
+    if drilled && layer != Layer::MULTI_LAYER {
+        refusals.push(format!(
+            "pad {} is drilled but lies on layer {} alone, not on every layer",
+            p.name, layer.0
+        ));
+    }
+    let (hx, hy) = hole_extent(p);
+    let wider = |(s, _): &(Pt, bool)| s.x.abs() > hx + 1e-6 || s.y.abs() > hy + 1e-6;
+    if kind == PadKind::NptHole && copper_layers(p).iter().any(wider) {
+        refusals.push(format!(
+            "pad {} is an unplated hole with copper larger than the hole, which a library pad does not hold",
+            p.name
+        ));
+    }
+}
+
+/// The hole's extent along the pad's own x and y: a slot is as long as its
+/// length along its axis and as wide as the drill across it.
+fn hole_extent(p: &apcb::Pad) -> (f64, f64) {
+    let slotted = p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole;
+    let across = near_angle(p.hole_rotation, 90.0) || near_angle(p.hole_rotation, 270.0);
+    match (slotted, across) {
+        (false, _) => (p.hole, p.hole),
+        (true, false) => (p.slot_length, p.hole),
+        (true, true) => (p.hole, p.slot_length),
+    }
+}
+
+/// Each copper layer of a pad as its size and whether its shape has
+/// corners (a rectangle, an octagon, or a rounded rectangle under 100 %):
+/// top, the main block's mid, bottom, then the per-layer block's mids.
+fn copper_layers(p: &apcb::Pad) -> Vec<(Pt, bool)> {
+    let cornered_code = |code: u8, radius: Option<u8>| match code {
+        2 | 3 => true,
+        9 => radius.is_none_or(|r| r < 100),
+        _ => false,
+    };
+    let cornered = |s: APadShape, radius: Option<u8>| match s {
+        APadShape::Round => false,
+        APadShape::Rect | APadShape::Octagonal => true,
+        APadShape::RoundedRect => radius.is_none_or(|r| r < 100),
+    };
+    let radii = p.layers.as_ref().map(|l| l.corner_radii.as_slice());
+    let radius = |i: usize| radii.and_then(|r| r.get(i).copied());
+    let mut out = vec![
+        (p.size_top, cornered(p.shape_top, Some(p.corner_radius_pct))),
+        (p.size_mid, cornered_code(p.shape_codes[1], None)),
+        (p.size_bottom, cornered(p.shape_bottom, radius(31))),
+    ];
+    if let Some(l) = &p.layers {
+        for (i, s) in l.mid_sizes.iter().enumerate() {
+            let code = l.mid_shapes.get(i).copied().unwrap_or(1);
+            let alt = l.shapes.as_ref().and_then(|a| a.get(i + 1).copied());
+            let corners = match alt {
+                Some(9) => cornered_code(9, radius(i + 1)),
+                _ => cornered_code(code, None),
+            };
+            out.push((*s, corners));
+        }
+    }
+    out
+}
+
+/// Whether an unplated hole's copper has corners that reach past the hole:
+/// a layer whose shape has corners and whose corner point (half its width,
+/// half its height) lies outside the hole, round or a slot with round
+/// ends. The pad is written as the hole alone, so those corners are lost.
+/// Octagons and rounded corners are judged by the same point, which can
+/// over-report them.
+fn unplated_corners_lost(p: &apcb::Pad) -> bool {
+    if p.hole <= 0.0 || p.plated {
+        return false;
+    }
+    let (hx, hy) = hole_extent(p);
+    // The hole as a stadium: a radius and the half-lengths of the straight
+    // part between its round ends (0 for a round hole).
+    let r = hx.min(hy) / 2.0;
+    let (ax, ay) = (hx / 2.0 - r, hy / 2.0 - r);
+    copper_layers(p).iter().any(|(s, corners)| {
+        let dx = (s.x.abs() / 2.0 - ax).max(0.0);
+        let dy = (s.y.abs() / 2.0 - ay).max(0.0);
+        *corners && dx.hypot(dy) > r + 1e-6
+    })
+}
+
+/// How close (degrees) two stored angles must be to count as the same.
+const ANGLE_TOL: f64 = 1e-9;
+
+/// Whether the angle `a` is `target`, modulo a full turn, within
+/// [`ANGLE_TOL`].
+fn near_angle(a: f64, target: f64) -> bool {
+    let d = (a - target).rem_euclid(360.0);
+    d < ANGLE_TOL || 360.0 - d < ANGLE_TOL
+}
+
+/// Whether `pad`'s copper is offset from its hole on a layer it has copper
+/// on (any offset at all: which half of the stored pairs is x is not
+/// proven).
+fn offset_from_hole(p: &apcb::Pad, kind: PadKind) -> bool {
+    let Some(l) = &p.layers else {
+        return false;
+    };
+    let used: Vec<usize> = match kind {
+        PadKind::Tht | PadKind::NptHole => (0..32).collect(),
+        _ if p.common.layer == Layer::BOTTOM => vec![31],
+        _ => vec![0],
+    };
+    used.iter().any(|&i| l.offset(i) != (0.0, 0.0))
+}
+
+/// The most work (rough steps) the checks of one footprint may take.
+const MAX_WORK: u128 = 200_000_000;
+
+/// A rough count of the steps the checks of `f` take: the pairwise tests
+/// of region and fill outlines with each other and with the pads, the
+/// outline checks, and the via tests. Counted before any of them runs. The
+/// courtyard is not in it: its loop search (cubic in its lines, courtyard
+/// regions' and fills' edges included) is bounded by
+/// [`MAX_COURTYARD_SEGMENTS`], past which its bounding box is used.
+fn check_work(f: &apcb::Footprint) -> u128 {
+    let p = &f.primitives;
+    let corners: u128 = p
+        .regions
+        .iter()
+        .map(|r| r.outline.len() as u128)
+        .sum::<u128>()
+        + 4 * p.fills.len() as u128;
+    // A pad outline holds at most 36 corners.
+    let pad_corners = 36 * p.pads.len() as u128;
+    let vias = p.vias.len() as u128;
+    corners * corners + corners * pad_corners + vias * 32 * (corners + pad_corners)
+}
+
+/// The detail of a footprint refused as too large to check. JSON numbers
+/// hold at most a u64: a larger count is written as `u64::MAX`.
+fn too_large_detail(name: &str, work: u128) -> serde_json::Value {
+    serde_json::json!({
+        "footprint": name,
+        "reasons": ["too large to check"],
+        "steps": u64::try_from(work).unwrap_or(u64::MAX),
+    })
+}
+
+/// Courtyard lines (tracks, arc chords, and the edges of courtyard regions
+/// and fills) past which the loop search is not run and the courtyard is
+/// their bounding box, reported: the search grows with the cube of the
+/// lines, so this keeps it near 1e8 steps.
+const MAX_COURTYARD_SEGMENTS: usize = 500;
+
+/// Records the footprint stream holds that are not read refuse it: data
+/// after the stream's end marker, and any record type not read (it may be
+/// copper). Bodies are read as 3D models elsewhere; vias are judged by
+/// `footprint_areas::check_vias`.
+fn unread_primitives(p: &apcb::Primitives, refusals: &mut Vec<String>) {
+    let mut types: Vec<(u8, usize)> = p.skipped.iter().map(|(t, n)| (*t, *n)).collect();
+    types.sort_unstable();
+    for (ty, n) in types {
+        match ty {
+            12 => {}
+            0 => refusals.push("data after the end of its primitive list is not read".into()),
+            _ => refusals.push(format!("{n} record(s) of type {ty}, which is not read")),
+        }
+    }
 }
 
 /// The largest closed loop the segments form, ignoring strays such as a
@@ -694,7 +1063,7 @@ fn bounding_box(segs: &[([f64; 2], [f64; 2])]) -> Vec<[f64; 2]> {
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 }
 
-fn pad(p: &apcb::Pad, report: &mut Report) -> Pad {
+fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     let drilled = p.hole > 0.0;
     let bottom = p.common.layer == Layer::BOTTOM;
     let kind = match (drilled, p.plated) {
@@ -743,18 +1112,126 @@ fn pad(p: &apcb::Pad, report: &mut Report) -> Pad {
         }
     };
     // The named layer tokens of `LIBRARY_FORMAT.md` section 4.2, the sets
-    // the footprint editor writes; any other spelling is unplaceable.
-    let layers = match kind {
-        PadKind::Tht => vec!["Top Layer", "Bottom Layer", "Top Solder", "Bottom Solder"],
-        PadKind::NptHole => vec!["Top Solder", "Bottom Solder"],
-        _ if bottom => vec!["Bottom Layer", "Bottom Solder", "Bottom Paste"],
-        _ => vec!["Top Layer", "Top Solder", "Top Paste"],
+    // the footprint editor writes; any other spelling is unplaceable. A
+    // surface pad whose own paste expansion removes its paste lists no
+    // paste layer: the layers, not the paste flags, say where paste goes.
+    let paste = kind == PadKind::Smd && !p.paste_removed(size);
+    let mask = !p.mask_removed(size);
+    let mut layers = match kind {
+        PadKind::Tht => vec!["Top Layer", "Bottom Layer"],
+        PadKind::NptHole => vec![],
+        _ if bottom => vec!["Bottom Layer"],
+        _ => vec!["Top Layer"],
     };
+    if mask {
+        match kind {
+            PadKind::Tht | PadKind::NptHole => layers.extend(["Top Solder", "Bottom Solder"]),
+            _ => layers.push(if bottom {
+                "Bottom Solder"
+            } else {
+                "Top Solder"
+            }),
+        }
+    }
+    if paste {
+        layers.push(if bottom { "Bottom Paste" } else { "Top Paste" });
+    }
+    // A pad that lists neither mask nor paste gets both when a board is
+    // fabricated: a pad with neither cannot be written.
+    if !mask && !paste {
+        refusals.push(format!(
+            "pad {} has no solder mask opening (its own expansion removes it) and no paste, which a library pad cannot say",
+            p.name
+        ));
+    }
+    for (mode, what) in [(p.paste_mode, "paste"), (p.mask_mode, "mask")] {
+        if let Some(m) = mode.filter(|m| *m > 2) {
+            refusals.push(format!(
+                "pad {} has {what} mode byte {m}, which no file read so far shows",
+                p.name
+            ));
+        }
+    }
+    // An opening the pad's own expansion takes away is said, pad by pad:
+    // the reading of the mode bytes is only partly proven.
+    for (gone, value, what, code) in [
+        (
+            kind == PadKind::Smd && !paste,
+            p.paste_expansion,
+            "paste",
+            "footprint.pad_paste_removed",
+        ),
+        (
+            !mask,
+            p.mask_expansion,
+            "solder mask",
+            "footprint.pad_mask_removed",
+        ),
+    ] {
+        if gone && let Some(e) = value {
+            report.warn_detail(
+                code,
+                format!(
+                    "pad {} has no {what} opening: its own {what} expansion is {} mm",
+                    p.name,
+                    mm(e)
+                ),
+                serde_json::json!({ "pad": p.name, "expansion_mm": mm(e) }),
+            );
+        }
+    }
+    land_faults(p, kind, refusals);
+    place_faults(p, kind, refusals);
+    let mut margin = |e: Option<f64>, what: &str, code: &'static str| {
+        e.filter(|e| *e != 0.0).map(|e| {
+            report.warn_detail(
+                code,
+                format!(
+                    "pad {} has its own {what} expansion; it is kept in the library, but a board uses its own {what} rule",
+                    p.name
+                ),
+                serde_json::json!({ "pad": p.name, "margin_mm": mm(e) }),
+            );
+            mm(e)
+        })
+    };
+    let paste_margin = margin(
+        p.paste_expansion.filter(|_| paste),
+        "paste",
+        "footprint.pad_paste_margin_board_rule",
+    );
+    let solder_mask_margin = margin(
+        p.mask_expansion.filter(|_| mask),
+        "solder mask",
+        "footprint.pad_mask_margin_board_rule",
+    );
+    let slotted = drilled && p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole;
     let drill = drilled.then(|| Drill {
         diameter: mm(p.hole),
-        slot_length: (p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole)
-            .then(|| mm(p.slot_length)),
+        slot_length: slotted.then(|| mm(p.slot_length)),
     });
+    // The slot's axis turns from the pad's own x axis; the Y flip negates
+    // the turn, as it does the pad's. Only quarter turns are taken: no file
+    // read so far shows which way another angle runs.
+    let turn = p.hole_rotation;
+    if slotted && !(turn.is_finite() && (turn / 90.0 - (turn / 90.0).round()).abs() < ANGLE_TOL) {
+        refusals.push(format!(
+            "pad {} has a slot turned {turn} degrees; only quarter turns are proven",
+            p.name
+        ));
+    }
+    // Whether the slot turns with a turned pad is not proven either. A half
+    // turn is the exception: a slot centred on its pad lies the same after
+    // one, whichever way it turns (a slot off the pad's centre is refused
+    // by `land_faults`, before this).
+    let half_turn = near_angle(p.rotation, 180.0) && !offset_from_hole(p, kind);
+    if slotted && !near_angle(p.rotation, 0.0) && !half_turn {
+        refusals.push(format!(
+            "pad {} has a slot and is turned {} degrees; whether the slot turns with the pad is not proven",
+            p.name, p.rotation
+        ));
+    }
+    let hole_rotation_deg = (slotted && turn.is_finite() && deg(-turn) != 0.0).then(|| deg(-turn));
     Pad {
         number: p.name.clone(),
         kind,
@@ -764,11 +1241,13 @@ fn pad(p: &apcb::Pad, report: &mut Report) -> Pad {
         rotation: deg(-p.rotation),
         layers: layers.into_iter().map(LayerId::new).collect(),
         drill,
+        hole_rotation_deg,
         corner_radius_pct: (p.shape_top == APadShape::RoundedRect)
             .then(|| f64::from(p.corner_radius_pct)),
-        // `Pad::default()` turns these off; the editor's new-pad default is on.
-        paste_enabled_top: kind == PadKind::Smd && !bottom,
-        paste_enabled_bottom: kind == PadKind::Smd && bottom,
+        paste_margin,
+        solder_mask_margin,
+        // The paste flags keep their default (on): the layers above say
+        // where paste goes, and a board refuses a pad with a flag off.
         thermal_relief: true,
         ..Default::default()
     }
@@ -801,6 +1280,15 @@ mod tests {
             ([0.0, 2.0], [0.0, 0.0]),
         ];
         assert_eq!(chain(&segs).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_step_count_past_u64_is_written_as_the_largest_u64() {
+        let d = too_large_detail("X", u128::MAX);
+        assert_eq!(d["steps"], u64::MAX);
+        assert!(d.to_string().contains("18446744073709551615"));
+        let d = too_large_detail("X", 300_000_000);
+        assert_eq!(d["steps"], 300_000_000u64);
     }
 
     #[test]

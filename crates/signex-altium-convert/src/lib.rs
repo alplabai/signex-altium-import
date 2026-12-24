@@ -10,15 +10,18 @@
 //! Conventions this crate bridges are written up in
 //! `docs/CONVERSION.md`.
 
+mod area_geom;
 pub mod check;
 pub mod codes;
 mod contacts;
 pub mod dblib;
+mod footprint_areas;
 mod geom;
 pub mod harness;
 mod keepouts;
 pub mod library;
 pub mod libset;
+pub mod pad_joins;
 mod part_value;
 pub mod paths;
 pub mod pcb;

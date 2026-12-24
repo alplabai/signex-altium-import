@@ -148,6 +148,21 @@ impl Report {
         self.items.is_empty()
     }
 
+    /// As [`Report::warn_detail`], for the scope's item that is not written:
+    /// the item names no Signex id.
+    pub fn not_written(&mut self, code: &'static str, message: impl Into<String>, detail: Value) {
+        self.warn_detail(code, message, detail);
+        if let Some(last) = self.items.last_mut() {
+            last.id = None;
+        }
+    }
+
+    /// Drop the items after the first `len` (those of an item that ends up
+    /// not written, whose own refusal replaces them).
+    pub fn truncate(&mut self, len: usize) {
+        self.items.truncate(len);
+    }
+
     pub fn merge(&mut self, other: Report) {
         self.items.extend(other.items);
     }

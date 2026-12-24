@@ -202,8 +202,77 @@ pub struct Pad {
     pub hole_shape: HoleShape,
     /// Slot length for [`HoleShape::Slot`].
     pub slot_length: f64,
+    /// A hole shape code other than 0 (round), 1 (square) or 2 (slot), as
+    /// stored; the hole then reads as round.
+    pub hole_shape_unknown: Option<u8>,
+    /// The slot's axis, degrees counter-clockwise from the pad's own x
+    /// axis (the pad's rotation turns it further).
+    pub hole_rotation: f64,
     /// Top-layer corner radius, percent of the shorter side's half.
     pub corner_radius_pct: u8,
+    /// The pad's place among all records of its primitive stream, from 1
+    /// (0 when not read from a stream). A library region's `PADINDEX`
+    /// names its pad by this number ([`Region::pad_record`]).
+    pub record: usize,
+    /// The pad's own paste expansion in mils (negative shrinks the
+    /// opening); `None` when it follows the design rule.
+    pub paste_expansion: Option<f64>,
+    /// The pad's own solder mask expansion in mils; `None` when it follows
+    /// the design rule.
+    pub mask_expansion: Option<f64>,
+    /// The paste and mask mode bytes as stored (offsets 101 and 102): 2 the
+    /// pad's own value, 1 the rule, 0 not proven; `None` in a block too
+    /// short to hold them.
+    pub paste_mode: Option<u8>,
+    pub mask_mode: Option<u8>,
+    /// The shape codes of the main block as stored: top, mid, bottom.
+    pub shape_codes: [u8; 3],
+    /// The per-layer block, when the pad has one that reads whole.
+    pub layers: Option<PadLayers>,
+    /// The pad has a per-layer block that does not read whole.
+    pub size_and_shape_unread: bool,
+}
+
+/// A pad's per-layer block (`docs/FORMAT_NOTES.md`): 29 mid-layer sizes
+/// (all x, then all y) and shapes, 32 copper offsets from the hole (all x,
+/// then all y; index 0 top, 31 bottom), and, when present, 32 per-layer
+/// shapes (9 = rounded rectangle) with their corner radii.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PadLayers {
+    pub mid_sizes: Vec<Pt>,
+    pub mid_shapes: Vec<u8>,
+    /// 64 values: x of layers 0..32, then y of layers 0..32, in mils.
+    pub offsets: Vec<f64>,
+    pub shapes: Option<Vec<u8>>,
+    pub corner_radii: Vec<u8>,
+}
+
+impl PadLayers {
+    /// The copper offset from the hole on layer `i` (0 top, 31 bottom).
+    pub fn offset(&self, i: usize) -> (f64, f64) {
+        (
+            self.offsets.get(i).copied().unwrap_or(0.0),
+            self.offsets.get(32 + i).copied().unwrap_or(0.0),
+        )
+    }
+}
+
+impl Pad {
+    /// Whether the pad's own paste expansion shrinks its paste opening to
+    /// nothing on the side whose copper is `size`: the pad has no paste.
+    pub fn paste_removed(&self, size: Pt) -> bool {
+        removes(self.paste_expansion, size)
+    }
+
+    /// As [`Pad::paste_removed`], for the solder mask opening.
+    pub fn mask_removed(&self, size: Pt) -> bool {
+        removes(self.mask_expansion, size)
+    }
+}
+
+/// Whether an expansion shrinks an opening of copper `size` to nothing.
+fn removes(expansion: Option<f64>, size: Pt) -> bool {
+    expansion.is_some_and(|e| e <= -size.x.abs().min(size.y.abs()) / 2.0)
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -235,6 +304,39 @@ pub struct Region {
     pub kind: i64,
     pub outline: Vec<Pt>,
     pub params: Params,
+    /// The outline as read is not the whole of it: a corner was not a
+    /// finite number (left out), or bytes follow the corners.
+    pub outline_lossy: bool,
+}
+
+impl Region {
+    /// The pad this region is part of, as [`Pad::record`]: `PADINDEX`
+    /// counts every record of the footprint's primitive stream from 1. In
+    /// the libraries checked so far it always names a pad the region
+    /// touches. `Ok(None)` with no link (absent, or 0); `Err` with the text
+    /// of a negative or unreadable one.
+    pub fn pad_record(&self) -> std::result::Result<Option<usize>, String> {
+        let Some(raw) = self.params.get("PADINDEX") else {
+            return Ok(None);
+        };
+        match raw.trim().parse::<i64>() {
+            Ok(0) => Ok(None),
+            Ok(i) if i > 0 => usize::try_from(i).map(Some).map_err(|_| raw.to_string()),
+            _ => Err(raw.to_string()),
+        }
+    }
+
+    /// The kind as the file states it (`KIND=`); `None` when it states none
+    /// or one that does not read as a number.
+    pub fn stated_kind(&self) -> Option<i64> {
+        self.params.i64("KIND")
+    }
+
+    /// A board cutout, as real files flag one: `ISBOARDCUTOUT`. (`KIND=2`
+    /// is not taken as one: no file read so far shows it.)
+    pub fn is_board_cutout(&self) -> bool {
+        self.params.bool("ISBOARDCUTOUT")
+    }
 }
 
 /// One vertex of a text-record outline (board shape, polygon).
@@ -338,7 +440,8 @@ pub struct Board {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Primitive {
     Arc(Arc),
-    Pad(Pad),
+    // Boxed: a pad (with its per-layer stack) is far larger than the others.
+    Pad(Box<Pad>),
     Via(Via),
     Track(Track),
     Text(Text),
@@ -375,7 +478,7 @@ impl Primitives {
     fn push(&mut self, p: Primitive) {
         match p {
             Primitive::Arc(x) => self.arcs.push(x),
-            Primitive::Pad(x) => self.pads.push(x),
+            Primitive::Pad(x) => self.pads.push(*x),
             Primitive::Via(x) => self.vias.push(x),
             Primitive::Track(x) => self.tracks.push(x),
             Primitive::Text(x) => self.texts.push(x),
@@ -688,11 +791,16 @@ pub fn parse_primitives(
     out: &mut Primitives,
 ) -> Result<()> {
     let mut r = Reader::new(data, stream);
+    let mut record = 0;
     while !r.is_empty() {
         let ty = r.u8("primitive type")?;
+        record += 1;
         match ty {
             1 => out.push(Primitive::Arc(arc(r.block("arc")?, stream)?)),
-            2 => out.push(Primitive::Pad(pad(&mut r)?)),
+            2 => out.push(Primitive::Pad(Box::new(Pad {
+                record,
+                ..pad(&mut r)?
+            }))),
             3 => out.push(Primitive::Via(via(r.block("via")?, stream)?)),
             4 => out.push(Primitive::Track(track(r.block("track")?, stream)?)),
             5 => {
@@ -711,8 +819,15 @@ pub fn parse_primitives(
                     out.bodies.push(b);
                 }
             }
-            // 16 dimension, ...: single-block records.
-            0 => break,
+            // 16 dimension, ...: single-block records. A 0 ends the
+            // stream; data after it is counted as one unread record of
+            // type 0, so the caller can tell.
+            0 => {
+                if !r.is_empty() {
+                    *out.skipped.entry(0).or_default() += 1;
+                }
+                break;
+            }
             other => {
                 r.block("skipped primitive")?;
                 *out.skipped.entry(other).or_default() += 1;
@@ -804,9 +919,13 @@ fn pad(r: &mut Reader) -> Result<Pad> {
     let size_mid = pt(&mut m, "pad mid size")?;
     let size_bottom = pt(&mut m, "pad bottom size")?;
     let hole = coord(&mut m, "pad hole")?;
-    let shape_top = PadShape::from_code(m.u8("pad top shape")?);
-    m.skip(1, "pad mid shape")?;
-    let shape_bottom = PadShape::from_code(m.u8("pad bottom shape")?);
+    let shape_codes = [
+        m.u8("pad top shape")?,
+        m.u8("pad mid shape")?,
+        m.u8("pad bottom shape")?,
+    ];
+    let shape_top = PadShape::from_code(shape_codes[0]);
+    let shape_bottom = PadShape::from_code(shape_codes[2]);
     let rotation = m.f64_finite("pad rotation")?;
     let plated = m.u8("pad plated")? != 0;
 
@@ -822,13 +941,41 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         shape_bottom,
         rotation,
         plated,
+        paste_expansion: manual_paste_expansion(main),
+        mask_expansion: manual_mask_expansion(main),
+        paste_mode: main.get(101).copied(),
+        mask_mode: main.get(102).copied(),
+        shape_codes,
         ..Default::default()
     };
-    if !shape_block.is_empty() {
-        // Ignore a short or odd block: the main block already has a pad.
-        let _ = apply_size_and_shape(shape_block, &mut pad);
+    // A short or odd block leaves the pad as the main block has it, and
+    // says so: the caller judges.
+    if !shape_block.is_empty() && apply_size_and_shape(shape_block, &mut pad).is_err() {
+        pad.size_and_shape_unread = true;
     }
     Ok(pad)
+}
+
+/// The pad's own paste expansion in mils, when it sets one: mode byte 2
+/// (manual) at offset 101 of the main block, the value an `i32` coordinate
+/// at 86. `None` when the pad follows the rule or the block is too short.
+/// Layout: `docs/FORMAT_NOTES.md`, "Pad mask and paste expansion".
+fn manual_paste_expansion(main: &[u8]) -> Option<f64> {
+    manual_expansion(main, 101, 86)
+}
+
+/// The pad's own solder mask expansion in mils, as the paste one: mode byte
+/// at offset 102, value at 90.
+fn manual_mask_expansion(main: &[u8]) -> Option<f64> {
+    manual_expansion(main, 102, 90)
+}
+
+fn manual_expansion(main: &[u8], mode_at: usize, value_at: usize) -> Option<f64> {
+    if *main.get(mode_at)? != 2 {
+        return None;
+    }
+    let raw: [u8; 4] = main.get(value_at..value_at + 4)?.try_into().ok()?;
+    Some(f64::from(i32::from_le_bytes(raw)) / 10_000.0)
 }
 
 /// The optional per-layer block: 29 mid-layer sizes and shapes, the hole
@@ -836,17 +983,31 @@ fn pad(r: &mut Reader) -> Result<Pad> {
 /// and corner radii (index 0 = top).
 fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     let mut r = Reader::new(b, "pad size-and-shape");
-    r.skip(29 * 4 * 2, "mid sizes")?;
-    r.skip(29, "mid shapes")?;
+    let mut xs = Vec::with_capacity(29);
+    for _ in 0..29 {
+        xs.push(coord(&mut r, "mid size x")?);
+    }
+    let mut mids = Vec::with_capacity(29);
+    for x in xs {
+        mids.push(Pt::new(x, coord(&mut r, "mid size y")?));
+    }
+    let mid_shapes = r.take(29, "mid shapes")?.to_vec();
     r.skip(1, "reserved")?;
-    pad.hole_shape = match r.u8("hole shape")? {
+    let code = r.u8("hole shape")?;
+    pad.hole_shape = match code {
         1 => HoleShape::Square,
         2 => HoleShape::Slot,
         _ => HoleShape::Round,
     };
+    // Read as round, and said: no file read so far shows another code.
+    pad.hole_shape_unknown = (code > 2).then_some(code);
     pad.slot_length = coord(&mut r, "slot length")?;
-    r.skip(8, "hole rotation")?;
-    r.skip(32 * 4 * 2, "offsets")?;
+    // Kept as read, a value that is not finite included: the caller judges.
+    pad.hole_rotation = r.f64("hole rotation")?;
+    let mut offsets = Vec::with_capacity(64);
+    for _ in 0..64 {
+        offsets.push(coord(&mut r, "offset")?);
+    }
     let has_alt = r.u8("alt shapes present")? != 0;
     let alt: Vec<u8> = r.take(32, "alt shapes")?.to_vec();
     let radius: Vec<u8> = r.take(32, "corner radius")?.to_vec();
@@ -857,6 +1018,13 @@ fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     if has_alt && alt[31] == 9 {
         pad.shape_bottom = PadShape::RoundedRect;
     }
+    pad.layers = Some(PadLayers {
+        mid_sizes: mids,
+        mid_shapes,
+        offsets,
+        shapes: has_alt.then(|| alt.clone()),
+        corner_radii: radius,
+    });
     Ok(())
 }
 
@@ -901,18 +1069,24 @@ fn region(b: &[u8], s: &str) -> Result<Region> {
     let params = Params::parse(r.block("region params")?);
     let n = r.u32("region vertex count")? as usize;
     let mut outline = Vec::with_capacity(n.min(1 << 16));
+    let mut outline_lossy = false;
     for _ in 0..n {
         let x = r.f64("region x")? / 10_000.0;
         let y = r.f64("region y")? / 10_000.0;
         if x.is_finite() && y.is_finite() {
             outline.push(Pt::new(x, y));
+        } else {
+            outline_lossy = true;
         }
     }
+    // Bytes after the outline (holes, in a layout not read) are not read.
+    outline_lossy |= !r.is_empty();
     Ok(Region {
         common,
         kind: params.i64("KIND").unwrap_or(0),
         outline,
         params,
+        outline_lossy,
     })
 }
 
@@ -1010,5 +1184,153 @@ mod tests {
         assert!(Layer(40).is_copper() && !Layer::TOP_OVERLAY.is_copper());
         assert_eq!(Layer::from_name("MECHANICAL250"), None);
         assert_eq!(Layer::from_name("MID31"), None);
+    }
+
+    #[test]
+    fn a_pad_sets_its_own_paste_expansion_with_the_manual_mode() {
+        let mut main = vec![0u8; 194];
+        main[86..90].copy_from_slice(&(-999_990_000i32).to_le_bytes());
+        main[101] = 1;
+        assert_eq!(manual_paste_expansion(&main), None, "rule");
+        main[101] = 2;
+        assert_eq!(manual_paste_expansion(&main), Some(-99_999.0));
+        assert_eq!(
+            manual_mask_expansion(&main),
+            None,
+            "the mask mode is its own"
+        );
+        assert_eq!(manual_paste_expansion(&main[..100]), None, "short block");
+        let pad = Pad {
+            paste_expansion: Some(-10.0),
+            ..Default::default()
+        };
+        assert!(pad.paste_removed(Pt::new(20.0, 40.0)));
+        assert!(!pad.paste_removed(Pt::new(30.0, 40.0)));
+    }
+
+    /// The mask pair, as `Simple.PcbLib` shows it: the pad named
+    /// `… Mask 0.05` has mode 2 at 102 and 0.05 mm (19685 units) at 90.
+    #[test]
+    fn a_pad_sets_its_own_mask_expansion_with_the_manual_mode() {
+        let mut main = vec![0u8; 194];
+        main[90..94].copy_from_slice(&19_685i32.to_le_bytes());
+        main[102] = 1;
+        assert_eq!(manual_mask_expansion(&main), None, "rule");
+        main[102] = 2;
+        assert_eq!(manual_mask_expansion(&main), Some(1.9685));
+        assert_eq!(manual_paste_expansion(&main), None);
+        let pad = Pad {
+            mask_expansion: Some(-10.0),
+            ..Default::default()
+        };
+        assert!(pad.mask_removed(Pt::new(20.0, 40.0)));
+        assert!(!pad.paste_removed(Pt::new(20.0, 40.0)));
+    }
+
+    #[test]
+    fn a_region_with_a_corner_that_is_no_number_or_bytes_after_it_is_lossy() {
+        let block = |corners: &[(f64, f64)], tail: &[u8]| {
+            let mut b = vec![0u8; 13 + 5];
+            let params = b"|KIND=0|";
+            b.extend_from_slice(&(params.len() as u32).to_le_bytes());
+            b.extend_from_slice(params);
+            b.extend_from_slice(&(corners.len() as u32).to_le_bytes());
+            for (x, y) in corners {
+                b.extend_from_slice(&(x * 10_000.0).to_le_bytes());
+                b.extend_from_slice(&(y * 10_000.0).to_le_bytes());
+            }
+            b.extend_from_slice(tail);
+            b
+        };
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let ok = region(&block(&square, &[]), "t").unwrap();
+        assert!(!ok.outline_lossy);
+        assert_eq!(ok.outline.len(), 4);
+        let nan = [(0.0, 0.0), (f64::NAN, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert!(region(&block(&nan, &[]), "t").unwrap().outline_lossy);
+        assert!(
+            region(&block(&square, &[1, 2, 3]), "t")
+                .unwrap()
+                .outline_lossy
+        );
+    }
+
+    /// The per-layer block byte by byte, at the offsets FORMAT_NOTES gives:
+    /// mid sizes (all x, then all y) at 0, mid shapes at 232, hole shape at
+    /// 262, slot length at 263, hole rotation at 267, offsets at 275, the
+    /// "shapes present" byte at 531, shapes at 532 and corner radii at 564.
+    #[test]
+    fn the_size_and_shape_block_is_read_at_its_offsets() {
+        let mut b = vec![0u8; 651];
+        let put =
+            |b: &mut Vec<u8>, at: usize, v: i32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        for i in 0..29 {
+            put(&mut b, 4 * i, 100_000 + i as i32); // x: 10 mil and up
+            put(&mut b, 116 + 4 * i, 200_000); // y: 20 mil
+            b[232 + i] = 2;
+        }
+        b[262] = 2;
+        put(&mut b, 263, 600_000);
+        b[267..275].copy_from_slice(&90.0f64.to_le_bytes());
+        put(&mut b, 275 + 4 * 31, 50_000); // bottom x offset
+        b[531] = 1;
+        b[532] = 9;
+        b[532 + 31] = 9;
+        b[564] = 40;
+        b[564 + 31] = 25;
+        let mut pad = Pad::default();
+        apply_size_and_shape(&b, &mut pad).unwrap();
+        let l = pad.layers.as_ref().unwrap();
+        assert_eq!(l.mid_sizes[0], Pt::new(10.0, 20.0));
+        assert_eq!(l.mid_sizes[28], Pt::new(10.0028, 20.0));
+        assert_eq!(l.mid_shapes, vec![2; 29]);
+        assert_eq!(pad.hole_shape, HoleShape::Slot);
+        assert_eq!(pad.slot_length, 60.0);
+        assert_eq!(pad.hole_rotation, 90.0);
+        assert_eq!(l.offset(31), (5.0, 0.0));
+        assert_eq!(l.offset(0), (0.0, 0.0));
+        assert_eq!(pad.shape_top, PadShape::RoundedRect);
+        assert_eq!(pad.corner_radius_pct, 40);
+        assert_eq!(pad.shape_bottom, PadShape::RoundedRect);
+        assert_eq!(l.corner_radii[31], 25);
+        assert_eq!(pad.hole_shape_unknown, None);
+        // A hole shape code no file shows is read as round, and kept.
+        b[262] = 5;
+        let mut pad = Pad::default();
+        apply_size_and_shape(&b, &mut pad).unwrap();
+        assert_eq!(pad.hole_shape, HoleShape::Round);
+        assert_eq!(pad.hole_shape_unknown, Some(5));
+        // A block cut short does not read.
+        assert!(apply_size_and_shape(&b[..400], &mut Pad::default()).is_err());
+        // The y half of the offsets runs from 403 (32 x values, then 32 y
+        // values); with "shapes present" 0, the per-layer shapes are not
+        // taken, whatever they hold.
+        b[262] = 0;
+        put(&mut b, 403, 75_000); // top y offset: 7.5 mil
+        put(&mut b, 403 + 4 * 31, -25_000); // bottom y offset: -2.5 mil
+        b[531] = 0;
+        let mut pad = Pad::default();
+        apply_size_and_shape(&b, &mut pad).unwrap();
+        let l = pad.layers.as_ref().unwrap();
+        assert_eq!(l.offset(0), (0.0, 7.5));
+        assert_eq!(l.offset(31), (5.0, -2.5));
+        assert_eq!(l.shapes, None);
+        assert_eq!(pad.shape_top, PadShape::Round);
+        assert_eq!(pad.shape_bottom, PadShape::Round);
+        assert_eq!(pad.corner_radius_pct, 0);
+    }
+
+    #[test]
+    fn a_pad_link_that_is_negative_or_no_number_is_an_error() {
+        let with = |p: &str| Region {
+            params: Params::parse(p.as_bytes()),
+            ..Default::default()
+        };
+        assert_eq!(with("|KIND=0|").pad_record(), Ok(None));
+        assert_eq!(with("|PADINDEX=0|").pad_record(), Ok(None));
+        assert_eq!(with("|PADINDEX=7|").pad_record(), Ok(Some(7)));
+        assert!(with("|PADINDEX=-1|").pad_record().is_err());
+        assert!(with("|PADINDEX=x|").pad_record().is_err());
+        assert_eq!(with("|PADINDEX=7|").stated_kind(), None);
     }
 }

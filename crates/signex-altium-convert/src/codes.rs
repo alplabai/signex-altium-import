@@ -44,12 +44,22 @@ pub const CODES: &[(&str, Severity)] = &[
     // Library footprints.
     ("footprint.courtyard_text_dropped", D),
     ("footprint.graphic_layer_unmapped", D),
-    ("footprint.copper_track_dropped", D),
-    ("footprint.fill_dropped", D),
-    ("footprint.region_dropped", D),
+    ("footprint.region_pad_shape", A),
+    ("footprint.region_pad_copper", A),
+    ("footprint.region_pads_joined", A),
+    ("footprint.cutout", I),
+    ("footprint.not_written", E),
+    ("footprint.via_dropped", D),
+    ("footprint.courtyard_segments_dropped", D),
     ("footprint.courtyard_open_bbox", A),
     ("footprint.pad_octagon_custom", A),
-    ("pad.slot_not_placeable", A),
+    ("footprint.pad_paste_margin_board_rule", A),
+    ("footprint.pad_mask_margin_board_rule", A),
+    ("footprint.pad_paste_removed", A),
+    ("footprint.pad_mask_removed", A),
+    ("footprint.pad_mode_zero", A),
+    ("footprint.unplated_corners_dropped", D),
+    ("footprint.slotted_drill", I),
     // Boards.
     ("pcb.keepout_line_no_width", D),
     ("pcb.keepout_non_copper", D),
@@ -81,6 +91,8 @@ pub const CODES: &[(&str, Severity)] = &[
     // Parts of a library run.
     ("part.pn_collision", A),
     ("part.footprint_missing", E),
+    ("part.footprint_not_written", E),
+    ("part.footprint_vias_dropped", A),
     ("part.pin_map_unread", E),
     ("part.footprint_no_current", I),
     ("part.model_skipped", I),
@@ -104,6 +116,7 @@ pub const CODES: &[(&str, Severity)] = &[
     // Library runs (`signex-altium-import library`).
     ("table.disabled", I),
     ("table.missing", E),
+    ("table.column_repeated", E),
     ("table.no_key", E),
     ("table.sim_skipped", I),
     ("table.reserved_unknown", I),
@@ -122,6 +135,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("library.crossref_mismatch", I),
     ("library.kept_referenced", I),
     ("library.kept_edited", I),
+    ("library.kept_refused", E),
 ];
 
 /// The severity of a catalogued code. An uncatalogued code is a bug in the

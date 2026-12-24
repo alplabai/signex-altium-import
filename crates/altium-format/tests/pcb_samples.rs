@@ -151,6 +151,29 @@ fn pcblib_lists_footprints_with_pads() {
     assert!(!cap.primitives.tracks.is_empty());
 }
 
+/// A pad's record counts every record of its footprint's stream from 1, the
+/// number a region's `PADINDEX` names: the quad package opens with two arcs.
+#[test]
+fn pad_records_count_every_primitive_from_one() {
+    let lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
+    let quad = lib
+        .footprints
+        .iter()
+        .find(|f| f.name == "SQFP50P800X800X300_HS-33T300X300")
+        .unwrap();
+    let pads = &quad.primitives.pads;
+    assert_eq!(quad.primitives.arcs.len(), 2);
+    assert_eq!((pads[0].name.as_str(), pads[0].record), ("1", 3));
+    assert_eq!((pads[32].name.as_str(), pads[32].record), ("33", 35));
+    let four = lib
+        .footprints
+        .iter()
+        .find(|f| f.name == "Four pads")
+        .unwrap();
+    let records: Vec<usize> = four.primitives.pads.iter().map(|p| p.record).collect();
+    assert_eq!(records, [1, 2, 3, 4]);
+}
+
 /// The library lists 13 footprints (the directory in `Library/Data`); the
 /// root storage `FileVersionInfo` also has a `Data` stream but is not one.
 #[test]

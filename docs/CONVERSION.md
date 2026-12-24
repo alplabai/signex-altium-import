@@ -202,7 +202,8 @@ order and names.
   negate:
   - **Pads:** each keeps its own rotation. Layers are the named
     tokens of the library format: `Top Layer|Top Solder|Top Paste` for a top
-    SMD pad (`Bottom …` for a bottom one), `Top Layer|Bottom Layer|Top
+    SMD pad (`Bottom …` for a bottom one; no paste layer for a pad without
+    paste, see "Pad paste and paste windows"), `Top Layer|Bottom Layer|Top
     Solder|Bottom Solder` for through-hole, `Top Solder|Bottom Solder` for an
     unplated hole.
   - **Graphics:** overlay goes to silkscreen. Assembly layers go to fab.
@@ -224,14 +225,153 @@ order and names.
   (`symbol.text_sanitized`, `footprint.text_sanitized`, `part.text_sanitized`).
 - **Pads:** an octagonal pad is a custom outline with regular-octagon cuts (the board refuses chamfered pads)
   (`footprint.pad_octagon_custom`).
-- **Not imported, each with its own code:** copper tracks
-  (`footprint.copper_track_dropped`), fills (`footprint.fill_dropped`),
-  regions, which include custom pad shapes (`footprint.region_dropped`), and
-  graphics on layers the format has no list for
-  (`footprint.graphic_layer_unmapped`). The library format has no home for
-  copper graphics or custom regions beyond a pad's own outline, and turning
-  a region into a pad's custom outline would need the pad-and-region union
-  rule, which no sample shows.
+- **Regions and fills:** see "Footprint regions and fills" below.
+- **Not imported, with its own code:** graphics, regions and fills on
+  layers the format has no list for (`footprint.graphic_layer_unmapped`).
+  Copper drawn as tracks, arcs or text is not dropped: it keeps the
+  footprint from being written (see below).
+
+### Footprint regions and fills
+
+Only what is proven is converted. Anything else is a reason not to write
+the footprint at all: it gets one `footprint.not_written` error naming it
+and every reason, and the parts that use it are skipped as naming a missing
+footprint. A fill is read as the region of its rotated rectangle.
+
+A region is taken only if its kind is confirmed (`KIND=0`; a board cutout
+is `KIND=0` flagged `ISBOARDCUTOUT`, as real files show it), its outline
+was read whole (no corner that is not a number, no data after the
+corners), and its pad link, if any, is a record number. Then:
+
+| Source | Signex footprint |
+|---|---|
+| Board cutout (flagged `ISBOARDCUTOUT`) | A cutout (`cutouts`), through the board (`footprint.cutout`, info, one per cutout). Regions on a mechanical layer named as an outline are graphics like any other on that layer, never cutouts. |
+| Copper on top or bottom | Grouped first: regions and fills that overlap or meet edge to edge are one copper group. See below. |
+| Silkscreen and fab layers | A filled polygon graphic (polarity and pin-1 marks are kept) |
+| Courtyard layer | Part of the courtyard outline |
+| Other layers | Dropped like any graphic there (`footprint.graphic_layer_unmapped`) |
+
+A copper group touches the pads whose own outline (round ends and corners
+included, not the pad's box) it meets on its layer. A region's
+`PADINDEX`, which counts every record of the footprint's primitive stream
+from 1, must name a pad that region itself touches. Then:
+
+- **One pad number:** a group of one region whose `PADINDEX` names a
+  surface pad on its layer that the region covers (no edge of the region
+  crossing the pad) becomes that pad's custom outline, in the pad's frame
+  (`footprint.region_pad_shape`, approximated: the pad's mask and paste
+  openings follow the whole outline). Any other group becomes one pad of
+  that number per member, with the member as its outline, on the copper
+  layer and its mask, with no paste (`footprint.region_pad_copper`). A
+  library pad cannot be copper alone (one listing neither mask nor paste
+  gets both when fabricated), so Signex opens the mask over it.
+- **Several numbers:** the same, numbered as the first, when every database
+  row proves them one net ("Pads joined by copper"); else not written.
+- **No pad:** not written (a copper area, which Signex refuses to place).
+
+Not written, each a reason in the footprint's `footprint.not_written` item:
+a region of another kind (`KIND=1`, a hole in a pour; any other or no
+kind), an outline not read whole, of fewer than 3 or more than 2000
+corners, or that cannot be a pad; a footprint whose checks would take more
+than a fixed budget of steps (the outline and via tests grow with the
+product of their corners; the courtyard is not counted, see
+`footprint.courtyard_open_bbox`); a pad
+link that is not a record number,
+names no pad, or names a pad its region does not touch; copper on an inner
+layer or on every layer; copper of no pad, or of pads not proven one net;
+keepouts, paste windows and solder mask openings of their own (Signex
+refuses to place a footprint that holds any); a pad with neither a mask
+opening nor paste; a slot turned other than by a quarter turn (no file read
+so far shows which way another angle runs), or a slot on a pad that is
+itself turned (whether the slot turns with it is not proven), except a pad
+turned exactly half a turn whose copper is not offset from the hole (a
+centred slot lies the same after a half turn); data after
+the end of the footprint's primitive list, and any record type that is not
+read; copper drawn as tracks, arcs or text; a via that does not lie wholly
+inside the copper of one pad (a surface pad, or a copper region written as
+a pad); a pad mode byte above 2; a hole shape code other than round,
+square or slot; and lands a library pad cannot hold: a pad with no hole on
+any layer but top or bottom copper, a drilled pad on one layer only, an
+unplated hole with copper larger than the hole on any layer (a slot is
+measured along its own axis: its length one way, the drill across it), a
+square hole (written
+round), copper offset from the hole, a per-layer block that does not read
+whole, and on a through-hole pad bottom or inner-layer copper of another
+size, shape or corner than the top.
+
+Reported and written:
+
+- vias that all lie inside pads, which are not imported
+  (`footprint.via_dropped`); each part that uses the footprint says so too
+  (`part.footprint_vias_dropped`);
+- each pad whose own expansion takes its paste or mask opening away
+  (`footprint.pad_paste_removed`, `footprint.pad_mask_removed`, with the
+  pad and the value), since the reading of the mode bytes is only partly
+  proven (`docs/FORMAT_NOTES.md`);
+- an unplated hole whose copper has corners reaching outside the hole,
+  once per footprint (`footprint.unplated_corners_dropped`): the
+  corners past the hole are not written;
+- pads with a mode byte of 0, once per footprint
+  (`footprint.pad_mode_zero`): what 0 means is not proven, and it is read
+  as following the rule;
+- courtyard lines outside the largest closed courtyard loop
+  (`footprint.courtyard_segments_dropped`; the largest closed loop is the
+  outline).
+
+A part that names a footprint that was not written is skipped with
+`part.footprint_not_written`; it never binds another library's footprint
+of the same name. A footprint library whose every footprint is refused
+gives no file.
+
+Not read, so neither judged nor carried: whether a pad's mask is tented,
+and separate top and bottom mask expansions (their place in the record is
+not known).
+
+### Pads joined by copper
+
+A copper region or fill that touches pads of different numbers joins them.
+They count as one net only when that holds for every use of the footprint,
+which only a database library shows: every row that uses the footprint
+(default or alternate) lands each of those pads on a pin of its symbol, and
+the pins landing on them are one electrical point (one pin, or pins stacked
+at one end in one unit, in each body style). Rows carry no pin map, so pin
+`n` lands on pad `n`. Then the copper is written as for one pad number: a
+single region naming a surface pad it covers becomes that pad's outline
+(`footprint.region_pad_shape`, naming that pad), any other copper a pad
+numbered as the first of those pads (in text order) with no paste. The
+item `footprint.region_pads_joined` names the footprint, the pads, the pin
+and the number of rows. A row that does not land them on one
+point, a row whose symbol was not read, a footprint no row uses, and every
+footprint of a plain footprint library leave the copper unproven, and the
+footprint is not written.
+
+A part placed later whose pins put those pads on different nets gets a
+short where the pad overlaps them; the board's rule check reports it.
+
+### Pad paste and paste windows
+
+A surface pad has paste unless its own paste expansion shrinks the opening
+to nothing (`docs/FORMAT_NOTES.md`, "Pad mask and paste expansion"); such a
+pad lists no paste layer. In the same way a pad whose own solder mask
+expansion shrinks its mask opening to nothing lists no mask layer; one left
+with neither mask nor paste is not written. The layers, not the per-side
+paste flags, say where paste goes: the flags stay on, since a board refuses
+a pad with one off. Any other paste or mask expansion of the pad's own is
+written as its paste or solder mask margin and reported
+(`footprint.pad_paste_margin_board_rule`,
+`footprint.pad_mask_margin_board_rule`): a board does not take a library
+pad's margins and uses its own rules.
+
+Paste windows (paste regions and fills, as on a thermal pad) keep the
+footprint from being written, said so in its `footprint.not_written` item.
+They have no form a board places today:
+
+- paste-only pads with no number: a board pad that lists no copper layer
+  gets copper on its footprint's side, so each window would become copper;
+- one paste opening on the pad, shrunk by a negative paste margin to the
+  windows' total area: a board does not take a library pad's paste margin
+  (it uses its own rule, so the pad would get full paste), and a custom
+  outline's opening keeps the outline whatever the margin.
 
 ## PCB
 
@@ -338,7 +478,9 @@ Signex repository is the format; `docs/APP_INTEGRATION.md` the command).
   frame has +y down, so every Altium y and angle is negated and each arc's
   start and end swap. Every footprint of every PcbLib is written; parts bind
   to them by name, case-insensitive, the first definition winning
-  (`footprint.name_collision`, approximated, names both definitions).
+  (`footprint.name_collision`, approximated, names both definitions). When
+  the first definition was not written itself, the message says so: parts
+  naming the footprint without its library are skipped.
 - **Footprint binding.** A component's PCB model marked current is the
   default footprint; its other PCB models are alternates in list order. When
   none is marked current the first is the default (`part.footprint_no_current`).
@@ -481,7 +623,8 @@ rows name supply their symbols and footprints. A `.DbLib` is given on its own.
 
 - **Tables.** Each enabled table becomes one library table named after it; a
   disabled table is reported (`table.disabled`, info). A table the database
-  does not hold is reported (`table.missing`, error).
+  does not hold is reported (`table.missing`, error). A table that names one
+  column twice has its rows skipped (`table.column_repeated`, error).
 - **Key.** The column whose field map has `FieldType=0` is the part number.
   A repeated key gets `~2`, `~3` (`part.pn_collision`). A row without a key
   value is skipped (`row.key_missing`); a table with no key field has all its
@@ -516,6 +659,11 @@ rows name supply their symbols and footprints. A `.DbLib` is given on its own.
   Access file (`.mdb`, `.accdb`) is read by running `mdb-tables` and
   `mdb-export` (mdbtools, GPL) as separate processes; they are never linked
   or bundled, and a missing mdbtools gives an error with the install hint.
+  The export is tab-separated: `mdb-export` does not quote its header, so a
+  column name holding a comma would split in a comma-separated one and every
+  later column would carry the next one's name. An exported row whose cell
+  count differs from the header's is refused, and so is a table that names
+  one column twice (`table.column_repeated`, error).
   Direct connections through the Access driver (Windows) are not
   implemented: use `--db <folder>` there. Other database kinds: export the
   tables to CSV.
@@ -571,12 +719,22 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_too_deep` | dropped | Harnesses nested more than 64 deep under a port of a flat design are not followed, their signals not joined (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
 | `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer the format has no list for (mechanical, assembly beyond fab, ...) dropped; tracked as signex #3133 (detail `layer`) |
-| `footprint.copper_track_dropped` | dropped | Copper track inside a library footprint not imported |
-| `footprint.fill_dropped` | dropped | Fill inside a library footprint not imported |
-| `footprint.region_dropped` | dropped | Region (custom pad shape) inside a library footprint not imported |
-| `footprint.courtyard_open_bbox` | approximated | Open courtyard outline replaced by its bounding box |
+| `footprint.not_written` | error | The footprint is not written; every reason is named (detail `footprint`, `reasons`). Parts that use it are skipped |
+| `footprint.region_pad_shape` | approximated | A copper region linked to a pad it covers became the pad's custom outline; the pad's mask and paste openings follow the outline (detail `pad`, `region`) |
+| `footprint.region_pad_copper` | approximated | A copper region or fill of one pad number written as a pad of that number, copper and mask, no paste (detail `pad`, `layer`, `region`) |
+| `footprint.region_pads_joined` | approximated | Copper joining pads of different numbers that every database row lands on one pin, counted one net; the next item says how it is written (detail `footprint`, `pads`, `pin`, `rows`, `layer`) |
+| `footprint.cutout` | info | A board cutout region written as a cutout (detail `region`) |
+| `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
+| `footprint.pad_paste_removed` | approximated | A pad's own paste expansion takes its paste opening away (detail `pad`, `expansion_mm`) |
+| `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away (detail `pad`, `expansion_mm`) |
+| `footprint.pad_mode_zero` | approximated | Pads with a paste or mask mode byte of 0, read as following the rule (unproven); once per footprint, the message naming it (detail `pads`) |
+| `footprint.courtyard_segments_dropped` | dropped | Courtyard lines outside the largest closed courtyard loop not imported (detail `segments`) |
+| `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline with regular-octagon cuts (the cut is not read from the file) |
-| `pad.slot_not_placeable` | approximated | A footprint has a slotted drill. It is written exactly (slot length kept), but Signex cannot place it on a board until slotted drills are supported (signex #3128). Once per footprint. |
+| `footprint.pad_paste_margin_board_rule` | approximated | A pad's own paste expansion is written as its paste margin, but a board uses its own paste rule (detail `pad`, `margin_mm`) |
+| `footprint.pad_mask_margin_board_rule` | approximated | A pad's own solder mask expansion is written as its mask margin, but a board uses its own mask rule (detail `pad`, `margin_mm`) |
+| `footprint.unplated_corners_dropped` | dropped | An unplated hole's copper has corners (a rectangle, an octagon, or a rounded rectangle under 100 %) whose corner point lies outside the hole (round, or a slot with round ends): the pad is written as the hole, and the corners past it are lost. Once per footprint, naming it and the pads (detail `footprint`, `pads`) |
+| `footprint.slotted_drill` | info | A footprint has a slotted drill, written exactly: slot length, and its axis as the pad's hole rotation (Y flip negates it). A board places it and its drill file cuts it as written (signex #3128). Only quarter turns: a slot turned otherwise is not written. Once per footprint, naming it (detail `footprint`). Replaces `pad.slot_not_placeable`. |
 | `pcb.keepout_line_no_width` | dropped | Keepout line or arc with no width not imported |
 | `pcb.keepout_non_copper` | dropped | Keepout on a non-copper layer not imported |
 | `pcb.footprint_keepout_moved` | approximated | Footprint keepout becomes a board keepout that does not move with the footprint |
@@ -588,7 +746,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.plane_void_keepout` | approximated | Fill or region on an internal plane becomes a keepout void |
 | `pcb.pour_hatch_solid` | approximated | Hatched polygon pour imported as a solid pour |
 | `pcb.region_too_few_points` | dropped | Region with fewer than 3 points not imported |
-| `pcb.footprint_region_dropped` | dropped | Footprint region (custom pad shape or copper) not imported |
+| `pcb.footprint_region_dropped` | dropped | Region inside a placed footprint not imported, whatever its layer (detail `layer`) |
 | `pcb.region_cutout_dropped` | dropped | Cutout or non-copper region not imported |
 | `pcb.body_dropped` | dropped | 3D component body not imported |
 | `pcb.primitive_dropped` | dropped | Other PCB primitive type not imported (detail `primitive`) |
@@ -605,6 +763,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `project.harness_file_unreadable` | dropped | A `.Harness` file could not be read (detail `file`, `error`) |
 | `part.pn_collision` | approximated | A part number was taken; the part got a `~n` suffix |
 | `part.footprint_missing` | error | A named footprint is in none of the given PcbLibs; part skipped |
+| `part.footprint_not_written` | error | A named footprint was not written (`footprint.not_written`); part skipped (detail `footprint`) |
+| `part.footprint_vias_dropped` | approximated | The part's footprint holds vias inside pads that were not imported (detail `footprint`, `vias`) |
 | `part.footprint_no_current` | info | No footprint is marked current; the first is the default |
 | `part.model_skipped` | info | A model of another kind, or a footprint bound twice, not imported |
 | `part.param_ambiguous` | info | A parameter value kept as text or not imported because it is unclear |
@@ -625,9 +785,11 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `model.placement_approximated` | approximated | A 2D rotation is added to the z turn, or a bottom-side projection is not applied |
 | `library.crossref_mismatch` | info | An integrated library's cross-reference disagrees with its schematic library |
 | `library.kept_edited` | info | A file this converter wrote that left the source was edited since; kept |
+| `library.kept_refused` | error | `--update`: the file of a footprint refused this run (it did not leave the source) is kept from an earlier run, because it was edited or a part you added uses it; the kept file may be wrong (detail `file`, `kept`) |
 | `library.kept_referenced` | info | A file that left the source is kept because a row you added still uses it |
 | `table.disabled` | info | A table disabled in the database library is skipped |
 | `table.missing` | error | An enabled table is not in the database |
+| `table.column_repeated` | error | A table names one column twice (trimmed, case ignored); its rows are skipped, since one column's values would replace the other's |
 | `table.no_key` | error | A table has no key field; its rows are skipped |
 | `table.sim_skipped` | info | Simulation fields of a table are not imported |
 | `row.key_missing` | error | A row has no key value; skipped |
