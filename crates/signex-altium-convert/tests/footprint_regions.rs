@@ -689,6 +689,20 @@ fn a_courtyard_of_too_many_lines_is_its_bounding_box_not_a_refusal() {
     }));
     assert_eq!(fp.courtyard.points.len(), 4);
     assert!(codes(&report).contains(&"footprint.courtyard_open_bbox"));
+    // The item names the count and the limit (review of 4b4e67e3, ruling 1).
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.courtyard_open_bbox")
+        .expect("the bounding box item");
+    assert!(
+        item.message
+            .contains("lines, more than the 500 that are searched"),
+        "{}",
+        item.message
+    );
+    assert!(item.detail["lines"].as_u64().is_some_and(|n| n >= 1000));
+    assert_eq!(item.detail["limit"], 500);
 }
 
 #[test]

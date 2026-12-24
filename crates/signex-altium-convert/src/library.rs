@@ -714,9 +714,18 @@ fn footprint(
                 fp.courtyard = Polygon::new(points);
             }
             None => {
-                report.warn(
+                let lines = courtyard.len();
+                let message = if lines > MAX_COURTYARD_SEGMENTS {
+                    format!(
+                        "courtyard of {lines} lines, more than the {MAX_COURTYARD_SEGMENTS} that are searched for an outline, replaced by its bounding box"
+                    )
+                } else {
+                    format!("open courtyard outline of {lines} lines replaced by its bounding box")
+                };
+                report.warn_detail(
                     "footprint.courtyard_open_bbox",
-                    "open courtyard outline (or one of more lines than are searched) replaced by its bounding box",
+                    message,
+                    serde_json::json!({ "lines": lines, "limit": MAX_COURTYARD_SEGMENTS }),
                 );
                 fp.courtyard = Polygon::new(bounding_box(&courtyard));
             }
