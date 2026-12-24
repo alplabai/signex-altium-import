@@ -1,4 +1,4 @@
-//! Footprint regions of the private corpus (pool only): skipped unless
+//! Footprint regions of the private corpus: skipped unless
 //! `ALP_PRIVATE_DB_DIR` names the checkout, whose `Footprints` folder holds
 //! the `.PcbLib` files. Counts only are printed; nothing derived from the
 //! files is committed.
