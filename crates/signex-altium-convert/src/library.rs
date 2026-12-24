@@ -16,6 +16,7 @@ use signex_library::primitive::symbol::{
     SymbolGraphicKind, SymbolPin,
 };
 
+use crate::footprint_areas;
 use crate::pcb::{LayerNames, arc_polyline, is_full};
 use crate::refs::{resolve_in_library, resolve_shape};
 use crate::report::Report;
@@ -479,7 +480,7 @@ pub fn footprints_scoped(
 }
 
 /// Footprint-local Altium (mils, Y up) -> editor mm, Y down.
-fn fxy(p: Pt) -> [f64; 2] {
+pub(crate) fn fxy(p: Pt) -> [f64; 2] {
     [mm(p.x), mm(-p.y)]
 }
 
@@ -602,18 +603,18 @@ fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Fo
         };
         push(&mut fp, t.common.layer, g, report);
     }
-    for _ in &p.fills {
-        report.warn(
-            "footprint.fill_dropped",
-            "fill inside a library footprint not imported",
-        );
+    for (layer, g) in footprint_areas::add_areas(f, names, &mut fp, report) {
+        // A filled area on a courtyard layer is a closed outline.
+        if matches!(slot(layer, names), Some(Slot::Courtyard))
+            && let FpGraphicKind::Polygon { vertices } = &g.kind
+        {
+            let n = vertices.len();
+            courtyard.extend((0..n).map(|i| (vertices[i], vertices[(i + 1) % n])));
+            continue;
+        }
+        push(&mut fp, layer, g, report);
     }
-    for _ in &p.regions {
-        report.warn(
-            "footprint.region_dropped",
-            "region inside a library footprint (custom pad shape) not imported",
-        );
-    }
+    footprint_areas::report_unplaceable(&fp, report);
     if !courtyard.is_empty() {
         match chain(&courtyard) {
             Some(points) => fp.courtyard = Polygon::new(points),

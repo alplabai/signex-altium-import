@@ -412,9 +412,10 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             continue;
         }
         if r.common.component.is_some() {
-            report.warn(
+            report.warn_detail(
                 "pcb.footprint_region_dropped",
-                "footprint region (custom pad shape or footprint copper) not imported",
+                "region inside a placed footprint not imported",
+                serde_json::json!({ "layer": names.of(r.common.layer) }),
             );
             continue;
         }
@@ -815,7 +816,7 @@ pub(crate) fn arc_polyline(c: Pt, r: f64, start: f64, end: f64) -> Vec<Pt> {
         .collect()
 }
 
-fn rect_corners(a: Pt, b: Pt, rotation: f64) -> Vec<Pt> {
+pub(crate) fn rect_corners(a: Pt, b: Pt, rotation: f64) -> Vec<Pt> {
     let c = Pt::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
     let (hw, hh) = ((b.x - a.x).abs() / 2.0, (b.y - a.y).abs() / 2.0);
     let (s, co) = rotation.to_radians().sin_cos();
@@ -1614,10 +1615,7 @@ mod tests {
         assert!(board.zones.is_empty());
         let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
         assert!(messages.contains(&"region with fewer than 3 points not imported"));
-        assert!(
-            messages
-                .contains(&"footprint region (custom pad shape or footprint copper) not imported")
-        );
+        assert!(messages.contains(&"region inside a placed footprint not imported"));
     }
 
     /// A board arc read from start to end with the angle rising, in the

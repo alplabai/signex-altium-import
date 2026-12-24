@@ -224,14 +224,42 @@ order and names.
   (`symbol.text_sanitized`, `footprint.text_sanitized`, `part.text_sanitized`).
 - **Pads:** an octagonal pad is a custom outline with regular-octagon cuts (the board refuses chamfered pads)
   (`footprint.pad_octagon_custom`).
+- **Regions and fills:** see "Footprint regions and fills" below.
 - **Not imported, each with its own code:** copper tracks
-  (`footprint.copper_track_dropped`), fills (`footprint.fill_dropped`),
-  regions, which include custom pad shapes (`footprint.region_dropped`), and
-  graphics on layers the format has no list for
-  (`footprint.graphic_layer_unmapped`). The library format has no home for
-  copper graphics or custom regions beyond a pad's own outline, and turning
-  a region into a pad's custom outline would need the pad-and-region union
-  rule, which no sample shows.
+  (`footprint.copper_track_dropped`) and graphics, regions and fills on
+  layers the format has no list for (`footprint.graphic_layer_unmapped`).
+
+### Footprint regions and fills
+
+A fill is read as the region of its rotated rectangle. Each region or fill
+goes, by its layer and flags, to:
+
+| Source | Signex footprint |
+|---|---|
+| Board cutout (`KIND=2` or `ISBOARDCUTOUT`), or any region on the board-outline mechanical layer | A cutout (`cutouts`), through the board |
+| Keepout (on the keep-out layer, or flagged keepout on top or bottom copper) | A keepout of everything (`keepouts`) on that copper layer; the keep-out layer gives one on top and one on bottom copper. Per-object restrictions are not kept (`footprint.keepout_restrictions_merged`) |
+| Copper region whose `PADINDEX` names a surface pad on its layer that it covers | That pad's custom outline, in the pad's frame (`footprint.region_pad_shape`). Its mask and paste follow the outline. |
+| Other copper that belongs to one pad: its `PADINDEX` names the pad, or every pad it touches on its layer has the same number | A copper-only pad of that number: a custom outline on the copper layer alone, with no mask and no paste opening (`footprint.region_pad_copper`) |
+| Copper that touches no pad, or pads of different numbers | A copper area (`pours`, solid, no net) (`footprint.region_copper_area`) |
+| Top or bottom paste | A paste aperture (`paste_apertures`). The pad's own paste is kept as written. |
+| Top or bottom solder mask | A solder mask opening (`mask_openings`) |
+| Silkscreen and fab layers | A filled polygon graphic (polarity and pin-1 marks are kept) |
+| Courtyard layer | Part of the courtyard outline |
+
+`PADINDEX` counts every record of the footprint's primitive stream from 1,
+not only pads; in the libraries checked so far it always names a pad the
+region touches.
+
+What cannot be converted is not written, and the footprint is reported as not
+usable (`footprint.region_unconvertible`, an error naming the footprint and
+the reason): a polygon cutout (`KIND=1`, a hole in a pour), copper on an inner
+layer or on every layer, a keepout on a layer other than top or bottom copper,
+an outline of fewer than 3 corners, a pad outline that crosses itself, and a
+`PADINDEX` naming no pad.
+
+Signex keeps copper areas, keepouts, mask openings and paste apertures in the
+library but refuses to place a footprint that holds any of them on a board.
+Such a footprint gets one `footprint.not_placeable` error listing them.
 
 ## PCB
 
@@ -572,8 +600,12 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
 | `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer the format has no list for (mechanical, assembly beyond fab, ...) dropped; tracked as signex #3133 (detail `layer`) |
 | `footprint.copper_track_dropped` | dropped | Copper track inside a library footprint not imported |
-| `footprint.fill_dropped` | dropped | Fill inside a library footprint not imported |
-| `footprint.region_dropped` | dropped | Region (custom pad shape) inside a library footprint not imported |
+| `footprint.region_pad_shape` | info | A copper region linked to a pad became the pad's custom outline (detail `pad`) |
+| `footprint.region_pad_copper` | approximated | A copper region or fill of one pad written as a copper-only pad with the pad's number (detail `pad`, `layer`) |
+| `footprint.region_copper_area` | approximated | A copper region or fill that belongs to no one pad written as a footprint copper area (detail `layer`, `touches_pads`) |
+| `footprint.region_unconvertible` | error | A region or fill could not be converted and was not written; the footprint is not usable (detail `footprint`, `primitive`, `layer`, `reason`) |
+| `footprint.keepout_restrictions_merged` | approximated | A footprint keepout with per-object restrictions written as a keepout of everything (detail `restrictions`) |
+| `footprint.not_placeable` | error | The footprint holds copper areas, keepouts, mask openings or paste apertures, which Signex refuses when placing a footprint; once per footprint (detail `footprint`, `features`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline replaced by its bounding box |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline with regular-octagon cuts (the cut is not read from the file) |
 | `pad.slot_not_placeable` | approximated | A footprint has a slotted drill. It is written exactly (slot length kept), but Signex cannot place it on a board until slotted drills are supported (signex #3128). Once per footprint. |
@@ -588,7 +620,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.plane_void_keepout` | approximated | Fill or region on an internal plane becomes a keepout void |
 | `pcb.pour_hatch_solid` | approximated | Hatched polygon pour imported as a solid pour |
 | `pcb.region_too_few_points` | dropped | Region with fewer than 3 points not imported |
-| `pcb.footprint_region_dropped` | dropped | Footprint region (custom pad shape or copper) not imported |
+| `pcb.footprint_region_dropped` | dropped | Region inside a placed footprint not imported, whatever its layer (detail `layer`) |
 | `pcb.region_cutout_dropped` | dropped | Cutout or non-copper region not imported |
 | `pcb.body_dropped` | dropped | 3D component body not imported |
 | `pcb.primitive_dropped` | dropped | Other PCB primitive type not imported (detail `primitive`) |
