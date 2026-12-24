@@ -54,7 +54,7 @@ pub(crate) fn add_areas(
     fp: &mut Footprint,
     refusals: &mut Vec<String>,
     report: &mut Report,
-) -> Vec<(Layer, FpGraphic)> {
+) -> (Vec<(Layer, FpGraphic)>, Vec<Vec<Pt>>) {
     let mut areas: Vec<Area<'_>> = Vec::new();
     for (i, r) in f.primitives.regions.iter().enumerate() {
         let name = format!("region {} on {}", i + 1, names.of(r.common.layer));
@@ -166,7 +166,68 @@ pub(crate) fn add_areas(
             add_copper_group(&members, layer, f, prove, fp, refusals, report);
         }
     }
-    graphics
+    // The copper of the pads, for the via check: each surface pad's own
+    // outline, shrunk by what its round parts are held by, and each copper
+    // region (a pad's outline or a pad of its own, when written at all).
+    let mut pad_copper: Vec<Vec<Pt>> = f
+        .primitives
+        .pads
+        .iter()
+        .filter(|p| p.hole <= 0.0 && copper_label(p.common.layer).is_some())
+        .map(|p| {
+            let short = p.size_top.x.abs().min(p.size_top.y.abs()) / 2.0;
+            pad_outline(p, p.common.layer, -(0.005 * short + EDGE_MILS))
+        })
+        .collect();
+    pad_copper.extend(copper.into_iter().map(|(a, _)| a.outline));
+    (graphics, pad_copper)
+}
+
+/// Vias refuse the footprint, unless every one lies wholly inside the
+/// copper of one pad (`pad_copper`, source frame): then the footprint is
+/// written without them and reported, and each part that uses it says so.
+pub(crate) fn check_vias(
+    f: &apcb::Footprint,
+    pad_copper: &[Vec<Pt>],
+    refusals: &mut Vec<String>,
+    report: &mut Report,
+) {
+    let vias = &f.primitives.vias;
+    if vias.is_empty() {
+        return;
+    }
+    // A polygon that holds the via's round copper.
+    let disc = |v: &apcb::Via| -> Vec<Pt> {
+        let r = v.diameter.abs() / 2.0 / (std::f64::consts::PI / 32.0).cos();
+        (0..32)
+            .map(|i| {
+                let a = std::f64::consts::TAU * f64::from(i) / 32.0;
+                Pt::new(v.position.x + r * a.cos(), v.position.y + r * a.sin())
+            })
+            .collect()
+    };
+    let outside = vias
+        .iter()
+        .filter(|v| {
+            let d = disc(v);
+            !pad_copper.iter().any(|pad| covers(pad, &d))
+        })
+        .count();
+    if outside > 0 {
+        refusals.push(format!(
+            "{outside} of its {} via(s) do not lie wholly inside one pad's copper, and vias are not imported",
+            vias.len()
+        ));
+        return;
+    }
+    report.warn_detail(
+        "footprint.via_dropped",
+        format!(
+            "{} via(s) inside pads not imported: the copper and drills they add are missing",
+            vias.len()
+        ),
+        serde_json::json!({ "vias": vias.len() }),
+    );
 }
 
 /// The pad link of a region whose kind and outline are confirmed; why not

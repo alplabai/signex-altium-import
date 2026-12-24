@@ -226,9 +226,10 @@ order and names.
 - **Pads:** an octagonal pad is a custom outline with regular-octagon cuts (the board refuses chamfered pads)
   (`footprint.pad_octagon_custom`).
 - **Regions and fills:** see "Footprint regions and fills" below.
-- **Not imported, each with its own code:** copper tracks
-  (`footprint.copper_track_dropped`) and graphics, regions and fills on
+- **Not imported, with its own code:** graphics, regions and fills on
   layers the format has no list for (`footprint.graphic_layer_unmapped`).
+  Copper drawn as tracks, arcs or text is not dropped: it keeps the
+  footprint from being written (see below).
 
 ### Footprint regions and fills
 
@@ -277,14 +278,40 @@ layer or on every layer; copper of no pad, or of pads not proven one net;
 keepouts, paste windows and solder mask openings of their own (Signex
 refuses to place a footprint that holds any); a pad with neither a mask
 opening nor paste; a slot turned other than by a quarter turn (no file read
-so far shows which way another angle runs); and data after the end of the
-footprint's primitive list.
+so far shows which way another angle runs), or a slot on a pad that is
+itself turned (whether the slot turns with it is not proven); data after
+the end of the footprint's primitive list, and any record type that is not
+read; copper drawn as tracks, arcs or text; a via that does not lie wholly
+inside the copper of one pad (a surface pad, or a copper region written as
+a pad); a pad mode byte above 2; and lands a library pad cannot hold: a
+square hole (written round), copper offset from the hole, a per-layer
+block that does not read whole, and on a through-hole pad bottom or
+inner-layer copper of another size, shape or corner than the top.
 
-Reported and written: vias inside the footprint, which are not imported
-(`footprint.via_dropped`), other unread record types
-(`footprint.primitive_dropped`), and courtyard lines outside the largest
-closed courtyard loop (`footprint.courtyard_segments_dropped`; the largest
-closed loop is the outline).
+Reported and written:
+
+- vias that all lie inside pads, which are not imported
+  (`footprint.via_dropped`); each part that uses the footprint says so too
+  (`part.footprint_vias_dropped`);
+- each pad whose own expansion takes its paste or mask opening away
+  (`footprint.pad_paste_removed`, `footprint.pad_mask_removed`, with the
+  pad and the value), since the reading of the mode bytes is only partly
+  proven (`docs/FORMAT_NOTES.md`);
+- pads with a mode byte of 0, once per footprint
+  (`footprint.pad_mode_zero`): what 0 means is not proven, and it is read
+  as following the rule;
+- courtyard lines outside the largest closed courtyard loop
+  (`footprint.courtyard_segments_dropped`; the largest closed loop is the
+  outline).
+
+A part that names a footprint that was not written is skipped with
+`part.footprint_not_written`; it never binds another library's footprint
+of the same name. A footprint library whose every footprint is refused
+gives no file.
+
+Not read, so neither judged nor carried: whether a pad's mask is tented,
+and separate top and bottom mask expansions (their place in the record is
+not known).
 
 ### Pads joined by copper
 
@@ -674,14 +701,15 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_too_deep` | dropped | Harnesses nested more than 64 deep under a port of a flat design are not followed, their signals not joined (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
 | `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer the format has no list for (mechanical, assembly beyond fab, ...) dropped; tracked as signex #3133 (detail `layer`) |
-| `footprint.copper_track_dropped` | dropped | Copper track inside a library footprint not imported |
 | `footprint.not_written` | error | The footprint is not written; every reason is named (detail `footprint`, `reasons`). Parts that use it are skipped |
 | `footprint.region_pad_shape` | approximated | A copper region linked to a pad it covers became the pad's custom outline; the pad's mask and paste openings follow the outline (detail `pad`, `region`) |
 | `footprint.region_pad_copper` | approximated | A copper region or fill of one pad number written as a pad of that number, copper and mask, no paste (detail `pad`, `layer`, `region`) |
 | `footprint.region_pads_joined` | approximated | Copper joining pads of different numbers that every database row lands on one pin written as pads of the first number (detail `footprint`, `pads`, `pin`, `rows`, `layer`) |
 | `footprint.cutout` | info | A board cutout region written as a cutout (detail `region`) |
-| `footprint.via_dropped` | dropped | Vias inside a library footprint not imported (detail `vias`) |
-| `footprint.primitive_dropped` | dropped | Primitives of a record type that is not read (detail `record_type`, `count`) |
+| `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
+| `footprint.pad_paste_removed` | approximated | A pad's own paste expansion takes its paste opening away (detail `pad`, `expansion_mm`) |
+| `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away (detail `pad`, `expansion_mm`) |
+| `footprint.pad_mode_zero` | approximated | Pads with a paste or mask mode byte of 0, read as following the rule (unproven); once per footprint (detail `pads`) |
 | `footprint.courtyard_segments_dropped` | dropped | Courtyard lines outside the largest closed courtyard loop not imported (detail `segments`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 2000 lines, replaced by its bounding box |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline with regular-octagon cuts (the cut is not read from the file) |
@@ -716,6 +744,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `project.harness_file_unreadable` | dropped | A `.Harness` file could not be read (detail `file`, `error`) |
 | `part.pn_collision` | approximated | A part number was taken; the part got a `~n` suffix |
 | `part.footprint_missing` | error | A named footprint is in none of the given PcbLibs; part skipped |
+| `part.footprint_not_written` | error | A named footprint was not written (`footprint.not_written`); part skipped (detail `footprint`) |
+| `part.footprint_vias_dropped` | approximated | The part's footprint holds vias inside pads that were not imported (detail `footprint`, `vias`) |
 | `part.footprint_no_current` | info | No footprint is marked current; the first is the default |
 | `part.model_skipped` | info | A model of another kind, or a footprint bound twice, not imported |
 | `part.param_ambiguous` | info | A parameter value kept as text or not imported because it is unclear |

@@ -244,27 +244,44 @@ The type-specific fields that follow, from offset 13:
 | 5 text | x, y; height; stroke font (u16); rotation (f64); mirrored (u8); stroke width; is comment (u8); is designator (u8); …; wide-string index (u32 at 115) |
 | 11 region | 5 reserved; `[u32 len][params]`; `u32` count; count × (f64 x, f64 y) |
 
-The pad size-and-shape block holds 29 mid-layer sizes (x then y), 29
-mid-layer shapes, one reserved byte, hole shape (0 round, 1 square, 2
-slot), slot length, hole rotation (f64), 32 × (x, y) offsets, a
+The pad size-and-shape block holds 29 mid-layer sizes (the 29 x values,
+then the 29 y values: a pad of unequal sides shows it), 29 mid-layer
+shapes, one reserved byte, hole shape (0 round, 1 square, 2 slot), slot
+length, hole rotation (f64), 32 copper offsets from the hole (`i32` pairs;
+which half is x is not proven, so only "any offset at all" is used), a
 "per-layer shapes present" byte, 32 per-layer shapes (9 = rounded
 rectangle) and 32 corner radii (percent of half the short side), with
-index 0 for the top layer. The hole rotation turns the slot's axis from
-the pad's own x axis, counter-clockwise: in the libraries checked so far,
-slots along a tall pad's long side carry 90 or 270, the others 0.
+index 0 for the top layer and 31 for the bottom. The hole rotation turns
+the slot's axis from the pad's own x axis, counter-clockwise: in the
+libraries checked so far, slots along a tall pad's long side carry 90 or
+270, the others 0. Whether it also turns with a pad that is itself turned
+is not proven.
 
 **Pad mask and paste expansion.** After the plated byte, the pad main
-block holds the paste expansion (`i32` coordinate at offset 86) and the
-solder mask expansion (`i32` at 90), and their modes at 101 (paste) and
-102 (mask): 2 is a value of the pad's own, any other value follows the
-design rule. `Simple.PcbLib` shows the mask pair: the pad named
-`… Mask 0.05` has mode 2 at 102 and 0.05 mm at 90, the other pads mode 1
-and 4 mil. The paste pair is read by the same pattern: in the libraries
-checked so far, a pad with mode 2 at 101 and mode 0 at 102 carries a
-paste value of its own at 86 (-1 mm, for example) beside the rule's 4 mil
-mask at 90; pads under paste regions carry mode 2 and a value far below
-minus half the pad (-99999 mil, -1000 mm), which removes their own paste.
-Older blocks too short to hold offset 102 read as following the rule.
+block holds the paste expansion (`i32` coordinate at offset 86), the
+solder mask expansion (`i32` at 90), and two mode bytes at 101 and 102: 2
+is a value of the pad's own, 1 follows the design rule.
+
+- Proven by the source tool's own object-list export of `simple.PcbDoc`
+  (`tests/samples/simple.csv`, four pads, the same record layout): 86 is
+  the paste expansion, 90 the solder mask expansion, mode value 2 Manual
+  and 1 From Rule.
+- Shown directly by `Simple.PcbLib`: 102 is the mask mode. The pad named
+  `… Mask 0.05` and its neighbour differ in meaning only at 102 (2 against
+  1) and at 90 (0.05 mm against the rule's 4 mil); 101 is 1 on both.
+- **Open:** that 101 is the paste mode follows only by elimination (every
+  pad of the export has the two bytes equal), and from the libraries
+  checked so far, where a pad with 2 at 101 and 0 at 102 carries a paste
+  value of its own at 86 (-1 mm, for example) beside the rule's 4 mil mask.
+- **Open:** what mode value 0 means. Most pads of the libraries checked so
+  far carry it; it is read as following the rule, and reported once per
+  footprint. Any value above 2 refuses the footprint.
+- **Open:** what byte 103 means (1 on every pad of the export, which
+  shows paste enabled; 0 on most library pads). It is not read.
+
+Pads under paste regions carry mode 2 and a value far below minus half the
+pad (-99999 mil, -1000 mm), which removes their own paste. Older blocks
+too short to hold offset 102 read as following the rule.
 
 `WideStrings6` is a run of `[u32 index][u32 byte len][UTF-16LE]`.
 

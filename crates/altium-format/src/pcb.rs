@@ -217,6 +217,41 @@ pub struct Pad {
     /// The pad's own solder mask expansion in mils; `None` when it follows
     /// the design rule.
     pub mask_expansion: Option<f64>,
+    /// The paste and mask mode bytes as stored (offsets 101 and 102): 2 the
+    /// pad's own value, 1 the rule, 0 not proven; `None` in a block too
+    /// short to hold them.
+    pub paste_mode: Option<u8>,
+    pub mask_mode: Option<u8>,
+    /// The shape codes of the main block as stored: top, mid, bottom.
+    pub shape_codes: [u8; 3],
+    /// The per-layer block, when the pad has one that reads whole.
+    pub layers: Option<PadLayers>,
+    /// The pad has a per-layer block that does not read whole.
+    pub size_and_shape_unread: bool,
+}
+
+/// A pad's per-layer block (`docs/FORMAT_NOTES.md`): 29 mid-layer sizes
+/// (all x, then all y) and shapes, 32 copper offsets from the hole (all x,
+/// then all y; index 0 top, 31 bottom), and, when present, 32 per-layer
+/// shapes (9 = rounded rectangle) with their corner radii.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PadLayers {
+    pub mid_sizes: Vec<Pt>,
+    pub mid_shapes: Vec<u8>,
+    /// 64 values: x of layers 0..32, then y of layers 0..32, in mils.
+    pub offsets: Vec<f64>,
+    pub shapes: Option<Vec<u8>>,
+    pub corner_radii: Vec<u8>,
+}
+
+impl PadLayers {
+    /// The copper offset from the hole on layer `i` (0 top, 31 bottom).
+    pub fn offset(&self, i: usize) -> (f64, f64) {
+        (
+            self.offsets.get(i).copied().unwrap_or(0.0),
+            self.offsets.get(32 + i).copied().unwrap_or(0.0),
+        )
+    }
 }
 
 impl Pad {
@@ -880,9 +915,13 @@ fn pad(r: &mut Reader) -> Result<Pad> {
     let size_mid = pt(&mut m, "pad mid size")?;
     let size_bottom = pt(&mut m, "pad bottom size")?;
     let hole = coord(&mut m, "pad hole")?;
-    let shape_top = PadShape::from_code(m.u8("pad top shape")?);
-    m.skip(1, "pad mid shape")?;
-    let shape_bottom = PadShape::from_code(m.u8("pad bottom shape")?);
+    let shape_codes = [
+        m.u8("pad top shape")?,
+        m.u8("pad mid shape")?,
+        m.u8("pad bottom shape")?,
+    ];
+    let shape_top = PadShape::from_code(shape_codes[0]);
+    let shape_bottom = PadShape::from_code(shape_codes[2]);
     let rotation = m.f64_finite("pad rotation")?;
     let plated = m.u8("pad plated")? != 0;
 
@@ -900,11 +939,15 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         plated,
         paste_expansion: manual_paste_expansion(main),
         mask_expansion: manual_mask_expansion(main),
+        paste_mode: main.get(101).copied(),
+        mask_mode: main.get(102).copied(),
+        shape_codes,
         ..Default::default()
     };
-    if !shape_block.is_empty() {
-        // Ignore a short or odd block: the main block already has a pad.
-        let _ = apply_size_and_shape(shape_block, &mut pad);
+    // A short or odd block leaves the pad as the main block has it, and
+    // says so: the caller judges.
+    if !shape_block.is_empty() && apply_size_and_shape(shape_block, &mut pad).is_err() {
+        pad.size_and_shape_unread = true;
     }
     Ok(pad)
 }
@@ -936,8 +979,15 @@ fn manual_expansion(main: &[u8], mode_at: usize, value_at: usize) -> Option<f64>
 /// and corner radii (index 0 = top).
 fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     let mut r = Reader::new(b, "pad size-and-shape");
-    r.skip(29 * 4 * 2, "mid sizes")?;
-    r.skip(29, "mid shapes")?;
+    let mut xs = Vec::with_capacity(29);
+    for _ in 0..29 {
+        xs.push(coord(&mut r, "mid size x")?);
+    }
+    let mut mids = Vec::with_capacity(29);
+    for x in xs {
+        mids.push(Pt::new(x, coord(&mut r, "mid size y")?));
+    }
+    let mid_shapes = r.take(29, "mid shapes")?.to_vec();
     r.skip(1, "reserved")?;
     pad.hole_shape = match r.u8("hole shape")? {
         1 => HoleShape::Square,
@@ -947,7 +997,10 @@ fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     pad.slot_length = coord(&mut r, "slot length")?;
     // Kept as read, a value that is not finite included: the caller judges.
     pad.hole_rotation = r.f64("hole rotation")?;
-    r.skip(32 * 4 * 2, "offsets")?;
+    let mut offsets = Vec::with_capacity(64);
+    for _ in 0..64 {
+        offsets.push(coord(&mut r, "offset")?);
+    }
     let has_alt = r.u8("alt shapes present")? != 0;
     let alt: Vec<u8> = r.take(32, "alt shapes")?.to_vec();
     let radius: Vec<u8> = r.take(32, "corner radius")?.to_vec();
@@ -958,6 +1011,13 @@ fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     if has_alt && alt[31] == 9 {
         pad.shape_bottom = PadShape::RoundedRect;
     }
+    pad.layers = Some(PadLayers {
+        mid_sizes: mids,
+        mid_shapes,
+        offsets,
+        shapes: has_alt.then(|| alt.clone()),
+        corner_radii: radius,
+    });
     Ok(())
 }
 

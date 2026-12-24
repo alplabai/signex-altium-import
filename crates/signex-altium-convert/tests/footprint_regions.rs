@@ -76,9 +76,10 @@ fn convert_with(
 
 fn convert_lib(lib: &PcbLib, name: &str) -> (Option<Footprint>, Report) {
     let mut report = Report::default();
-    let file = footprint_file(lib, "Simple", &mut report);
-    let back = FootprintFile::from_toml_str(&file.to_toml_string().unwrap()).unwrap();
-    let fp = back.footprints.into_iter().find(|f| f.name == name);
+    let fp = footprint_file(lib, "Simple", &mut report).and_then(|file| {
+        let back = FootprintFile::from_toml_str(&file.to_toml_string().unwrap()).unwrap();
+        back.footprints.into_iter().find(|f| f.name == name)
+    });
     (fp, report)
 }
 
@@ -392,7 +393,14 @@ fn without_own_paste(f: &mut apcb::Footprint) {
 
 #[test]
 fn a_pad_with_no_paste_of_its_own_lists_no_paste_and_places() {
-    let (fp, _) = written(convert_with("Four pads", without_own_paste));
+    let (fp, report) = written(convert_with("Four pads", without_own_paste));
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.pad_paste_removed")
+        .expect("the lost paste opening is reported");
+    assert_eq!(item.detail["pad"], "Pin1");
+    assert!(item.message.contains("Pin1"), "{}", item.message);
     assert_eq!(layers(&fp.pads[0]), ["Top Layer", "Top Solder"]);
     assert_eq!(layers(&fp.pads[1]), WITH_PASTE);
     // The flags stay on: the layers say where paste goes.
@@ -424,10 +432,212 @@ fn a_pad_mask_expansion_of_its_own_is_kept_and_reported() {
 
 #[test]
 fn a_pad_whose_own_mask_expansion_removes_its_mask_lists_no_mask() {
-    let (fp, _) = written(convert_with("Four pads", |f| {
+    let (fp, report) = written(convert_with("Four pads", |f| {
         f.primitives.pads[1].mask_expansion = Some(-99_999.0);
     }));
     assert_eq!(layers(&fp.pads[1]), ["Top Layer", "Top Paste"]);
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.pad_mask_removed")
+        .expect("the lost mask opening is reported");
+    assert_eq!(item.detail["pad"], "Pin2");
+}
+
+#[test]
+fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_is_reported_once() {
+    let why = refused(
+        convert_with("Four pads", |f| f.primitives.pads[0].paste_mode = Some(3)),
+        "Four pads",
+    );
+    assert!(why.contains("paste mode byte 3"), "{why}");
+    refused(
+        convert_with("Four pads", |f| f.primitives.pads[0].mask_mode = Some(7)),
+        "Four pads",
+    );
+    let (_, report) = written(convert_with("Four pads", |f| {
+        for p in &mut f.primitives.pads {
+            p.paste_mode = Some(0);
+        }
+    }));
+    let zero: Vec<_> = report
+        .items()
+        .iter()
+        .filter(|i| i.code == "footprint.pad_mode_zero")
+        .collect();
+    assert_eq!(zero.len(), 1);
+    assert_eq!(zero[0].detail["pads"], 4);
+}
+
+// ---- lands a library pad cannot hold -------------------------------------
+
+#[test]
+fn copper_drawn_as_lines_arcs_or_text_is_not_written() {
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.tracks.push(apcb::Track {
+                common: Common {
+                    layer: Layer::TOP,
+                    ..Default::default()
+                },
+                a: Pt::new(0.0, 0.0),
+                b: Pt::new(0.0, -78.0),
+                width: 10.0,
+            });
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("1 copper track"), "{why}");
+    refused(
+        convert_with("Four pads", |f| {
+            f.primitives.arcs.push(apcb::Arc {
+                common: Common {
+                    layer: Layer::BOTTOM,
+                    ..Default::default()
+                },
+                radius: 10.0,
+                end: 90.0,
+                width: 5.0,
+                ..Default::default()
+            });
+        }),
+        "Four pads",
+    );
+    refused(
+        convert_with("Four pads", |f| {
+            f.primitives.texts.push(apcb::Text {
+                common: Common {
+                    layer: Layer::TOP,
+                    ..Default::default()
+                },
+                text: "X".into(),
+                height: 40.0,
+                ..Default::default()
+            });
+        }),
+        "Four pads",
+    );
+}
+
+#[test]
+fn a_record_type_that_is_not_read_is_not_written() {
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.skipped.insert(16, 2);
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("2 record(s) of type 16"), "{why}");
+}
+
+#[test]
+fn a_via_outside_the_pads_is_not_written() {
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.vias.push(apcb::Via {
+                position: Pt::new(200.0, 200.0),
+                diameter: 20.0,
+                ..Default::default()
+            });
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("1 of its 1 via(s)"), "{why}");
+    // Half on Pin1, half off.
+    refused(
+        convert_with("Four pads", |f| {
+            f.primitives.vias.push(apcb::Via {
+                position: Pt::new(19.0, 0.0),
+                diameter: 10.0,
+                ..Default::default()
+            });
+        }),
+        "Four pads",
+    );
+}
+
+#[test]
+fn a_via_inside_copper_a_region_adds_to_a_pad_is_written_and_reported() {
+    // A tab off Pin3 becomes a pad of Pin3; the via lies in the tab.
+    let tab = [(95.0, -10.0), (140.0, -10.0), (140.0, 10.0), (95.0, 10.0)];
+    let (_, report) = written(convert_with("Four pads", |f| {
+        f.primitives
+            .regions
+            .push(region(Layer::TOP, "|KIND=0|", &tab));
+        f.primitives.vias.push(apcb::Via {
+            position: Pt::new(125.0, 0.0),
+            diameter: 12.0,
+            ..Default::default()
+        });
+    }));
+    assert!(codes(&report).contains(&"footprint.via_dropped"));
+}
+
+#[test]
+fn a_square_hole_is_not_written() {
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.pads[3].hole_shape = apcb::HoleShape::Square;
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("square hole"), "{why}");
+}
+
+#[test]
+fn a_through_hole_pad_of_another_bottom_or_inner_size_is_not_written() {
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.pads[3].size_bottom = Pt::new(70.0, 70.0);
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("bottom copper"), "{why}");
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.pads[3].size_mid = Pt::new(70.0, 70.0);
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("inner-layer copper"), "{why}");
+}
+
+#[test]
+fn copper_offset_from_the_hole_or_an_unread_layer_block_is_not_written() {
+    let why = refused(
+        convert_with("Four pads", |f| {
+            let mut offsets = vec![0.0; 64];
+            offsets[0] = 5.0;
+            f.primitives.pads[3].layers = Some(apcb::PadLayers {
+                mid_sizes: vec![Pt::new(59.0551, 59.0551); 29],
+                mid_shapes: vec![1; 29],
+                offsets,
+                shapes: None,
+                corner_radii: vec![0; 32],
+            });
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("copper offset"), "{why}");
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.pads[0].size_and_shape_unread = true;
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("does not read whole"), "{why}");
+}
+
+#[test]
+fn a_slot_on_a_turned_pad_is_not_written() {
+    let why = refused(
+        convert_with("Four pads", |f| {
+            slotted(0.0)(f);
+            f.primitives.pads[3].rotation = 90.0;
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("whether the slot turns with the pad"), "{why}");
 }
 
 #[test]
@@ -730,7 +940,10 @@ fn only_the_refused_footprint_is_left_out_and_nothing_else_is_said_of_it() {
     );
     assert!(!codes(&report).contains(&"footprint.region_pad_copper"));
     let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
-    let count = lib.footprints.len();
+    let count = footprint_file(&lib, "Simple", &mut Report::default())
+        .unwrap()
+        .footprints
+        .len();
     lib.footprints
         .iter_mut()
         .find(|f| f.name == "Four pads")
@@ -742,6 +955,21 @@ fn only_the_refused_footprint_is_left_out_and_nothing_else_is_said_of_it() {
             "|KIND=0|",
             &square(0.0, 0.0, 10.0),
         ));
-    let file = footprint_file(&lib, "Simple", &mut Report::default());
+    let file = footprint_file(&lib, "Simple", &mut Report::default()).unwrap();
     assert_eq!(file.footprints.len(), count - 1);
+}
+
+#[test]
+fn a_library_whose_every_footprint_is_refused_gives_no_file() {
+    let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
+    for f in &mut lib.footprints {
+        f.primitives.skipped.insert(0, 1);
+    }
+    let mut report = Report::default();
+    assert!(footprint_file(&lib, "Simple", &mut report).is_none());
+    let refused = codes(&report)
+        .iter()
+        .filter(|c| **c == "footprint.not_written")
+        .count();
+    assert_eq!(refused, lib.footprints.len());
 }

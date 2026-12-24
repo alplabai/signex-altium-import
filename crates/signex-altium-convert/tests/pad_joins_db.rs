@@ -173,7 +173,7 @@ fn one_row_that_keeps_the_pads_apart_keeps_the_footprint_and_its_parts_out() {
     assert_eq!(
         codes
             .iter()
-            .filter(|c| **c == "part.footprint_missing")
+            .filter(|c| **c == "part.footprint_not_written")
             .count(),
         2
     );

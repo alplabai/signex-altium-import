@@ -444,7 +444,10 @@ fn graphics(shape: &Shape, part_number: u8, report: &mut Report) -> Vec<SymbolGr
 // ---------------------------------------------------------------------------
 
 /// Every footprint of a PCB library, in one file.
-pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> FootprintFile {
+/// `None` when the library holds footprints and every one was refused:
+/// no file then, rather than a blank footprint. A library that holds none
+/// gives a file with one empty footprint, as before.
+pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> Option<FootprintFile> {
     let names = LayerNames::from_params(&lib.params, &lib.layer_kinds);
     // A footprint library has no rows: copper joining pads stays unproven.
     // A refused footprint is left out (and reported).
@@ -454,13 +457,15 @@ pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> Footprin
         .filter_map(|f| footprint(f, &names, &|_| None, report))
         .collect::<Vec<_>>()
         .into_iter();
-    let first = fps
-        .next()
-        .unwrap_or_else(|| Footprint::empty(name.to_string()));
+    let first = match fps.next() {
+        Some(fp) => fp,
+        None if lib.footprints.is_empty() => Footprint::empty(name.to_string()),
+        None => return None,
+    };
     let mut file = FootprintFile::from_footprint(first);
     file.footprints.extend(fps);
     file.display_name = name.to_string();
-    file
+    Some(file)
 }
 
 /// Every footprint of a PCB library with the ids the caller chose (one per
@@ -537,9 +542,24 @@ fn footprint(
         .iter()
         .map(|x| pad(x, report, &mut refusals))
         .collect();
-    unread_primitives(&f.primitives, report, &mut refusals);
+    unread_primitives(&f.primitives, &mut refusals);
+    let zero = p
+        .pads
+        .iter()
+        .filter(|x| x.paste_mode == Some(0) || x.mask_mode == Some(0))
+        .count();
+    if zero > 0 {
+        report.warn_detail(
+            "footprint.pad_mode_zero",
+            format!(
+                "{zero} pad(s) have a paste or mask mode byte of 0, read as following the rule; what 0 means is not proven"
+            ),
+            serde_json::json!({ "pads": zero }),
+        );
+    }
 
     let mut courtyard: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    let mut copper_lines = 0usize;
     let push = |fp: &mut Footprint, layer: Layer, g: FpGraphic, report: &mut Report| {
         match slot(layer, names) {
             Some(Slot::SilkTop) => fp.silk_f.push(g),
@@ -568,11 +588,10 @@ fn footprint(
             courtyard.push((fxy(t.a), fxy(t.b)));
             continue;
         }
-        if t.common.layer.is_copper() {
-            report.warn(
-                "footprint.copper_track_dropped",
-                "copper track inside a library footprint not imported",
-            );
+        // Copper drawn as a line has no place in a library footprint: the
+        // land it adds would be lost.
+        if t.common.layer.is_copper() || t.common.layer == Layer::MULTI_LAYER {
+            copper_lines += 1;
             continue;
         }
         let g = FpGraphic {
@@ -590,6 +609,10 @@ fn footprint(
         if matches!(slot(a.common.layer, names), Some(Slot::Courtyard)) {
             let pts = arc_polyline(a.center, a.radius, a.start, a.end);
             courtyard.extend(pts.windows(2).map(|w| (fxy(w[0]), fxy(w[1]))));
+            continue;
+        }
+        if a.common.layer.is_copper() || a.common.layer == Layer::MULTI_LAYER {
+            copper_lines += 1;
             continue;
         }
         let kind = if is_full(a.start, a.end) {
@@ -618,6 +641,10 @@ fn footprint(
         if t.is_designator || t.is_comment || t.text.is_empty() {
             continue;
         }
+        if t.common.layer.is_copper() || t.common.layer == Layer::MULTI_LAYER {
+            copper_lines += 1;
+            continue;
+        }
         let g = FpGraphic {
             sketch_entity: None,
             kind: FpGraphicKind::Text {
@@ -631,7 +658,15 @@ fn footprint(
         };
         push(&mut fp, t.common.layer, g, report);
     }
-    for (layer, g) in footprint_areas::add_areas(f, names, prove, &mut fp, &mut refusals, report) {
+    if copper_lines > 0 {
+        refusals.push(format!(
+            "{copper_lines} copper track(s), arc(s) or text(s): copper drawn as lines or text has no place in a library footprint"
+        ));
+    }
+    let (graphics, pad_copper) =
+        footprint_areas::add_areas(f, names, prove, &mut fp, &mut refusals, report);
+    footprint_areas::check_vias(f, &pad_copper, &mut refusals, report);
+    for (layer, g) in graphics {
         // A filled area on a courtyard layer is a closed outline.
         if matches!(slot(layer, names), Some(Slot::Courtyard))
             && let FpGraphicKind::Polygon { vertices } = &g.kind
@@ -703,35 +738,71 @@ fn footprint(
     None
 }
 
+/// Pad settings the library pad cannot hold, each a reason not to write the
+/// footprint: a square hole (written round), copper offset from the hole,
+/// a per-layer block that does not read, and, on a through-hole pad,
+/// bottom or inner-layer copper of another size or shape than the top.
+fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
+    let mut fault = |why: &str| refusals.push(format!("pad {}: {why}", p.name));
+    let drilled = matches!(kind, PadKind::Tht | PadKind::NptHole);
+    if drilled && p.hole_shape == apcb::HoleShape::Square {
+        fault("a square hole, which a library pad holds only as round");
+    }
+    if p.size_and_shape_unread {
+        fault("its per-layer size and shape block does not read whole");
+    }
+    let same = |a: Pt, b: Pt| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6;
+    let tht = kind == PadKind::Tht;
+    if tht && (!same(p.size_bottom, p.size_top) || p.shape_codes[2] != p.shape_codes[0]) {
+        fault("bottom copper of another size or shape than the top");
+    }
+    let Some(l) = &p.layers else {
+        if tht && (!same(p.size_mid, p.size_top) || p.shape_codes[1] != p.shape_codes[0]) {
+            fault("inner-layer copper of another size or shape than the top");
+        }
+        return;
+    };
+    let used: Vec<usize> = match kind {
+        PadKind::Tht | PadKind::NptHole => (0..32).collect(),
+        _ if p.common.layer == Layer::BOTTOM => vec![31],
+        _ => vec![0],
+    };
+    if used.iter().any(|&i| l.offset(i) != (0.0, 0.0)) {
+        fault("copper offset from its hole, which a library pad does not hold");
+    }
+    if tht
+        && (l.mid_sizes.iter().any(|s| !same(*s, p.size_top))
+            || l.mid_shapes.iter().any(|s| *s != p.shape_codes[0]))
+    {
+        fault("inner-layer copper of another size or shape than the top");
+    }
+    if let Some(shapes) = &l.shapes {
+        let differs = |i: usize| shapes[i] != shapes[0] || l.corner_radii[i] != l.corner_radii[0];
+        if tht && (1..32).any(differs) {
+            fault("a per-layer shape or corner of another kind than the top");
+        }
+        if kind == PadKind::Smd && p.common.layer == Layer::BOTTOM && shapes[31] == 9 && differs(31)
+        {
+            fault("a bottom corner radius other than the top one, which is the one read");
+        }
+    }
+}
+
 /// Courtyard lines past which the loop search is not run.
 const MAX_COURTYARD_SEGMENTS: usize = 2000;
 
-/// Primitives the footprint stream holds that are not read: vias are
-/// reported (their copper and drill are lost), other record types too, and
-/// data after the stream's end marker refuses the footprint. Bodies are
-/// read as 3D models elsewhere.
-fn unread_primitives(p: &apcb::Primitives, report: &mut Report, refusals: &mut Vec<String>) {
-    if !p.vias.is_empty() {
-        report.warn_detail(
-            "footprint.via_dropped",
-            format!(
-                "{} via(s) inside the footprint not imported: their copper and drill are lost",
-                p.vias.len()
-            ),
-            serde_json::json!({ "vias": p.vias.len() }),
-        );
-    }
+/// Records the footprint stream holds that are not read refuse it: data
+/// after the stream's end marker, and any record type not read (it may be
+/// copper). Bodies are read as 3D models elsewhere; vias are judged by
+/// `footprint_areas::check_vias`.
+fn unread_primitives(p: &apcb::Primitives, refusals: &mut Vec<String>) {
     let mut types: Vec<(u8, usize)> = p.skipped.iter().map(|(t, n)| (*t, *n)).collect();
     types.sort_unstable();
     for (ty, n) in types {
         match ty {
             12 => {}
             0 => refusals.push("data after the end of its primitive list is not read".into()),
-            _ => report.warn_detail(
-                "footprint.primitive_dropped",
-                format!("{n} primitive(s) of record type {ty} not imported"),
-                serde_json::json!({ "record_type": ty, "count": n }),
-            ),
+            _ => refusals.push(format!("{n} record(s) of type {ty}, which is not read")),
         }
     }
 }
@@ -871,6 +942,43 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
             p.name
         ));
     }
+    for (mode, what) in [(p.paste_mode, "paste"), (p.mask_mode, "mask")] {
+        if let Some(m) = mode.filter(|m| *m > 2) {
+            refusals.push(format!(
+                "pad {} has {what} mode byte {m}, which no file read so far shows",
+                p.name
+            ));
+        }
+    }
+    // An opening the pad's own expansion takes away is said, pad by pad:
+    // the reading of the mode bytes is only partly proven.
+    for (gone, value, what, code) in [
+        (
+            kind == PadKind::Smd && !paste,
+            p.paste_expansion,
+            "paste",
+            "footprint.pad_paste_removed",
+        ),
+        (
+            !mask,
+            p.mask_expansion,
+            "solder mask",
+            "footprint.pad_mask_removed",
+        ),
+    ] {
+        if gone && let Some(e) = value {
+            report.warn_detail(
+                code,
+                format!(
+                    "pad {} has no {what} opening: its own {what} expansion is {} mm",
+                    p.name,
+                    mm(e)
+                ),
+                serde_json::json!({ "pad": p.name, "expansion_mm": mm(e) }),
+            );
+        }
+    }
+    land_faults(p, kind, refusals);
     let mut margin = |e: Option<f64>, what: &str, code: &'static str| {
         e.filter(|e| *e != 0.0).map(|e| {
             report.warn_detail(
@@ -907,6 +1015,14 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
         refusals.push(format!(
             "pad {} has a slot turned {turn} degrees; only quarter turns are proven",
             p.name
+        ));
+    }
+    // Whether the slot turns with a turned pad is not proven either.
+    let pad_turn = p.rotation.rem_euclid(360.0);
+    if slotted && pad_turn > 1e-9 && pad_turn < 360.0 - 1e-9 {
+        refusals.push(format!(
+            "pad {} has a slot and is turned {} degrees; whether the slot turns with the pad is not proven",
+            p.name, p.rotation
         ));
     }
     let hole_rotation_deg = (slotted && turn.is_finite() && deg(-turn) != 0.0).then(|| deg(-turn));

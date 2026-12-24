@@ -1081,7 +1081,13 @@ fn private_intlibs_convert_with_matching_counts() {
         completeness_models(&b, &r);
         assert_eq!(b.source.parts, comps);
         assert_eq!(b.source.footprints, fps);
-        assert_eq!(b.written.footprints, fps);
+        // Every footprint is written, or refused and said so.
+        let refused = r
+            .items()
+            .iter()
+            .filter(|i| i.code == "footprint.not_written")
+            .count();
+        assert_eq!(b.written.footprints + refused, fps);
         // Model hashes are those of the inflated streams.
         let mut hashes: Vec<String> = int
             .pcblibs

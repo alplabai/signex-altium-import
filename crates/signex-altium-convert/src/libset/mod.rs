@@ -458,6 +458,7 @@ pub fn build_library(
 
     // Footprints first: parts bind to them by name.
     let mut index = FootprintIndex::default();
+    let mut footprint_vias: HashMap<Uuid, usize> = HashMap::new();
     for s in &sorted {
         let SourceBody::Pcb(lib) = &s.body else {
             continue;
@@ -487,11 +488,23 @@ pub fn build_library(
             // A refused footprint is not written (its refusal is reported);
             // parts that name it are skipped as naming a missing footprint.
             let Some(mut fp) = fp else {
+                // Kept in the index, so a part naming it is told it was not
+                // written and never binds another library's namesake.
+                index.insert_refused(
+                    &s.name,
+                    &src_fp.name,
+                    &format!("{}:{}", s.name, src_fp.name),
+                );
                 done += 1;
                 on_item(done, total, &format!("{}:{}", s.name, src_fp.name));
                 continue;
             };
             fp.released = s.released;
+            // A written footprint's vias all lay inside one pad's copper;
+            // they are not imported, and each part that uses it says so.
+            if !src_fp.primitives.vias.is_empty() {
+                footprint_vias.insert(fp.uuid, src_fp.primitives.vias.len());
+            }
             let model = models::resolve(
                 src_fp,
                 lib,
@@ -668,6 +681,7 @@ pub fn build_library(
                 templates: &templates,
                 index: &index,
                 footprint_versions: &footprint_versions,
+                footprint_vias: &footprint_vias,
             };
             parts.add(
                 &cx,
@@ -752,6 +766,7 @@ pub fn build_library(
                 templates: &templates,
                 index: &index,
                 footprint_versions: &footprint_versions,
+                footprint_vias: &footprint_vias,
             };
             parts.add(
                 &cx,

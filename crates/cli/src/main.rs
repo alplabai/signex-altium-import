@@ -201,7 +201,10 @@ fn write_footprints(
     out: &mut Output,
     report: &mut Report,
 ) -> Result<()> {
-    let file = signex_altium_convert::library::footprint_file(lib, display, report);
+    // Every footprint refused: no file (the report names each and why).
+    let Some(file) = signex_altium_convert::library::footprint_file(lib, display, report) else {
+        return Ok(());
+    };
     out.write(name, &file.to_toml_string()?)
 }
 

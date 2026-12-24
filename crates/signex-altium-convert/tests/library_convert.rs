@@ -53,10 +53,19 @@ fn every_sample_schlib_converts() {
 fn pcblib_round_trips_through_snxfpt() {
     let lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
     let mut report = Report::default();
-    let file = footprint_file(&lib, "Simple", &mut report);
+    let file = footprint_file(&lib, "Simple", &mut report).unwrap();
     let text = file.to_toml_string().unwrap();
     let back = FootprintFile::from_toml_str(&text).unwrap();
-    assert_eq!(back.footprints.len(), lib.footprints.len());
+    // Two sample footprints draw copper as lines or text, which a library
+    // footprint cannot hold: they are not written, and say so.
+    let refused: Vec<String> = report
+        .items()
+        .iter()
+        .filter(|i| i.code == "footprint.not_written")
+        .map(|i| i.detail["footprint"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(refused, ["Lines shifted", "Strings on Layers"]);
+    assert_eq!(back.footprints.len(), lib.footprints.len() - 2);
 
     let four = back
         .footprints
@@ -267,7 +276,7 @@ fn a_slotted_pad_is_written_exactly_and_reported_once_per_footprint() {
     // axis, counter-clockwise with Y up, so 270 in the Y-down editor frame.
     fp.primitives.pads[1].hole_rotation = 90.0;
     let mut report = Report::default();
-    let file = footprint_file(&lib, "Simple", &mut report);
+    let file = footprint_file(&lib, "Simple", &mut report).unwrap();
     let back = FootprintFile::from_toml_str(&file.to_toml_string().unwrap()).unwrap();
     let four = back
         .footprints
@@ -308,7 +317,7 @@ fn an_octagonal_pad_is_a_placeable_custom_outline() {
         .unwrap();
     fp.primitives.pads[0].shape_top = altium_format::pcb::PadShape::Octagonal;
     let mut report = Report::default();
-    let file = footprint_file(&lib, "Simple", &mut report);
+    let file = footprint_file(&lib, "Simple", &mut report).unwrap();
     let back = FootprintFile::from_toml_str(&file.to_toml_string().unwrap()).unwrap();
     let four = back
         .footprints

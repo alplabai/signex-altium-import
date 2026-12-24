@@ -235,8 +235,8 @@ pub fn parse_csv(bytes: &[u8]) -> Result<TableData, SourceError> {
 /// As [`parse_csv`], with cells separated by `delimiter`. A row with a
 /// filled cell past the header's names is refused: it means a misread
 /// header, and no cell is dropped without a word. With `full_rows` (an
-/// export, which writes every cell of every row), so is a row with fewer
-/// cells than the header names; a hand-written CSV may leave them out.
+/// export, which writes every cell of every row), so is any row whose
+/// cell count is not the header's; a hand-written CSV may leave cells out.
 pub fn parse_table(bytes: &[u8], delimiter: u8, full_rows: bool) -> Result<TableData, SourceError> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let text = String::from_utf8_lossy(bytes);
@@ -261,7 +261,7 @@ pub fn parse_table(bytes: &[u8], delimiter: u8, full_rows: bool) -> Result<Table
         let mut row: Vec<String> = rec.iter().map(str::to_string).collect();
         // Empty cells past the header (a trailing separator) hold nothing.
         let too_long = row.iter().skip(columns.len()).any(|c| !c.is_empty());
-        if too_long || (full_rows && row.len() < columns.len()) {
+        if too_long || (full_rows && row.len() != columns.len()) {
             return Err(SourceError::Other(format!(
                 "row {} has {} cells but the header names {} columns",
                 rows.len() + 1,
@@ -328,6 +328,11 @@ mod tests {
         assert!(parse_csv(b"A,B\n1,2,3\n").is_err());
         let t = parse_csv(b"A,B\n1,2,\n").unwrap();
         assert_eq!(t.rows[0], ["1", "2"]);
+        // An export writes exactly the header's cells, a trailing empty one
+        // included.
+        assert!(parse_table(b"A\tB\n1\t2\t\n", b'\t', true).is_err());
+        assert!(parse_table(b"A\tB\n1\n", b'\t', true).is_err());
+        assert!(parse_table(b"A\tB\n1\t2\n", b'\t', true).is_ok());
     }
 
     /// The Access export runs `mdb-export` tab-separated: a stand-in that

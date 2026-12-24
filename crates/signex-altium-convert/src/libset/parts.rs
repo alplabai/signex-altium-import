@@ -25,6 +25,8 @@ pub struct PartCx<'a> {
     pub templates: &'a TemplateRegistry,
     pub index: &'a FootprintIndex,
     pub footprint_versions: &'a HashMap<Uuid, String>,
+    /// Written footprints whose vias were not imported, with their count.
+    pub footprint_vias: &'a HashMap<Uuid, usize>,
 }
 
 /// One part to build.
@@ -68,6 +70,21 @@ impl Parts {
             report.set_scope("");
             return false;
         };
+        let bound = binding
+            .default
+            .iter()
+            .chain(binding.alternates.iter().map(|(id, _)| id));
+        for id in bound {
+            if let Some(n) = cx.footprint_vias.get(id) {
+                report.warn_detail(
+                    "part.footprint_vias_dropped",
+                    format!(
+                        "its footprint holds {n} via(s) inside pads that are not imported: the copper and drills they add are missing"
+                    ),
+                    serde_json::json!({ "footprint": id.to_string(), "vias": n }),
+                );
+            }
+        }
 
         let prefix =
             classes::designator_prefix(comp.designator.as_ref().map_or("", |d| d.text.as_str()));

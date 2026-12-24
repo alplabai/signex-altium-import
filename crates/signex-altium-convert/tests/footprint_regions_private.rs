@@ -40,9 +40,8 @@ fn every_corpus_footprint_is_written_or_refused_with_its_reasons() {
             .filter(|i| i.code == "footprint.not_written")
             .count();
         // Every footprint is written or refused, never both, never neither.
-        if refused < lib.footprints.len() {
-            assert_eq!(file.footprints.len() + refused, lib.footprints.len());
-        }
+        let file_len = file.map_or(0, |f| f.footprints.len());
+        assert_eq!(file_len + refused, lib.footprints.len());
         source += lib.footprints.len();
         written += lib.footprints.len() - refused;
         for item in report.items() {
