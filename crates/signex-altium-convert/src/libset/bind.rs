@@ -139,7 +139,7 @@ pub fn bind(comp: &Component, index: &FootprintIndex, report: &mut Report) -> Op
             report.warn_detail(
                 "part.footprint_missing",
                 format!(
-                    "footprint {} not found in the given libraries; part skipped",
+                    "footprint {} not found in the given libraries, or not written (footprint.not_written); part skipped",
                     i.model_name
                 ),
                 json!({ "footprint": i.model_name }),

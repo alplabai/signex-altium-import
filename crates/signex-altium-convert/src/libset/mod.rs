@@ -483,7 +483,14 @@ pub fn build_library(
         };
         source.footprints += lib.footprints.len();
         let fps = footprints_scoped(lib, &s.name, &ids, &joins, report);
-        for (mut fp, src_fp) in fps.into_iter().zip(&lib.footprints) {
+        for (fp, src_fp) in fps.into_iter().zip(&lib.footprints) {
+            // A refused footprint is not written (its refusal is reported);
+            // parts that name it are skipped as naming a missing footprint.
+            let Some(mut fp) = fp else {
+                done += 1;
+                on_item(done, total, &format!("{}:{}", s.name, src_fp.name));
+                continue;
+            };
             fp.released = s.released;
             let model = models::resolve(
                 src_fp,

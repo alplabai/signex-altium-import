@@ -3,7 +3,8 @@
 //! use each footprint: the pads count as one net only when, in every row
 //! that uses the footprint, the symbol pins landing on them are one
 //! electrical point (one pin, or pins stacked at one end in one unit). Any
-//! other row, or no row at all, leaves the copper a copper area. Rules:
+//! other row, or no row at all, leaves the copper unproven, and the
+//! footprint is not written. Rules:
 //! `docs/CONVERSION.md`, "Pads joined by copper".
 
 use std::collections::HashMap;

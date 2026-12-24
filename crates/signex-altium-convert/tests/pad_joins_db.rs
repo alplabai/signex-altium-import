@@ -38,6 +38,7 @@ fn footprints() -> SourceLib {
             .map(|&(x, y)| Pt::new(x, y))
             .collect(),
         params: Params::parse(b"|KIND=0|"),
+        outline_lossy: false,
     });
     SourceLib {
         released: false,
@@ -124,19 +125,19 @@ fn convert(sources: &[SourceLib]) -> (Built, Report) {
     (built, report)
 }
 
-fn four_pads(b: &Built) -> Footprint {
+/// "Four pads" as written; `None` when it is not.
+fn four_pads(b: &Built) -> Option<Footprint> {
     b.files
         .iter()
         .filter(|(p, _)| p.starts_with("footprints/"))
         .flat_map(|(_, t)| FootprintFile::from_toml_str(t).unwrap().footprints)
         .find(|f| f.name == "Four pads")
-        .unwrap()
 }
 
 #[test]
 fn copper_on_pads_every_row_lands_on_one_pin_is_a_pad_of_that_net() {
     let (b, report) = convert(&[symbols(), footprints(), database(&["Stacked", "Stacked"])]);
-    let fp = four_pads(&b);
+    let fp = four_pads(&b).expect("written");
     assert!(fp.pours.is_empty());
     assert_eq!(fp.pads.len(), 5);
     let joined = &fp.pads[4];
@@ -156,27 +157,36 @@ fn copper_on_pads_every_row_lands_on_one_pin_is_a_pad_of_that_net() {
         !report
             .items()
             .iter()
-            .any(|i| i.code == "footprint.not_placeable")
+            .any(|i| i.code == "footprint.not_written")
     );
 }
 
 #[test]
-fn one_row_that_keeps_the_pads_apart_leaves_a_blocking_copper_area() {
+fn one_row_that_keeps_the_pads_apart_keeps_the_footprint_and_its_parts_out() {
     let (b, report) = convert(&[symbols(), footprints(), database(&["Stacked", "Apart"])]);
-    let fp = four_pads(&b);
-    assert_eq!(fp.pours.len(), 1);
-    assert_eq!(fp.pads.len(), 4);
+    assert!(four_pads(&b).is_none());
     let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
-    assert!(codes.contains(&"footprint.region_copper_area"));
-    assert!(codes.contains(&"footprint.not_placeable"));
+    assert!(codes.contains(&"footprint.not_written"));
     assert!(!codes.contains(&"footprint.region_pads_joined"));
+    // Both rows name the footprint, so neither part is written.
+    assert_eq!(b.written.parts, 0);
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|c| **c == "part.footprint_missing")
+            .count(),
+        2
+    );
 }
 
 #[test]
-fn without_rows_the_copper_stays_a_blocking_copper_area() {
+fn without_rows_the_footprint_is_not_written() {
     let (b, report) = convert(&[symbols(), footprints()]);
-    let fp = four_pads(&b);
-    assert_eq!(fp.pours.len(), 1);
-    let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
-    assert!(codes.contains(&"footprint.not_placeable"));
+    assert!(four_pads(&b).is_none());
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.not_written")
+        .unwrap();
+    assert!(item.message.contains("Pin1, Pin2"), "{}", item.message);
 }

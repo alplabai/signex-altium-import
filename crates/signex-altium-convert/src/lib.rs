@@ -10,6 +10,7 @@
 //! Conventions this crate bridges are written up in
 //! `docs/CONVERSION.md`.
 
+mod area_geom;
 pub mod check;
 pub mod codes;
 mod contacts;

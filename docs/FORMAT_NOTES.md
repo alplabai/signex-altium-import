@@ -255,14 +255,16 @@ slots along a tall pad's long side carry 90 or 270, the others 0.
 
 **Pad mask and paste expansion.** After the plated byte, the pad main
 block holds the paste expansion (`i32` coordinate at offset 86) and the
-solder mask expansion (`i32` at 90), and their modes at 102 (paste) and
-103 (mask): 2 is a value of the pad's own, any other value follows the
+solder mask expansion (`i32` at 90), and their modes at 101 (paste) and
+102 (mask): 2 is a value of the pad's own, any other value follows the
 design rule. `Simple.PcbLib` shows the mask pair: the pad named
-`… Mask 0.05` has mode 2 and 0.05 mm at 90, the other pads mode 1 and
-4 mil. The paste pair is read by the same pattern; in the libraries checked
-so far, pads under paste regions carry mode 2 and a value far below minus
-half the pad (-99999 mil, -1000 mm), which removes their own paste. Older
-blocks too short to hold offset 102 read as following the rule.
+`… Mask 0.05` has mode 2 at 102 and 0.05 mm at 90, the other pads mode 1
+and 4 mil. The paste pair is read by the same pattern: in the libraries
+checked so far, a pad with mode 2 at 101 and mode 0 at 102 carries a
+paste value of its own at 86 (-1 mm, for example) beside the rule's 4 mil
+mask at 90; pads under paste regions carry mode 2 and a value far below
+minus half the pad (-99999 mil, -1000 mm), which removes their own paste.
+Older blocks too short to hold offset 102 read as following the rule.
 
 `WideStrings6` is a run of `[u32 index][u32 byte len][UTF-16LE]`.
 

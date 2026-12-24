@@ -1,6 +1,7 @@
-//! Regions and fills in a library footprint, one footprint of each kind,
-//! checked against the source geometry. The fixtures are the public sample
-//! library with areas added in memory.
+//! Regions and fills in a library footprint, the narrow way: what is proven
+//! is converted and checked against the source geometry; everything else
+//! keeps the footprint from being written. The fixtures are the public
+//! sample library with areas added in memory.
 
 use altium_format::Params;
 use altium_format::pcb::{self as apcb, Common, Fill, Layer, PcbLib, Region};
@@ -10,7 +11,7 @@ use signex_altium_convert::library::footprint_file;
 use signex_altium_convert::report::Severity;
 use signex_library::part_footprint::resolve_named_footprint;
 use signex_library::primitive::footprint::{
-    FootprintFile, FpGraphic, FpGraphicKind, KeepoutForbid, PadKind, PadShape,
+    FootprintFile, FpGraphic, FpGraphicKind, Pad, PadKind, PadShape,
 };
 use signex_library::primitive::{Footprint, PrimitiveRef};
 
@@ -25,6 +26,10 @@ fn at(x: f64, y: f64) -> [f64; 2] {
     [x * 0.0254, -y * 0.0254]
 }
 
+fn ats(points: &[(f64, f64)]) -> Vec<[f64; 2]> {
+    points.iter().map(|&(x, y)| at(x, y)).collect()
+}
+
 fn assert_same(got: &[[f64; 2]], want: &[[f64; 2]]) {
     assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
     for (g, w) in got.iter().zip(want) {
@@ -36,40 +41,74 @@ fn assert_same(got: &[[f64; 2]], want: &[[f64; 2]]) {
 }
 
 fn region(layer: Layer, params: &str, outline: &[(f64, f64)]) -> Region {
+    let params = Params::parse(params.as_bytes());
     Region {
         common: Common {
             layer,
             ..Default::default()
         },
         outline: outline.iter().map(|&(x, y)| Pt::new(x, y)).collect(),
-        params: Params::parse(params.as_bytes()),
-        kind: Params::parse(params.as_bytes()).i64("KIND").unwrap_or(0),
+        kind: params.i64("KIND").unwrap_or(0),
+        params,
+        outline_lossy: false,
     }
 }
 
-/// `name` of the sample library with `regions` and `fills` added, written
-/// and read back, and the report of the run.
-fn convert(name: &str, regions: Vec<Region>, fills: Vec<Fill>) -> (Footprint, Report) {
-    convert_with(name, |f| {
-        f.primitives.regions.extend(regions);
-        f.primitives.fills.extend(fills);
-    })
+fn square(x: f64, y: f64, half: f64) -> Vec<(f64, f64)> {
+    vec![
+        (x - half, y - half),
+        (x + half, y - half),
+        (x + half, y + half),
+        (x - half, y + half),
+    ]
 }
 
-/// `name` of the sample library after `edit`, written and read back, and
-/// the report of the run.
-fn convert_with(name: &str, edit: impl FnOnce(&mut apcb::Footprint)) -> (Footprint, Report) {
+/// `name` of the sample library after `edit`, written and read back
+/// (`None` when it is not written), and the report of the run.
+fn convert_with(
+    name: &str,
+    edit: impl FnOnce(&mut apcb::Footprint),
+) -> (Option<Footprint>, Report) {
     let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
     edit(lib.footprints.iter_mut().find(|f| f.name == name).unwrap());
+    convert_lib(&lib, name)
+}
+
+fn convert_lib(lib: &PcbLib, name: &str) -> (Option<Footprint>, Report) {
     let mut report = Report::default();
-    let file = footprint_file(&lib, "Simple", &mut report);
+    let file = footprint_file(lib, "Simple", &mut report);
     let back = FootprintFile::from_toml_str(&file.to_toml_string().unwrap()).unwrap();
-    let fp = back
-        .footprints
-        .into_iter()
-        .find(|f| f.name == name)
-        .unwrap();
+    let fp = back.footprints.into_iter().find(|f| f.name == name);
     (fp, report)
+}
+
+fn with_regions(name: &str, regions: Vec<Region>) -> (Option<Footprint>, Report) {
+    convert_with(name, |f| f.primitives.regions.extend(regions))
+}
+
+/// The footprint, which must be written, and the report.
+fn written(got: (Option<Footprint>, Report)) -> (Footprint, Report) {
+    let (fp, report) = got;
+    let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+    (
+        fp.unwrap_or_else(|| panic!("not written: {codes:?}")),
+        report,
+    )
+}
+
+/// The refusal of a footprint that must not be written: its message.
+fn refused(got: (Option<Footprint>, Report), name: &str) -> String {
+    let (fp, report) = got;
+    assert!(fp.is_none(), "{name} was written");
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.not_written")
+        .expect("a not_written item");
+    assert_eq!(item.severity, Severity::Error);
+    assert_eq!(item.id, None, "a footprint not written has no id");
+    assert!(item.message.contains(name), "{}", item.message);
+    item.message.clone()
 }
 
 /// The footprint as Signex places it on a board, or why it refuses.
@@ -80,14 +119,8 @@ fn places(fp: &Footprint) -> Result<signex_types::pcb::Footprint, String> {
         .map_err(|e| format!("{e:?}"))
 }
 
-fn layers(pad: &signex_library::primitive::footprint::Pad) -> Vec<&str> {
+fn layers(pad: &Pad) -> Vec<&str> {
     pad.layers.iter().map(|l| l.as_str()).collect()
-}
-
-fn has_custom_pad(fp: &Footprint) -> bool {
-    fp.pads
-        .iter()
-        .any(|p| matches!(p.shape, PadShape::Custom(_)))
 }
 
 fn codes(report: &Report) -> Vec<&str> {
@@ -96,7 +129,7 @@ fn codes(report: &Report) -> Vec<&str> {
 
 /// Where the board puts a pad's outline corners: turned by the pad's
 /// rotation, then moved to the pad.
-fn placed_outline(pad: &signex_library::primitive::footprint::Pad) -> Vec<[f64; 2]> {
+fn placed_outline(pad: &Pad) -> Vec<[f64; 2]> {
     let PadShape::Custom(poly) = &pad.shape else {
         panic!("{:?}", pad.shape)
     };
@@ -120,20 +153,12 @@ fn filled_polygon(g: &FpGraphic) -> &[[f64; 2]] {
     }
 }
 
-/// No report item says "custom pad shape" for an area that is not one.
-fn no_old_message(report: &Report) {
-    assert!(
-        report
-            .items()
-            .iter()
-            .all(|i| !i.message.contains("custom pad shape")),
-        "{:?}",
-        codes(report)
-    );
-}
+const WITH_PASTE: [&str; 3] = ["Top Layer", "Top Solder", "Top Paste"];
+
+// ---- copper that is converted -------------------------------------------
 
 #[test]
-fn a_copper_region_linked_to_a_pad_becomes_its_outline() {
+fn a_copper_region_linked_to_a_pad_it_covers_becomes_its_outline() {
     // An L around Pin1 (a 1 mm square at the origin), linked by PADINDEX.
     let l = [
         (-30.0, -30.0),
@@ -143,117 +168,221 @@ fn a_copper_region_linked_to_a_pad_becomes_its_outline() {
         (50.0, 30.0),
         (-30.0, 30.0),
     ];
-    let (fp, report) = convert(
+    let (fp, report) = written(with_regions(
         "Four pads",
         vec![region(Layer::TOP, "|KIND=0|PADINDEX=1|", &l)],
-        vec![],
-    );
+    ));
     assert_eq!(fp.pads.len(), 4);
-    let pin1 = &fp.pads[0];
-    assert_eq!(pin1.number, "Pin1");
-    let want: Vec<_> = l.iter().map(|&(x, y)| at(x, y)).collect();
-    assert_same(&placed_outline(pin1), &want);
+    assert_eq!(fp.pads[0].number, "Pin1");
+    assert_same(&placed_outline(&fp.pads[0]), &ats(&l));
     places(&fp).unwrap();
-    assert!(codes(&report).contains(&"footprint.region_pad_shape"));
-    assert!(!codes(&report).contains(&"footprint.not_placeable"));
-    no_old_message(&report);
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.region_pad_shape")
+        .unwrap();
+    assert_eq!(item.severity, Severity::Approximated);
+    assert!(
+        item.message.contains("mask") && item.message.contains("paste"),
+        "{}",
+        item.message
+    );
 }
 
 #[test]
 fn a_linked_region_of_a_turned_pad_lands_where_the_source_draws_it() {
     // The pad is 1 x 1.5 mm turned 90 degrees: 1.5 mm along x.
     let outline = [(-40.0, -25.0), (45.0, -25.0), (45.0, 25.0), (-40.0, 25.0)];
-    let (fp, _) = convert(
+    let (fp, _) = written(with_regions(
         "Single Pad (0,0) Rotate 90",
-        vec![region(Layer::TOP, "|PADINDEX=1|", &outline)],
-        vec![],
-    );
-    let want: Vec<_> = outline.iter().map(|&(x, y)| at(x, y)).collect();
-    assert_same(&placed_outline(&fp.pads[0]), &want);
+        vec![region(Layer::TOP, "|KIND=0|PADINDEX=1|", &outline)],
+    ));
+    assert_same(&placed_outline(&fp.pads[0]), &ats(&outline));
 }
 
 #[test]
-fn copper_touching_one_pad_is_a_copper_only_pad_of_its_number() {
+fn a_linked_region_of_a_pad_turned_45_degrees_lands_where_the_source_draws_it() {
+    // "0.5x0.5 2,0 R45" is the 8th record of "Pads Combined".
+    let outline = [(60.0, -19.0), (98.0, -19.0), (98.0, 19.0), (60.0, 19.0)];
+    let (fp, _) = written(with_regions(
+        "Pads Combined",
+        vec![region(Layer::TOP, "|KIND=0|PADINDEX=8|", &outline)],
+    ));
+    let pad = fp
+        .pads
+        .iter()
+        .find(|p| p.number == "0.5x0.5 2,0 R45")
+        .unwrap();
+    assert_eq!(pad.rotation, 315.0);
+    assert_same(&placed_outline(pad), &ats(&outline));
+}
+
+#[test]
+fn a_linked_region_of_a_bottom_pad_is_its_outline_on_the_bottom() {
+    // The bottom pad of "Pads Combined" is its 12th record.
+    let outline = [(220.0, -12.0), (252.0, -12.0), (252.0, 12.0), (220.0, 12.0)];
+    let (fp, _) = written(with_regions(
+        "Pads Combined",
+        vec![region(Layer::BOTTOM, "|KIND=0|PADINDEX=12|", &outline)],
+    ));
+    let pad = fp
+        .pads
+        .iter()
+        .find(|p| p.number == "0.5x0.5 6,0 R0, Bot")
+        .unwrap();
+    assert_eq!(layers(pad)[0], "Bottom Layer");
+    assert_same(&placed_outline(pad), &ats(&outline));
+}
+
+#[test]
+fn copper_touching_one_pad_is_a_pad_of_its_number() {
     // A tab off Pin3's right edge, not linked.
     let tab = [(95.0, -5.0), (130.0, -5.0), (130.0, 5.0), (95.0, 5.0)];
-    let (fp, report) = convert(
+    let (fp, report) = written(with_regions(
         "Four pads",
         vec![region(Layer::TOP, "|KIND=0|", &tab)],
-        vec![],
-    );
+    ));
     assert_eq!(fp.pads.len(), 5);
     let extra = &fp.pads[4];
     assert_eq!(extra.number, "Pin3");
     assert_eq!(extra.kind, PadKind::Smd);
     // Never paste; the mask is listed since a pad listing neither gets both.
     assert_eq!(layers(extra), ["Top Layer", "Top Solder"]);
-    let want: Vec<_> = tab.iter().map(|&(x, y)| at(x, y)).collect();
-    assert_same(&placed_outline(extra), &want);
+    assert_same(&placed_outline(extra), &ats(&tab));
     places(&fp).unwrap();
-    let item = report
-        .items()
-        .iter()
-        .find(|i| i.code == "footprint.region_pad_copper")
-        .unwrap();
-    assert!(item.message.contains("solder mask"), "{}", item.message);
-    assert!(!codes(&report).contains(&"footprint.not_placeable"));
+    assert!(codes(&report).contains(&"footprint.region_pad_copper"));
 }
 
 #[test]
-fn free_copper_is_a_copper_area_and_marks_the_footprint() {
-    let free = [(200.0, 200.0), (240.0, 200.0), (240.0, 240.0)];
-    let (fp, report) = convert(
+fn a_linked_region_of_a_through_hole_pad_is_a_top_pad_of_its_number() {
+    // Pin5 (the 4th record) is drilled: its copper is on both sides, the
+    // region only on top, so the region is a pad of its own.
+    let cover = square(78.74, -78.74, 40.0);
+    let (fp, _) = written(with_regions(
         "Four pads",
-        vec![region(Layer::TOP, "|KIND=0|", &free)],
-        vec![],
-    );
-    assert_eq!(fp.pours.len(), 1);
-    assert_eq!(fp.pours[0].layer.as_str(), "Top Layer");
-    let want: Vec<_> = free.iter().map(|&(x, y)| at(x, y)).collect();
-    assert_same(&fp.pours[0].boundary.points, &want);
-    let item = report
-        .items()
-        .iter()
-        .find(|i| i.code == "footprint.not_placeable")
-        .unwrap();
-    assert_eq!(item.severity, Severity::Error);
-    assert!(item.message.contains("Four pads"), "{}", item.message);
+        vec![region(Layer::TOP, "|KIND=0|PADINDEX=4|", &cover)],
+    ));
+    assert_eq!(fp.pads.len(), 5);
+    assert_eq!(fp.pads[3].number, "Pin5");
+    assert!(!matches!(fp.pads[3].shape, PadShape::Custom(_)));
+    assert_eq!(fp.pads[4].number, "Pin5");
+    assert_eq!(layers(&fp.pads[4]), ["Top Layer", "Top Solder"]);
 }
 
 #[test]
-fn a_paste_region_is_a_paste_aperture() {
-    // A windowpane inside Pin1.
-    let pane = [(-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)];
-    let (fp, report) = convert(
+fn two_linked_regions_over_one_pad_are_two_pads_and_neither_is_lost() {
+    let a = square(0.0, 0.0, 25.0);
+    let b = vec![(-22.0, -22.0), (30.0, -22.0), (30.0, 22.0), (-22.0, 22.0)];
+    let (fp, _) = written(with_regions(
         "Four pads",
-        vec![region(Layer::TOP_PASTE, "|KIND=0|", &pane)],
-        vec![],
-    );
-    assert_eq!(fp.paste_apertures.len(), 1);
-    assert_eq!(fp.paste_apertures[0].layer.as_str(), "Top Paste");
-    let want: Vec<_> = pane.iter().map(|&(x, y)| at(x, y)).collect();
-    assert_same(&fp.paste_apertures[0].boundary.points, &want);
-    assert!(!has_custom_pad(&fp));
-    let item = report
-        .items()
-        .iter()
-        .find(|i| i.code == "footprint.not_placeable")
-        .unwrap();
-    assert!(item.message.contains("paste apertures"), "{}", item.message);
-    assert!(
-        item.message.contains("no placeable form"),
-        "{}",
-        item.message
-    );
-    assert_eq!(item.detail["paste_apertures"], 1);
-    // The record is kept, and the footprint is refused, not placed with the
-    // pad's full paste.
-    assert!(places(&fp).is_err());
-    no_old_message(&report);
+        vec![
+            region(Layer::TOP, "|KIND=0|PADINDEX=1|", &a),
+            region(Layer::TOP, "|KIND=0|PADINDEX=1|", &b),
+        ],
+    ));
+    assert!(matches!(fp.pads[0].shape, PadShape::Rect));
+    assert_eq!(fp.pads.len(), 6);
+    assert_same(&placed_outline(&fp.pads[4]), &ats(&a));
+    assert_same(&placed_outline(&fp.pads[5]), &ats(&b));
+    assert!(fp.pads[4..].iter().all(|p| p.number == "Pin1"));
 }
 
-/// The layers of a top surface pad with its own paste.
-const WITH_PASTE: [&str; 3] = ["Top Layer", "Top Solder", "Top Paste"];
+#[test]
+fn a_u_whose_slot_runs_through_the_pad_is_not_its_outline() {
+    let u = [
+        (-30.0, -30.0),
+        (30.0, -30.0),
+        (30.0, 30.0),
+        (2.0, 30.0),
+        (2.0, -20.0),
+        (-2.0, -20.0),
+        (-2.0, 30.0),
+        (-30.0, 30.0),
+    ];
+    let (fp, _) = written(with_regions(
+        "Four pads",
+        vec![region(Layer::TOP, "|KIND=0|PADINDEX=1|", &u)],
+    ));
+    assert!(matches!(fp.pads[0].shape, PadShape::Rect));
+    assert_eq!(fp.pads.len(), 5);
+    assert_same(&placed_outline(&fp.pads[4]), &ats(&u));
+}
+
+// ---- other layers that are converted ------------------------------------
+
+#[test]
+fn a_board_cutout_region_is_a_through_cutout_and_reported() {
+    let slot = [
+        (-80.0, 60.0),
+        (80.0, 60.0),
+        (80.0, 70.0),
+        (-80.0, 70.0),
+        (-80.0, 60.0),
+    ];
+    let (fp, report) = written(with_regions(
+        "Four pads",
+        vec![region(
+            Layer::MULTI_LAYER,
+            "|LAYER=KEEPOUT|KEEPOUT=TRUE|ISBOARDCUTOUT=TRUE|KIND=0|",
+            &slot,
+        )],
+    ));
+    assert_eq!(fp.cutouts.len(), 1);
+    assert!(fp.cutouts[0].through);
+    // The closing corner repeats the first and is not written twice.
+    assert_same(&fp.cutouts[0].boundary.points, &ats(&slot[..4]));
+    assert!(codes(&report).contains(&"footprint.cutout"));
+}
+
+#[test]
+fn a_region_on_a_layer_named_as_an_outline_is_never_a_cutout() {
+    let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
+    // Mechanical 5 named as a component outline, with no layer-kind role.
+    lib.params = Params::parse(b"|LAYER61NAME=Component Outline|");
+    lib.layer_kinds.clear();
+    let four = lib
+        .footprints
+        .iter_mut()
+        .find(|f| f.name == "Four pads")
+        .unwrap();
+    four.primitives
+        .regions
+        .push(region(Layer(61), "|KIND=0|", &square(0.0, 0.0, 60.0)));
+    let (fp, report) = written(convert_lib(&lib, "Four pads"));
+    assert!(fp.cutouts.is_empty());
+    assert!(!codes(&report).contains(&"footprint.cutout"));
+    assert!(codes(&report).contains(&"footprint.graphic_layer_unmapped"));
+}
+
+#[test]
+fn a_silk_region_is_a_filled_silk_polygon() {
+    // A pin-1 triangle.
+    let mark = [(-60.0, 30.0), (-45.0, 30.0), (-60.0, 15.0)];
+    let (fp, _) = written(with_regions(
+        "Four pads",
+        vec![region(Layer::TOP_OVERLAY, "|KIND=0|", &mark)],
+    ));
+    assert_same(filled_polygon(fp.silk_f.last().unwrap()), &ats(&mark));
+}
+
+#[test]
+fn a_silk_fill_is_a_filled_silk_polygon_turned_about_its_middle() {
+    // A 20 x 10 mil bar at (110, 105), turned 90 degrees: 10 wide, 20 high.
+    let fill = Fill {
+        common: Common {
+            layer: Layer::TOP_OVERLAY,
+            ..Default::default()
+        },
+        a: Pt::new(100.0, 100.0),
+        b: Pt::new(120.0, 110.0),
+        rotation: 90.0,
+    };
+    let (fp, _) = written(convert_with("Four pads", |f| f.primitives.fills.push(fill)));
+    let want = ats(&[(115.0, 95.0), (115.0, 115.0), (105.0, 115.0), (105.0, 95.0)]);
+    assert_same(filled_polygon(fp.silk_f.last().unwrap()), &want);
+}
+
+// ---- pads' own paste and mask -------------------------------------------
 
 /// A pad whose own paste expansion removes its paste, as under windowpane
 /// paste: Pin1 with -99999 mil.
@@ -263,7 +392,7 @@ fn without_own_paste(f: &mut apcb::Footprint) {
 
 #[test]
 fn a_pad_with_no_paste_of_its_own_lists_no_paste_and_places() {
-    let (fp, report) = convert_with("Four pads", without_own_paste);
+    let (fp, _) = written(convert_with("Four pads", without_own_paste));
     assert_eq!(layers(&fp.pads[0]), ["Top Layer", "Top Solder"]);
     assert_eq!(layers(&fp.pads[1]), WITH_PASTE);
     // The flags stay on: the layers say where paste goes.
@@ -271,57 +400,46 @@ fn a_pad_with_no_paste_of_its_own_lists_no_paste_and_places() {
     let board = places(&fp).unwrap();
     assert!(!board.pads[0].layers.iter().any(|l| l.contains("Paste")));
     assert!(board.pads[1].layers.iter().any(|l| l.contains("Paste")));
-    assert!(!codes(&report).contains(&"footprint.not_placeable"));
-}
-
-#[test]
-fn paste_windows_on_a_pad_without_paste_keep_it_without_and_mark_the_footprint() {
-    // Four windows over Pin1 (a 1 mm square), whose own paste is removed.
-    let window = |x: f64, y: f64| {
-        region(
-            Layer::TOP_PASTE,
-            "|KIND=0|",
-            &[(x, y), (x + 15.0, y), (x + 15.0, y + 15.0), (x, y + 15.0)],
-        )
-    };
-    let (fp, report) = convert_with("Four pads", |f| {
-        without_own_paste(f);
-        for (x, y) in [(-17.0, -17.0), (2.0, -17.0), (-17.0, 2.0), (2.0, 2.0)] {
-            f.primitives.regions.push(window(x, y));
-        }
-    });
-    assert_eq!(layers(&fp.pads[0]), ["Top Layer", "Top Solder"]);
-    assert_eq!(fp.paste_apertures.len(), 4);
-    let first: Vec<_> = [(-17.0, -17.0), (-2.0, -17.0), (-2.0, -2.0), (-17.0, -2.0)]
-        .iter()
-        .map(|&(x, y)| at(x, y))
-        .collect();
-    assert_same(&fp.paste_apertures[0].boundary.points, &first);
-    let item = report
-        .items()
-        .iter()
-        .find(|i| i.code == "footprint.not_placeable")
-        .unwrap();
-    assert_eq!(item.severity, Severity::Error);
-    assert!(
-        item.message.contains("Four pads") && item.message.contains("no placeable form"),
-        "{}",
-        item.message
-    );
-    assert!(places(&fp).is_err());
 }
 
 #[test]
 fn a_pad_paste_expansion_of_its_own_is_kept_and_reported() {
-    // Pin2 shrinks its paste by 2 mil: kept as the margin, but a board
-    // uses its own rule, so it is reported rather than given silently.
-    let (fp, report) = convert_with("Four pads", |f| {
+    let (fp, report) = written(convert_with("Four pads", |f| {
         f.primitives.pads[1].paste_expansion = Some(-2.0);
-    });
+    }));
     assert_eq!(fp.pads[1].paste_margin, Some(-0.0508));
     assert_eq!(layers(&fp.pads[1]), WITH_PASTE);
     assert!(codes(&report).contains(&"footprint.pad_paste_margin_board_rule"));
     places(&fp).unwrap();
+}
+
+#[test]
+fn a_pad_mask_expansion_of_its_own_is_kept_and_reported() {
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        f.primitives.pads[1].mask_expansion = Some(2.0);
+    }));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(0.0508));
+    assert!(codes(&report).contains(&"footprint.pad_mask_margin_board_rule"));
+}
+
+#[test]
+fn a_pad_whose_own_mask_expansion_removes_its_mask_lists_no_mask() {
+    let (fp, _) = written(convert_with("Four pads", |f| {
+        f.primitives.pads[1].mask_expansion = Some(-99_999.0);
+    }));
+    assert_eq!(layers(&fp.pads[1]), ["Top Layer", "Top Paste"]);
+}
+
+#[test]
+fn a_pad_with_neither_mask_nor_paste_is_not_written() {
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.pads[1].mask_expansion = Some(-99_999.0);
+            f.primitives.pads[1].paste_expansion = Some(-99_999.0);
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("no solder mask opening"), "{why}");
 }
 
 /// Option 1 of the paste ruling (paste-only pads with no number) is not
@@ -329,8 +447,8 @@ fn a_pad_paste_expansion_of_its_own_is_kept_and_reported() {
 /// gives a pad that names none copper of its footprint's side.
 #[test]
 fn a_paste_only_pad_names_no_copper_on_the_board() {
-    let (mut fp, _) = convert("Four pads", vec![], vec![]);
-    fp.pads.push(signex_library::primitive::footprint::Pad {
+    let (mut fp, _) = written(convert_with("Four pads", |_| {}));
+    fp.pads.push(Pad {
         kind: PadKind::Smd,
         shape: PadShape::Rect,
         size: [0.3, 0.3],
@@ -349,184 +467,281 @@ fn a_paste_only_pad_names_no_copper_on_the_board() {
 /// not used: the board pad has no field for a library pad's paste margin.
 #[test]
 fn a_board_pad_carries_no_paste_margin() {
-    let (fp, _) = convert_with("Four pads", |f| {
+    let (fp, _) = written(convert_with("Four pads", |f| {
         f.primitives.pads[0].paste_expansion = Some(-5.0);
-    });
+    }));
     assert_eq!(fp.pads[0].paste_margin, Some(-0.127));
     let board = places(&fp).unwrap();
-    let json = serde_json::to_value(&board.pads[0]).unwrap();
-    let text = json.to_string();
+    let text = serde_json::to_value(&board.pads[0]).unwrap().to_string();
     assert!(!text.contains("-0.127"), "{text}");
+}
+
+// ---- slots, vias, unread data, courtyard ---------------------------------
+
+fn slotted(turn: f64) -> impl FnOnce(&mut apcb::Footprint) {
+    move |f| {
+        let pad = &mut f.primitives.pads[3];
+        pad.hole_shape = apcb::HoleShape::Slot;
+        pad.slot_length = 80.0;
+        pad.hole_rotation = turn;
+    }
 }
 
 #[test]
 fn a_slotted_footprint_is_named_and_not_approximated() {
-    let (_, report) = convert_with("Four pads", |f| {
-        let pad = &mut f.primitives.pads[3];
-        pad.hole_shape = apcb::HoleShape::Slot;
-        pad.slot_length = 80.0;
-    });
+    let (_, report) = written(convert_with("Four pads", slotted(90.0)));
     let item = report
         .items()
         .iter()
         .find(|i| i.code == "footprint.slotted_drill")
         .unwrap();
     assert_eq!(item.severity, Severity::Info);
-    assert!(
-        item.message.contains("Four pads") && item.message.contains("slot"),
-        "{}",
-        item.message
-    );
+    assert!(item.message.contains("Four pads"), "{}", item.message);
 }
 
 #[test]
-fn a_mask_region_is_a_mask_opening() {
-    let opening = [(-25.0, -25.0), (25.0, -25.0), (25.0, 25.0), (-25.0, 25.0)];
-    let (fp, _) = convert(
+fn a_slot_turned_other_than_a_quarter_turn_is_not_written() {
+    let why = refused(convert_with("Four pads", slotted(45.0)), "Four pads");
+    assert!(why.contains("slot turned 45"), "{why}");
+    refused(convert_with("Four pads", slotted(f64::NAN)), "Four pads");
+}
+
+#[test]
+fn vias_in_a_footprint_are_reported() {
+    let (_, report) = written(convert_with("Four pads", |f| {
+        f.primitives.vias.push(apcb::Via::default());
+    }));
+    assert!(codes(&report).contains(&"footprint.via_dropped"));
+}
+
+#[test]
+fn data_after_the_end_of_the_primitive_list_is_not_written() {
+    let why = refused(
+        convert_with("Four pads", |f| {
+            f.primitives.skipped.insert(0, 1);
+        }),
         "Four pads",
-        vec![region(Layer::BOTTOM_SOLDER, "|KIND=0|", &opening)],
-        vec![],
     );
-    assert_eq!(fp.mask_openings.len(), 1);
-    assert_eq!(fp.mask_openings[0].layer.as_str(), "Bottom Solder");
-    let want: Vec<_> = opening.iter().map(|&(x, y)| at(x, y)).collect();
-    assert_same(&fp.mask_openings[0].boundary.points, &want);
+    assert!(why.contains("end of its primitive list"), "{why}");
 }
 
 #[test]
-fn a_board_cutout_region_is_a_through_cutout() {
-    let slot = [
-        (-80.0, 60.0),
-        (80.0, 60.0),
-        (80.0, 70.0),
-        (-80.0, 70.0),
-        (-80.0, 60.0),
-    ];
-    let (fp, report) = convert(
+fn courtyard_lines_outside_the_outline_are_reported() {
+    // The sample's chip footprint draws six courtyard lines; the outline
+    // is the rectangle of four.
+    let (fp, report) = written(convert_with("CAPC1608X09L", |_| {}));
+    assert_eq!(fp.courtyard.points.len(), 4);
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.courtyard_segments_dropped")
+        .unwrap();
+    assert_eq!(item.detail["segments"], 2);
+}
+
+// ---- refusals: none of these is written ----------------------------------
+
+#[test]
+fn free_copper_is_not_written() {
+    let why = refused(
+        with_regions(
+            "Four pads",
+            vec![region(
+                Layer::TOP,
+                "|KIND=0|",
+                &[(200.0, 200.0), (240.0, 200.0), (240.0, 240.0)],
+            )],
+        ),
         "Four pads",
-        vec![region(
-            Layer::MULTI_LAYER,
-            "|LAYER=KEEPOUT|KEEPOUT=TRUE|ISBOARDCUTOUT=TRUE|KIND=0|",
-            &slot,
-        )],
-        vec![],
     );
-    assert_eq!(fp.cutouts.len(), 1);
-    assert!(fp.cutouts[0].through);
-    // The closing corner repeats the first and is not written twice.
-    let want: Vec<_> = slot[..4].iter().map(|&(x, y)| at(x, y)).collect();
-    assert_same(&fp.cutouts[0].boundary.points, &want);
-    assert!(fp.keepouts.is_empty());
-    assert!(fp.pads.len() == 4 && fp.pours.is_empty());
-    no_old_message(&report);
+    assert!(why.contains("touches no pad"), "{why}");
 }
 
 #[test]
-fn a_silk_region_is_a_filled_silk_polygon() {
-    // A pin-1 triangle.
-    let mark = [(-60.0, 30.0), (-45.0, 30.0), (-60.0, 15.0)];
-    let (fp, report) = convert(
+fn a_linked_region_that_also_touches_a_second_pad_is_not_written() {
+    // Linked to Pin1, running down onto Pin2.
+    let bar = [(-10.0, -80.0), (10.0, -80.0), (10.0, 0.0), (-10.0, 0.0)];
+    let why = refused(
+        with_regions(
+            "Four pads",
+            vec![region(Layer::TOP, "|KIND=0|PADINDEX=1|", &bar)],
+        ),
         "Four pads",
-        vec![region(Layer::TOP_OVERLAY, "|KIND=0|", &mark)],
-        vec![],
     );
-    let want: Vec<_> = mark.iter().map(|&(x, y)| at(x, y)).collect();
-    let added = fp.silk_f.last().unwrap();
-    assert_same(filled_polygon(added), &want);
-    assert!(!codes(&report).contains(&"footprint.not_placeable"));
+    assert!(why.contains("Pin1, Pin2"), "{why}");
 }
 
 #[test]
-fn a_silk_fill_is_a_filled_silk_polygon_turned_about_its_middle() {
-    // A 20 x 10 mil bar at (110, 105), turned 90 degrees: 10 wide, 20 high.
+fn a_chain_of_regions_joining_two_pads_is_not_written() {
+    // A touches only Pin1, B only Pin2; they meet edge to edge.
+    let a = [(-10.0, -40.0), (10.0, -40.0), (10.0, 0.0), (-10.0, 0.0)];
+    let b = [(-10.0, -80.0), (10.0, -80.0), (10.0, -40.0), (-10.0, -40.0)];
+    let why = refused(
+        with_regions(
+            "Four pads",
+            vec![
+                region(Layer::TOP, "|KIND=0|", &a),
+                region(Layer::TOP, "|KIND=0|", &b),
+            ],
+        ),
+        "Four pads",
+    );
+    assert!(why.contains("Pin1, Pin2"), "{why}");
+}
+
+#[test]
+fn a_link_to_a_pad_the_region_does_not_touch_is_not_written() {
+    let why = refused(
+        with_regions(
+            "Four pads",
+            vec![region(
+                Layer::TOP,
+                "|KIND=0|PADINDEX=1|",
+                &square(300.0, 300.0, 10.0),
+            )],
+        ),
+        "Four pads",
+    );
+    assert!(why.contains("does not touch"), "{why}");
+}
+
+#[test]
+fn a_link_naming_no_pad_or_no_number_is_not_written() {
+    let square = square(0.0, 0.0, 30.0);
+    for link in [
+        "|KIND=0|PADINDEX=9|",
+        "|KIND=0|PADINDEX=-1|",
+        "|KIND=0|PADINDEX=x|",
+    ] {
+        refused(
+            with_regions("Four pads", vec![region(Layer::TOP, link, &square)]),
+            "Four pads",
+        );
+    }
+}
+
+#[test]
+fn a_region_of_an_unconfirmed_kind_is_not_written() {
+    let square = square(0.0, 0.0, 30.0);
+    let why = refused(
+        with_regions("Four pads", vec![region(Layer::TOP, "|KIND=1|", &square)]),
+        "Four pads",
+    );
+    assert!(why.contains("cutout in a copper pour"), "{why}");
+    // KIND=2 is no board cutout until a file shows it; no KIND is no kind.
+    for params in ["|KIND=2|", "|ISBOARDCUTOUT=TRUE|"] {
+        refused(
+            with_regions("Four pads", vec![region(Layer::TOP, params, &square)]),
+            "Four pads",
+        );
+    }
+}
+
+#[test]
+fn a_region_whose_outline_was_not_read_whole_is_not_written() {
+    let mut r = region(Layer::TOP_OVERLAY, "|KIND=0|", &square(0.0, 0.0, 30.0));
+    r.outline_lossy = true;
+    let why = refused(with_regions("Four pads", vec![r]), "Four pads");
+    assert!(why.contains("not read whole"), "{why}");
+}
+
+#[test]
+fn keepouts_paste_and_mask_regions_are_not_written() {
+    let square = square(0.0, 0.0, 10.0);
+    for (layer, word) in [
+        (Layer::KEEP_OUT, "keepout"),
+        (Layer::TOP_PASTE, "paste window"),
+        (Layer::BOTTOM_SOLDER, "solder mask opening"),
+    ] {
+        let why = refused(
+            with_regions("Four pads", vec![region(layer, "|KIND=0|", &square)]),
+            "Four pads",
+        );
+        assert!(why.contains(word), "{why}");
+    }
+    // A keepout fill, and copper flagged keepout.
     let fill = Fill {
         common: Common {
-            layer: Layer::TOP_OVERLAY,
+            layer: Layer::KEEP_OUT,
             ..Default::default()
         },
-        a: Pt::new(100.0, 100.0),
-        b: Pt::new(120.0, 110.0),
-        rotation: 90.0,
+        a: Pt::new(150.0, 0.0),
+        b: Pt::new(160.0, 10.0),
+        rotation: 0.0,
     };
-    let (fp, report) = convert("Four pads", vec![], vec![fill]);
-    let got = filled_polygon(fp.silk_f.last().unwrap());
-    let want = [
-        at(115.0, 95.0),
-        at(115.0, 115.0),
-        at(105.0, 115.0),
-        at(105.0, 95.0),
-    ];
-    assert_same(got, &want);
-    assert!(
-        !codes(&report).contains(&"footprint.region_unconvertible"),
-        "{:?}",
-        codes(&report)
+    refused(
+        convert_with("Four pads", |f| f.primitives.fills.push(fill)),
+        "Four pads",
     );
+    let mut flagged = region(Layer::TOP, "|KIND=0|", &square);
+    flagged.common.keepout = true;
+    refused(with_regions("Four pads", vec![flagged]), "Four pads");
 }
 
 #[test]
-fn a_keepout_region_keeps_both_copper_layers_clear() {
-    let area = [(150.0, -40.0), (190.0, -40.0), (190.0, 40.0), (150.0, 40.0)];
-    let (fp, report) = convert(
-        "Four pads",
-        vec![region(
-            Layer::KEEP_OUT,
-            "|KIND=0|KEEPOUTRESTRICTIONS=7|",
-            &area,
-        )],
-        vec![],
-    );
-    let layers: Vec<&str> = fp.keepouts.iter().map(|k| k.layer.as_str()).collect();
-    assert_eq!(layers, ["Top Layer", "Bottom Layer"]);
-    let want: Vec<_> = area.iter().map(|&(x, y)| at(x, y)).collect();
-    for k in &fp.keepouts {
-        assert_eq!(k.forbids, KeepoutForbid::All);
-        assert_same(&k.boundary.points, &want);
-    }
-    assert!(codes(&report).contains(&"footprint.keepout_restrictions_merged"));
-    let item = report
-        .items()
+fn paste_windows_on_a_pad_without_paste_are_not_written_and_say_why() {
+    let windows: Vec<Region> = [(-17.0, -17.0), (2.0, -17.0), (-17.0, 2.0), (2.0, 2.0)]
         .iter()
-        .find(|i| i.code == "footprint.not_placeable")
-        .unwrap();
-    assert!(item.message.contains("keepouts"), "{}", item.message);
-}
-
-#[test]
-fn a_region_that_cannot_convert_marks_the_footprint_not_usable() {
-    // A pour cutout (KIND=1) has no Signex footprint form.
-    let hole = [(-10.0, -10.0), (10.0, -10.0), (10.0, 10.0)];
-    let (fp, report) = convert(
+        .map(|&(x, y)| {
+            region(
+                Layer::TOP_PASTE,
+                "|KIND=0|",
+                &[(x, y), (x + 15.0, y), (x + 15.0, y + 15.0), (x, y + 15.0)],
+            )
+        })
+        .collect();
+    let why = refused(
+        convert_with("Four pads", |f| {
+            without_own_paste(f);
+            f.primitives.regions.extend(windows);
+        }),
         "Four pads",
-        vec![region(Layer::TOP, "|KIND=1|", &hole)],
-        vec![],
     );
-    assert!(fp.pours.is_empty() && fp.keepouts.is_empty() && fp.cutouts.is_empty());
-    assert_eq!(fp.pads.len(), 4);
-    let item = report
-        .items()
-        .iter()
-        .find(|i| i.code == "footprint.region_unconvertible")
-        .unwrap();
-    assert_eq!(item.severity, Severity::Error);
-    assert!(item.message.contains("Four pads"), "{}", item.message);
     assert!(
-        item.message.contains("cutout in a copper pour"),
-        "{}",
-        item.message
+        why.contains("4 paste window") && why.contains("no form a board places"),
+        "{why}"
     );
-    assert_eq!(item.detail["layer"], "TopCopper");
 }
 
 #[test]
-fn a_padindex_naming_no_pad_is_reported_not_guessed() {
-    let square = [(-30.0, -30.0), (30.0, -30.0), (30.0, 30.0), (-30.0, 30.0)];
-    let (fp, report) = convert(
+fn copper_on_an_inner_layer_is_not_written() {
+    refused(
+        with_regions(
+            "Four pads",
+            vec![region(Layer(2), "|KIND=0|", &square(0.0, 0.0, 30.0))],
+        ),
         "Four pads",
-        vec![region(Layer::TOP, "|PADINDEX=9|", &square)],
-        vec![],
     );
-    assert_eq!(fp.pads.len(), 4);
-    assert!(!has_custom_pad(&fp));
-    assert!(codes(&report).contains(&"footprint.region_unconvertible"));
+}
+
+#[test]
+fn only_the_refused_footprint_is_left_out_and_nothing_else_is_said_of_it() {
+    let (_, report) = with_regions(
+        "Four pads",
+        vec![
+            region(Layer::TOP_PASTE, "|KIND=0|", &square(0.0, 0.0, 10.0)),
+            // Would be reported as written copper if the footprint were.
+            region(
+                Layer::TOP,
+                "|KIND=0|",
+                &[(95.0, -5.0), (130.0, -5.0), (130.0, 5.0)],
+            ),
+        ],
+    );
+    assert!(!codes(&report).contains(&"footprint.region_pad_copper"));
+    let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
+    let count = lib.footprints.len();
+    lib.footprints
+        .iter_mut()
+        .find(|f| f.name == "Four pads")
+        .unwrap()
+        .primitives
+        .regions
+        .push(region(
+            Layer::TOP_PASTE,
+            "|KIND=0|",
+            &square(0.0, 0.0, 10.0),
+        ));
+    let file = footprint_file(&lib, "Simple", &mut Report::default());
+    assert_eq!(file.footprints.len(), count - 1);
 }
