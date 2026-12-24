@@ -204,6 +204,10 @@ pub struct Pad {
     pub slot_length: f64,
     /// Top-layer corner radius, percent of the shorter side's half.
     pub corner_radius_pct: u8,
+    /// The pad's place among all records of its primitive stream, from 1
+    /// (0 when not read from a stream). A library region's `PADINDEX`
+    /// names its pad by this number ([`Region::pad_record`]).
+    pub record: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -235,6 +239,24 @@ pub struct Region {
     pub kind: i64,
     pub outline: Vec<Pt>,
     pub params: Params,
+}
+
+impl Region {
+    /// The pad this region is part of, as [`Pad::record`]: `PADINDEX`
+    /// counts every record of the footprint's primitive stream from 1. In
+    /// the libraries checked so far it always names a pad the region
+    /// touches.
+    pub fn pad_record(&self) -> Option<usize> {
+        self.params
+            .i64("PADINDEX")
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|&i| i > 0)
+    }
+
+    /// A board cutout: `KIND=2`, or flagged `ISBOARDCUTOUT`.
+    pub fn is_board_cutout(&self) -> bool {
+        self.kind == 2 || self.params.bool("ISBOARDCUTOUT")
+    }
 }
 
 /// One vertex of a text-record outline (board shape, polygon).
@@ -688,11 +710,16 @@ pub fn parse_primitives(
     out: &mut Primitives,
 ) -> Result<()> {
     let mut r = Reader::new(data, stream);
+    let mut record = 0;
     while !r.is_empty() {
         let ty = r.u8("primitive type")?;
+        record += 1;
         match ty {
             1 => out.push(Primitive::Arc(arc(r.block("arc")?, stream)?)),
-            2 => out.push(Primitive::Pad(pad(&mut r)?)),
+            2 => out.push(Primitive::Pad(Pad {
+                record,
+                ..pad(&mut r)?
+            })),
             3 => out.push(Primitive::Via(via(r.block("via")?, stream)?)),
             4 => out.push(Primitive::Track(track(r.block("track")?, stream)?)),
             5 => {
