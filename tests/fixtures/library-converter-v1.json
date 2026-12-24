@@ -71,7 +71,8 @@
         "footprints": { "type": "integer", "minimum": 0 },
         "parts": { "type": "integer", "minimum": 0 },
         "models": { "type": "integer", "minimum": 0 },
-        "skipped": { "type": "integer", "minimum": 0 }
+        "skipped": { "type": "integer", "minimum": 0 },
+        "refused": { "type": "integer", "minimum": 0 }
       }
     },
     "summary": {

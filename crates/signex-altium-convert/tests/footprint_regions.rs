@@ -489,13 +489,25 @@ fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_is_reported_once() {
             p.paste_mode = Some(0);
         }
     }));
+    // Once per footprint: the whole sample library is converted, and its
+    // "Single Pad (1,0)" has a mode-0 pad of its own, said apart by name.
     let zero: Vec<_> = report
         .items()
         .iter()
         .filter(|i| i.code == "footprint.pad_mode_zero")
         .collect();
-    assert_eq!(zero.len(), 1);
-    assert_eq!(zero[0].detail["pads"], 4);
+    assert_eq!(zero.len(), 2);
+    let four: Vec<_> = zero
+        .iter()
+        .filter(|i| i.source == "Simple:Four pads")
+        .collect();
+    assert_eq!(four.len(), 1);
+    assert_eq!(four[0].detail["pads"], 4);
+    assert!(
+        four[0].message.starts_with("footprint Four pads: 4 pad(s)"),
+        "{}",
+        four[0].message
+    );
 }
 
 // ---- lands a library pad cannot hold -------------------------------------

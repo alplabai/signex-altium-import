@@ -78,7 +78,11 @@ pub struct LibrarySummary {
     pub report: Option<PathBuf>,
     pub files: Vec<PathBuf>,
     pub counts: Option<Counts>,
+    /// Source parts not written, other than `refused` ones.
     pub skipped: usize,
+    /// Source parts not written because a footprint they name was not
+    /// written. `counts.parts + skipped + refused` is the source's parts.
+    pub refused: usize,
     /// Non-`info` report items aggregated by message.
     pub warnings: Vec<(String, usize)>,
 }
@@ -100,6 +104,7 @@ impl LibrarySummary {
         let counts = self.counts.map(|c| {
             let mut v = c.to_json();
             v["skipped"] = json!(self.skipped);
+            v["refused"] = json!(self.refused);
             v
         });
         let warnings: Vec<Value> = self
@@ -214,6 +219,7 @@ mod tests {
                 models: 0,
             }),
             skipped: 1,
+            refused: 0,
             warnings,
         }
     }

@@ -139,7 +139,8 @@ fn the_fixture_produces_exactly_the_expected_report_entries() {
     // 8 rows, 3 skipped, 5 written; the report accounts for each.
     assert_eq!(r["counts"]["source"]["parts"], 8);
     assert_eq!(r["counts"]["written"]["parts"], 5);
-    assert!(s["counts"]["skipped"].as_u64().unwrap() >= 3);
+    assert_eq!(s["counts"]["skipped"], 3);
+    assert_eq!(s["counts"]["refused"], 0);
 
     // One library table per enabled database table, rows released.
     let lib = std::fs::read_to_string(

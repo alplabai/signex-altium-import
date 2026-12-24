@@ -567,7 +567,8 @@ fn footprint(
         report.warn_detail(
             "footprint.pad_mode_zero",
             format!(
-                "{zero} pad(s) have a paste or mask mode byte of 0, read as following the rule; what 0 means is not proven"
+                "footprint {}: {zero} pad(s) have a paste or mask mode byte of 0, read as following the rule; what 0 means is not proven",
+                f.name
             ),
             serde_json::json!({ "pads": zero }),
         );

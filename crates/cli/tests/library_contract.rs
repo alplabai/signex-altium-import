@@ -194,8 +194,11 @@ fn a_real_run_writes_a_library_report_and_summary() {
         assert!(!cfg!(windows) || !f.contains('/'), "{f}");
     }
     assert!(s["counts"]["parts"].as_u64().unwrap() > 0);
+    // Every source part once: written, skipped or refused.
     assert_eq!(
-        s["counts"]["parts"].as_u64().unwrap() + s["counts"]["skipped"].as_u64().unwrap(),
+        s["counts"]["parts"].as_u64().unwrap()
+            + s["counts"]["skipped"].as_u64().unwrap()
+            + s["counts"]["refused"].as_u64().unwrap(),
         serde_json::from_slice::<Value>(&std::fs::read(dir.join("import-report.json")).unwrap())
             .unwrap()["counts"]["source"]["parts"]
             .as_u64()

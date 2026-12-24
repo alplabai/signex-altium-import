@@ -724,7 +724,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
 | `footprint.pad_paste_removed` | approximated | A pad's own paste expansion takes its paste opening away (detail `pad`, `expansion_mm`) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away (detail `pad`, `expansion_mm`) |
-| `footprint.pad_mode_zero` | approximated | Pads with a paste or mask mode byte of 0, read as following the rule (unproven); once per footprint (detail `pads`) |
+| `footprint.pad_mode_zero` | approximated | Pads with a paste or mask mode byte of 0, read as following the rule (unproven); once per footprint, the message naming it (detail `pads`) |
 | `footprint.courtyard_segments_dropped` | dropped | Courtyard lines outside the largest closed courtyard loop not imported (detail `segments`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline with regular-octagon cuts (the cut is not read from the file) |
