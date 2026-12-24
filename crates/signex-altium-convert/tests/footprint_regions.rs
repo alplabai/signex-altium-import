@@ -3,15 +3,16 @@
 //! library with areas added in memory.
 
 use altium_format::Params;
-use altium_format::pcb::{Common, Fill, Layer, PcbLib, Region};
+use altium_format::pcb::{self as apcb, Common, Fill, Layer, PcbLib, Region};
 use altium_format::sch::Pt;
 use signex_altium_convert::Report;
 use signex_altium_convert::library::footprint_file;
 use signex_altium_convert::report::Severity;
-use signex_library::primitive::Footprint;
+use signex_library::part_footprint::resolve_named_footprint;
 use signex_library::primitive::footprint::{
     FootprintFile, FpGraphic, FpGraphicKind, KeepoutForbid, PadKind, PadShape,
 };
+use signex_library::primitive::{Footprint, PrimitiveRef};
 
 fn sample(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -49,10 +50,17 @@ fn region(layer: Layer, params: &str, outline: &[(f64, f64)]) -> Region {
 /// `name` of the sample library with `regions` and `fills` added, written
 /// and read back, and the report of the run.
 fn convert(name: &str, regions: Vec<Region>, fills: Vec<Fill>) -> (Footprint, Report) {
+    convert_with(name, |f| {
+        f.primitives.regions.extend(regions);
+        f.primitives.fills.extend(fills);
+    })
+}
+
+/// `name` of the sample library after `edit`, written and read back, and
+/// the report of the run.
+fn convert_with(name: &str, edit: impl FnOnce(&mut apcb::Footprint)) -> (Footprint, Report) {
     let mut lib = PcbLib::open(sample("Simple.PcbLib")).unwrap();
-    let f = lib.footprints.iter_mut().find(|f| f.name == name).unwrap();
-    f.primitives.regions.extend(regions);
-    f.primitives.fills.extend(fills);
+    edit(lib.footprints.iter_mut().find(|f| f.name == name).unwrap());
     let mut report = Report::default();
     let file = footprint_file(&lib, "Simple", &mut report);
     let back = FootprintFile::from_toml_str(&file.to_toml_string().unwrap()).unwrap();
@@ -62,6 +70,18 @@ fn convert(name: &str, regions: Vec<Region>, fills: Vec<Fill>) -> (Footprint, Re
         .find(|f| f.name == name)
         .unwrap();
     (fp, report)
+}
+
+/// The footprint as Signex places it on a board, or why it refuses.
+fn places(fp: &Footprint) -> Result<signex_types::pcb::Footprint, String> {
+    let address = PrimitiveRef::new(uuid::Uuid::from_u128(1), fp.uuid);
+    resolve_named_footprint(&address, |_, _| Some(fp.clone()))
+        .map(|r| r.footprint)
+        .map_err(|e| format!("{e:?}"))
+}
+
+fn layers(pad: &signex_library::primitive::footprint::Pad) -> Vec<&str> {
+    pad.layers.iter().map(|l| l.as_str()).collect()
 }
 
 fn has_custom_pad(fp: &Footprint) -> bool {
@@ -133,8 +153,7 @@ fn a_copper_region_linked_to_a_pad_becomes_its_outline() {
     assert_eq!(pin1.number, "Pin1");
     let want: Vec<_> = l.iter().map(|&(x, y)| at(x, y)).collect();
     assert_same(&placed_outline(pin1), &want);
-    let held = signex_library::drawn_board_footprint(&fp);
-    assert!(held.unheld_pads.is_empty(), "{:?}", held.unheld_pads);
+    places(&fp).unwrap();
     assert!(codes(&report).contains(&"footprint.region_pad_shape"));
     assert!(!codes(&report).contains(&"footprint.not_placeable"));
     no_old_message(&report);
@@ -166,16 +185,17 @@ fn copper_touching_one_pad_is_a_copper_only_pad_of_its_number() {
     let extra = &fp.pads[4];
     assert_eq!(extra.number, "Pin3");
     assert_eq!(extra.kind, PadKind::Smd);
-    let layers: Vec<&str> = extra.layers.iter().map(|l| l.as_str()).collect();
-    assert_eq!(layers, ["Top Layer"], "copper only: no mask, no paste");
+    // Never paste; the mask is listed since a pad listing neither gets both.
+    assert_eq!(layers(extra), ["Top Layer", "Top Solder"]);
     let want: Vec<_> = tab.iter().map(|&(x, y)| at(x, y)).collect();
     assert_same(&placed_outline(extra), &want);
-    assert!(
-        signex_library::drawn_board_footprint(&fp)
-            .unheld_pads
-            .is_empty()
-    );
-    assert!(codes(&report).contains(&"footprint.region_pad_copper"));
+    places(&fp).unwrap();
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.region_pad_copper")
+        .unwrap();
+    assert!(item.message.contains("solder mask"), "{}", item.message);
     assert!(!codes(&report).contains(&"footprint.not_placeable"));
 }
 
@@ -220,7 +240,143 @@ fn a_paste_region_is_a_paste_aperture() {
         .find(|i| i.code == "footprint.not_placeable")
         .unwrap();
     assert!(item.message.contains("paste apertures"), "{}", item.message);
+    assert!(
+        item.message.contains("no placeable form"),
+        "{}",
+        item.message
+    );
+    assert_eq!(item.detail["paste_apertures"], 1);
+    // The record is kept, and the footprint is refused, not placed with the
+    // pad's full paste.
+    assert!(places(&fp).is_err());
     no_old_message(&report);
+}
+
+/// The layers of a top surface pad with its own paste.
+const WITH_PASTE: [&str; 3] = ["Top Layer", "Top Solder", "Top Paste"];
+
+/// A pad whose own paste expansion removes its paste, as under windowpane
+/// paste: Pin1 with -99999 mil.
+fn without_own_paste(f: &mut apcb::Footprint) {
+    f.primitives.pads[0].paste_expansion = Some(-99_999.0);
+}
+
+#[test]
+fn a_pad_with_no_paste_of_its_own_lists_no_paste_and_places() {
+    let (fp, report) = convert_with("Four pads", without_own_paste);
+    assert_eq!(layers(&fp.pads[0]), ["Top Layer", "Top Solder"]);
+    assert_eq!(layers(&fp.pads[1]), WITH_PASTE);
+    // The flags stay on: the layers say where paste goes.
+    assert!(fp.pads[0].paste_enabled_top && fp.pads[0].paste_enabled_bottom);
+    let board = places(&fp).unwrap();
+    assert!(!board.pads[0].layers.iter().any(|l| l.contains("Paste")));
+    assert!(board.pads[1].layers.iter().any(|l| l.contains("Paste")));
+    assert!(!codes(&report).contains(&"footprint.not_placeable"));
+}
+
+#[test]
+fn paste_windows_on_a_pad_without_paste_keep_it_without_and_mark_the_footprint() {
+    // Four windows over Pin1 (a 1 mm square), whose own paste is removed.
+    let window = |x: f64, y: f64| {
+        region(
+            Layer::TOP_PASTE,
+            "|KIND=0|",
+            &[(x, y), (x + 15.0, y), (x + 15.0, y + 15.0), (x, y + 15.0)],
+        )
+    };
+    let (fp, report) = convert_with("Four pads", |f| {
+        without_own_paste(f);
+        for (x, y) in [(-17.0, -17.0), (2.0, -17.0), (-17.0, 2.0), (2.0, 2.0)] {
+            f.primitives.regions.push(window(x, y));
+        }
+    });
+    assert_eq!(layers(&fp.pads[0]), ["Top Layer", "Top Solder"]);
+    assert_eq!(fp.paste_apertures.len(), 4);
+    let first: Vec<_> = [(-17.0, -17.0), (-2.0, -17.0), (-2.0, -2.0), (-17.0, -2.0)]
+        .iter()
+        .map(|&(x, y)| at(x, y))
+        .collect();
+    assert_same(&fp.paste_apertures[0].boundary.points, &first);
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "footprint.not_placeable")
+        .unwrap();
+    assert_eq!(item.severity, Severity::Error);
+    assert!(
+        item.message.contains("Four pads") && item.message.contains("no placeable form"),
+        "{}",
+        item.message
+    );
+    assert!(places(&fp).is_err());
+}
+
+#[test]
+fn a_pad_paste_expansion_of_its_own_is_kept_and_reported() {
+    // Pin2 shrinks its paste by 2 mil: kept as the margin, but a board
+    // uses its own rule, so it is reported rather than given silently.
+    let (fp, report) = convert_with("Four pads", |f| {
+        f.primitives.pads[1].paste_expansion = Some(-2.0);
+    });
+    assert_eq!(fp.pads[1].paste_margin, Some(-0.0508));
+    assert_eq!(layers(&fp.pads[1]), WITH_PASTE);
+    assert!(codes(&report).contains(&"footprint.pad_paste_margin_board_rule"));
+    places(&fp).unwrap();
+}
+
+/// Option 1 of the paste ruling (paste-only pads with no number) is not
+/// used: such a pad reaches the board naming no copper layer, and a board
+/// gives a pad that names none copper of its footprint's side.
+#[test]
+fn a_paste_only_pad_names_no_copper_on_the_board() {
+    let (mut fp, _) = convert("Four pads", vec![], vec![]);
+    fp.pads.push(signex_library::primitive::footprint::Pad {
+        kind: PadKind::Smd,
+        shape: PadShape::Rect,
+        size: [0.3, 0.3],
+        layers: vec![signex_library::primitive::footprint::LayerId::new(
+            "Top Paste",
+        )],
+        ..Default::default()
+    });
+    let board = places(&fp).unwrap();
+    let paste_only = board.pads.last().unwrap();
+    assert_eq!(paste_only.layers, ["TopPaste"]);
+    assert_eq!(paste_only.pad_type, signex_types::pcb::PadType::Smd);
+}
+
+/// Option 2 of the paste ruling (one opening shrunk by a paste margin) is
+/// not used: the board pad has no field for a library pad's paste margin.
+#[test]
+fn a_board_pad_carries_no_paste_margin() {
+    let (fp, _) = convert_with("Four pads", |f| {
+        f.primitives.pads[0].paste_expansion = Some(-5.0);
+    });
+    assert_eq!(fp.pads[0].paste_margin, Some(-0.127));
+    let board = places(&fp).unwrap();
+    let json = serde_json::to_value(&board.pads[0]).unwrap();
+    let text = json.to_string();
+    assert!(!text.contains("-0.127"), "{text}");
+}
+
+#[test]
+fn a_slotted_footprint_is_named_with_the_word_slot() {
+    let (_, report) = convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[3];
+        pad.hole_shape = apcb::HoleShape::Slot;
+        pad.slot_length = 80.0;
+    });
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "pad.slot_not_placeable")
+        .unwrap();
+    assert_eq!(item.severity, Severity::Approximated);
+    assert!(
+        item.message.contains("Four pads") && item.message.contains("slot"),
+        "{}",
+        item.message
+    );
 }
 
 #[test]

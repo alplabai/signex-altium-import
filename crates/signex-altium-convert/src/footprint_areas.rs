@@ -253,7 +253,7 @@ fn add_copper(
                 report.warn_detail(
                     "footprint.region_pad_copper",
                     format!(
-                        "copper {} of pad {number} written as a copper-only pad with that number",
+                        "copper {} of pad {number} written as a pad with that number and no paste; Signex opens the solder mask over it (a copper region alone opens none)",
                         area.what
                     ),
                     serde_json::json!({ "pad": number, "layer": label }),
@@ -306,9 +306,16 @@ fn pad_outline(pad: &mut Pad, boundary: &Polygon) -> Result<(), String> {
     Ok(())
 }
 
-/// A surface pad with copper on `label` only (no mask, no paste), centred
-/// on the box around `boundary`, with `boundary` as its outline.
+/// A surface pad with copper on `label` and no paste, centred on the box
+/// around `boundary`, with `boundary` as its outline. It lists its mask
+/// layer: a pad that lists neither mask nor paste gets both by default
+/// when a board is fabricated, so no listing gives copper alone.
 fn copper_pad(number: &str, label: &str, boundary: &Polygon) -> Result<Pad, String> {
+    let mask = if label == "Top Layer" {
+        "Top Solder"
+    } else {
+        "Bottom Solder"
+    };
     let (lo, hi) = bounds(&boundary.points);
     let centre = [round((lo[0] + hi[0]) / 2.0), round((lo[1] + hi[1]) / 2.0)];
     let local: Vec<[f64; 2]> = boundary
@@ -326,7 +333,7 @@ fn copper_pad(number: &str, label: &str, boundary: &Polygon) -> Result<Pad, Stri
         shape: PadShape::Custom(Polygon::new(local)),
         position: centre,
         rotation: 0.0,
-        layers: vec![LayerId::new(label)],
+        layers: vec![LayerId::new(label), LayerId::new(mask)],
         ..Default::default()
     })
 }
@@ -466,13 +473,30 @@ pub(crate) fn report_unplaceable(fp: &Footprint, report: &mut Report) {
     if features.is_empty() {
         return;
     }
+    // Paste windows have no other placeable form (see `docs/CONVERSION.md`,
+    // "Pad paste and paste windows"), so the message says why.
+    let paste = if fp.paste_apertures.is_empty() {
+        ""
+    } else {
+        PASTE_WINDOWS_UNPLACEABLE
+    };
     report.warn_detail(
         "footprint.not_placeable",
         format!(
-            "footprint {} is not usable on a board yet: it holds {}, which Signex keeps in the library but refuses when placing the footprint",
+            "footprint {} is not usable on a board yet: it holds {}, which Signex keeps in the library but refuses when placing the footprint{paste}",
             fp.name,
             features.join(", ")
         ),
-        serde_json::json!({ "footprint": fp.name, "features": features }),
+        serde_json::json!({
+            "footprint": fp.name,
+            "features": features,
+            "copper_areas": fp.pours.len(),
+            "keepouts": fp.keepouts.len(),
+            "mask_openings": fp.mask_openings.len(),
+            "paste_apertures": fp.paste_apertures.len(),
+        }),
     );
 }
+
+/// Why paste windows cannot become something a board places.
+const PASTE_WINDOWS_UNPLACEABLE: &str = ". Its paste windows have no placeable form: a pad holds one paste opening of its own shape, a board does not take a pad's paste margin, and a pad on paste alone gets copper of the footprint's side";

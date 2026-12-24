@@ -53,6 +53,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("footprint.not_placeable", E),
     ("footprint.courtyard_open_bbox", A),
     ("footprint.pad_octagon_custom", A),
+    ("footprint.pad_paste_margin_board_rule", A),
     ("pad.slot_not_placeable", A),
     // Boards.
     ("pcb.keepout_line_no_width", D),

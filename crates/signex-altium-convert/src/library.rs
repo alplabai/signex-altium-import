@@ -633,9 +633,13 @@ fn footprint(f: &apcb::Footprint, names: &LayerNames, report: &mut Report) -> Fo
         .iter()
         .any(|p| p.drill.as_ref().is_some_and(|d| d.slot_length.is_some()))
     {
-        report.warn(
+        report.warn_detail(
             "pad.slot_not_placeable",
-            "Signex cannot place this footprint on a board until slotted drills are supported (signex #3128); the footprint is written exactly",
+            format!(
+                "footprint {} has a slot: Signex cannot place this footprint on a board until slotted drills are supported (signex #3128); the footprint is written exactly",
+                fp.name
+            ),
+            serde_json::json!({ "footprint": fp.name }),
         );
     }
     fp
@@ -744,13 +748,33 @@ fn pad(p: &apcb::Pad, report: &mut Report) -> Pad {
         }
     };
     // The named layer tokens of `LIBRARY_FORMAT.md` section 4.2, the sets
-    // the footprint editor writes; any other spelling is unplaceable.
-    let layers = match kind {
+    // the footprint editor writes; any other spelling is unplaceable. A
+    // surface pad whose own paste expansion removes its paste lists no
+    // paste layer: the layers, not the paste flags, say where paste goes.
+    let paste = kind == PadKind::Smd && !p.paste_removed(size);
+    let mut layers = match kind {
         PadKind::Tht => vec!["Top Layer", "Bottom Layer", "Top Solder", "Bottom Solder"],
         PadKind::NptHole => vec!["Top Solder", "Bottom Solder"],
-        _ if bottom => vec!["Bottom Layer", "Bottom Solder", "Bottom Paste"],
-        _ => vec!["Top Layer", "Top Solder", "Top Paste"],
+        _ if bottom => vec!["Bottom Layer", "Bottom Solder"],
+        _ => vec!["Top Layer", "Top Solder"],
     };
+    if paste {
+        layers.push(if bottom { "Bottom Paste" } else { "Top Paste" });
+    }
+    let paste_margin = p
+        .paste_expansion
+        .filter(|e| paste && *e != 0.0)
+        .map(|e| {
+            report.warn_detail(
+                "footprint.pad_paste_margin_board_rule",
+                format!(
+                    "pad {} has its own paste expansion; it is kept in the library, but a board uses its own paste rule",
+                    p.name
+                ),
+                serde_json::json!({ "pad": p.name, "paste_margin_mm": mm(e) }),
+            );
+            mm(e)
+        });
     let drill = drilled.then(|| Drill {
         diameter: mm(p.hole),
         slot_length: (p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole)
@@ -767,9 +791,9 @@ fn pad(p: &apcb::Pad, report: &mut Report) -> Pad {
         drill,
         corner_radius_pct: (p.shape_top == APadShape::RoundedRect)
             .then(|| f64::from(p.corner_radius_pct)),
-        // `Pad::default()` turns these off; the editor's new-pad default is on.
-        paste_enabled_top: kind == PadKind::Smd && !bottom,
-        paste_enabled_bottom: kind == PadKind::Smd && bottom,
+        paste_margin,
+        // The paste flags keep their default (on): the layers above say
+        // where paste goes, and a board refuses a pad with a flag off.
         thermal_relief: true,
         ..Default::default()
     }

@@ -202,7 +202,8 @@ order and names.
   negate:
   - **Pads:** each keeps its own rotation. Layers are the named
     tokens of the library format: `Top Layer|Top Solder|Top Paste` for a top
-    SMD pad (`Bottom …` for a bottom one), `Top Layer|Bottom Layer|Top
+    SMD pad (`Bottom …` for a bottom one; no paste layer for a pad without
+    paste, see "Pad paste and paste windows"), `Top Layer|Bottom Layer|Top
     Solder|Bottom Solder` for through-hole, `Top Solder|Bottom Solder` for an
     unplated hole.
   - **Graphics:** overlay goes to silkscreen. Assembly layers go to fab.
@@ -239,9 +240,9 @@ goes, by its layer and flags, to:
 | Board cutout (`KIND=2` or `ISBOARDCUTOUT`), or any region on the board-outline mechanical layer | A cutout (`cutouts`), through the board |
 | Keepout (on the keep-out layer, or flagged keepout on top or bottom copper) | A keepout of everything (`keepouts`) on that copper layer; the keep-out layer gives one on top and one on bottom copper. Per-object restrictions are not kept (`footprint.keepout_restrictions_merged`) |
 | Copper region whose `PADINDEX` names a surface pad on its layer that it covers | That pad's custom outline, in the pad's frame (`footprint.region_pad_shape`). Its mask and paste follow the outline. |
-| Other copper that belongs to one pad: its `PADINDEX` names the pad, or every pad it touches on its layer has the same number | A copper-only pad of that number: a custom outline on the copper layer alone, with no mask and no paste opening (`footprint.region_pad_copper`) |
+| Other copper that belongs to one pad: its `PADINDEX` names the pad, or every pad it touches on its layer has the same number | A pad of that number with the region as its custom outline, on the copper layer and its mask, with no paste. A library pad cannot be copper alone (one listing neither mask nor paste gets both when fabricated), so Signex opens the mask over it (`footprint.region_pad_copper`) |
 | Copper that touches no pad, or pads of different numbers | A copper area (`pours`, solid, no net) (`footprint.region_copper_area`) |
-| Top or bottom paste | A paste aperture (`paste_apertures`). The pad's own paste is kept as written. |
+| Top or bottom paste | A paste aperture (`paste_apertures`); see "Pad paste and paste windows" |
 | Top or bottom solder mask | A solder mask opening (`mask_openings`) |
 | Silkscreen and fab layers | A filled polygon graphic (polarity and pin-1 marks are kept) |
 | Courtyard layer | Part of the courtyard outline |
@@ -260,6 +261,27 @@ an outline of fewer than 3 corners, a pad outline that crosses itself, and a
 Signex keeps copper areas, keepouts, mask openings and paste apertures in the
 library but refuses to place a footprint that holds any of them on a board.
 Such a footprint gets one `footprint.not_placeable` error listing them.
+
+### Pad paste and paste windows
+
+A surface pad has paste unless its own paste expansion shrinks the opening
+to nothing (`docs/FORMAT_NOTES.md`, "Pad mask and paste expansion"); such a
+pad lists no paste layer. The layers, not the per-side paste flags, say where
+paste goes: the flags stay on, since a board refuses a pad with one off. Any
+other paste expansion of the pad's own is written as its paste margin and
+reported (`footprint.pad_paste_margin_board_rule`): a board does not take a
+library pad's margins and uses its own paste rule.
+
+Paste windows (paste regions and fills, as on a thermal pad) are written as
+paste apertures and make the footprint not usable on a board, said so in its
+`footprint.not_placeable` item. They have no form a board places today:
+
+- paste-only pads with no number: a board pad that lists no copper layer
+  gets copper on its footprint's side, so each window would become copper;
+- one paste opening on the pad, shrunk by a negative paste margin to the
+  windows' total area: a board does not take a library pad's paste margin
+  (it uses its own rule, so the pad would get full paste), and a custom
+  outline's opening keeps the outline whatever the margin.
 
 ## PCB
 
@@ -608,7 +630,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.not_placeable` | error | The footprint holds copper areas, keepouts, mask openings or paste apertures, which Signex refuses when placing a footprint; once per footprint (detail `footprint`, `features`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline replaced by its bounding box |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline with regular-octagon cuts (the cut is not read from the file) |
-| `pad.slot_not_placeable` | approximated | A footprint has a slotted drill. It is written exactly (slot length kept), but Signex cannot place it on a board until slotted drills are supported (signex #3128). Once per footprint. |
+| `footprint.pad_paste_margin_board_rule` | approximated | A pad's own paste expansion is written as its paste margin, but a board uses its own paste rule (detail `pad`, `paste_margin_mm`) |
+| `pad.slot_not_placeable` | approximated | A footprint has a slotted drill. It is written exactly (slot length kept), but Signex cannot place it on a board until slotted drills are supported (signex #3128). Once per footprint, naming it (detail `footprint`). |
 | `pcb.keepout_line_no_width` | dropped | Keepout line or arc with no width not imported |
 | `pcb.keepout_non_copper` | dropped | Keepout on a non-copper layer not imported |
 | `pcb.footprint_keepout_moved` | approximated | Footprint keepout becomes a board keepout that does not move with the footprint |

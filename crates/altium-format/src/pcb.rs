@@ -208,6 +208,18 @@ pub struct Pad {
     /// (0 when not read from a stream). A library region's `PADINDEX`
     /// names its pad by this number ([`Region::pad_record`]).
     pub record: usize,
+    /// The pad's own paste expansion in mils (negative shrinks the
+    /// opening); `None` when it follows the design rule.
+    pub paste_expansion: Option<f64>,
+}
+
+impl Pad {
+    /// Whether the pad's own paste expansion shrinks its paste opening to
+    /// nothing on the side whose copper is `size`: the pad has no paste.
+    pub fn paste_removed(&self, size: Pt) -> bool {
+        self.paste_expansion
+            .is_some_and(|e| e <= -size.x.abs().min(size.y.abs()) / 2.0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -849,6 +861,7 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         shape_bottom,
         rotation,
         plated,
+        paste_expansion: manual_paste_expansion(main),
         ..Default::default()
     };
     if !shape_block.is_empty() {
@@ -856,6 +869,18 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         let _ = apply_size_and_shape(shape_block, &mut pad);
     }
     Ok(pad)
+}
+
+/// The pad's own paste expansion in mils, when it sets one: mode byte 2
+/// (manual) at offset 102 of the main block, the value an `i32` coordinate
+/// at 86. `None` when the pad follows the rule or the block is too short.
+/// Layout: `docs/FORMAT_NOTES.md`, "Pad mask and paste expansion".
+fn manual_paste_expansion(main: &[u8]) -> Option<f64> {
+    if *main.get(102)? != 2 {
+        return None;
+    }
+    let raw: [u8; 4] = main.get(86..90)?.try_into().ok()?;
+    Some(f64::from(i32::from_le_bytes(raw)) / 10_000.0)
 }
 
 /// The optional per-layer block: 29 mid-layer sizes and shapes, the hole
@@ -1037,5 +1062,22 @@ mod tests {
         assert!(Layer(40).is_copper() && !Layer::TOP_OVERLAY.is_copper());
         assert_eq!(Layer::from_name("MECHANICAL250"), None);
         assert_eq!(Layer::from_name("MID31"), None);
+    }
+
+    #[test]
+    fn a_pad_sets_its_own_paste_expansion_with_the_manual_mode() {
+        let mut main = vec![0u8; 194];
+        main[86..90].copy_from_slice(&(-999_990_000i32).to_le_bytes());
+        main[102] = 1;
+        assert_eq!(manual_paste_expansion(&main), None, "rule");
+        main[102] = 2;
+        assert_eq!(manual_paste_expansion(&main), Some(-99_999.0));
+        assert_eq!(manual_paste_expansion(&main[..100]), None, "short block");
+        let pad = Pad {
+            paste_expansion: Some(-10.0),
+            ..Default::default()
+        };
+        assert!(pad.paste_removed(Pt::new(20.0, 40.0)));
+        assert!(!pad.paste_removed(Pt::new(30.0, 40.0)));
     }
 }
