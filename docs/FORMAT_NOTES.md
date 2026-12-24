@@ -255,7 +255,8 @@ index 0 for the top layer and 31 for the bottom. The hole rotation turns
 the slot's axis from the pad's own x axis, counter-clockwise: in the
 libraries checked so far, slots along a tall pad's long side carry 90 or
 270, the others 0. Whether it also turns with a pad that is itself turned
-is not proven.
+is not proven (it does not matter for a half turn of a slot centred on its
+pad).
 
 **Pad mask and paste expansion.** After the plated byte, the pad main
 block holds the paste expansion (`i32` coordinate at offset 86), the

@@ -654,14 +654,88 @@ fn a_footprint_too_large_to_check_is_not_written() {
 
 #[test]
 fn a_slot_on_a_turned_pad_is_not_written() {
+    // A quarter turn either way, and a turn just short of a half turn.
+    for turn in [90.0, 270.0, 179.0] {
+        let why = refused(
+            convert_with("Four pads", |f| {
+                slotted(0.0)(f);
+                f.primitives.pads[3].rotation = turn;
+            }),
+            "Four pads",
+        );
+        assert!(why.contains("whether the slot turns with the pad"), "{why}");
+    }
+}
+
+/// A slot centred on a pad turned exactly half a turn lies where it lay:
+/// written, with the slot as stored (its length, and its own turn negated
+/// for the Y flip).
+#[test]
+fn a_slot_on_a_pad_turned_half_a_turn_is_written_where_it_lies() {
+    for (hole_turn, written_turn) in [(0.0, None), (90.0, Some(270.0))] {
+        let (fp, _) = written(convert_with("Four pads", |f| {
+            slotted(hole_turn)(f);
+            f.primitives.pads[3].rotation = 180.0;
+        }));
+        let pin5 = &fp.pads[3];
+        assert_eq!(pin5.rotation, 180.0);
+        let drill = pin5.drill.as_ref().unwrap();
+        assert!((drill.slot_length.unwrap() - 2.032).abs() < 1e-6);
+        assert_eq!(
+            pin5.hole_rotation_deg, written_turn,
+            "hole turn {hole_turn}"
+        );
+    }
+    // A hole turned other than by a quarter turn stays refused for that
+    // reason (which way such an angle runs is not proven), half turn or not.
     let why = refused(
         convert_with("Four pads", |f| {
-            slotted(0.0)(f);
-            f.primitives.pads[3].rotation = 90.0;
+            slotted(30.0)(f);
+            f.primitives.pads[3].rotation = 180.0;
         }),
         "Four pads",
     );
-    assert!(why.contains("whether the slot turns with the pad"), "{why}");
+    assert!(why.contains("slot turned 30"), "{why}");
+    assert!(!why.contains("whether the slot turns"), "{why}");
+}
+
+#[test]
+fn a_half_turn_does_not_excuse_another_turned_slot_or_an_offset() {
+    // Pin5 at a half turn, Pin2 made a slotted hole at three quarters.
+    let why = refused(
+        convert_with("Four pads", |f| {
+            slotted(0.0)(f);
+            f.primitives.pads[3].rotation = 180.0;
+            let pin2 = &mut f.primitives.pads[1];
+            pin2.hole = 15.0;
+            pin2.plated = true;
+            pin2.hole_shape = apcb::HoleShape::Slot;
+            pin2.slot_length = 30.0;
+            pin2.rotation = 270.0;
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("pad Pin2 has a slot and is turned"), "{why}");
+    assert!(!why.contains("pad Pin5 has a slot and is turned"), "{why}");
+    // A half-turned slot whose copper is offset from the hole.
+    let why = refused(
+        convert_with("Four pads", |f| {
+            slotted(0.0)(f);
+            let pin5 = &mut f.primitives.pads[3];
+            pin5.rotation = 180.0;
+            let mut offsets = vec![0.0; 64];
+            offsets[0] = 5.0;
+            pin5.layers = Some(apcb::PadLayers {
+                mid_sizes: vec![Pt::new(59.0551, 59.0551); 29],
+                mid_shapes: vec![1; 29],
+                offsets,
+                shapes: None,
+                corner_radii: vec![0; 32],
+            });
+        }),
+        "Four pads",
+    );
+    assert!(why.contains("copper offset"), "{why}");
 }
 
 #[test]

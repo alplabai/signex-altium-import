@@ -282,7 +282,9 @@ keepouts, paste windows and solder mask openings of their own (Signex
 refuses to place a footprint that holds any); a pad with neither a mask
 opening nor paste; a slot turned other than by a quarter turn (no file read
 so far shows which way another angle runs), or a slot on a pad that is
-itself turned (whether the slot turns with it is not proven); data after
+itself turned (whether the slot turns with it is not proven), except a pad
+turned exactly half a turn whose copper is not offset from the hole (a
+centred slot lies the same after a half turn); data after
 the end of the footprint's primitive list, and any record type that is not
 read; copper drawn as tracks, arcs or text; a via that does not lie wholly
 inside the copper of one pad (a surface pad, or a copper region written as

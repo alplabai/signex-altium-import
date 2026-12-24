@@ -777,12 +777,7 @@ fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
         }
         return;
     };
-    let used: Vec<usize> = match kind {
-        PadKind::Tht | PadKind::NptHole => (0..32).collect(),
-        _ if p.common.layer == Layer::BOTTOM => vec![31],
-        _ => vec![0],
-    };
-    if used.iter().any(|&i| l.offset(i) != (0.0, 0.0)) {
+    if offset_from_hole(p, kind) {
         fault("copper offset from its hole, which a library pad does not hold");
     }
     if tht
@@ -801,6 +796,31 @@ fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
             fault("a bottom corner radius other than the top one, which is the one read");
         }
     }
+}
+
+/// How close (degrees) two stored angles must be to count as the same.
+const ANGLE_TOL: f64 = 1e-9;
+
+/// Whether the angle `a` is `target`, modulo a full turn, within
+/// [`ANGLE_TOL`].
+fn near_angle(a: f64, target: f64) -> bool {
+    let d = (a - target).rem_euclid(360.0);
+    d < ANGLE_TOL || 360.0 - d < ANGLE_TOL
+}
+
+/// Whether `pad`'s copper is offset from its hole on a layer it has copper
+/// on (any offset at all: which half of the stored pairs is x is not
+/// proven).
+fn offset_from_hole(p: &apcb::Pad, kind: PadKind) -> bool {
+    let Some(l) = &p.layers else {
+        return false;
+    };
+    let used: Vec<usize> = match kind {
+        PadKind::Tht | PadKind::NptHole => (0..32).collect(),
+        _ if p.common.layer == Layer::BOTTOM => vec![31],
+        _ => vec![0],
+    };
+    used.iter().any(|&i| l.offset(i) != (0.0, 0.0))
 }
 
 /// The most work (rough steps) the checks of one footprint may take.
@@ -1058,15 +1078,18 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     // the turn, as it does the pad's. Only quarter turns are taken: no file
     // read so far shows which way another angle runs.
     let turn = p.hole_rotation;
-    if slotted && !(turn.is_finite() && (turn / 90.0 - (turn / 90.0).round()).abs() < 1e-9) {
+    if slotted && !(turn.is_finite() && (turn / 90.0 - (turn / 90.0).round()).abs() < ANGLE_TOL) {
         refusals.push(format!(
             "pad {} has a slot turned {turn} degrees; only quarter turns are proven",
             p.name
         ));
     }
-    // Whether the slot turns with a turned pad is not proven either.
-    let pad_turn = p.rotation.rem_euclid(360.0);
-    if slotted && pad_turn > 1e-9 && pad_turn < 360.0 - 1e-9 {
+    // Whether the slot turns with a turned pad is not proven either. A half
+    // turn is the exception: a slot centred on its pad lies the same after
+    // one, whichever way it turns (a slot off the pad's centre is refused
+    // by `land_faults`, before this).
+    let half_turn = near_angle(p.rotation, 180.0) && !offset_from_hole(p, kind);
+    if slotted && !near_angle(p.rotation, 0.0) && !half_turn {
         refusals.push(format!(
             "pad {} has a slot and is turned {} degrees; whether the slot turns with the pad is not proven",
             p.name, p.rotation
