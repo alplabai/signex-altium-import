@@ -1614,9 +1614,24 @@ mod tests {
                     Pt::new(1050.0, 1950.0),
                     Pt::new(950.0, 2050.0),
                 ],
+                params: altium_format::Params::parse(b"|KIND=0|"),
                 ..Default::default()
             });
         }
+        // Simple copper that states no kind is not confirmed.
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer::TOP,
+                component: Some(0),
+                ..Default::default()
+            },
+            outline: vec![
+                Pt::new(950.0, 1950.0),
+                Pt::new(1050.0, 1950.0),
+                Pt::new(1050.0, 2050.0),
+            ],
+            ..Default::default()
+        });
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
         assert!(board.zones.is_empty());
@@ -1627,8 +1642,49 @@ mod tests {
         assert!(
             report
                 .entries()
-                .any(|(m, n)| m == board_areas::FOOTPRINT_REGION_DROPPED && n == 2)
+                .any(|(m, n)| m == board_areas::FOOTPRINT_REGION_DROPPED && n == 3)
         );
+        let reasons: Vec<&str> = report
+            .items()
+            .iter()
+            .filter(|i| i.code == "pcb.footprint_region_dropped")
+            .map(|i| i.detail["reason"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                "its copper outline is not a simple polygon",
+                "a region on this layer is not carried",
+                "it does not state kind 0 (copper or an opening)",
+            ]
+        );
+    }
+
+    /// A free pad's openings are reported once, from its holder footprint.
+    #[test]
+    fn a_free_pad_with_its_paste_removed_is_reported_once() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        let mut free = doc.primitives.pads[0].clone();
+        free.common.component = None;
+        free.name = "F".into();
+        // 20 x 40 mil: -10 mil takes the paste opening away.
+        free.paste_expansion = Some(-10.0);
+        doc.primitives.pads.push(free);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let holder = board
+            .footprints
+            .iter()
+            .find(|f| f.footprint_id == FREE_PAD_FOOTPRINT)
+            .expect("the free pad's holder");
+        assert_eq!(holder.pads[0].layers, ["TopCopper", "TopSolderMask"]);
+        let removed: Vec<&crate::report::Item> = report
+            .items()
+            .iter()
+            .filter(|i| i.code == "pcb.pad_paste_removed")
+            .collect();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].detail["pad"], "F");
     }
 
     /// A region outline (mils) around `centre`: an L whose upright holds
