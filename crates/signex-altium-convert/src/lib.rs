@@ -11,6 +11,7 @@
 //! `docs/CONVERSION.md`.
 
 mod area_geom;
+mod board_areas;
 pub mod check;
 pub mod codes;
 mod contacts;
@@ -22,6 +23,7 @@ mod keepouts;
 pub mod library;
 pub mod libset;
 pub mod pad_joins;
+mod pad_openings;
 mod part_value;
 pub mod paths;
 pub mod pcb;

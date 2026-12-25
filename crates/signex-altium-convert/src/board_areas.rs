@@ -1,0 +1,362 @@
+//! Regions and fills inside a board's placed footprints: a region linked to
+//! a pad is that pad's custom shape, a mask or paste region or a fill is a
+//! filled footprint drawing, and plain copper is board copper. Also the
+//! openings of board pads, decided once their shape is final. The rules
+//! are in `docs/CONVERSION.md`, "PCB".
+
+use altium_format::pcb::{self as apcb, Layer, PcbDoc};
+use altium_format::sch::Pt;
+use signex_types::pcb::{BoardGraphic, Footprint, FpGraphic, Pad, PadShape, PcbBoard, Point};
+use signex_types::pcb_pad_shape::outline_fault;
+use uuid::Uuid;
+
+use crate::area_geom::shapes_pad;
+use crate::footprint_areas::{open_ring, pad_frame_outline};
+use crate::pad_openings::{BOARD_CODES, Openings, decide, neither_opening, report_removed};
+use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, zone};
+use crate::report::Report;
+use crate::units::MM_PER_MIL;
+
+pub(crate) const FOOTPRINT_REGION_DROPPED: &str = "region inside a placed footprint not imported";
+
+pub(crate) const REGION_PAD_SHAPE: &str = "a region linked to a pad became the pad's custom outline; its solder mask and paste open over the whole outline";
+
+pub(crate) const REGION_PAD_SHAPE_NO_PASTE: &str = "a region linked to a pad became the pad's custom outline; its solder mask opens over the whole outline (its own expansion removes its paste)";
+
+const REGION_PAD_SHAPE_NO_MASK: &str = "a region linked to a pad became the pad's custom outline; its paste opens over the whole outline (its own expansion removes its solder mask opening)";
+
+const REGION_PAD_SHAPE_NEITHER: &str = "a region linked to a pad became the pad's custom outline; its own expansions remove its solder mask and paste openings";
+
+pub(crate) const REGION_PAD_NO_MATCH: &str = "a region linked to a pad not imported: not exactly one surface pad of its component on its layer lies inside it";
+
+const REGION_PAD_TAKEN: &str =
+    "a region linked to a pad not imported: its pad already has a custom outline";
+
+const REGION_PAD_FAULT: &str =
+    "a region linked to a pad not imported: its outline cannot be a pad outline";
+
+pub(crate) const FOOTPRINT_COPPER_ZONE: &str = "copper region inside a placed footprint imported as board copper that does not move with the footprint";
+
+pub(crate) const FOOTPRINT_FILL_ZONE: &str = "copper fill inside a placed footprint imported as board copper that does not move with the footprint";
+
+pub(crate) const OPENING_FILL_OUTLINE: &str =
+    "a filled shape on a mask or paste layer outside a footprint is drawn as an outline";
+
+const BOARD_FILL_OUTLINE: &str = "a filled shape outside a footprint is drawn as an outline";
+
+/// What a board does with a surface pad left with neither opening: it
+/// lists its copper alone, and fabrication gives a surface pad that lists
+/// no mask or paste layer both.
+const NO_OPENING_ON_BOARD: &str = "; it is written with its copper layer alone, so fabrication opens solder mask and paste on it, the reverse of the source";
+
+/// The source document and where each of its pads landed: footprint slot
+/// and place in that footprint's pads, by source pad index.
+pub(crate) struct PlacedPads<'a> {
+    pub(crate) doc: &'a PcbDoc,
+    pub(crate) at: Vec<Option<(usize, usize)>>,
+}
+
+impl PlacedPads<'_> {
+    /// The footprint slot of source component `c`, when it is on the board.
+    fn owner(&self, c: Option<u16>) -> Option<usize> {
+        c.map(usize::from)
+            .filter(|&i| i < self.doc.components.len())
+    }
+}
+
+/// A solder mask or paste layer.
+pub(crate) fn is_opening_layer(l: Layer) -> bool {
+    matches!(
+        l,
+        Layer::TOP_PASTE | Layer::BOTTOM_PASTE | Layer::TOP_SOLDER | Layer::BOTTOM_SOLDER
+    )
+}
+
+/// The layers of a surface pad with copper on `copper`: its paste and mask
+/// layers where it keeps those openings.
+pub(crate) fn surface_layers(copper: String, bottom: bool, open: Openings) -> Vec<String> {
+    let (paste, mask) = if bottom {
+        ("BottomPaste", "BottomSolderMask")
+    } else {
+        ("TopPaste", "TopSolderMask")
+    };
+    let mut layers = vec![copper];
+    if open.paste {
+        layers.push(paste.into());
+    }
+    if open.mask {
+        layers.push(mask.into());
+    }
+    layers
+}
+
+/// The copper size (mils) a pad's own expansion is judged against: the box
+/// of its custom outline once a region gave it one, else its own size.
+fn opening_size(src: &apcb::Pad, pad: &Pad) -> Pt {
+    if pad.shape != PadShape::Custom {
+        return if src.common.layer == Layer::BOTTOM {
+            src.size_bottom
+        } else {
+            src.size_top
+        };
+    }
+    let span = |axis: fn(&Point) -> f64| {
+        let lo = pad
+            .custom_outline
+            .iter()
+            .map(axis)
+            .fold(f64::INFINITY, f64::min);
+        let hi = pad
+            .custom_outline
+            .iter()
+            .map(axis)
+            .fold(f64::NEG_INFINITY, f64::max);
+        (hi - lo) / MM_PER_MIL
+    };
+    Pt::new(span(|p| p.x), span(|p| p.y))
+}
+
+/// Report, for every surface pad on the board, each opening its own
+/// expansion took away, and a pad left with neither.
+pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, report: &mut Report) {
+    for (src, at) in placed.doc.primitives.pads.iter().zip(&placed.at) {
+        let Some((slot, k)) = *at else { continue };
+        if src.hole > 0.0 {
+            continue;
+        }
+        let fp = &board.footprints[slot];
+        let open = decide(src, opening_size(src, &fp.pads[k]), true);
+        report_removed(src, open, true, &BOARD_CODES, report);
+        if !open.paste && !open.mask {
+            report.warn_detail(
+                "pcb.pad_no_opening",
+                format!("{}{NO_OPENING_ON_BOARD}", neither_opening(src)),
+                serde_json::json!({ "pad": src.name, "footprint": fp.reference }),
+            );
+        }
+    }
+}
+
+/// A filled polygon drawing of `fp` on `layer` over `world` (board frame).
+pub(crate) fn filled_poly(fp: &Footprint, layer: String, world: &[Point]) -> FpGraphic {
+    FpGraphic {
+        graphic_type: "poly".into(),
+        layer,
+        points: world.iter().map(|p| fp_local(fp, *p)).collect(),
+        fill: "solid".into(),
+        ..fp_graphic_defaults()
+    }
+}
+
+/// One fill that is neither a keepout nor on a plane; `world` is its
+/// outline in the board frame. Copper is solid board copper; on another
+/// layer it is a filled drawing of its footprint, or, outside one, a board
+/// outline (the format has no filled board drawing), reported.
+pub(crate) fn place_fill(
+    f: &apcb::Fill,
+    world: Vec<Point>,
+    placed: &PlacedPads<'_>,
+    board: &mut PcbBoard,
+    names: &LayerNames,
+    report: &mut Report,
+) {
+    let layer = f.common.layer;
+    let token = names.of(layer);
+    let slot = placed.owner(f.common.component);
+    if layer.is_copper() {
+        if slot.is_some() {
+            report.warn_detail(
+                "pcb.footprint_fill_zone",
+                FOOTPRINT_FILL_ZONE,
+                serde_json::json!({ "layer": token }),
+            );
+        }
+        board
+            .zones
+            .push(zone(placed.doc, f.common.net, token, world));
+        return;
+    }
+    if let Some(slot) = slot {
+        let fp = &mut board.footprints[slot];
+        let g = filled_poly(fp, token, &world);
+        fp.graphics.push(g);
+        return;
+    }
+    let (code, what) = if is_opening_layer(layer) {
+        ("pcb.opening_fill_outline", OPENING_FILL_OUTLINE)
+    } else {
+        ("pcb.board_fill_outline", BOARD_FILL_OUTLINE)
+    };
+    report.warn_detail(code, what, serde_json::json!({ "layer": token }));
+    board.graphics.push(BoardGraphic {
+        uuid: Uuid::new_v4(),
+        text: String::new(),
+        font_size: 0.0,
+        graphic_type: "poly".into(),
+        layer: token,
+        width: 0.0,
+        start: None,
+        end: None,
+        center: None,
+        radius: 0.0,
+        points: world,
+    });
+}
+
+/// Why a footprint region's kind or outline is not confirmed, as the
+/// library asks of a footprint region (`footprint_areas::confirmed`);
+/// `None` when it is.
+fn unconfirmed(r: &apcb::Region) -> Option<&'static str> {
+    if r.stated_kind() != Some(0) {
+        Some("it does not state kind 0 (copper or an opening)")
+    } else if r.is_board_cutout() {
+        Some("it is a board cutout")
+    } else if r.outline_lossy {
+        Some("its outline was not read whole (holes, or data after its corners)")
+    } else {
+        None
+    }
+}
+
+/// One region of 3 or more corners, not a keepout, in a placed footprint;
+/// `world` is its outline in the board frame. Whatever is not carried is
+/// reported, with the reason.
+pub(crate) fn place_region(
+    r: &apcb::Region,
+    world: &[Point],
+    placed: &PlacedPads<'_>,
+    board: &mut PcbBoard,
+    names: &LayerNames,
+    report: &mut Report,
+) {
+    let layer = r.common.layer;
+    let token = names.of(layer);
+    let Some(slot) = placed.owner(r.common.component) else {
+        return dropped(token, "its component is not on the board", report);
+    };
+    if let Some(why) = unconfirmed(r) {
+        return dropped(token, why, report);
+    }
+    let linked = match r.pad_record() {
+        Ok(link) => link.is_some(),
+        Err(_) => return dropped(token, "its pad link is not a record number", report),
+    };
+    if linked && (layer == Layer::TOP || layer == Layer::BOTTOM) {
+        return shape_pad(r, slot, world, placed, board, token, report);
+    }
+    if is_opening_layer(layer) {
+        let fp = &mut board.footprints[slot];
+        let g = filled_poly(fp, token, world);
+        fp.graphics.push(g);
+        return;
+    }
+    if !layer.is_copper() || layer.plane().is_some() {
+        return dropped(token, "a region on this layer is not carried", report);
+    }
+    let ring = points(open_ring(world.iter().map(|p| [p.x, p.y]).collect()));
+    if outline_fault(&ring).is_some() {
+        return dropped(token, "its copper outline is not a simple polygon", report);
+    }
+    report.warn_detail(
+        "pcb.footprint_region_zone",
+        FOOTPRINT_COPPER_ZONE,
+        serde_json::json!({ "layer": token }),
+    );
+    board
+        .zones
+        .push(zone(placed.doc, r.common.net, token, ring));
+}
+
+fn dropped(layer: String, reason: &str, report: &mut Report) {
+    report.warn_detail(
+        "pcb.footprint_region_dropped",
+        FOOTPRINT_REGION_DROPPED,
+        serde_json::json!({ "layer": layer, "reason": reason }),
+    );
+}
+
+/// A pad-linked copper region: the custom outline of the one surface pad
+/// of its component on its layer that it covers. A board's `PADINDEX` only
+/// says the region has a pad: no board read so far proves what its number
+/// counts (a library's counts its footprint's own records), so the pad is
+/// found by place, and a region over several pads is reported. The pad's
+/// openings are decided again against its new outline.
+fn shape_pad(
+    r: &apcb::Region,
+    slot: usize,
+    world: &[Point],
+    placed: &PlacedPads<'_>,
+    board: &mut PcbBoard,
+    copper: String,
+    report: &mut Report,
+) {
+    let pads = &placed.doc.primitives.pads;
+    let found: Vec<usize> = (0..pads.len())
+        .filter(|&i| pads[i].common.component == r.common.component)
+        .filter(|&i| shapes_pad(&r.outline, &pads[i], r.common.layer))
+        .collect();
+    let at = match found.as_slice() {
+        [i] => placed.at[*i]
+            .filter(|(s, _)| *s == slot)
+            .map(|(s, k)| (*i, s, k)),
+        _ => None,
+    };
+    let Some((i, slot, k)) = at else {
+        report.warn_detail(
+            "pcb.region_pad_not_shaped",
+            REGION_PAD_NO_MATCH,
+            serde_json::json!({ "pads": found.len() }),
+        );
+        return;
+    };
+    let src = &pads[i];
+    let fp = &board.footprints[slot];
+    let boundary = open_ring(
+        world
+            .iter()
+            .map(|p| {
+                let l = fp_local(fp, *p);
+                [l.x, l.y]
+            })
+            .collect(),
+    );
+    let reference = fp.reference.clone();
+    let pad = &mut board.footprints[slot].pads[k];
+    let detail = serde_json::json!({ "pad": pad.number, "footprint": reference });
+    if pad.shape == PadShape::Custom {
+        report.warn_detail("pcb.region_pad_not_shaped", REGION_PAD_TAKEN, detail);
+        return;
+    }
+    if let Err(fault) = set_outline(pad, &boundary) {
+        let detail =
+            serde_json::json!({ "pad": pad.number, "footprint": reference, "fault": fault });
+        report.warn_detail("pcb.region_pad_not_shaped", REGION_PAD_FAULT, detail);
+        return;
+    }
+    let open = decide(src, opening_size(src, pad), true);
+    pad.layers = surface_layers(copper, src.common.layer == Layer::BOTTOM, open);
+    let what = match (open.mask, open.paste) {
+        (true, true) => REGION_PAD_SHAPE,
+        (true, false) => REGION_PAD_SHAPE_NO_PASTE,
+        (false, true) => REGION_PAD_SHAPE_NO_MASK,
+        (false, false) => REGION_PAD_SHAPE_NEITHER,
+    };
+    report.warn_detail("pcb.region_pad_shape", what, detail);
+}
+
+/// Give board `pad` the custom outline `boundary` (footprint frame, mm),
+/// in the pad's own frame; `pad` unchanged, and the fault, when the
+/// outline cannot make a pad.
+fn set_outline(pad: &mut Pad, boundary: &[[f64; 2]]) -> Result<(), String> {
+    let at = [pad.position.x, pad.position.y];
+    let (local, size) = pad_frame_outline(boundary, at, pad.rotation)?;
+    pad.custom_outline = points(local);
+    pad.size = Point::new(size[0], size[1]);
+    pad.shape = PadShape::Custom;
+    pad.roundrect_ratio = 0.0;
+    Ok(())
+}
+
+fn points(xy: Vec<[f64; 2]>) -> Vec<Point> {
+    xy.into_iter().map(|[x, y]| Point::new(x, y)).collect()
+}

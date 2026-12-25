@@ -378,7 +378,12 @@ They have no form a board places today:
 | Altium | Signex |
 |---|---|
 | Component | `Footprint`, rotation negated for the Y flip. Designator and comment come from its special strings; the component's unique id is dropped (reported). |
-| Pad | `Pad`. Plated and drilled → thru, unplated → np-thru, otherwise SMD. Rounded-rectangle radius → `roundrect_ratio` = percent / 200. |
+| Pad | `Pad`. Plated and drilled → thru, unplated → np-thru, otherwise SMD. Rounded-rectangle radius → `roundrect_ratio` = percent / 200. A surface pad lists its paste and mask layers unless its own expansion removes that opening, decided as for a library pad ("Pad paste and paste windows"), against its custom outline once a region gives it one (judged against its outline's box, so an opening can be kept where the source has none), and reported. One left with neither lists its copper alone, so fabrication opens solder mask and paste on it, the reverse of the source (reported). A drilled pad lists no mask layer, so fabrication opens solder mask on both faces; one whose own expansion removes its mask opening is reported. |
+| Region in a placed footprint | Taken only as the library takes a footprint region: it states `KIND=0`, is no board cutout, its outline was read whole (no holes, no data after the corners), and its pad link, if any, is a record number. Any other is reported, not imported, with the reason. |
+| Region linked to a pad (`PADINDEX`) in a placed footprint, on top or bottom copper | The custom outline (`custom`) of the one surface pad of its component on its layer that it covers, in the pad's frame (reported). A board's `PADINDEX` number is not used, since no board read so far proves what it counts, so a region over no pad or several pads is reported, not imported. |
+| Mask or paste region in a placed footprint, fill of a placed footprint on a non-copper layer | A filled `poly` footprint drawing (`fill = "solid"`) |
+| Copper region in a placed footprint, not linked to a pad | Solid board copper, as free copper, when its outline is a simple polygon (reported: it does not move with the footprint); else reported, not imported |
+| Fill of a placed footprint on copper | Solid board copper (reported: it does not move with the footprint) |
 | Copper layers | The board's stack top to bottom: `TopCopper`, `Inner1Copper` .. in stack order (mid layers and internal planes alike), `BottomCopper`; planes are typed `plane`. A board of more than 32 copper layers is refused. A mid or plane layer outside the stack is `Unmapped<n>` (reported); only a library, which has no stack, names a mid layer `Inner<n>Copper` by its number. |
 | Internal plane | A pour (`fill_type = "pour"`) over the board outline, pulled back from the edge by `PLANEnPULLBACK`, on the plane's net (`PLANEnNETNAME`); a plane with no net is written without one (reported). Split lines on a plane are reported, not imported: a split plane is one pour on its plane net, and the plane areas of its other nets are lost (reported). |
 | Fill or free region on an internal plane | A void in the plane's pour: a keepout zone on that plane (reported) |
@@ -387,10 +392,10 @@ They have no form a board places today:
 | Via | `Via`. Blind or buried when it does not span top to bottom. |
 | Polygon pour | A pour (`fill_type = "pour"`) with the polygon's outline and net; Signex refills it. Altium pours the lowest `POURINDEX` first, Signex fills the highest priority first, so priority = the board's last pour index − `POURINDEX`. The clearance defers to the board's rule. |
 | Fill on copper, free copper region | Solid copper (`fill_type = "solid"`) |
-| Fill on another layer | A `poly` board drawing |
+| Fill on another layer, outside a footprint | A `poly` board drawing, an outline only: the format has no filled board drawing (reported) |
 | Keepout fill or region (flagged keepout, or on the keep-out layer, also inside a footprint) | Keepout zones (`fill_type = "keepout"`): one per copper layer for the keep-out layer, else on the item's own copper layer. Per-object restrictions (tracks, vias, pads) become a keepout of all copper, and a footprint's keepout becomes a board keepout that does not move with the footprint; both are reported. |
 | Keepout lines and arcs | A keepout line keeps copper clear along the line only: each segment (each 10° chord of an arc) becomes a thin keepout zone at the line's width with round ends, on the layers a keepout region would use. A closed loop of keepout lines keeps its inside free. A line with no width is reported, not imported. |
-| Region with fewer than 3 points, footprint region that is not a keepout | Reported, not imported |
+| Region with fewer than 3 points, any other footprint region (silkscreen, mechanical, a cutout) | Reported, not imported |
 | Arc on another layer, outside a footprint | A board arc from start to end with the angle rising in the Y-down board frame, so start and end swap for the Y flip |
 | Mechanical layer | Courtyard, assembly (`*Fab`) or outline by its name, else `MechanicalN` |
 | Drill drawing, drill guide | `DrillDrawing`, `Notes` |
@@ -614,6 +619,23 @@ requires parameters the part lacks, one `info` item lists them
 - Other parameters visible on the source sheet are reported.
 - Sheet entries between two 100-mil steps land at their own height; the
   fraction was ignored before.
+- Board pads and footprint areas (#34):
+  - A surface pad whose own paste or solder mask expansion takes the opening
+    away no longer lists its paste or mask layer. Before, every surface pad
+    listed both.
+  - A copper region inside a placed footprint that states `KIND=0`, is read
+    whole and has a simple outline becomes solid board copper (a zone). It
+    was dropped before. A copper fill of a placed footprint was board copper
+    before too; it is now reported.
+  - A fill of a placed footprint on a non-copper layer is a filled drawing of
+    that footprint. It was an unfilled board drawing before.
+  - A region linked to a pad gives that pad its custom outline, and mask and
+    paste regions of a placed footprint are filled footprint drawings; both
+    were dropped before.
+  - The single-file `--json` summary gains warnings: each pad whose own
+    expansion removes its paste or mask opening (`pcb.pad_paste_removed`,
+    `pcb.pad_mask_removed`; the sample board `simple.PcbDoc` now lists two),
+    and the new `pcb.*` items in "Report codes".
 
 ## Database libraries
 
@@ -746,7 +768,17 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.plane_void_keepout` | approximated | Fill or region on an internal plane becomes a keepout void |
 | `pcb.pour_hatch_solid` | approximated | Hatched polygon pour imported as a solid pour |
 | `pcb.region_too_few_points` | dropped | Region with fewer than 3 points not imported |
-| `pcb.footprint_region_dropped` | dropped | Region inside a placed footprint not imported, whatever its layer (detail `layer`) |
+| `pcb.footprint_region_dropped` | dropped | Region inside a placed footprint not imported: not a pad shape, mask or paste opening, or simple copper, or its kind or outline is not confirmed (detail `layer`, `reason`) |
+| `pcb.region_pad_shape` | approximated | A region linked to a pad became the pad's custom outline; the openings it lists (mask, paste, either or neither, as its own expansions decide against the outline) open over the whole outline, and the message says which (detail `pad`, `footprint`) |
+| `pcb.region_pad_not_shaped` | dropped | A region linked to a pad not imported: not exactly one surface pad of its component on its layer lies inside it (detail `pads`), the pad already has a custom outline, or the outline cannot be a pad (detail `pad`, `footprint`, `fault`) |
+| `pcb.footprint_region_zone` | approximated | A copper region inside a placed footprint imported as board copper that does not move with the footprint (detail `layer`) |
+| `pcb.footprint_fill_zone` | approximated | A copper fill inside a placed footprint imported as board copper that does not move with the footprint (detail `layer`) |
+| `pcb.pad_paste_removed` | approximated | A board pad's own paste expansion takes its paste opening away (detail `pad`, `expansion_mm`) |
+| `pcb.pad_mask_removed` | approximated | A board pad's own mask expansion takes its mask opening away (detail `pad`, `expansion_mm`) |
+| `pcb.pad_no_opening` | dropped | A surface pad left with neither opening is written with its copper layer alone, so fabrication opens solder mask and paste on it, the reverse of the source (detail `pad`, `footprint`) |
+| `pcb.pad_hole_mask_kept` | dropped | A drilled pad's own mask expansion removes its mask opening; a drilled pad lists no mask layer, so fabrication opens solder mask on both faces, the reverse of the source (detail `pad`, `footprint`) |
+| `pcb.opening_fill_outline` | dropped | A fill on a mask or paste layer outside a footprint is drawn as an outline (detail `layer`) |
+| `pcb.board_fill_outline` | dropped | A fill on another non-copper layer outside a footprint is drawn as an outline (detail `layer`) |
 | `pcb.region_cutout_dropped` | dropped | Cutout or non-copper region not imported |
 | `pcb.body_dropped` | dropped | 3D component body not imported |
 | `pcb.primitive_dropped` | dropped | Other PCB primitive type not imported (detail `primitive`) |

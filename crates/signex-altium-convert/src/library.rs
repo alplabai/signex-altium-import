@@ -18,6 +18,7 @@ use signex_library::primitive::symbol::{
 
 use crate::footprint_areas::{self, ProveJoin};
 use crate::pad_joins::PadJoins;
+use crate::pad_openings::{LIBRARY_CODES, Openings, neither_opening, openings};
 use crate::pcb::{LayerNames, arc_polyline, is_full};
 use crate::refs::{resolve_in_library, resolve_shape};
 use crate::report::Report;
@@ -1115,8 +1116,7 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     // the footprint editor writes; any other spelling is unplaceable. A
     // surface pad whose own paste expansion removes its paste lists no
     // paste layer: the layers, not the paste flags, say where paste goes.
-    let paste = kind == PadKind::Smd && !p.paste_removed(size);
-    let mask = !p.mask_removed(size);
+    let Openings { paste, mask } = openings(p, size, kind == PadKind::Smd, &LIBRARY_CODES, report);
     let mut layers = match kind {
         PadKind::Tht => vec!["Top Layer", "Bottom Layer"],
         PadKind::NptHole => vec![],
@@ -1140,8 +1140,8 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     // fabricated: a pad with neither cannot be written.
     if !mask && !paste {
         refusals.push(format!(
-            "pad {} has no solder mask opening (its own expansion removes it) and no paste, which a library pad cannot say",
-            p.name
+            "{}, which a library pad cannot say",
+            neither_opening(p)
         ));
     }
     for (mode, what) in [(p.paste_mode, "paste"), (p.mask_mode, "mask")] {
@@ -1150,34 +1150,6 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
                 "pad {} has {what} mode byte {m}, which no file read so far shows",
                 p.name
             ));
-        }
-    }
-    // An opening the pad's own expansion takes away is said, pad by pad:
-    // the reading of the mode bytes is only partly proven.
-    for (gone, value, what, code) in [
-        (
-            kind == PadKind::Smd && !paste,
-            p.paste_expansion,
-            "paste",
-            "footprint.pad_paste_removed",
-        ),
-        (
-            !mask,
-            p.mask_expansion,
-            "solder mask",
-            "footprint.pad_mask_removed",
-        ),
-    ] {
-        if gone && let Some(e) = value {
-            report.warn_detail(
-                code,
-                format!(
-                    "pad {} has no {what} opening: its own {what} expansion is {} mm",
-                    p.name,
-                    mm(e)
-                ),
-                serde_json::json!({ "pad": p.name, "expansion_mm": mm(e) }),
-            );
         }
     }
     land_faults(p, kind, refusals);
