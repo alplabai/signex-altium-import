@@ -14,7 +14,7 @@ use signex_types::pcb::Pad;
 use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask};
 
-use crate::pad_openings::{BOARD_CODES, decide, report_removed};
+use crate::pad_openings::{BOARD_CODES, Saved, decide, report_removed};
 use crate::report::Report;
 use crate::units::{MM_PER_MIL, mm};
 
@@ -59,7 +59,7 @@ pub(crate) fn report_modes(doc: &PcbDoc, report: &mut Report) {
 /// the solder mask opening of `out`, the pad it became, away. The pad
 /// lists no mask layer: fabrication opens mask on both faces, each grown
 /// by the value on that face's copper ([`Pad::size_on`]).
-pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, report: &mut Report) {
+pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, saved: Saved, report: &mut Report) {
     for (face, layer) in [("top", CopperLayer::Top), ("bottom", CopperLayer::Bottom)] {
         let copper = out.size_on(layer);
         let open = decide(
@@ -67,7 +67,7 @@ pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, report: &mut Repor
             Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL),
             false,
         );
-        report_removed(src, open, false, Some(face), &BOARD_CODES, report);
+        report_removed(src, open, false, Some(face), saved, &BOARD_CODES, report);
         if !open.mask {
             report_netlist_open(src, face, report);
         }
@@ -95,6 +95,22 @@ pub(crate) struct KindRule {
     pub(crate) value: MaskValue,
     /// Narrower rules, which are not evaluated, cover some objects.
     pub(crate) scoped: bool,
+    /// The rules do not read: the rules stream does not read whole, or the
+    /// board-wide rule's value does not read.
+    pub(crate) unread: bool,
+}
+
+impl KindRule {
+    /// Why pads that saved a value from the rules take it, if they do.
+    fn cache_reason(&self) -> Option<&'static str> {
+        if self.unread {
+            Some("unread")
+        } else if self.scoped {
+            Some("scoped")
+        } else {
+            None
+        }
+    }
 }
 
 /// The board's solder mask and paste rules.
@@ -125,7 +141,7 @@ pub(crate) fn mask_rule(doc: &PcbDoc, report: &mut Report) -> BoardRules {
         );
     }
     let rules = &doc.rules.rules;
-    BoardRules {
+    let mut read = BoardRules {
         solder: board_rule(
             rules,
             SOLDER_MASK_EXPANSION,
@@ -138,7 +154,10 @@ pub(crate) fn mask_rule(doc: &PcbDoc, report: &mut Report) -> BoardRules {
             kind_name(MaskKind::Paste),
             report,
         ),
-    }
+    };
+    read.solder.unread |= doc.rules.unread;
+    read.paste.unread |= doc.rules.unread;
+    read
 }
 
 /// The name of a kind in the report details.
@@ -175,20 +194,23 @@ fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Repor
             serde_json::json!({ "rule": name, "count": scoped }),
         );
     }
+    let value = board_value(winner.copied(), !of_kind.is_empty(), name, report);
     KindRule {
-        value: board_value(winner.copied(), !of_kind.is_empty(), name, report),
+        value: value.unwrap_or(MaskValue::ZERO),
         scoped: scoped > 0,
+        unread: value.is_none(),
     }
 }
 
-/// The value of the board-wide rule `winner`, or none; `has_kind` says the
-/// board has rules of its kind, so none is reported.
+/// The value of the board-wide rule `winner`, or zero when there is none;
+/// `has_kind` says the board has rules of its kind, so none is reported.
+/// `None` when the rule's value does not read (reported).
 fn board_value(
     winner: Option<&Rule>,
     has_kind: bool,
     name: &'static str,
     report: &mut Report,
-) -> MaskValue {
+) -> Option<MaskValue> {
     let what = name.replace('_', " ");
     let Some(rule) = winner else {
         if has_kind {
@@ -200,7 +222,7 @@ fn board_value(
                 serde_json::json!({ "rule": name }),
             );
         }
-        return MaskValue::ZERO;
+        return Some(MaskValue::ZERO);
     };
     if rule.tents() {
         report.warn_detail(
@@ -212,16 +234,16 @@ fn board_value(
         );
     }
     let value = rule.expansion_mils().and_then(length);
-    value.unwrap_or_else(|| {
+    if value.is_none() {
         report.warn_detail(
             "pcb.mask_rule_unread",
             format!(
-                "the board-wide {what} expansion rule has no value that reads; the board's rule is no expansion"
+                "the board-wide {what} expansion rule has no value that reads; the board's rule is no expansion, and pads that saved the value the rules gave them take that saved value (pcb.rule_cache_used)"
             ),
             serde_json::json!({ "rule": name, "expansion": rule.params.str("EXPANSION") }),
         );
-        MaskValue::ZERO
-    })
+    }
+    value
 }
 
 /// How far a pad's saved value may sit from the board's and still be the
@@ -232,54 +254,82 @@ const SAME_MM: f64 = 2e-5;
 /// How many pad names a `pcb.rule_cache_differs` detail lists.
 const FIRST_PADS: usize = 5;
 
+/// A board's pads with the rule cache applied, and which expansions of
+/// each pad came from it.
+pub(crate) struct CachedPads<'a> {
+    pub(crate) doc: Cow<'a, PcbDoc>,
+    saved: Vec<Saved>,
+}
+
+impl CachedPads<'_> {
+    /// Which expansions of pad `i` are the value it saved from the rules.
+    pub(crate) fn saved(&self, i: usize) -> Saved {
+        self.saved.get(i).copied().unwrap_or_default()
+    }
+}
+
 /// The pads as the board converts them, with the rule cache applied
 /// (`docs/FORMAT_NOTES.md`, "Pad mask and paste expansion"). Where narrower
-/// rules of a kind cover some objects, a pad whose mode byte is 1 takes the
-/// value the rules gave it at the last save as its own, reported once per
-/// kind. Elsewhere the board's value stands, and pads whose saved value
-/// differs from it are reported once per kind.
+/// rules of a kind cover some objects, or the rules do not read, a pad
+/// whose mode byte is 1 takes the value the rules gave it at the last save
+/// as its own, reported once per kind. Elsewhere the board's value stands,
+/// and pads whose saved value differs from it are reported once per kind.
 pub(crate) fn with_rule_cache<'a>(
     doc: &'a PcbDoc,
     rules: &BoardRules,
     report: &mut Report,
-) -> Cow<'a, PcbDoc> {
-    let mut out = Cow::Borrowed(doc);
+) -> CachedPads<'a> {
+    let mut out = CachedPads {
+        doc: Cow::Borrowed(doc),
+        saved: Vec::new(),
+    };
     for (kind, rule) in [
         (MaskKind::Solder, rules.solder),
         (MaskKind::Paste, rules.paste),
     ] {
-        if rule.scoped {
-            take_rule_cache(&mut out, kind, report);
-        } else {
-            report_cache_differs(&doc.primitives.pads, kind, rule.value, report);
+        match rule.cache_reason() {
+            Some(why) => take_rule_cache(&mut out, kind, why, report),
+            None => report_cache_differs(&doc.primitives.pads, kind, rule.value, report),
         }
     }
     out
 }
 
 /// Give each pad that saved a value of `kind` from the board's rules that
-/// value as its own, and report how many did.
-fn take_rule_cache(doc: &mut Cow<'_, PcbDoc>, kind: MaskKind, report: &mut Report) {
-    let cached: Vec<usize> = (0..doc.primitives.pads.len())
-        .filter(|&i| rule_cache(&doc.primitives.pads[i], kind).is_some())
+/// value as its own, and report how many did and `why` (`scoped` or
+/// `unread`).
+fn take_rule_cache(out: &mut CachedPads<'_>, kind: MaskKind, why: &str, report: &mut Report) {
+    let count = out.doc.primitives.pads.len();
+    let cached: Vec<usize> = (0..count)
+        .filter(|&i| rule_cache(&out.doc.primitives.pads[i], kind).is_some())
         .collect();
     if cached.is_empty() {
         return;
     }
-    let pads = &mut doc.to_mut().primitives.pads;
+    out.saved.resize(count, Saved::default());
+    let pads = &mut out.doc.to_mut().primitives.pads;
     for &i in &cached {
         let saved = rule_cache(&pads[i], kind);
         *own_expansion(&mut pads[i], kind) = saved;
+        match kind {
+            MaskKind::Solder => out.saved[i].mask = true,
+            MaskKind::Paste => out.saved[i].paste = true,
+        }
     }
     let name = kind_name(kind);
     let what = name.replace('_', " ");
+    let because = if why == "unread" {
+        format!("the board's {what} rules do not read")
+    } else {
+        format!("the narrower {what} rules are not imported")
+    };
     report.warn_detail(
         "pcb.rule_cache_used",
         format!(
-            "{} pad(s) take the {what} expansion they saved from the board's rules as their own, as the narrower {what} rules are not imported",
+            "{} pad(s) take the {what} expansion they saved from the board's rules as their own, as {because}",
             cached.len()
         ),
-        serde_json::json!({ "rule": name, "pads": cached.len() }),
+        serde_json::json!({ "rule": name, "pads": cached.len(), "why": why }),
     );
 }
 
@@ -568,6 +618,7 @@ mod tests {
         assert!(rules.solder.scoped && !rules.paste.scoped);
         let out = with_rule_cache(&doc, &rules, &mut report);
         let own: Vec<Option<MaskValue>> = out
+            .doc
             .primitives
             .pads
             .iter()
@@ -577,11 +628,18 @@ mod tests {
         let four = Some(MaskValue::Length { mm: 0.1016 });
         assert_eq!(own, [one, one, None, four]);
         assert!(
-            out.primitives
+            out.doc
+                .primitives
                 .pads
                 .iter()
                 .all(|p| pad_mask(p).paste.is_none())
         );
+        let saved: Vec<Saved> = (0..4).map(|i| out.saved(i)).collect();
+        let mask = Saved {
+            mask: true,
+            paste: false,
+        };
+        assert_eq!(saved, [mask, mask, Saved::default(), mask]);
         assert_eq!(rules.value().solder, MaskValue::Length { mm: 0.1016 });
         assert_eq!(
             codes(&report),
@@ -590,6 +648,7 @@ mod tests {
         let used = &report.items()[1];
         assert_eq!(used.detail["rule"], "solder_mask");
         assert_eq!(used.detail["pads"], 3);
+        assert_eq!(used.detail["why"], "scoped");
         assert!(
             report.items()[0].message.contains("saved value"),
             "{}",
@@ -619,8 +678,15 @@ mod tests {
         let mut report = Report::default();
         let rules = mask_rule(&doc, &mut report);
         let out = with_rule_cache(&doc, &rules, &mut report);
-        assert!(matches!(out, Cow::Borrowed(_)));
-        assert!(out.primitives.pads.iter().all(|p| pad_mask(p).is_rule()));
+        assert!(matches!(out.doc, Cow::Borrowed(_)));
+        assert!(
+            out.doc
+                .primitives
+                .pads
+                .iter()
+                .all(|p| pad_mask(p).is_rule())
+        );
+        assert_eq!(out.saved(0), Saved::default());
         assert_eq!(codes(&report), ["pcb.rule_cache_differs"]);
         let item = &report.items()[0];
         assert_eq!(item.detail["rule"], "solder_mask");
@@ -634,6 +700,91 @@ mod tests {
             "{}",
             item.message
         );
+    }
+
+    /// When the rules do not read, a saved value is the only evidence of
+    /// the rule: pads in mode 1 take it, reported as used, not as
+    /// differing. The whole stream unread covers both kinds; a value that
+    /// does not read covers its own kind only.
+    #[test]
+    fn when_the_rules_do_not_read_saved_pads_take_their_cached_value() {
+        let mut pad = cached_pad("1", 1, Some(2.0));
+        pad.paste_mode = Some(1);
+        pad.paste_rule_cache = Some(-1.0);
+        let pads = vec![pad, cached_pad("2", 0, None)];
+        let two = Some(MaskValue::Length { mm: 0.0508 });
+        let minus_one = Some(MaskValue::Length { mm: -0.0254 });
+
+        // The stream ends in a record that does not read; the board-wide
+        // mask rule before it read.
+        let mut doc = board(
+            vec![rule(&format!(
+                "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=1|EXPANSION=4mil"
+            ))],
+            true,
+        );
+        doc.primitives.pads = pads.clone();
+        let mut report = Report::default();
+        let rules = mask_rule(&doc, &mut report);
+        assert!(rules.solder.unread && rules.paste.unread);
+        let out = with_rule_cache(&doc, &rules, &mut report);
+        let own = pad_mask(&out.doc.primitives.pads[0]);
+        assert_eq!((own.solder, own.paste), (two, minus_one));
+        assert!(pad_mask(&out.doc.primitives.pads[1]).is_rule());
+        assert_eq!(
+            out.saved(0),
+            Saved {
+                mask: true,
+                paste: true
+            }
+        );
+        assert_eq!(
+            codes(&report),
+            [
+                "pcb.rules_unread",
+                "pcb.rule_cache_used",
+                "pcb.rule_cache_used"
+            ]
+        );
+        assert!(
+            report.items()[1..]
+                .iter()
+                .all(|i| i.detail["why"] == "unread")
+        );
+
+        // Only the paste rule's value does not read: the mask rule stands,
+        // and the pad's differing saved mask value is reported.
+        let mut doc = board(
+            vec![
+                rule(&format!(
+                    "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=1|EXPANSION=4mil"
+                )),
+                rule(&format!(
+                    "|RULEKIND=PasteMaskExpansion{WIDE}|PRIORITY=1|EXPANSION=wide"
+                )),
+            ],
+            false,
+        );
+        doc.primitives.pads = pads;
+        let mut report = Report::default();
+        let rules = mask_rule(&doc, &mut report);
+        assert!(!rules.solder.unread && rules.paste.unread);
+        assert_eq!(rules.value().paste, MaskValue::ZERO);
+        let out = with_rule_cache(&doc, &rules, &mut report);
+        let own = pad_mask(&out.doc.primitives.pads[0]);
+        assert_eq!((own.solder, own.paste), (None, minus_one));
+        assert_eq!(
+            codes(&report),
+            [
+                "pcb.mask_rule_unread",
+                "pcb.rule_cache_differs",
+                "pcb.rule_cache_used"
+            ]
+        );
+        let used = &report.items()[2];
+        assert_eq!(used.detail["rule"], "paste");
+        assert_eq!(used.detail["why"], "unread");
+        assert!(used.message.contains("do not read"), "{}", used.message);
     }
 
     /// A mask rule's second scope does not narrow it: SCOPE1 `All` is

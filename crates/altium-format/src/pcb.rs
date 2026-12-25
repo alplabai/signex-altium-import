@@ -1274,6 +1274,9 @@ mod tests {
         main[101] = 0;
         main[102] = 2;
         assert_eq!(cache(&main), (None, None), "not computed, own");
+        // Mode 0 gives no value of the pad's own either: it follows the rule.
+        assert_eq!(manual_paste_expansion(&main), None, "not computed");
+        assert_eq!(manual_mask_expansion(&main), Some(4.0), "own");
         assert_eq!(cache(&main[..100]), (None, None), "short block");
     }
 

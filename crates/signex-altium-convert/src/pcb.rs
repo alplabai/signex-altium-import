@@ -103,9 +103,10 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     let rules = mask_rule(doc, report);
     board.options.mask_expansion = rules.value();
     report_modes(doc, report);
-    // From here the pads carry the rule cache where narrower rules apply.
+    // From here the pads carry the rule cache where narrower rules apply
+    // or the rules do not read.
     let cached = with_rule_cache(doc, &rules, report);
-    let doc: &PcbDoc = &cached;
+    let doc: &PcbDoc = &cached.doc;
 
     // Footprints first, so owned primitives can find their parent. Slot i
     // of `board.footprints` is Altium component i.
@@ -125,6 +126,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     let mut placed = PlacedPads {
         doc,
         at: vec![None; p.pads.len()],
+        cache: &cached,
     };
     for (i, pad) in p.pads.iter().enumerate() {
         let net = pad_net(doc, pad.common.net);
@@ -146,6 +148,11 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 fp.pads.push(pad);
                 board.footprints.push(fp);
             }
+        }
+        // A drilled pad's mask is judged per face once the pad is built.
+        if let Some((slot, k)) = placed.at[i].filter(|_| pad.hole > 0.0) {
+            let out = &board.footprints[slot].pads[k];
+            report_drilled_mask(pad, out, cached.saved(i), report);
         }
     }
 
@@ -1114,9 +1121,6 @@ fn convert_pad(
         unknown: Default::default(),
         unknown_columns: Default::default(),
     };
-    if drilled {
-        report_drilled_mask(pad, &out, report);
-    }
     out
 }
 
@@ -2033,7 +2037,7 @@ mod tests {
             bottom: Point::new(mm(40.0), mm(60.0)),
         });
         let mut report = Report::default();
-        crate::board_mask::report_drilled_mask(&src, &out, &mut report);
+        crate::board_mask::report_drilled_mask(&src, &out, Default::default(), &mut report);
         let got: Vec<(&str, &str)> = report
             .items()
             .iter()
@@ -2132,14 +2136,29 @@ mod tests {
         assert_eq!(pads[0].layers, ["TopCopper", "TopSolderMask"]);
         assert!(pads[1].mask.is_rule());
         assert_eq!(pads[1].layers, ["TopCopper", "TopPaste", "TopSolderMask"]);
-        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
-        assert_eq!(
-            codes
+        let items: Vec<&crate::report::Item> = report
+            .items()
+            .iter()
+            .filter(|i| {
+                [
+                    "pcb.rule_cache",
+                    "pcb.pad_mode",
+                    "pcb.pad_paste_removed",
+                    "pcb.pad_mask_removed",
+                ]
                 .iter()
-                .filter(|c| c.starts_with("pcb.rule_cache") || c.starts_with("pcb.pad_mode"))
-                .collect::<Vec<_>>(),
-            [&"pcb.rule_cache_used"]
+                .any(|c| i.code.starts_with(c))
+            })
+            .collect();
+        let codes: Vec<&str> = items.iter().map(|i| i.code).collect();
+        assert_eq!(codes, ["pcb.rule_cache_used", "pcb.pad_paste_removed"]);
+        // The value that closed the opening is the saved one, not the pad's.
+        let removed = items[1];
+        assert_eq!(
+            removed.message,
+            "pad 1 has no paste opening: the paste expansion it saved from the board's rules is -0.508 mm"
         );
+        assert_eq!(removed.detail["from_rules"], true);
     }
 
     /// A container fault on the rules stream, read as the reader reads it,
