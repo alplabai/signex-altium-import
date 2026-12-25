@@ -104,6 +104,15 @@ pub(crate) fn covers(region: &[Pt], inner: &[Pt]) -> bool {
         && !edges(region).any(|e| edges(inner).any(|f| segments_cross(e, f)))
 }
 
+/// Whether a region of outline `region` on `layer` is the shape of `pad`:
+/// a surface pad on that layer, wholly covered by the region. Library
+/// footprints and placed board footprints both decide it here.
+pub(crate) fn shapes_pad(region: &[Pt], pad: &apcb::Pad, layer: Layer) -> bool {
+    pad.hole <= 0.0
+        && pad.common.layer == layer
+        && covers(region, &pad_outline(pad, layer, -EDGE_MILS))
+}
+
 /// Whether the outlines `a` and `b` overlap, or come within
 /// [`EDGE_MILS`] of each other (copper drawn edge to edge is joined).
 pub(crate) fn meet(a: &[Pt], b: &[Pt]) -> bool {

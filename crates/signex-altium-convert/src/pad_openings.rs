@@ -1,0 +1,79 @@
+//! Which openings a pad keeps. A pad's own paste or solder mask expansion
+//! can shrink its opening to nothing (`docs/FORMAT_NOTES.md`, "Pad mask and
+//! paste expansion"); library footprints and board pads decide it here and
+//! report it the same way.
+
+use altium_format::pcb as apcb;
+use altium_format::sch::Pt;
+
+use crate::report::Report;
+use crate::units::mm;
+
+/// The report codes one caller writes: library footprints or boards.
+pub(crate) struct OpeningCodes {
+    pub(crate) paste_removed: &'static str,
+    pub(crate) mask_removed: &'static str,
+}
+
+pub(crate) const LIBRARY_CODES: OpeningCodes = OpeningCodes {
+    paste_removed: "footprint.pad_paste_removed",
+    mask_removed: "footprint.pad_mask_removed",
+};
+
+pub(crate) const BOARD_CODES: OpeningCodes = OpeningCodes {
+    paste_removed: "pcb.pad_paste_removed",
+    mask_removed: "pcb.pad_mask_removed",
+};
+
+/// The openings a pad keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Openings {
+    pub(crate) paste: bool,
+    pub(crate) mask: bool,
+}
+
+/// The openings of pad `p` with copper `size` (mils). Only a `surface`
+/// pad (no hole) has paste. An opening the pad's own expansion takes away
+/// is reported pad by pad: the reading of the mode bytes is only partly
+/// proven.
+pub(crate) fn openings(
+    p: &apcb::Pad,
+    size: Pt,
+    surface: bool,
+    codes: &OpeningCodes,
+    report: &mut Report,
+) -> Openings {
+    let paste = surface && !p.paste_removed(size);
+    let mask = !p.mask_removed(size);
+    for (gone, value, what, code) in [
+        (
+            surface && !paste,
+            p.paste_expansion,
+            "paste",
+            codes.paste_removed,
+        ),
+        (!mask, p.mask_expansion, "solder mask", codes.mask_removed),
+    ] {
+        if gone && let Some(e) = value {
+            report.warn_detail(
+                code,
+                format!(
+                    "pad {} has no {what} opening: its own {what} expansion is {} mm",
+                    p.name,
+                    mm(e)
+                ),
+                serde_json::json!({ "pad": p.name, "expansion_mm": mm(e) }),
+            );
+        }
+    }
+    Openings { paste, mask }
+}
+
+/// The start of the line both callers write for a pad left with neither
+/// opening; each says what it does with such a pad.
+pub(crate) fn neither_opening(p: &apcb::Pad) -> String {
+    format!(
+        "pad {} has no solder mask opening (its own expansion removes it) and no paste",
+        p.name
+    )
+}

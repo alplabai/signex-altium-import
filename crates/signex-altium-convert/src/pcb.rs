@@ -19,7 +19,9 @@ use signex_types::pcb::{
 use signex_types::property::PcbProperty;
 use uuid::Uuid;
 
+use crate::board_areas::{PlacedPads, filled_poly, is_opening_layer, place_region};
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
+use crate::pad_openings::{BOARD_CODES, neither_opening, openings};
 use crate::report::Report;
 use crate::units::{deg, mm};
 
@@ -111,12 +113,17 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     let comp_rotation = |slot: usize| doc.components[slot].rotation;
 
     let p = &doc.primitives;
-    for pad in &p.pads {
+    let mut placed = PlacedPads {
+        doc,
+        at: vec![None; p.pads.len()],
+    };
+    for (i, pad) in p.pads.iter().enumerate() {
         let net = pad_net(doc, pad.common.net);
         match owner(pad.common.component) {
             Some(slot) => {
                 let fp = &board.footprints[slot];
                 let pad = convert_pad(pad, fp, comp_rotation(slot), &frame, &names, net, report);
+                placed.at[i] = Some((slot, board.footprints[slot].pads.len()));
                 board.footprints[slot].pads.push(pad);
             }
             None => {
@@ -339,7 +346,22 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             board
                 .zones
                 .push(zone(doc, f.common.net, names.of(f.common.layer), pts));
+        } else if let Some(slot) = owner(f.common.component) {
+            let fp = &mut board.footprints[slot];
+            let g = filled_poly(fp, names.of(f.common.layer), &pts);
+            fp.graphics.push(g);
         } else {
+            // The format has no filled board drawing.
+            let (code, what) = if is_opening_layer(f.common.layer) {
+                ("pcb.opening_fill_outline", OPENING_FILL_OUTLINE)
+            } else {
+                ("pcb.board_fill_outline", BOARD_FILL_OUTLINE)
+            };
+            report.warn_detail(
+                code,
+                what,
+                serde_json::json!({ "layer": names.of(f.common.layer) }),
+            );
             board.graphics.push(BoardGraphic {
                 uuid: Uuid::new_v4(),
                 text: String::new(),
@@ -412,11 +434,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             continue;
         }
         if r.common.component.is_some() {
-            report.warn_detail(
-                "pcb.footprint_region_dropped",
-                "region inside a placed footprint not imported",
-                serde_json::json!({ "layer": names.of(r.common.layer) }),
-            );
+            place_region(r, &pts, &placed, &mut board, &names, report);
             continue;
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
@@ -451,6 +469,18 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     names.report_unmapped(report);
     Ok(board)
 }
+
+/// What a board does with a surface pad left with neither opening. A pad
+/// that lists neither mask nor paste may still get both when the board is
+/// fabricated, as a library pad does, so the loss is the user's to check.
+const NO_OPENING_ON_BOARD: &str = "; it is written with its copper layer alone, which may still open mask and paste when fabricated";
+
+const HOLE_MASK_KEPT: &str = "a drilled pad's own solder mask expansion removes its mask opening; drilled board pads list no mask layer, so this is not carried";
+
+const OPENING_FILL_OUTLINE: &str =
+    "a filled shape on a mask or paste layer outside a footprint is drawn as an outline";
+
+const BOARD_FILL_OUTLINE: &str = "a filled shape outside a footprint is drawn as an outline";
 
 const SPLIT_LINE_DROPPED: &str = "plane split line not imported: the plane is one pour on its net";
 
@@ -851,8 +881,8 @@ fn pour(
     z
 }
 
-/// Solid copper exactly `outline` (a fill or a free copper region).
-fn zone(doc: &PcbDoc, net: Option<u16>, layer: String, outline: Vec<Point>) -> Zone {
+/// Solid copper exactly `outline` (a fill or a copper region).
+pub(crate) fn zone(doc: &PcbDoc, net: Option<u16>, layer: String, outline: Vec<Point>) -> Zone {
     let (net, net_name) = pad_net(doc, net)
         .map(|n| (n.number, n.name))
         .unwrap_or_default();
@@ -887,7 +917,7 @@ fn rotate(v: Point, deg: f64) -> Point {
 /// World -> footprint-local, inverting Signex's placement
 /// `world = origin + R(rotation) * M * local`, where `M` mirrors x on a
 /// bottom-side footprint and is the identity on top.
-fn fp_local(fp: &Footprint, world: Point) -> Point {
+pub(crate) fn fp_local(fp: &Footprint, world: Point) -> Point {
     let d = Point::new(world.x - fp.position.x, world.y - fp.position.y);
     let l = rotate(d, -fp.rotation);
     let l = if fp.layer == "BottomCopper" {
@@ -898,7 +928,7 @@ fn fp_local(fp: &Footprint, world: Point) -> Point {
     Point::new((l.x * 1e6).round() / 1e6, (l.y * 1e6).round() / 1e6)
 }
 
-fn fp_graphic_defaults() -> FpGraphic {
+pub(crate) fn fp_graphic_defaults() -> FpGraphic {
     FpGraphic {
         graphic_type: String::new(),
         layer: String::new(),
@@ -1055,14 +1085,38 @@ fn convert_pad(
         }
     };
     let layers: Vec<String> = match pad_type {
-        PadType::Thru | PadType::NpThru => vec!["TopCopper".into(), "BottomCopper".into()],
+        PadType::Thru | PadType::NpThru => {
+            if pad.mask_removed(size) {
+                report.warn_detail(
+                    "pcb.pad_hole_mask_kept",
+                    HOLE_MASK_KEPT,
+                    serde_json::json!({ "pad": pad.name, "footprint": fp.reference }),
+                );
+            }
+            vec!["TopCopper".into(), "BottomCopper".into()]
+        }
         _ => {
+            let open = openings(pad, size, true, &BOARD_CODES, report);
             let (paste, mask) = if bottom {
                 ("BottomPaste", "BottomSolderMask")
             } else {
                 ("TopPaste", "TopSolderMask")
             };
-            vec![names.of(pad.common.layer), paste.into(), mask.into()]
+            let mut layers = vec![names.of(pad.common.layer)];
+            if open.paste {
+                layers.push(paste.into());
+            }
+            if open.mask {
+                layers.push(mask.into());
+            }
+            if !open.paste && !open.mask {
+                report.warn_detail(
+                    "pcb.pad_no_opening",
+                    format!("{}{NO_OPENING_ON_BOARD}", neither_opening(pad)),
+                    serde_json::json!({ "pad": pad.name, "footprint": fp.reference }),
+                );
+            }
+            layers
         }
     };
     let drill = drilled.then(|| DrillDef {
@@ -1103,6 +1157,7 @@ fn convert_pad(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board_areas;
     use crate::keepouts::KEEPOUT_FILL;
 
     #[test]
@@ -1597,9 +1652,248 @@ mod tests {
             outline: vec![Pt::new(0.0, 0.0), Pt::new(100.0, 0.0)],
             ..Default::default()
         });
+        // Copper whose outline crosses itself is no simple path, so it is
+        // not made board copper; silkscreen inside a footprint is not
+        // carried either.
+        for layer in [Layer::TOP, Layer::TOP_OVERLAY] {
+            doc.primitives.regions.push(apcb::Region {
+                common: apcb::Common {
+                    layer,
+                    component: Some(0),
+                    ..Default::default()
+                },
+                outline: vec![
+                    Pt::new(950.0, 1950.0),
+                    Pt::new(1050.0, 2050.0),
+                    Pt::new(1050.0, 1950.0),
+                    Pt::new(950.0, 2050.0),
+                ],
+                ..Default::default()
+            });
+        }
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert!(board.zones.is_empty());
+        assert!(board.footprints[0].graphics.is_empty());
+        let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+        assert!(messages.contains(&"region with fewer than 3 points not imported"));
+        assert!(messages.contains(&"region inside a placed footprint not imported"));
+        assert!(
+            report
+                .entries()
+                .any(|(m, n)| m == board_areas::FOOTPRINT_REGION_DROPPED && n == 2)
+        );
+    }
+
+    /// A region outline (mils) around `centre`: an L whose upright holds
+    /// the centre, clear of its corners.
+    fn l_around(centre: Pt) -> Vec<Pt> {
+        [
+            (-10.0, -10.0),
+            (20.0, -10.0),
+            (20.0, 0.0),
+            (5.0, 0.0),
+            (5.0, 20.0),
+            (-10.0, 20.0),
+        ]
+        .iter()
+        .map(|&(x, y)| Pt::new(centre.x + x, centre.y + y))
+        .collect()
+    }
+
+    fn linked_region(layer: Layer, outline: Vec<Pt>) -> apcb::Region {
+        apcb::Region {
+            common: apcb::Common {
+                layer,
+                component: Some(0),
+                ..Default::default()
+            },
+            outline,
+            params: altium_format::Params::parse(b"|KIND=0|PADINDEX=1|"),
+            ..Default::default()
+        }
+    }
+
+    /// Make the board's pad a 1 mil round pad, the placeholder size a pad
+    /// whose shape is a region carries.
+    fn placeholder_pad(doc: &mut PcbDoc) {
+        let pad = &mut doc.primitives.pads[0];
+        pad.size_top = Pt::new(1.0, 1.0);
+        pad.size_bottom = Pt::new(1.0, 1.0);
+        pad.shape_top = APadShape::Round;
+        pad.shape_bottom = APadShape::Round;
+    }
+
+    /// Placed the way Signex places a pad, each corner of the custom
+    /// outline lands on the region's corner, on both sides and at every
+    /// quarter turn.
+    #[test]
+    fn a_linked_region_becomes_the_custom_outline_of_its_pad() {
+        for layer in [Layer::TOP, Layer::BOTTOM] {
+            for rotation in [0.0, 90.0, 180.0, 270.0] {
+                let mut doc = one_pad_board(layer, rotation);
+                placeholder_pad(&mut doc);
+                let outline = l_around(doc.primitives.pads[0].position);
+                doc.primitives
+                    .regions
+                    .push(linked_region(layer, outline.clone()));
+                let mut report = Report::default();
+                let board = convert(&doc, &mut report).expect("converts");
+                let fp = &board.footprints[0];
+                let pad = &fp.pads[0];
+                assert_eq!(pad.shape, PadShape::Custom, "{} at {rotation}", fp.layer);
+                assert_eq!(pad.custom_outline.len(), 6);
+                assert!(signex_types::pcb_pad_shape::pad_shape_fault(pad).is_none());
+                let frame = Frame::for_doc(&doc);
+                for (corner, source) in pad.custom_outline.iter().zip(&outline) {
+                    let local = Point::new(pad.position.x + corner.x, pad.position.y + corner.y);
+                    let drawn = crate::check::signex_world(fp, local);
+                    let want = frame.world(*source);
+                    assert!(
+                        (drawn.x - want.x).abs() < 1e-4 && (drawn.y - want.y).abs() < 1e-4,
+                        "{} at {rotation}: corner at {drawn:?}, region at {want:?}",
+                        fp.layer
+                    );
+                }
+                let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+                assert!(messages.contains(&board_areas::REGION_PAD_SHAPE));
+                assert!(!messages.contains(&board_areas::FOOTPRINT_REGION_DROPPED));
+                assert!(board.zones.is_empty());
+            }
+        }
+    }
+
+    /// A board's pad link is not read, so a region over two pads of its
+    /// component is not given to either: it is reported.
+    #[test]
+    fn a_linked_region_over_two_pads_is_reported_not_guessed() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        placeholder_pad(&mut doc);
+        let mut second = doc.primitives.pads[0].clone();
+        second.name = "2".into();
+        second.position = Pt::new(1100.0, 2060.0);
+        doc.primitives.pads.push(second);
+        let outline = l_around(doc.primitives.pads[0].position);
+        doc.primitives
+            .regions
+            .push(linked_region(Layer::TOP, outline));
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert!(
+            board.footprints[0]
+                .pads
+                .iter()
+                .all(|p| p.shape != PadShape::Custom)
+        );
+        assert!(
+            report
+                .entries()
+                .any(|(m, n)| m == board_areas::REGION_PAD_NO_MATCH && n == 1)
+        );
+    }
+
+    /// Copper inside a footprint with no pad link, a simple outline, is
+    /// solid board copper on the region's net.
+    #[test]
+    fn a_footprint_copper_region_is_board_copper() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.nets = vec!["GND".into()];
         doc.primitives.regions.push(apcb::Region {
             common: apcb::Common {
                 layer: Layer::TOP,
+                component: Some(0),
+                net: Some(0),
+                ..Default::default()
+            },
+            outline: vec![
+                Pt::new(950.0, 1950.0),
+                Pt::new(1050.0, 1950.0),
+                Pt::new(1050.0, 2050.0),
+            ],
+            ..Default::default()
+        });
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.zones.len(), 1);
+        let z = &board.zones[0];
+        assert_eq!(
+            (z.layer.as_str(), z.fill_type.as_str()),
+            ("TopCopper", "solid")
+        );
+        assert_eq!((z.net, z.net_name.as_str()), (1, "GND"));
+        assert_eq!(z.outline.len(), 3);
+        let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+        assert!(messages.contains(&board_areas::FOOTPRINT_COPPER_ZONE));
+        assert!(!messages.contains(&board_areas::FOOTPRINT_REGION_DROPPED));
+    }
+
+    #[test]
+    fn a_pad_with_its_paste_removed_lists_no_paste_and_keeps_its_mask() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        // 20 x 40 mil: -10 mil takes a paste opening of the short side away.
+        doc.primitives.pads[0].paste_expansion = Some(-10.0);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(
+            board.footprints[0].pads[0].layers,
+            ["TopCopper", "TopSolderMask"]
+        );
+        assert!(
+            report
+                .items()
+                .iter()
+                .any(|i| i.code == "pcb.pad_paste_removed")
+        );
+        assert!(
+            report
+                .items()
+                .iter()
+                .all(|i| i.code != "pcb.pad_no_opening")
+        );
+
+        // A bottom pad that keeps both still lists both.
+        let board =
+            convert(&one_pad_board(Layer::BOTTOM, 0.0), &mut Report::default()).expect("converts");
+        assert_eq!(
+            board.footprints[0].pads[0].layers,
+            ["BottomCopper", "BottomPaste", "BottomSolderMask"]
+        );
+    }
+
+    #[test]
+    fn a_pad_with_both_openings_removed_is_reported() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives.pads[0].paste_expansion = Some(-10.0);
+        doc.primitives.pads[0].mask_expansion = Some(-12.0);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.footprints[0].pads[0].layers, ["TopCopper"]);
+        let item = report
+            .items()
+            .iter()
+            .find(|i| i.code == "pcb.pad_no_opening")
+            .expect("the pad is reported");
+        assert!(
+            item.message.starts_with(
+                "pad 1 has no solder mask opening (its own expansion removes it) and no paste"
+            ),
+            "{}",
+            item.message
+        );
+        assert!(
+            report
+                .items()
+                .iter()
+                .any(|i| i.code == "pcb.pad_mask_removed")
+        );
+    }
+
+    #[test]
+    fn a_paste_region_in_a_footprint_is_a_filled_footprint_poly() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer::TOP_PASTE,
                 component: Some(0),
                 ..Default::default()
             },
@@ -1612,10 +1906,59 @@ mod tests {
         });
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
-        assert!(board.zones.is_empty());
+        let fp = &board.footprints[0];
+        let g = fp
+            .graphics
+            .iter()
+            .find(|g| g.layer == "TopPaste")
+            .expect("the paste region");
+        assert_eq!(
+            (g.graphic_type.as_str(), g.fill.as_str()),
+            ("poly", "solid")
+        );
+        assert_eq!(g.points.len(), 3);
+        // (950, 1950) mil is 50 mil left of and 50 mil below the part.
+        let first = crate::check::signex_world(fp, g.points[0]);
+        assert!((first.x - fp.position.x + 1.27).abs() < 1e-6);
+        assert!((first.y - fp.position.y - 1.27).abs() < 1e-6);
+        assert!(board.zones.is_empty() && board.graphics.is_empty());
         let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
-        assert!(messages.contains(&"region with fewer than 3 points not imported"));
-        assert!(messages.contains(&"region inside a placed footprint not imported"));
+        assert!(!messages.contains(&board_areas::FOOTPRINT_REGION_DROPPED));
+    }
+
+    #[test]
+    fn a_paste_fill_is_filled_in_its_footprint_and_an_outline_outside() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        for component in [Some(0), None] {
+            doc.primitives.fills.push(apcb::Fill {
+                common: apcb::Common {
+                    layer: Layer::TOP_PASTE,
+                    component,
+                    ..Default::default()
+                },
+                a: Pt::new(1080.0, 2040.0),
+                b: Pt::new(1120.0, 2060.0),
+                rotation: 0.0,
+            });
+        }
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let fp = &board.footprints[0];
+        assert_eq!(fp.graphics.len(), 1);
+        let g = &fp.graphics[0];
+        assert_eq!(
+            (g.graphic_type.as_str(), g.layer.as_str(), g.fill.as_str()),
+            ("poly", "TopPaste", "solid")
+        );
+        assert_eq!(g.points.len(), 4);
+        assert_eq!(board.graphics.len(), 1);
+        assert_eq!(board.graphics[0].layer, "TopPaste");
+        assert!(
+            report
+                .entries()
+                .any(|(m, n)| m == OPENING_FILL_OUTLINE && n == 1)
+        );
+        assert!(board.zones.is_empty());
     }
 
     /// A board arc read from start to end with the angle rising, in the

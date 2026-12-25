@@ -13,7 +13,7 @@ use signex_library::primitive::footprint::{
 use signex_types::pcb::Point;
 use signex_types::pcb_pad_shape::outline_fault;
 
-use crate::area_geom::{EDGE_MILS, covers, fill_outline, meet, pad_outline};
+use crate::area_geom::{EDGE_MILS, covers, fill_outline, meet, pad_outline, shapes_pad};
 use crate::library::fxy;
 use crate::pad_joins::JoinProof;
 use crate::pcb::LayerNames;
@@ -392,9 +392,7 @@ fn add_copper_group(
         && let Some(i) = area
             .link
             .and_then(|r| pads.iter().position(|p| p.record == r))
-        && pads[i].hole <= 0.0
-        && pads[i].common.layer == layer
-        && covers(&area.outline, &pad_outline(&pads[i], layer, -EDGE_MILS))
+        && shapes_pad(&area.outline, &pads[i], layer)
     {
         // Name the pad that was changed: with several proven numbers it need
         // not carry the first of them.
@@ -446,22 +444,35 @@ fn copper_label(layer: Layer) -> Option<&'static str> {
 /// pad's own frame; the fault, and `pad` unchanged, when the outline
 /// cannot make a pad.
 fn set_outline(pad: &mut Pad, boundary: &Polygon) -> Result<(), String> {
-    let (sin, cos) = (-pad.rotation).to_radians().sin_cos();
+    let (local, size) = pad_frame_outline(&boundary.points, pad.position, pad.rotation)?;
+    pad.size = size;
+    pad.shape = PadShape::Custom(Polygon::new(local));
+    pad.corner_radius_pct = None;
+    Ok(())
+}
+
+/// `boundary` (footprint frame, mm) in the frame of a pad at `position`
+/// turned `rotation` degrees, with the size of the box about the pad that
+/// holds it; the fault when the outline cannot make a pad. Library and
+/// board pads both take their custom outline from here.
+pub(crate) fn pad_frame_outline(
+    boundary: &[[f64; 2]],
+    position: [f64; 2],
+    rotation: f64,
+) -> Result<(Vec<[f64; 2]>, [f64; 2]), String> {
+    let (sin, cos) = (-rotation).to_radians().sin_cos();
     let local: Vec<[f64; 2]> = boundary
-        .points
         .iter()
         .map(|q| {
-            let (dx, dy) = (q[0] - pad.position[0], q[1] - pad.position[1]);
+            let (dx, dy) = (q[0] - position[0], q[1] - position[1]);
             [round(dx * cos - dy * sin), round(dx * sin + dy * cos)]
         })
         .collect();
     if let Some(fault) = fault_of(&local) {
         return Err(fault);
     }
-    pad.size = extent_about_origin(&local);
-    pad.shape = PadShape::Custom(Polygon::new(local));
-    pad.corner_radius_pct = None;
-    Ok(())
+    let size = extent_about_origin(&local);
+    Ok((local, size))
 }
 
 /// A surface pad with copper on `label` and no paste, centred on the box
@@ -527,12 +538,17 @@ fn round(v: f64) -> f64 {
 /// `outline` in the footprint frame, without repeated corners or a closing
 /// corner equal to the first.
 fn footprint_polygon(outline: &[Pt]) -> Polygon {
-    let mut points: Vec<[f64; 2]> = outline.iter().map(|p| fxy(*p)).collect();
+    Polygon::new(open_ring(outline.iter().map(|p| fxy(*p)).collect()))
+}
+
+/// `points` without repeated corners or a closing corner equal to the
+/// first.
+pub(crate) fn open_ring(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     points.dedup();
     while points.len() > 1 && points.first() == points.last() {
         points.pop();
     }
-    Polygon::new(points)
+    points
 }
 
 /// Whether `pad` has copper on the outer layer `layer`: a drilled pad on
