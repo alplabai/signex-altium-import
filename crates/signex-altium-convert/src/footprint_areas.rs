@@ -105,6 +105,8 @@ pub(crate) fn add_areas(
                 boundary,
                 edge_radius_mm: 0.0,
                 through: true,
+                depth_mm: None,
+                side: Default::default(),
             });
             continue;
         }

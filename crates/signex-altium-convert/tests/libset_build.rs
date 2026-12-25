@@ -12,6 +12,7 @@ use signex_library::footprint_binding::decode_footprint_cell;
 use signex_library::manufacturer::ManufacturerPart;
 use signex_library::primitive::symbol::SymbolFile;
 use signex_library::{FootprintFile, LibraryFile};
+use signex_types::object_id::UuidV7Ids;
 
 fn sample(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -74,7 +75,7 @@ fn snxlib(b: &Built) -> LibraryFile {
 /// tokens must be ones it knows. Slotted pads are the one exception (signex
 /// #3128), and they are reported by the converter.
 fn placeable(fp: &signex_library::primitive::Footprint) {
-    let drawn = signex_library::drawn_board_footprint(fp);
+    let drawn = signex_library::drawn_board_footprint(fp, &mut UuidV7Ids);
     for i in drawn.unheld_pads {
         assert!(
             fp.pads[i]

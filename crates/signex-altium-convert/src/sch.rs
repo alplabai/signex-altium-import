@@ -355,6 +355,7 @@ fn component(
                 unit: unit_of(*part),
                 body_style: 1,
                 graphic: g,
+                authored_fill: None,
             });
         }
     }
@@ -486,6 +487,7 @@ fn lib_pin(p: &APin, place: &Placement) -> Pin {
     Pin {
         direction: direction(p.electrical),
         shape_style: pin_shape(p.symbols),
+        inside_mark: None,
         position: lib_pt(hot),
         rotation: f64::from((turns + 2) & 3) * 90.0,
         length: mm(p.length),
@@ -747,6 +749,7 @@ fn power_port(pp: &PowerPort, frame: &Frame, libs: &mut LibTable) -> Symbol {
                 pin: Pin {
                     direction: PinDirection::PowerInput,
                     shape_style: PinShapeStyle::Plain,
+                    inside_mark: None,
                     position: Point::ZERO,
                     rotation: 0.0,
                     length: 0.0,
@@ -1054,6 +1057,8 @@ fn sheet_shape(
                 font_size: setup.font_size(t.font_id) * MM_PER_PT,
                 justify_h: h,
                 justify_v: v,
+                format: Default::default(),
+                rich: Default::default(),
             });
             return;
         }
@@ -1069,6 +1074,8 @@ fn sheet_shape(
                 font_size: signex_types::schematic::SCHEMATIC_TEXT_MM,
                 justify_h: HAlign::Left,
                 justify_v: VAlign::Top,
+                format: Default::default(),
+                rich: Default::default(),
             });
             return;
         }

@@ -4,6 +4,7 @@ use signex_altium_convert::Report;
 use signex_altium_convert::library::{footprint_file, symbol_file};
 use signex_library::primitive::footprint::{FootprintFile, PadKind, PadShape};
 use signex_library::primitive::symbol::{PinOrientation, SymbolFile};
+use signex_types::object_id::UuidV7Ids;
 
 fn sample(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -349,7 +350,7 @@ fn an_octagonal_pad_is_a_placeable_custom_outline() {
         panic!("{:?}", four.pads[0].shape)
     };
     assert_eq!(poly.points.len(), 8);
-    let held = signex_library::drawn_board_footprint(four);
+    let held = signex_library::drawn_board_footprint(four, &mut UuidV7Ids);
     assert!(held.unheld_pads.is_empty(), "{:?}", held.unheld_pads);
     assert!(
         report

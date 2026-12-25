@@ -5,7 +5,8 @@
 //! - [`container`] — the OLE2 compound-file wrapper every binary file uses.
 //! - [`params`] / [`bin`] / [`sch_stream`] — record framing and decoding.
 //! - [`sch`] — `.SchDoc` / `.SchLib` into a typed record model.
-//! - [`pcb`] — `.PcbDoc` / `.PcbLib` into a typed primitive model.
+//! - [`pcb`] — `.PcbDoc` / `.PcbLib` into a typed primitive model;
+//!   [`pcb_rules`] a board's design rules.
 //! - [`prj`] — `.PrjPcb` project files (INI text).
 //! - [`harness_file`] — `.Harness` harness definitions (text).
 //!
@@ -20,6 +21,7 @@ pub mod intlib;
 pub mod limits;
 pub mod params;
 pub mod pcb;
+pub mod pcb_rules;
 pub mod prj;
 pub mod sch;
 pub mod sch_harness;

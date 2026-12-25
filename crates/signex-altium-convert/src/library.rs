@@ -290,6 +290,7 @@ fn graphics(shape: &Shape, part_number: u8, report: &mut Report) -> Vec<SymbolGr
         stroke_width: mm(width),
         fill: filled.then_some(BODY_FILL),
         part_number,
+        unfilled: false,
     };
     let lines = |pts: &[Pt], width: f64| -> Vec<SymbolGraphic> {
         pts.windows(2)

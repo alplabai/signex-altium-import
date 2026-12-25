@@ -378,7 +378,9 @@ They have no form a board places today:
 | Altium | Signex |
 |---|---|
 | Component | `Footprint`, rotation negated for the Y flip. Designator and comment come from its special strings; the component's unique id is dropped (reported). |
-| Pad | `Pad`. Plated and drilled → thru, unplated → np-thru, otherwise SMD. Rounded-rectangle radius → `roundrect_ratio` = percent / 200. A surface pad lists its paste and mask layers unless its own expansion removes that opening, decided as for a library pad ("Pad paste and paste windows"), against its custom outline once a region gives it one (judged against its outline's box, so an opening can be kept where the source has none), and reported. One left with neither lists its copper alone, so fabrication opens solder mask and paste on it, the reverse of the source (reported). A drilled pad lists no mask layer, so fabrication opens solder mask on both faces; one whose own expansion removes its mask opening is reported. |
+| Pad | `Pad`. Plated and drilled → thru, unplated → np-thru, otherwise SMD. Rounded-rectangle radius → `roundrect_ratio` = percent / 200. A surface pad lists its paste and mask layers unless its own expansion removes that opening, decided as for a library pad ("Pad paste and paste windows"), against its custom outline once a region gives it one (judged against its outline's box, so an opening can be kept where the source has none), and reported. One left with neither lists its copper alone. A drilled pad lists no mask layer, so fabrication opens solder mask on both faces; one whose own expansion removes its mask opening is reported (`pcb.pad_mask_removed`). |
+| Pad mask and paste expansion | A value of the pad's own (mode Manual) becomes the pad's own `mask_expansion` value, a length in mm, also when it removes an opening. Fabrication grows each opening by it, so a pad that lists no mask or paste layer (a drilled pad, or a surface pad its own values left with neither) opens nothing where the source opens nothing. A pad that follows the rule sets none and takes the board's rule. A mode byte of 0 is read as following the rule and reported once per board (`pcb.pad_mode_zero`). |
+| Solder mask and paste expansion rules | The board's value rule (`[board_options.mask_expansion]`): of the enabled rules of each kind whose two scopes are `All`, the one with the highest priority (1 is highest); none is no expansion. Each enabled rule of a narrower scope is not imported and reported, with a count per kind (`pcb.mask_rule_scoped`): the objects it covers take the board-wide value. Tenting in the board-wide mask rule is reported, not imported (`pcb.mask_rule_tenting`); a value that does not read (`pcb.mask_rule_unread`) and a rules stream that ends in a record that does not read (`pcb.rules_unread`) are reported. Layout: `docs/FORMAT_NOTES.md`, "Design rules". |
 | Region in a placed footprint | Taken only as the library takes a footprint region: it states `KIND=0`, is no board cutout, its outline was read whole (no holes, no data after the corners), and its pad link, if any, is a record number. Any other is reported, not imported, with the reason. |
 | Region linked to a pad (`PADINDEX`) in a placed footprint, on top or bottom copper | The custom outline (`custom`) of the one surface pad of its component on its layer that it covers, in the pad's frame (reported). A board's `PADINDEX` number is not used, since no board read so far proves what it counts, so a region over no pad or several pads is reported, not imported. |
 | Mask or paste region in a placed footprint, fill of a placed footprint on a non-copper layer | A filled `poly` footprint drawing (`fill = "solid"`) |
@@ -421,9 +423,10 @@ writing can still leave the files written before it. A single board
 track ends land on a pad of their own net and how many only on another
 net's pad (see `docs/APP_INTEGRATION.md`).
 
-The vendored Signex types are still those of the format's 1.1 revision
-(no pad rotation column, no `remove_dead_islands`); moving them to 1.4 is
-a follow-up.
+The vendored Signex crates are those of signex trunk 4958518b5. A board
+is written with the lowest `.snxpcb` revision its content needs; a board
+with a pad's own mask or paste value or a mask expansion rule other than
+none needs `snxpcb/1.17`.
 
 ## Library conversion
 
@@ -636,6 +639,28 @@ requires parameters the part lacks, one `info` item lists them
     expansion removes its paste or mask opening (`pcb.pad_paste_removed`,
     `pcb.pad_mask_removed`; the sample board `simple.PcbDoc` now lists two),
     and the new `pcb.*` items in "Report codes".
+- Board mask and paste expansion (#34, gaps 2 and 3):
+  - A board pad carries its own mask and paste values (Manual mode) as
+    lengths, and the board carries its whole-board solder mask and paste
+    expansion rules as its value rule. Before, every opening was the size
+    of its copper. Such a board is written as `snxpcb/1.17`, so older
+    Signex builds open it read-only; the sample board `simple.PcbDoc` now
+    is, with a 0.1016 mm mask rule.
+  - A pad that lists no mask or paste layer, because its own values
+    remove both or because it is drilled, now opens nothing, as in the
+    source. Before, fabrication opened both. The two codes that said so,
+    `pcb.pad_no_opening` and `pcb.pad_hole_mask_kept`, are no longer
+    written; a drilled pad whose own value removes its mask opening is
+    reported as `pcb.pad_mask_removed`, as a surface pad is.
+  - New codes: `pcb.pad_mode_zero`, `pcb.mask_rule_scoped`,
+    `pcb.mask_rule_tenting`, `pcb.mask_rule_unread`, `pcb.rules_unread`.
+    The single-file `--json` summary of `simple.PcbDoc` is unchanged: its
+    two rules cover the whole board and its pads' modes are 1 or 2.
+- The vendored Signex crates moved from signex trunk 68c548bef to
+  4958518b5. The conversion sets the crates' other new fields to their
+  defaults (pour corners and hatching, end caps, locks, drill slots, pad
+  thermals, footprint cutouts, pin inside marks, note format, symbol
+  fill).
 
 ## Database libraries
 
@@ -774,9 +799,12 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.footprint_region_zone` | approximated | A copper region inside a placed footprint imported as board copper that does not move with the footprint (detail `layer`) |
 | `pcb.footprint_fill_zone` | approximated | A copper fill inside a placed footprint imported as board copper that does not move with the footprint (detail `layer`) |
 | `pcb.pad_paste_removed` | approximated | A board pad's own paste expansion takes its paste opening away (detail `pad`, `expansion_mm`) |
-| `pcb.pad_mask_removed` | approximated | A board pad's own mask expansion takes its mask opening away (detail `pad`, `expansion_mm`) |
-| `pcb.pad_no_opening` | dropped | A surface pad left with neither opening is written with its copper layer alone, so fabrication opens solder mask and paste on it, the reverse of the source (detail `pad`, `footprint`) |
-| `pcb.pad_hole_mask_kept` | dropped | A drilled pad's own mask expansion removes its mask opening; a drilled pad lists no mask layer, so fabrication opens solder mask on both faces, the reverse of the source (detail `pad`, `footprint`) |
+| `pcb.pad_mask_removed` | approximated | A board pad's own mask expansion takes its mask opening away, on a drilled pad too (detail `pad`, `expansion_mm`). Replaces `pcb.pad_hole_mask_kept`; `pcb.pad_no_opening` is no longer written, since such a pad now opens nothing, as in the source. |
+| `pcb.pad_mode_zero` | approximated | Board pads with a paste or mask mode byte of 0, read as following the board's rule (unproven); once per board (detail `pads`) |
+| `pcb.mask_rule_scoped` | dropped | Enabled solder mask or paste expansion rules scoped to less than the whole board are not imported; the objects they cover take the board-wide value. Once per kind (detail `rule`: `solder_mask` or `paste`, `count`) |
+| `pcb.mask_rule_tenting` | dropped | The board-wide solder mask rule tents the objects it covers; tenting is not imported, so they keep their openings (detail `rule`) |
+| `pcb.mask_rule_unread` | dropped | The board-wide solder mask or paste rule has no value that reads or can be stored; the board's value for it is no expansion (detail `rule`, `expansion`) |
+| `pcb.rules_unread` | dropped | The board's design rules end in a record that does not read; the rules after it are not imported |
 | `pcb.opening_fill_outline` | dropped | A fill on a mask or paste layer outside a footprint is drawn as an outline (detail `layer`) |
 | `pcb.board_fill_outline` | dropped | A fill on another non-copper layer outside a footprint is drawn as an outline (detail `layer`) |
 | `pcb.region_cutout_dropped` | dropped | Cutout or non-copper region not imported |

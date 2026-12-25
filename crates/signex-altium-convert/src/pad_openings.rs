@@ -90,8 +90,9 @@ pub(crate) fn report_removed(
     }
 }
 
-/// The start of the line both callers write for a pad left with neither
-/// opening; each says what it does with such a pad.
+/// The start of the line a library footprint writes for a pad left with
+/// neither opening. A board needs none: the pad's own values keep both
+/// closed (`board_mask`).
 pub(crate) fn neither_opening(p: &apcb::Pad) -> String {
     format!(
         "pad {} has no solder mask opening (its own expansion removes it) and no paste",

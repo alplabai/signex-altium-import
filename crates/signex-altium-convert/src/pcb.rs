@@ -22,8 +22,9 @@ use uuid::Uuid;
 use crate::board_areas::{
     PlacedPads, place_fill, place_region, report_pad_openings, surface_layers,
 };
+use crate::board_mask::{mask_rule, pad_mask, report_mode_zero};
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
-use crate::pad_openings::decide;
+use crate::pad_openings::{BOARD_CODES, decide, report_removed};
 use crate::report::Report;
 use crate::units::{deg, mm};
 
@@ -99,6 +100,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         texts: Vec::new(),
         unknown: Default::default(),
     };
+    board.options.mask_expansion = mask_rule(doc, report);
+    report_mode_zero(doc, report);
 
     // Footprints first, so owned primitives can find their parent. Slot i
     // of `board.footprints` is Altium component i.
@@ -194,6 +197,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 center: None,
                 radius: 0.0,
                 points: Vec::new(),
+                locked: false,
+                end_cap: Default::default(),
             });
         }
     }
@@ -274,6 +279,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 center: Some(frame.world(a.center)),
                 radius: mm(a.radius),
                 points: Vec::new(),
+                locked: false,
+                end_cap: Default::default(),
             });
         }
     }
@@ -328,6 +335,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 layer: names.of(t.common.layer),
                 font_size: mm(t.height),
                 rotation: deg(-t.rotation),
+                locked: false,
             }),
             None => {}
         }
@@ -444,10 +452,6 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     names.report_unmapped(report);
     Ok(board)
 }
-
-/// A drilled pad lists no mask layer, and fabrication gives a pad that
-/// lists none its type's default: mask on both faces.
-const HOLE_MASK_KEPT: &str = "a drilled pad's own solder mask expansion removes its mask opening; a drilled pad lists no mask layer, so fabrication opens solder mask on both faces, the reverse of the source";
 
 const SPLIT_LINE_DROPPED: &str = "plane split line not imported: the plane is one pour on its net";
 
@@ -871,6 +875,13 @@ pub(crate) fn zone(doc: &PcbDoc, net: Option<u16>, layer: String, outline: Vec<P
         thermal_width: signex_types::pcb::PCB_THERMAL_BRIDGE_MM,
         clearance: signex_types::pcb::PCB_DEFAULT_CLEARANCE_MM,
         min_thickness: signex_types::pcb::PCB_ZONE_MIN_THICKNESS_MM,
+        corners: Default::default(),
+        corner_size: 0.0,
+        fill_mode: Default::default(),
+        hatch_width: 0.0,
+        hatch_gap: 0.0,
+        blanket: None,
+        locked: false,
         unknown: Default::default(),
     }
 }
@@ -974,6 +985,7 @@ fn footprint(index: u16, c: &apcb::Component, doc: &PcbDoc, frame: &Frame) -> Fo
         locked: c.locked,
         pads: Vec::new(),
         graphics: Vec::new(),
+        cutouts: Vec::new(),
         properties,
         unknown: Default::default(),
         unknown_columns: Default::default(),
@@ -995,6 +1007,7 @@ fn free_pad_holder(pad: &apcb::Pad, frame: &Frame) -> Footprint {
         locked: false,
         pads: Vec::new(),
         graphics: Vec::new(),
+        cutouts: Vec::new(),
         properties: Vec::new(),
         unknown: Default::default(),
         unknown_columns: Default::default(),
@@ -1052,14 +1065,10 @@ fn convert_pad(
         }
     };
     let layers: Vec<String> = match pad_type {
+        // A drilled pad lists no mask layer: fabrication opens mask on both
+        // faces, each grown by the pad's own value (`board_mask::pad_mask`).
         PadType::Thru | PadType::NpThru => {
-            if pad.mask_removed(size) {
-                report.warn_detail(
-                    "pcb.pad_hole_mask_kept",
-                    HOLE_MASK_KEPT,
-                    serde_json::json!({ "pad": pad.name, "footprint": fp.reference }),
-                );
-            }
+            report_removed(pad, decide(pad, size, false), false, &BOARD_CODES, report);
             vec!["TopCopper".into(), "BottomCopper".into()]
         }
         // Reported once the pad's shape is final (`report_pad_openings`).
@@ -1072,6 +1081,7 @@ fn convert_pad(
             apcb::HoleShape::Square => "square".into(),
             apcb::HoleShape::Round => String::new(),
         },
+        slot: None,
     });
     Pad {
         custom_outline: Vec::new(),
@@ -1095,6 +1105,10 @@ fn convert_pad(
         } else {
             0.0
         },
+        thermal: Default::default(),
+        // A value that removes an opening is carried too: a layer it
+        // dropped stays dropped, and a default opening shrinks to nothing.
+        mask: pad_mask(pad),
         unknown: Default::default(),
         unknown_columns: Default::default(),
     }
@@ -1105,6 +1119,7 @@ mod tests {
     use super::*;
     use crate::board_areas;
     use crate::keepouts::KEEPOUT_FILL;
+    use signex_types::pcb_pad_mask::{MaskKind, MaskValue, PadMask};
 
     #[test]
     fn fp_local_inverts_the_renderer_rotation() {
@@ -1864,31 +1879,126 @@ mod tests {
     }
 
     #[test]
-    fn a_pad_with_both_openings_removed_is_reported() {
+    fn a_pad_with_both_openings_removed_opens_neither() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
         doc.primitives.pads[0].paste_expansion = Some(-10.0);
         doc.primitives.pads[0].mask_expansion = Some(-12.0);
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
-        assert_eq!(board.footprints[0].pads[0].layers, ["TopCopper"]);
-        let item = report
-            .items()
-            .iter()
-            .find(|i| i.code == "pcb.pad_no_opening")
-            .expect("the pad is reported");
-        assert!(
-            item.message.starts_with(
-                "pad 1 has no solder mask opening (its own expansion removes it) and no paste"
+        let pad = &board.footprints[0].pads[0];
+        assert_eq!(pad.layers, ["TopCopper"]);
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        assert!(codes.contains(&"pcb.pad_paste_removed"), "{codes:?}");
+        assert!(codes.contains(&"pcb.pad_mask_removed"), "{codes:?}");
+        // Listing no opening, the pad gets both by default; its own values
+        // shrink each to nothing, so it opens neither, as in the source.
+        for kind in [MaskKind::Solder, MaskKind::Paste] {
+            assert_eq!(board.pad_opening(pad, kind).size.x, 0.0, "{kind:?}");
+        }
+    }
+
+    /// Gap 3 of #34: a pad's own values are carried as lengths and survive
+    /// a save and a load; the board's rule stays none.
+    #[test]
+    fn a_pad_own_mask_and_paste_values_are_carried_and_saved() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives.pads[0].mask_expansion = Some(2.0);
+        doc.primitives.pads[0].paste_expansion = Some(-1.0);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let want = PadMask {
+            solder: Some(MaskValue::Length { mm: 0.0508 }),
+            paste: Some(MaskValue::Length { mm: -0.0254 }),
+        };
+        let pad = &board.footprints[0].pads[0];
+        assert_eq!(pad.mask, want);
+        // Neither value removes an opening of a 20 x 40 mil pad.
+        assert_eq!(pad.layers, ["TopCopper", "TopPaste", "TopSolderMask"]);
+        assert!(board.options.mask_expansion.is_default());
+        assert_eq!(
+            board.pad_mask_value(pad, MaskKind::Solder),
+            MaskValue::Length { mm: 0.0508 }
+        );
+
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        assert!(text.contains("mask_expansion"), "{text}");
+        let back = signex_types::format::SnxPcb::parse(&text)
+            .expect("reads")
+            .board;
+        assert_eq!(back.footprints[0].pads[0].mask, want);
+
+        // A pad that follows the rule sets none.
+        let board =
+            convert(&one_pad_board(Layer::TOP, 0.0), &mut Report::default()).expect("converts");
+        assert!(board.footprints[0].pads[0].mask.is_rule());
+    }
+
+    /// A drilled pad lists no mask layer; its own value that removes the
+    /// opening is carried, so neither face opens, and it is reported as a
+    /// surface pad's is.
+    #[test]
+    fn a_drilled_pad_with_its_mask_removed_carries_the_value() {
+        let mut doc = one_pad_board(Layer::MULTI_LAYER, 0.0);
+        doc.primitives.pads[0].hole = 10.0;
+        doc.primitives.pads[0].plated = true;
+        doc.primitives.pads[0].mask_expansion = Some(-12.0);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let pad = &board.footprints[0].pads[0];
+        assert_eq!(pad.layers, ["TopCopper", "BottomCopper"]);
+        assert_eq!(pad.mask.solder, Some(MaskValue::Length { mm: mm(-12.0) }));
+        assert_eq!(board.pad_opening(pad, MaskKind::Solder).size.x, 0.0);
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        assert!(codes.contains(&"pcb.pad_mask_removed"), "{codes:?}");
+    }
+
+    /// Gap 2 of #34: the board's whole-board mask and paste rules become
+    /// its value rule; a pad that sets its own value keeps it.
+    #[test]
+    fn the_board_rules_become_its_mask_expansion() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.rules.rules = [
+            "|RULEKIND=SolderMaskExpansion|EXPANSION=4mil",
+            "|RULEKIND=PasteMaskExpansion|EXPANSION=-1mil",
+        ]
+        .iter()
+        .map(|kind| altium_format::pcb_rules::Rule {
+            number: 0,
+            params: altium_format::Params::parse(
+                format!("{kind}|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|ENABLED=TRUE|PRIORITY=1")
+                    .as_bytes(),
             ),
-            "{}",
-            item.message
+        })
+        .collect();
+        doc.primitives.pads[0].paste_expansion = Some(0.0);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let rule = board.options.mask_expansion;
+        assert_eq!(rule.solder, MaskValue::Length { mm: 0.1016 });
+        assert_eq!(rule.paste, MaskValue::Length { mm: -0.0254 });
+        let pad = &board.footprints[0].pads[0];
+        assert_eq!(
+            board.pad_mask_value(pad, MaskKind::Solder),
+            MaskValue::Length { mm: 0.1016 }
         );
+        assert_eq!(board.pad_mask_value(pad, MaskKind::Paste), MaskValue::ZERO);
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
         assert!(
-            report
-                .items()
+            codes
                 .iter()
-                .any(|i| i.code == "pcb.pad_mask_removed")
+                .all(|c| !c.starts_with("pcb.mask_rule") && *c != "pcb.rules_unread"),
+            "{codes:?}"
         );
+
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let back = signex_types::format::SnxPcb::parse(&text)
+            .expect("reads")
+            .board;
+        assert_eq!(back.options.mask_expansion, rule);
     }
 
     #[test]
