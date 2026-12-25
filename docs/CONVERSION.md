@@ -311,9 +311,6 @@ Reported and written:
 - an unplated hole whose copper has corners reaching outside the hole,
   once per footprint (`footprint.unplated_corners_dropped`): the
   corners past the hole are not written;
-- pads with a mode byte of 0, once per footprint
-  (`footprint.pad_mode_zero`): what 0 means is not proven, and it is read
-  as following the rule;
 - courtyard lines outside the largest closed courtyard loop
   (`footprint.courtyard_segments_dropped`; the largest closed loop is the
   outline).
@@ -653,11 +650,13 @@ requires parameters the part lacks, one `info` item lists them
     written; a drilled pad whose own value removes its mask opening is
     reported as `pcb.pad_mask_removed`, as a surface pad is, once per face.
   - A pad mode byte of 0 ("not yet computed") follows the rule, as 1
-    does, and is not reported. Where narrower mask or paste rules apply,
-    a pad in mode 1 takes the value the board's rules gave it at the last
-    save; with none, a saved value that differs from the board's is
-    reported. A mask or paste rule whose first scope is `All` is
-    board-wide whatever its second scope.
+    does, and is not reported, on a board or in a library footprint:
+    `footprint.pad_mode_zero` is no longer written, and the single-file
+    `--json` summary of `Simple.PcbLib` loses its one such warning. Where
+    narrower mask or paste rules apply, a pad in mode 1 takes the value
+    the board's rules gave it at the last save; with none, a saved value
+    that differs from the board's is reported. A mask or paste rule whose
+    first scope is `All` is board-wide whatever its second scope.
   - New codes: `pcb.pad_mode_unknown`, `pcb.rule_cache_used`,
     `pcb.rule_cache_differs`, `pcb.pad_netlist_mask_open`,
     `pcb.mask_rule_scoped`, `pcb.mask_rule_none`, `pcb.mask_rule_tenting`,
@@ -785,7 +784,6 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
 | `footprint.pad_paste_removed` | approximated | A pad's own paste expansion takes its paste opening away (detail `pad`, `expansion_mm`) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away (detail `pad`, `expansion_mm`) |
-| `footprint.pad_mode_zero` | approximated | Pads with a paste or mask mode byte of 0, read as following the rule (unproven); once per footprint, the message naming it (detail `pads`) |
 | `footprint.courtyard_segments_dropped` | dropped | Courtyard lines outside the largest closed courtyard loop not imported (detail `segments`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline with regular-octagon cuts (the cut is not read from the file) |

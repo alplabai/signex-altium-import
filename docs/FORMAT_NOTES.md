@@ -288,10 +288,9 @@ state 1 then takes its saved value as its own (`docs/CONVERSION.md`,
   checked so far, where a pad with 2 at 101 and 0 at 102 carries a paste
   value of its own at 86 (-1 mm, for example) beside the rule's 4 mil mask.
 - Mode value 0 is carried by most pads of the libraries checked so far.
-  A board pad with it follows the rule unreported; a library footprint
-  still reports it once per footprint (`footprint.pad_mode_zero`). Any
-  value above 2 refuses a library footprint; on a board it is read as
-  following the rule and reported pad by pad.
+  A pad with it, in a library footprint or on a board, follows the rule
+  unreported. Any value above 2 refuses a library footprint; on a board it
+  is read as following the rule and reported pad by pad.
 - The rule cache is shown by `simple.PcbDoc`: its two From Rule pads (mode
   1) hold 4 mil at 90 and 0 at 86, the board-wide rules' values.
 - **Open:** what byte 103 means (1 on every pad of the export, which

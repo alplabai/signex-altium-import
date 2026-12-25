@@ -560,21 +560,6 @@ fn footprint(
         .map(|x| pad(x, report, &mut refusals))
         .collect();
     unread_primitives(&f.primitives, &mut refusals);
-    let zero = p
-        .pads
-        .iter()
-        .filter(|x| x.paste_mode == Some(0) || x.mask_mode == Some(0))
-        .count();
-    if zero > 0 {
-        report.warn_detail(
-            "footprint.pad_mode_zero",
-            format!(
-                "footprint {}: {zero} pad(s) have a paste or mask mode byte of 0, read as following the rule; what 0 means is not proven",
-                f.name
-            ),
-            serde_json::json!({ "pads": zero }),
-        );
-    }
     let cornered: Vec<&str> = p
         .pads
         .iter()

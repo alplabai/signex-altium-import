@@ -474,7 +474,7 @@ fn a_pad_whose_own_mask_expansion_removes_its_mask_lists_no_mask() {
 }
 
 #[test]
-fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_is_reported_once() {
+fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_follows_the_rule_unreported() {
     let why = refused(
         convert_with("Four pads", |f| f.primitives.pads[0].paste_mode = Some(3)),
         "Four pads",
@@ -485,30 +485,32 @@ fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_is_reported_once() {
         "Four pads",
     );
     assert!(why.contains("mask mode byte 7"), "{why}");
-    let (_, report) = written(convert_with("Four pads", |f| {
+    // Mode 0 is "not yet computed": the pad follows the rule, as with 1.
+    // The reader sets no own value then, so none is set here either.
+    let (fp, report) = written(convert_with("Four pads", |f| {
         for p in &mut f.primitives.pads {
             p.paste_mode = Some(0);
+            p.mask_mode = Some(0);
+            p.paste_expansion = None;
+            p.mask_expansion = None;
         }
     }));
-    // Once per footprint: the whole sample library is converted, and its
-    // "Single Pad (1,0)" has a mode-0 pad of its own, said apart by name.
-    let zero: Vec<_> = report
-        .items()
-        .iter()
-        .filter(|i| i.code == "footprint.pad_mode_zero")
-        .collect();
-    assert_eq!(zero.len(), 2);
-    // `footprint_file` sets no scope: the message names the footprint.
-    let four: Vec<_> = zero
-        .iter()
-        .filter(|i| i.message.starts_with("footprint Four pads:"))
-        .collect();
-    assert_eq!(four.len(), 1);
-    assert_eq!(four[0].detail["pads"], 4);
     assert!(
-        four[0].message.starts_with("footprint Four pads: 4 pad(s)"),
-        "{}",
-        four[0].message
+        fp.pads
+            .iter()
+            .all(|p| p.paste_margin.is_none() && p.solder_mask_margin.is_none()),
+        "{:?}",
+        fp.pads
+    );
+    // The whole sample library is converted, and its "Single Pad (1,0)"
+    // has a mode-0 pad of its own: nothing about either is reported.
+    assert!(
+        report
+            .items()
+            .iter()
+            .all(|i| !i.code.contains("pad_mode") && !i.message.contains("mode byte")),
+        "{:?}",
+        codes(&report)
     );
 }
 

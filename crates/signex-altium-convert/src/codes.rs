@@ -57,7 +57,6 @@ pub const CODES: &[(&str, Severity)] = &[
     ("footprint.pad_mask_margin_board_rule", A),
     ("footprint.pad_paste_removed", A),
     ("footprint.pad_mask_removed", A),
-    ("footprint.pad_mode_zero", A),
     ("footprint.unplated_corners_dropped", D),
     ("footprint.slotted_drill", I),
     // Boards.
