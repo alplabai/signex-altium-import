@@ -37,11 +37,15 @@ impl Rule {
         self.params.i64("PRIORITY").unwrap_or(i64::MAX)
     }
 
-    /// Whether the rule covers the whole board: both scopes are `All`.
+    /// Whether a one-object rule (the solder mask and paste expansion
+    /// kinds, the only ones read) covers the whole board: its first scope
+    /// is `All`. Only the first scope decides what such a rule covers;
+    /// the second is ignored. A two-object rule would need both.
     pub fn is_board_wide(&self) -> bool {
-        ["SCOPE1EXPRESSION", "SCOPE2EXPRESSION"]
-            .iter()
-            .all(|k| self.params.str(k).trim().eq_ignore_ascii_case("All"))
+        self.params
+            .str("SCOPE1EXPRESSION")
+            .trim()
+            .eq_ignore_ascii_case("All")
     }
 
     /// `EXPANSION` of a mask or paste expansion rule, in mils.
@@ -172,6 +176,23 @@ mod tests {
         assert_eq!(read.rules.len(), 1);
         assert!(read.error.is_some_and(|e| e.contains("Rules6")));
         assert!(rules(None).rules.is_empty() && !rules(None).unread);
+    }
+
+    /// A mask or paste rule covers one object: its second scope does not
+    /// narrow it.
+    #[test]
+    fn a_rule_whose_first_scope_is_all_is_board_wide() {
+        let wide = |scopes: &str| {
+            Rule {
+                number: 0,
+                params: Params::parse(format!("|RULEKIND=SolderMaskExpansion{scopes}").as_bytes()),
+            }
+            .is_board_wide()
+        };
+        assert!(wide("|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=IsPad"));
+        assert!(wide("|SCOPE1EXPRESSION= all |SCOPE2EXPRESSION=All"));
+        assert!(!wide("|SCOPE1EXPRESSION=IsPad|SCOPE2EXPRESSION=All"));
+        assert!(!wide("|SCOPE2EXPRESSION=All"));
     }
 
     /// A container fault on the stream marks the rules unread with the

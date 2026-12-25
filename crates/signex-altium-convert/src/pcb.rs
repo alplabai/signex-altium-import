@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::board_areas::{
     PlacedPads, place_fill, place_region, report_pad_openings, surface_layers,
 };
-use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes};
+use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
 use crate::pad_openings::decide;
 use crate::report::Report;
@@ -100,8 +100,12 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         texts: Vec::new(),
         unknown: Default::default(),
     };
-    board.options.mask_expansion = mask_rule(doc, report);
+    let rules = mask_rule(doc, report);
+    board.options.mask_expansion = rules.value();
     report_modes(doc, report);
+    // From here the pads carry the rule cache where narrower rules apply.
+    let cached = with_rule_cache(doc, &rules, report);
+    let doc: &PcbDoc = &cached;
 
     // Footprints first, so owned primitives can find their parent. Slot i
     // of `board.footprints` is Altium component i.
@@ -2089,6 +2093,53 @@ mod tests {
             .expect("reads")
             .board;
         assert_eq!(back.options.mask_expansion, rule);
+    }
+
+    /// Under a narrower paste rule, a pad that saved the rules' value takes
+    /// it through the whole conversion: a saved value that closes the
+    /// paste opening leaves the pad with no paste layer. A pad in mode 0
+    /// follows the board's rule, unreported.
+    #[test]
+    fn a_scoped_board_converts_pads_with_their_saved_values() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.rules.rules = [
+            "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil",
+            "|SCOPE1EXPRESSION=InComponent('U1')|PRIORITY=1|EXPANSION=-20mil",
+        ]
+        .iter()
+        .map(|r| altium_format::pcb_rules::Rule {
+            number: 0,
+            params: altium_format::Params::parse(
+                format!("|RULEKIND=PasteMaskExpansion|SCOPE2EXPRESSION=All|ENABLED=TRUE{r}")
+                    .as_bytes(),
+            ),
+        })
+        .collect();
+        doc.primitives.pads[0].paste_mode = Some(1);
+        doc.primitives.pads[0].paste_rule_cache = Some(-20.0);
+        let mut other = doc.primitives.pads[0].clone();
+        other.name = "2".into();
+        other.paste_mode = Some(0);
+        other.paste_rule_cache = None;
+        doc.primitives.pads.push(other);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let pads = &board.footprints[0].pads;
+        assert_eq!(
+            pads[0].mask.paste,
+            Some(MaskValue::Length { mm: mm(-20.0) })
+        );
+        assert_eq!(pads[0].layers, ["TopCopper", "TopSolderMask"]);
+        assert!(pads[1].mask.is_rule());
+        assert_eq!(pads[1].layers, ["TopCopper", "TopPaste", "TopSolderMask"]);
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        assert_eq!(
+            codes
+                .iter()
+                .filter(|c| c.starts_with("pcb.rule_cache") || c.starts_with("pcb.pad_mode"))
+                .collect::<Vec<_>>(),
+            [&"pcb.rule_cache_used"]
+        );
     }
 
     /// A container fault on the rules stream, read as the reader reads it,
