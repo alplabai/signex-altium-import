@@ -49,6 +49,8 @@ fn pad(number: &str, kind: PadType, shape: PadShape, at: Point, size: Point) -> 
         rotation: 0.0,
         layer_sizes: None,
         net_locked: false,
+        thermal: Default::default(),
+        mask: Default::default(),
         unknown: Default::default(),
         unknown_columns: Default::default(),
     }
@@ -70,6 +72,7 @@ fn tht(number: &str, shape: PadShape, x: f64, y: f64, size: f64, drill: f64) -> 
         drill: Some(DrillDef {
             diameter: drill,
             shape: String::new(),
+            slot: None,
         }),
         ..pad(number, PadType::Thru, shape, p(x, y), p(size, size))
     }
@@ -81,6 +84,7 @@ fn slot(number: &str, x: f64, y: f64, w: f64, h: f64, drill: f64) -> Pad {
         drill: Some(DrillDef {
             diameter: drill,
             shape: "oval".into(),
+            slot: None,
         }),
         ..pad(number, PadType::Thru, PadShape::Oval, p(x, y), p(w, h))
     }

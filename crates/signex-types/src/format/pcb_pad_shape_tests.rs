@@ -9,6 +9,7 @@ use uuid::Uuid;
 fn board_with(pads: Vec<Pad>) -> crate::pcb::PcbBoard {
     let mut board = empty_board();
     board.footprints.push(Footprint {
+        cutouts: Vec::new(),
         schematic_link: None,
         library_ref: None,
         component: Default::default(),
@@ -48,6 +49,8 @@ fn pad(n: u128, shape: PadShape, ratio: f64, rotation: f64) -> Pad {
         rotation,
         layer_sizes: None,
         net_locked: false,
+        thermal: Default::default(),
+        mask: Default::default(),
     }
 }
 

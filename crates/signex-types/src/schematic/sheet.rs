@@ -88,8 +88,19 @@ impl Label {
     /// [`SCHEMATIC_TEXT_MM`] text, left-aligned, sitting on its anchor. Use
     /// struct update (`Label { rotation, ..Label::new(..) }`) to change more.
     pub fn new(text: impl Into<String>, position: Point, label_type: LabelType) -> Self {
+        Self::with_id(Uuid::now_v7(), text, position, label_type)
+    }
+
+    /// [`Label::new`] under the caller's id `uuid`: the engine mints none
+    /// (ADR-0006), so it builds labels this way.
+    pub fn with_id(
+        uuid: Uuid,
+        text: impl Into<String>,
+        position: Point,
+        label_type: LabelType,
+    ) -> Self {
         Self {
-            uuid: Uuid::now_v7(),
+            uuid,
             text: text.into(),
             position,
             rotation: 0.0,
@@ -161,6 +172,13 @@ pub struct TextNote {
     /// Frozen against every edit until unlocked (#1573); see `Symbol::locked`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,
+    /// Plain or rich (Typst) text (#1114); the text is the source either way.
+    #[serde(default, skip_serializing_if = "TextNoteFormat::is_plain")]
+    pub format: TextNoteFormat,
+    /// The Frame and Size sections of a rich note (#1114, mockup row 203);
+    /// kept when the note goes back to plain, which ignores them.
+    #[serde(default, skip_serializing_if = "RichNoteLayout::is_default")]
+    pub rich: RichNoteLayout,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -330,6 +348,12 @@ pub enum SchDrawing {
     Dimension(super::SchDimension),
     /// A table (#1300); see `sch_table.rs`.
     Table(super::SchTable),
+    /// An image, a project asset (#1116); see `sch_image.rs`. Stored in
+    /// the file's `images` rows, not among the drawings.
+    Image(super::SchImage),
+    /// An ellipse, elliptical arc or round rectangle (#1267); see
+    /// `drawing_curve.rs`.
+    Curve(super::SchCurve),
 }
 
 // ---------------------------------------------------------------------------
@@ -378,87 +402,6 @@ impl FromIterator<(String, LibSymbol)> for LibSymbolTable {
 // Top-level sheet
 // ---------------------------------------------------------------------------
 
-impl SchDrawing {
-    /// The drawing's own id, whichever shape it is.
-    pub fn uuid(&self) -> Uuid {
-        match self {
-            Self::Line { uuid, .. }
-            | Self::Rect { uuid, .. }
-            | Self::Circle { uuid, .. }
-            | Self::Arc { uuid, .. }
-            | Self::Polyline { uuid, .. } => *uuid,
-            Self::Bezier(b) => b.uuid,
-            Self::Dimension(d) => d.uuid,
-            Self::Table(t) => t.uuid,
-        }
-    }
-
-    /// Give the drawing a new id, whichever shape it is.
-    pub fn set_uuid(&mut self, id: Uuid) {
-        match self {
-            Self::Line { uuid, .. }
-            | Self::Rect { uuid, .. }
-            | Self::Circle { uuid, .. }
-            | Self::Arc { uuid, .. }
-            | Self::Polyline { uuid, .. } => *uuid = id,
-            Self::Bezier(b) => b.uuid = id,
-            Self::Dimension(d) => d.uuid = id,
-            Self::Table(t) => t.uuid = id,
-        }
-    }
-
-    /// Whether the drawing is locked (#1573), whichever shape it is.
-    pub fn is_locked(&self) -> bool {
-        match self {
-            Self::Line { locked, .. }
-            | Self::Rect { locked, .. }
-            | Self::Circle { locked, .. }
-            | Self::Arc { locked, .. }
-            | Self::Polyline { locked, .. } => *locked,
-            Self::Bezier(b) => b.locked,
-            Self::Dimension(d) => d.locked,
-            Self::Table(t) => t.locked,
-        }
-    }
-
-    /// Set the lock, whichever shape the drawing is.
-    pub fn set_locked(&mut self, value: bool) {
-        match self {
-            Self::Line { locked, .. }
-            | Self::Rect { locked, .. }
-            | Self::Circle { locked, .. }
-            | Self::Arc { locked, .. }
-            | Self::Polyline { locked, .. } => *locked = value,
-            Self::Bezier(b) => b.locked = value,
-            Self::Dimension(d) => d.locked = value,
-            Self::Table(t) => t.locked = value,
-        }
-    }
-
-    /// Whether a sheet holding this drawing needs format `snxsch/1.3`: the
-    /// Bezier, dimension and table kinds are new in it (#1267, #1300).
-    pub fn needs_format_1_3(&self) -> bool {
-        matches!(self, Self::Bezier(_) | Self::Dimension(_) | Self::Table(_))
-    }
-
-    /// Map an annotation kind's points through `f` (move, rotate, mirror);
-    /// `false` for the classic shapes, which their callers move point by
-    /// point.
-    pub fn map_annotation_points(&mut self, f: impl Fn(Point) -> Point) -> bool {
-        match self {
-            Self::Bezier(b) => b.map_points(f),
-            Self::Dimension(d) => d.map_points(f),
-            Self::Table(t) => t.map_points(f),
-            Self::Line { .. }
-            | Self::Rect { .. }
-            | Self::Circle { .. }
-            | Self::Arc { .. }
-            | Self::Polyline { .. } => return false,
-        }
-        true
-    }
-}
-
 /// `skip_serializing_if` predicate: a lock is written only when set, so an
 /// untouched file re-saves byte-identical.
 fn is_false(value: &bool) -> bool {
@@ -505,6 +448,12 @@ pub struct SchematicSheet {
     /// `[extras.sheet]` only when set, so legacy files stay byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_family: Option<String>,
+    /// The Typst release the sheet's rich notes were written for (#3029):
+    /// set when a note is made rich, its source edited or Re-render chosen.
+    /// `None` for a sheet that never recorded one. Stored as
+    /// `typst_version` in `[extras.sheet]` only while a note is rich.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typst_release: Option<String>,
     #[serde(default = "default_root_sheet_page")]
     pub root_sheet_page: String,
     #[serde(default)]
@@ -603,6 +552,7 @@ impl Default for SchematicSheet {
             generator_version: String::new(),
             paper_size: String::new(),
             font_family: None,
+            typst_release: None,
             root_sheet_page: default_root_sheet_page(),
             symbols: Vec::new(),
             wires: Vec::new(),
@@ -844,9 +794,11 @@ impl SchematicSheet {
     /// True when the sheet was written by a newer Signex than this build.
     /// It loads for viewing but must not be edited or saved: the writer would
     /// drop content this build has no field for. The one rule every edit,
-    /// save and bulk pass asks.
+    /// save and bulk pass asks. A `snxsch/1.6` sheet still waiting for its
+    /// project's library symbol bodies (#2212) is read-only too: its parts
+    /// have no pins until the table is read.
     pub fn is_read_only(&self) -> bool {
-        self.unknown.newer_minor_source.is_some()
+        self.unknown.newer_minor_source.is_some() || self.unknown.bodies_pending
     }
 
     /// Take what loading repaired in this sheet (see

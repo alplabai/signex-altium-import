@@ -1,3 +1,4 @@
+use crate::pad_thermal::PadThermal;
 use crate::pcb_layer::PcbLayer;
 use serde::{Deserialize, Serialize};
 
@@ -198,6 +199,10 @@ pub struct PadStackOverrides {
     /// "Round Rectangle" UI even when the shape is changed and back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_radius_pct: Option<f64>,
+    /// The pad's own thermal relief air gap, spoke width and spokes
+    /// (#2593), each `None` following the pour; written only when set.
+    #[serde(default, skip_serializing_if = "PadThermal::is_rule")]
+    pub thermal: PadThermal,
 }
 
 /// Hand-written so the paste-enable and thermal-relief flags default to
@@ -217,6 +222,7 @@ impl Default for PadStackOverrides {
             mask_bottom_tented: false,
             thermal_relief: true,
             corner_radius_pct: None,
+            thermal: PadThermal::RULE,
         }
     }
 }
@@ -235,6 +241,7 @@ impl PadStackOverrides {
             && !self.mask_bottom_tented
             && self.thermal_relief
             && self.corner_radius_pct.is_none()
+            && self.thermal.is_rule()
     }
 }
 
@@ -249,6 +256,12 @@ impl PadStackOverrides {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PadAttr {
     pub number: String,
+    /// The pad's name beside its number (mockup row 219: "2 GND"), set where
+    /// the pad is authored: the sketch. The baked library pad keeps none.
+    /// Written only when set, which needs `snxfpt/1.9`
+    /// ([`SketchData::has_pad_name`](crate::sketch::data::SketchData::has_pad_name)).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     #[serde(default)]
     pub kind: PadKind,
     #[serde(default)]
@@ -483,6 +496,40 @@ pub struct PourAttr {
     pub min_thickness_expr: Option<String>,
     #[serde(default)]
     pub priority: u32,
+    /// How the bake shapes the convex corners of the outline: the board
+    /// pour's model (#2578, `Zone::corners`), used as is (#2598). Not
+    /// written when Sharp.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::zone_pour_shape::PourCorners::is_sharp"
+    )]
+    pub corners: crate::zone_pour_shape::PourCorners,
+    /// The radius of a Rounded corner or the cut of a Chamfer, in mm, as
+    /// `Zone::corner_size`. Not written when 0.
+    #[serde(default, skip_serializing_if = "is_zero_mm")]
+    pub corner_size: f64,
+}
+
+impl PourAttr {
+    /// Whether the pour stores corners other than Sharp: what a footprint
+    /// file needs `snxfpt/1.5` for (`FootprintFile::needs_1_5`, #2598). A
+    /// size alone, with Sharp corners, shapes nothing and raises nothing.
+    pub fn has_corner_shape(&self) -> bool {
+        !self.corners.is_sharp()
+    }
+
+    /// The corner shape and size, in mm, the bake gives the outline; `None`
+    /// for Sharp corners or a size that is not a positive number, which
+    /// bake the outline as drawn, as on the board (`Zone::pour_corner_shape`).
+    pub fn corner_shape(&self) -> Option<(crate::zone_pour_shape::PourCorners, f64)> {
+        let size = self.corner_size;
+        (self.has_corner_shape() && size.is_finite() && size > 0.0).then_some((self.corners, size))
+    }
+}
+
+/// Whether a stored length is 0, so its key is left out.
+fn is_zero_mm(value: &f64) -> bool {
+    *value == 0.0
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -612,10 +659,113 @@ pub struct BoardCutoutAttr {
     pub edge_radius_expr: Option<String>,
     #[serde(default = "default_through")]
     pub through: bool,
+    /// Pocket depth (#2595): how far the cut goes in from [`Self::side`],
+    /// in mm once evaluated. Read only while `through` is false; `None`
+    /// is a pocket with no depth given yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_expr: Option<String>,
+    /// The side a pocket is cut from (#2595). Written only when Bottom.
+    #[serde(default, skip_serializing_if = "PocketSide::is_top")]
+    pub side: PocketSide,
+}
+
+impl Default for BoardCutoutAttr {
+    /// A sharp-cornered cutout through the board.
+    fn default() -> Self {
+        Self {
+            edge_radius_expr: None,
+            through: true,
+            depth_expr: None,
+            side: PocketSide::Top,
+        }
+    }
+}
+
+impl BoardCutoutAttr {
+    /// Whether the attribute holds pocket data an older build would drop:
+    /// a pocket (not through the board) with a depth or a bottom side
+    /// (#2595). A through cutout's leftover depth or side is no pocket: no
+    /// output reads it (#3320).
+    pub fn has_pocket_data(&self) -> bool {
+        !self.through && (self.depth_expr.is_some() || !self.side.is_top())
+    }
+
+    /// The attribute as a save writes it: a through cutout's leftover side
+    /// is cleared, so it neither reaches the file nor raises its token
+    /// (Caner, 2026-11-30, #3320).
+    pub fn as_saved(&self) -> Self {
+        let mut saved = self.clone();
+        if saved.through {
+            saved.side = PocketSide::Top;
+        }
+        saved
+    }
 }
 
 fn default_through() -> bool {
     true
+}
+
+/// The board side a depth-limited cutout (pocket) is cut from (#2595).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub enum PocketSide {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl PocketSide {
+    /// `skip_serializing_if` helper: the default side is not written.
+    pub fn is_top(&self) -> bool {
+        matches!(self, Self::Top)
+    }
+}
+
+/// Why a pocket depth cannot be used (#2595): the boundary check every
+/// writer of a depth runs.
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+pub enum PocketDepthError {
+    #[error("the pocket depth is not a finite number")]
+    NotFinite,
+    #[error("the pocket depth must be greater than zero")]
+    NotPositive,
+    #[error("the pocket depth {depth} mm is not less than the board thickness {thickness} mm")]
+    NotLessThanThickness { depth: f64, thickness: f64 },
+    /// The board's thickness is not finite and above zero, so no depth is
+    /// inside it (#3320).
+    #[error("the board thickness {thickness} mm is not above zero, so no pocket depth fits in it")]
+    NoBoardThickness { thickness: f64 },
+}
+
+/// Check the thickness in mm of the board a pocket is cut into (`None`: no
+/// board, as in a footprint): finite and above zero (#3320).
+pub fn check_pocket_board(thickness: Option<f64>) -> Result<(), PocketDepthError> {
+    match thickness {
+        Some(thickness) if !(thickness.is_finite() && thickness > 0.0) => {
+            Err(PocketDepthError::NoBoardThickness { thickness })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Check a pocket depth in mm: finite, above zero and, when the board
+/// thickness is known, below it. A known thickness that is not finite and
+/// above zero refuses every depth ([`check_pocket_board`]).
+pub fn check_pocket_depth(depth: f64, thickness: Option<f64>) -> Result<f64, PocketDepthError> {
+    if !depth.is_finite() {
+        return Err(PocketDepthError::NotFinite);
+    }
+    if depth <= 0.0 {
+        return Err(PocketDepthError::NotPositive);
+    }
+    check_pocket_board(thickness)?;
+    if let Some(thickness) = thickness
+        && depth >= thickness
+    {
+        return Err(PocketDepthError::NotLessThanThickness { depth, thickness });
+    }
+    Ok(depth)
 }
 
 /// Circle entity attribute on a board sketch: this circle is a mounting
@@ -716,5 +866,81 @@ mod pad_stack_default_tests {
         assert!(from_serde.is_default());
         assert!(PadStackOverrides::default().paste_top_enabled);
         assert!(PadStackOverrides::default().thermal_relief);
+    }
+}
+
+#[cfg(test)]
+mod pocket_tests {
+    use super::*;
+
+    /// #3320: a board whose thickness is not finite and above zero takes
+    /// no depth, with its own reason; with no board, any finite depth above
+    /// zero is taken.
+    #[test]
+    fn a_board_with_no_thickness_refuses_every_depth() {
+        for thickness in [0.0, -1.6, f64::NAN, f64::INFINITY] {
+            let refused = check_pocket_depth(0.6, Some(thickness)).expect_err("refused");
+            assert!(
+                matches!(refused, PocketDepthError::NoBoardThickness { .. }),
+                "{thickness}: {refused:?}"
+            );
+        }
+        assert_eq!(check_pocket_depth(0.6, None), Ok(0.6));
+        assert_eq!(check_pocket_depth(0.6, Some(1.6)), Ok(0.6));
+        assert_eq!(
+            check_pocket_depth(f64::INFINITY, Some(0.0)),
+            Err(PocketDepthError::NotFinite),
+            "the depth's own fault comes first"
+        );
+    }
+
+    /// #3320: a through cutout's leftover depth or bottom side is no pocket
+    /// data, and a save clears the side (Caner, 2026-11-30).
+    #[test]
+    fn a_through_cutout_with_a_stale_side_holds_no_pocket_data() {
+        let stale = BoardCutoutAttr {
+            through: true,
+            depth_expr: Some("0.6mm".into()),
+            side: PocketSide::Bottom,
+            ..BoardCutoutAttr::default()
+        };
+        assert!(!stale.has_pocket_data());
+        let saved = stale.as_saved();
+        assert_eq!(saved.side, PocketSide::Top);
+        assert_eq!(saved.depth_expr, stale.depth_expr, "only the side goes");
+        let pocket = BoardCutoutAttr {
+            through: false,
+            ..stale
+        };
+        assert!(pocket.has_pocket_data());
+        assert_eq!(pocket.as_saved(), pocket, "a pocket keeps its side");
+    }
+}
+
+#[cfg(test)]
+mod pad_name_tests {
+    use super::*;
+
+    /// Mockup row 219: a pad without a name writes no `name` key, so an
+    /// older file keeps its bytes; one with a name round-trips it.
+    #[test]
+    fn a_pad_name_is_written_only_when_set_and_round_trips() {
+        let plain = PadAttr {
+            number: "1".into(),
+            ..PadAttr::default()
+        };
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("\"name\""), "{text}");
+        let back: PadAttr = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.name, "");
+
+        let named = PadAttr {
+            name: "GND".into(),
+            ..plain
+        };
+        let text = serde_json::to_string(&named).unwrap();
+        assert!(text.contains("\"name\":\"GND\""), "{text}");
+        let back: PadAttr = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.name, "GND");
     }
 }

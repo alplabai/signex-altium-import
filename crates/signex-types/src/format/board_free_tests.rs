@@ -20,6 +20,8 @@ fn arc() -> TrackArc {
         width: 0.25,
         layer: "TopCopper".into(),
         net: 1,
+        locked: false,
+        end_cap: Default::default(),
     }
 }
 
@@ -34,6 +36,7 @@ fn pad() -> Pad {
         drill: Some(DrillDef {
             diameter: 0.75,
             shape: String::new(),
+            slot: None,
         }),
         layers: vec!["TopCopper".into(), "BottomCopper".into()],
         net: Some(PadNet {
@@ -45,6 +48,8 @@ fn pad() -> Pad {
         custom_outline: Vec::new(),
         rotation: 45.0,
         net_locked: true,
+        thermal: Default::default(),
+        mask: Default::default(),
         layer_sizes: None,
         unknown: Default::default(),
         unknown_columns: Default::default(),

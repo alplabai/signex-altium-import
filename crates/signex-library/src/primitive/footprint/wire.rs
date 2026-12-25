@@ -27,6 +27,10 @@ struct FootprintFileWire {
     updated: DateTime<Utc>,
     #[serde(default)]
     footprints: Vec<FootprintWire>,
+    /// The editor's snap grids, written only when not the defaults
+    /// (`grid.rs`, `snxfpt/1.10`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    grids: Vec<FpGrid>,
     /// Embedded STEP models, written last (`models.rs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     models: Vec<ModelWire>,
@@ -50,6 +54,8 @@ struct FootprintWire {
     fab_f: Vec<FpGraphic>,
     #[serde(default)]
     fab_b: Vec<FpGraphic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layer_graphics: Vec<FpLayerGraphic>,
     #[serde(default)]
     body_3d: Body3D,
     #[serde(default)]
@@ -114,6 +120,7 @@ impl FootprintFile {
                 silk_b: fw.silk_b,
                 fab_f: fw.fab_f,
                 fab_b: fw.fab_b,
+                layer_graphics: fw.layer_graphics,
                 body_3d: fw.body_3d,
                 step_attachment: fw.step_attachment,
                 pcb_params: fw.pcb_params,
@@ -149,6 +156,7 @@ impl FootprintFile {
             created: wire.created,
             updated: wire.updated,
             footprints,
+            grids: wire.grids,
             models,
         })
     }
@@ -171,6 +179,7 @@ impl FootprintFile {
                 silk_b: fp.silk_b.clone(),
                 fab_f: fp.fab_f.clone(),
                 fab_b: fp.fab_b.clone(),
+                layer_graphics: fp.layer_graphics.clone(),
                 body_3d: fp.body_3d.clone(),
                 step_attachment: fp.step_attachment.clone(),
                 pcb_params: fp.pcb_params.clone(),
@@ -179,10 +188,10 @@ impl FootprintFile {
                 created: fp.created,
                 updated: fp.updated,
                 schema_version: fp.schema_version,
-                sketch: fp.sketch.clone(),
+                sketch: fp.sketch.as_ref().map(sketch_as_saved),
                 pours: fp.pours.clone(),
                 keepouts: fp.keepouts.clone(),
-                cutouts: fp.cutouts.clone(),
+                cutouts: fp.cutouts.iter().map(FpCutout::as_saved).collect(),
                 v_scores: fp.v_scores.clone(),
                 mask_openings: fp.mask_openings.clone(),
                 mask_excludes: fp.mask_excludes.clone(),
@@ -203,6 +212,7 @@ impl FootprintFile {
             created: self.created,
             updated: self.updated,
             footprints: wire_footprints,
+            grids: self.grids_to_write(),
             models: model_wire,
         };
         // #828: graphics, pours and parameters are written by serde, and
@@ -221,4 +231,17 @@ impl FootprintFile {
         // Last, so the pad pass never scans the model text.
         model_blocks.fill(out)
     }
+}
+
+/// `sketch` as a save writes it: each cutout attribute as
+/// `BoardCutoutAttr::as_saved` writes it (a through cutout's leftover side
+/// cleared; Caner, 2026-11-30, #3320).
+fn sketch_as_saved(sketch: &signex_sketch::SketchData) -> signex_sketch::SketchData {
+    let mut saved = sketch.clone();
+    for entity in &mut saved.entities {
+        if let Some(attr) = entity.board_cutout.as_mut() {
+            *attr = attr.as_saved();
+        }
+    }
+    saved
 }

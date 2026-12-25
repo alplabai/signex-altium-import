@@ -29,29 +29,121 @@ pub const SNXSCH_FORMAT_REFINEMENT: &str = "snxsch/1.3";
 /// drops unknown keys of a typed bus row on save, so it opens 1.4 read-only.
 pub const SNXSCH_FORMAT_BUS_STYLE: &str = "snxsch/1.4";
 
+/// Written when the sheet holds an ellipse, elliptical arc or round
+/// rectangle drawing (#1267). A 1.4 build sees a newer minor, but its
+/// drawing list has no `curve` kind, so it refuses to open the sheet at all
+/// (`unknown variant`); nothing is read or overwritten (#3251).
+pub const SNXSCH_FORMAT_CURVES: &str = "snxsch/1.5";
+
+/// Written by a sheet of a project (#2212, DECISIONS 2026-11-27): its
+/// library symbol bodies live in the project's table and the sheet names
+/// them by ref only (`body_table` in the manifest names the `.snxprj`). A
+/// build that reads up to 1.5 would find no bodies and draw every part
+/// without pins, so it opens 1.6 read-only (a build that reads up to 1.4
+/// refuses one holding a curve drawing; a build that reads 1.7 but not 1.6
+/// refuses it by name). A standalone sheet keeps embedding its bodies and
+/// writes 1.1-1.5 or 1.7 as before. 1.5 is curve
+/// drawings ([`SNXSCH_FORMAT_CURVES`], #1267); this constant is the only
+/// place the number 1.6 is set. Format: `docs/architecture/snxprj-format.md`.
+pub const SNXSCH_FORMAT_PROJECT_BODIES: &str = "snxsch/1.6";
+
+/// Written when a placed symbol's library body has a shape its author left
+/// unfilled on purpose (the Symbol Editor's No fill, #2511). A build before
+/// it would give that shape the default body fill, so it opens 1.7
+/// read-only. A fill colour (#2512) needs no token: an older build reads the
+/// shape as filled and draws the theme fill. Numbered after the 1.5 and 1.6
+/// of other changes (DECISIONS 2026-11-27).
+pub const SNXSCH_FORMAT_EXPLICIT_NO_FILL: &str = "snxsch/1.7";
+
+/// Written when a Net Blanket asks for a board pour (#2664), refs-only or
+/// embedding: a build that reads up to 1.7 would drop the pour setting on
+/// save, so it opens 1.8 read-only. A refs-only 1.8 sheet names its body
+/// holder as a 1.6 sheet does. A sheet without one keeps its token, byte for
+/// byte.
+pub const SNXSCH_FORMAT_BLANKET_POURS: &str = "snxsch/1.8";
+
+/// Written while an embedded library body has a pin with a second inside-edge
+/// mark (`inside_mark`: a Schmitt loop beside a clock or a bubble, or an
+/// analog, digital, shift, pi, sigma, open-collector, open-emitter or Hi-Z
+/// glyph; #3229). A build that reads up to 1.8 ignores the key, draws the
+/// pin without the mark and would drop it on save, so it opens 1.9
+/// read-only. A refs-only sheet holds no body: its project says it in
+/// `snxprj/1.5`.
+pub const SNXSCH_FORMAT_PIN_INSIDE_MARKS: &str = "snxsch/1.9";
+
 /// `.snxsch` version policy: a newer minor opens read-only. A save writes the
 /// lowest token its content needs ([`snxsch_token`]).
 pub const SNXSCH_VERSION: FormatVersion = FormatVersion {
-    current: SNXSCH_FORMAT_BUS_STYLE,
+    current: SNXSCH_FORMAT_PIN_INSIDE_MARKS,
     readable: &[
         "snxsch/1",
         SNXSCH_FORMAT_V1,
         SNXSCH_FORMAT_NO_ERC_RULES,
         SNXSCH_FORMAT_REFINEMENT,
         SNXSCH_FORMAT_BUS_STYLE,
+        SNXSCH_FORMAT_CURVES,
+        SNXSCH_FORMAT_PROJECT_BODIES,
+        SNXSCH_FORMAT_EXPLICIT_NO_FILL,
+        SNXSCH_FORMAT_BLANKET_POURS,
+        SNXSCH_FORMAT_PIN_INSIDE_MARKS,
     ],
     newer_minor: NewerMinor::ReadOnly,
     missing: MissingToken::Refused,
 };
 
-/// The token a save of `sheet` writes: [`SNXSCH_FORMAT_BUS_STYLE`] when a bus
-/// has its own style, else [`SNXSCH_FORMAT_REFINEMENT`] with Schematic
-/// Refinement content, else [`SNXSCH_FORMAT_NO_ERC_RULES`] when a No-ERC
-/// directive names rules, else [`SNXSCH_FORMAT_V1`]. From content, not the
-/// token the file loaded with, so a sheet whose last such object is removed
-/// goes back to the lower token.
+/// Whether `sheet` holds a Net Blanket asking for a board pour (#2664).
+fn has_blanket_pours(sheet: &SchematicSheet) -> bool {
+    sheet
+        .directives
+        .iter()
+        .any(SchDirective::needs_board_pour_format)
+}
+
+/// Whether an embedded library body has a pin with a second inside-edge mark
+/// (#3229).
+fn has_pin_inside_marks(sheet: &SchematicSheet) -> bool {
+    sheet
+        .lib_symbols
+        .values()
+        .any(crate::schematic::LibSymbol::has_pin_inside_marks)
+}
+
+/// The token a save of `sheet` writes: a refs-only save (its bodies leave the
+/// file) writes [`SNXSCH_FORMAT_BLANKET_POURS`] when a Net Blanket asks for a
+/// board pour, else [`SNXSCH_FORMAT_PROJECT_BODIES`]; an embedding save
+/// writes [`snxsch_token`].
+pub(super) fn snxsch_token_for(sheet: &SchematicSheet, refs_only: bool) -> &'static str {
+    if !refs_only {
+        snxsch_token(sheet)
+    } else if has_blanket_pours(sheet) {
+        SNXSCH_FORMAT_BLANKET_POURS
+    } else {
+        SNXSCH_FORMAT_PROJECT_BODIES
+    }
+}
+
+/// The token an embedding save of `sheet` writes:
+/// [`SNXSCH_FORMAT_PIN_INSIDE_MARKS`] when an embedded body has a pin with a
+/// second inside-edge mark, else [`SNXSCH_FORMAT_BLANKET_POURS`] when a Net
+/// Blanket asks for a board pour,
+/// else [`SNXSCH_FORMAT_EXPLICIT_NO_FILL`] when an embedded library body has an
+/// explicit No fill, else [`SNXSCH_FORMAT_CURVES`] with a curve drawing, else
+/// [`SNXSCH_FORMAT_BUS_STYLE`] when a bus has its own style, else
+/// [`SNXSCH_FORMAT_REFINEMENT`] with Schematic Refinement content, else
+/// [`SNXSCH_FORMAT_NO_ERC_RULES`] when a No-ERC directive names rules, else
+/// [`SNXSCH_FORMAT_V1`]. From content, not the token the file loaded with, so
+/// a sheet whose last such object is removed goes back to the lower token. A
+/// refs-only save carries no body, so no explicit No fill either.
 pub fn snxsch_token(sheet: &SchematicSheet) -> &'static str {
-    if sheet.buses.iter().any(crate::schematic::Bus::has_own_style) {
+    if has_pin_inside_marks(sheet) {
+        SNXSCH_FORMAT_PIN_INSIDE_MARKS
+    } else if has_blanket_pours(sheet) {
+        SNXSCH_FORMAT_BLANKET_POURS
+    } else if has_explicit_no_fill(sheet) {
+        SNXSCH_FORMAT_EXPLICIT_NO_FILL
+    } else if sheet.drawings.iter().any(SchDrawing::needs_curve_format) {
+        SNXSCH_FORMAT_CURVES
+    } else if sheet.buses.iter().any(crate::schematic::Bus::has_own_style) {
         SNXSCH_FORMAT_BUS_STYLE
     } else if needs_refinement(sheet) {
         SNXSCH_FORMAT_REFINEMENT
@@ -75,4 +167,13 @@ fn needs_refinement(sheet: &SchematicSheet) -> bool {
         || !sheet.unions.is_empty()
         || sheet.drawings.iter().any(SchDrawing::needs_format_1_3)
         || sheet.directives.iter().any(SchDirective::needs_format_1_3)
+}
+
+/// Whether an embedded library body has a shape marked No fill (#2511).
+fn has_explicit_no_fill(sheet: &SchematicSheet) -> bool {
+    sheet
+        .lib_symbols
+        .values()
+        .flat_map(|lib| &lib.graphics)
+        .any(crate::schematic::LibGraphic::is_explicitly_unfilled)
 }

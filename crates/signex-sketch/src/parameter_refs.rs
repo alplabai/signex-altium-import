@@ -121,6 +121,7 @@ pub enum AttributeField {
     ThermalGap,
     ThermalSpokeWidth,
     CutoutEdgeRadius,
+    CutoutDepth,
     MountingHoleDrill,
     VScoreDepth,
     VScoreMinWeb,
@@ -193,7 +194,8 @@ macro_rules! expression_walker {
                     }
                 }
             }
-            for Constraint { id, kind } in constraints {
+            // A suppressed constraint still reads its parameters (#2687).
+            for Constraint { id, kind, suppressed: _ } in constraints {
                 let (target, angle) = match kind {
                     ConstraintKind::DistancePtPt { p1: _, p2: _, target }
                     | ConstraintKind::DistancePtLine { point: _, line: _, target }
@@ -225,10 +227,16 @@ macro_rules! expression_walker {
                     ),
                 }
             }
-            for Array { id, kind, numbering } in arrays {
+            for Array {
+                id,
+                kind,
+                numbering,
+                ..
+            } in arrays
+            {
                 let array = *id;
                 match kind {
-                    ArrayKind::Linear { source: _, count_expr, dx_expr, dy_expr } => {
+                    ArrayKind::Linear { source: _, count_expr, dx_expr, dy_expr, depopulation } => {
                         let site = |field| ParameterUse::Pattern {
                             array,
                             kind: PatternKind::Linear,
@@ -237,6 +245,9 @@ macro_rules! expression_walker {
                         visit(site(PatternField::Count), count_expr);
                         visit(site(PatternField::Dx), dx_expr);
                         visit(site(PatternField::Dy), dy_expr);
+                        if let Some(GridDepopulation { mask_expr, suppressed_instances: _ }) = depopulation {
+                            visit(site(PatternField::DepopulationMask), mask_expr);
+                        }
                         numbering_walk!(visit, site, numbering);
                     }
                     ArrayKind::Grid { source: _, nx_expr, ny_expr, dx_expr, dy_expr, depopulation } => {
@@ -355,6 +366,7 @@ macro_rules! expression_walker {
                     copper_offset_x_mm: _,
                     copper_offset_y_mm: _,
                     owned: _,
+                    name: _,
                 }) = pad
                 {
                     let number = number.clone();
@@ -395,6 +407,7 @@ macro_rules! expression_walker {
                         mask_bottom_tented: _,
                         thermal_relief: _,
                         corner_radius_pct: _,
+                        thermal: _,
                     } = stack;
                     visit_some!(visit, site(PadField::PasteTop), paste_top_expr);
                     visit_some!(visit, site(PadField::PasteBottom), paste_bottom_expr);
@@ -423,6 +436,8 @@ macro_rules! expression_walker {
                     clearance_expr,
                     min_thickness_expr,
                     priority: _,
+                    corners: _,
+                    corner_size: _,
                 }) = pour
                 {
                     let ThermalRelief {
@@ -436,8 +451,9 @@ macro_rules! expression_walker {
                     visit_some!(visit, site(AttributeField::PourClearance), clearance_expr);
                     visit_some!(visit, site(AttributeField::PourMinThickness), min_thickness_expr);
                 }
-                if let Some(BoardCutoutAttr { edge_radius_expr: Some(source), through: _ }) = board_cutout {
-                    visit(site(AttributeField::CutoutEdgeRadius), source);
+                if let Some(BoardCutoutAttr { edge_radius_expr, through: _, depth_expr, side: _ }) = board_cutout {
+                    visit_some!(visit, site(AttributeField::CutoutEdgeRadius), edge_radius_expr);
+                    visit_some!(visit, site(AttributeField::CutoutDepth), depth_expr);
                 }
                 if let Some(MountingHoleAttr { drill_expr: Some(source), plated: _, net: _ }) = mounting_hole {
                     visit(site(AttributeField::MountingHoleDrill), source);

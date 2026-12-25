@@ -2,8 +2,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::format::{BoardUnknown, UnknownColumns, UnknownFields, parse_pcb_layer};
+use crate::pad_thermal::PadThermal;
 use crate::part::FootprintSourceRef;
 use crate::pcb_layer::{CopperLayer, PcbLayer};
+use crate::pcb_pad_mask::PadMask;
 pub use crate::pcb_stack::{LayerSize, LayerSizes, LayerStack};
 use crate::property::PcbProperty;
 use crate::schematic::InstancePath;
@@ -13,6 +15,7 @@ pub use crate::pcb_route_attrs::{MaskExpansion, TrackAttributes, ViaAttributes, 
 pub use crate::schematic::Point;
 pub use room::{Room, RoomBounds, RoomLayer, RoomOutline, RoomShape, RoomSource};
 
+mod footprint_cutouts;
 pub mod room;
 
 // ---------------------------------------------------------------------------
@@ -174,6 +177,10 @@ pub struct DrillDef {
     pub diameter: f64,
     #[serde(default)]
     pub shape: String,
+    /// The exact slot of a slotted drill (#3128); `None` for a round drill
+    /// or an older `oval` drill whose slot follows the pad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<crate::pcb_drill_slot::DrillSlot>,
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +240,15 @@ pub struct Pad {
     /// on every layer. Saved in the optional `layer_sizes` pad column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_sizes: Option<LayerSizes<Point>>,
+    /// The pad's own thermal relief values (#2593), each `None` following
+    /// the pour. Saved in the optional `thermal` pad column.
+    #[serde(default, skip_serializing_if = "PadThermal::is_rule")]
+    pub thermal: PadThermal,
+    /// The pad's own solder mask and paste expansion (#3228), each `None`
+    /// following the board's rule. Saved in the optional `mask_expansion`
+    /// pad column (`snxpcb/1.17`).
+    #[serde(default, skip_serializing_if = "PadMask::is_rule")]
+    pub mask: PadMask,
     /// Keys in this pad's `[extras.pads.<uuid>]` table that this build
     /// does not recognise, kept so a save re-emits them.
     #[serde(default, skip_serializing_if = "UnknownFields::is_empty")]
@@ -326,6 +342,14 @@ pub struct Footprint {
     pub pads: Vec<Pad>,
     #[serde(default)]
     pub graphics: Vec<FpGraphic>,
+    /// The part's own cutouts and pockets (#3201), in the footprint's frame
+    /// like its pads, so they move, turn and flip with it and an update from
+    /// the library replaces them. A pocket's `side` is the board face it is
+    /// cut from; a flip swaps it as it swaps the pad layers. The board form
+    /// is [`Footprint::placed_cutouts`]. A board with any writes
+    /// `snxpcb/1.16`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cutouts: Vec<crate::pcb_sketch::PcbCutout>,
     #[serde(default)]
     pub properties: Vec<PcbProperty>,
     /// The schematic symbol this footprint is the board side of; `None` for
@@ -524,6 +548,42 @@ pub struct Zone {
     /// when off.
     #[serde(default, skip_serializing_if = "crate::zone_pour::is_off")]
     pub unfilled: bool,
+    /// How a pour's fill shapes the convex corners of its outline (#2578).
+    /// Not written when Sharp.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::zone_pour_shape::PourCorners::is_sharp"
+    )]
+    pub corners: crate::zone_pour_shape::PourCorners,
+    /// The radius of a Rounded corner or the cut of a Chamfer, in mm. Not
+    /// written when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub corner_size: f64,
+    /// Solid or hatched copper (#2579). Not written when Solid.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::zone_pour_shape::PourFillMode::is_solid"
+    )]
+    pub fill_mode: crate::zone_pour_shape::PourFillMode,
+    /// A hatched pour's line width and the gap between lines, in mm; 0
+    /// uses the default (`zone_pour_shape`). Not written when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hatch_width: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hatch_gap: f64,
+    /// The Net Blanket Update PCB made this pour from (#2664). Not written
+    /// when `None`; a value this build cannot read is `None` here and kept
+    /// as a foreign key.
+    #[serde(
+        default,
+        deserialize_with = "crate::zone_blanket::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub blanket: Option<crate::zone_blanket::BlanketPourLink>,
+    /// A locked area refuses a move, a delete and an edit until it is
+    /// unlocked (#2582); a Repour still fills it. Not written when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     /// Keys in this zone's `[[zones]]` table that this build does not
     /// recognise, kept so a save re-emits them: a zone field added by a
     /// later build (as `holes` was in #818) survives a re-save here (#883).
@@ -569,6 +629,14 @@ pub struct BoardGraphic {
     /// A text frame's text height in mm. Not written when 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub font_size: f64,
+    /// A locked drawing refuses a move, a delete and an edit until it is
+    /// unlocked (#2582). Not written when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// A line's end cap (#2575); other kinds draw Round
+    /// ([`Self::drawn_end_cap`]). Not written when Round.
+    #[serde(default, skip_serializing_if = "crate::pcb_end_cap::EndCap::is_round")]
+    pub end_cap: crate::pcb_end_cap::EndCap,
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -587,6 +655,10 @@ pub struct BoardText {
     pub font_size: f64,
     #[serde(default)]
     pub rotation: f64,
+    /// A locked string refuses a move, a delete and an edit until it is
+    /// unlocked (#2582). Not written when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +735,17 @@ impl PcbBoard {
     /// behind: the opener reports it once, and later reads never carry it.
     pub fn take_load_repairs(&mut self) -> Vec<crate::format::SheetLoadRepair> {
         std::mem::take(&mut self.unknown.load_repairs)
+    }
+
+    /// The thickness the outputs build with, mm: `thickness` when it is
+    /// finite and above zero, else [`PCB_DEFAULT_THICKNESS_MM`]. The 3D
+    /// view, the STEP model and the fabrication files all read this one.
+    pub fn effective_thickness_mm(&self) -> f64 {
+        if self.thickness.is_finite() && self.thickness > 0.0 {
+            self.thickness
+        } else {
+            PCB_DEFAULT_THICKNESS_MM
+        }
     }
 }
 

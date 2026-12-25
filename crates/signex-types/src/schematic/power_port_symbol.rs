@@ -343,6 +343,7 @@ pub fn power_port_lib_symbol(lib_id: &str) -> LibSymbol {
                 unit: 0,
                 body_style: 1,
                 graphic,
+                authored_fill: None,
             })
             .collect(),
         pins: vec![LibPin {
@@ -351,6 +352,7 @@ pub fn power_port_lib_symbol(lib_id: &str) -> LibSymbol {
             pin: Pin {
                 direction: PinDirection::PowerInput,
                 shape_style: PinShapeStyle::Plain,
+                inside_mark: None,
                 position: Point::new(0.0, 0.0),
                 // Library space is Y-up: 90 degrees points the stub up.
                 rotation: if style.hangs_down() { 270.0 } else { 90.0 },
@@ -617,6 +619,7 @@ mod tests {
                 unit: 0,
                 body_style: 1,
                 graphic: line((-1.0, dir * 1.27), (1.0, dir * 1.27)),
+                authored_fill: None,
             });
             let at = Point::new(10.0, 20.0);
             let value = power_port_value_field_for(&old, at);
