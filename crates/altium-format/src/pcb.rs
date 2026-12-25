@@ -533,7 +533,15 @@ impl PcbDoc {
             .map(board)
             .unwrap_or_default();
         let layer_kinds = layer_kinds(c.stream_opt("LayerKindMapping/Data")?.as_deref());
-        let rules = crate::pcb_rules::rules(c.stream_opt("Rules6/Data")?.as_deref());
+        // The rules are optional: a stream that will not read leaves the
+        // board without them, marked unread, rather than failing it.
+        let rules = match c.stream_opt("Rules6/Data") {
+            Ok(data) => crate::pcb_rules::rules(data.as_deref()),
+            Err(_) => crate::pcb_rules::Rules {
+                rules: Vec::new(),
+                unread: true,
+            },
+        };
         Ok(Self {
             board,
             nets,

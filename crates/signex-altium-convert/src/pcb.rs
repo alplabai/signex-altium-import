@@ -22,9 +22,9 @@ use uuid::Uuid;
 use crate::board_areas::{
     PlacedPads, place_fill, place_region, report_pad_openings, surface_layers,
 };
-use crate::board_mask::{mask_rule, pad_mask, report_mode_zero};
+use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes};
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
-use crate::pad_openings::{BOARD_CODES, decide, report_removed};
+use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
 
@@ -101,7 +101,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         unknown: Default::default(),
     };
     board.options.mask_expansion = mask_rule(doc, report);
-    report_mode_zero(doc, report);
+    report_modes(doc, report);
 
     // Footprints first, so owned primitives can find their parent. Slot i
     // of `board.footprints` is Altium component i.
@@ -1066,11 +1066,9 @@ fn convert_pad(
     };
     let layers: Vec<String> = match pad_type {
         // A drilled pad lists no mask layer: fabrication opens mask on both
-        // faces, each grown by the pad's own value (`board_mask::pad_mask`).
-        PadType::Thru | PadType::NpThru => {
-            report_removed(pad, decide(pad, size, false), false, &BOARD_CODES, report);
-            vec!["TopCopper".into(), "BottomCopper".into()]
-        }
+        // faces, each grown by the pad's own value (`board_mask::pad_mask`),
+        // reported per face once the pad is built (`report_drilled_mask`).
+        PadType::Thru | PadType::NpThru => vec!["TopCopper".into(), "BottomCopper".into()],
         // Reported once the pad's shape is final (`report_pad_openings`).
         _ => surface_layers(names.of(pad.common.layer), bottom, decide(pad, size, true)),
     };
@@ -1083,7 +1081,7 @@ fn convert_pad(
         },
         slot: None,
     });
-    Pad {
+    let out = Pad {
         custom_outline: Vec::new(),
         layer_sizes: None,
         net_locked: false,
@@ -1111,7 +1109,11 @@ fn convert_pad(
         mask: pad_mask(pad),
         unknown: Default::default(),
         unknown_columns: Default::default(),
+    };
+    if drilled {
+        report_drilled_mask(pad, &out, report);
     }
+    out
 }
 
 #[cfg(test)]
@@ -1862,11 +1864,11 @@ mod tests {
                 .iter()
                 .any(|i| i.code == "pcb.pad_paste_removed")
         );
-        assert!(
-            report
-                .items()
-                .iter()
-                .all(|i| i.code != "pcb.pad_no_opening")
+        // Its mask opening is the 20 x 40 mil copper, grown by no value.
+        let pad = &board.footprints[0].pads[0];
+        assert_eq!(
+            board.pad_opening(pad, MaskKind::Solder).size,
+            Point::new(mm(20.0), mm(40.0))
         );
 
         // A bottom pad that keeps both still lists both.
@@ -1895,6 +1897,27 @@ mod tests {
         for kind in [MaskKind::Solder, MaskKind::Paste] {
             assert_eq!(board.pad_opening(pad, kind).size.x, 0.0, "{kind:?}");
         }
+        // The netlist still marks it open (signex #4298): reported once.
+        let open: Vec<_> = report
+            .items()
+            .iter()
+            .filter(|i| i.code == "pcb.pad_netlist_mask_open")
+            .collect();
+        assert_eq!(open.len(), 1, "{codes:?}");
+        assert_eq!(open[0].detail["pad"], "1");
+        assert_eq!(open[0].detail["face"], "top");
+
+        // A pad that keeps its mask is not.
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives.pads[0].paste_expansion = Some(-10.0);
+        let mut report = Report::default();
+        convert(&doc, &mut report).expect("converts");
+        assert!(
+            report
+                .items()
+                .iter()
+                .all(|i| i.code != "pcb.pad_netlist_mask_open")
+        );
     }
 
     /// Gap 3 of #34: a pad's own values are carried as lengths and survive
@@ -1936,8 +1959,8 @@ mod tests {
     }
 
     /// A drilled pad lists no mask layer; its own value that removes the
-    /// opening is carried, so neither face opens, and it is reported as a
-    /// surface pad's is.
+    /// opening is carried, so neither face opens, and each face is
+    /// reported, with the netlist that still marks it open (signex #4298).
     #[test]
     fn a_drilled_pad_with_its_mask_removed_carries_the_value() {
         let mut doc = one_pad_board(Layer::MULTI_LAYER, 0.0);
@@ -1950,8 +1973,54 @@ mod tests {
         assert_eq!(pad.layers, ["TopCopper", "BottomCopper"]);
         assert_eq!(pad.mask.solder, Some(MaskValue::Length { mm: mm(-12.0) }));
         assert_eq!(board.pad_opening(pad, MaskKind::Solder).size.x, 0.0);
-        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
-        assert!(codes.contains(&"pcb.pad_mask_removed"), "{codes:?}");
+        let faces = |code: &str| -> Vec<String> {
+            report
+                .items()
+                .iter()
+                .filter(|i| i.code == code)
+                .map(|i| i.detail["face"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        };
+        assert_eq!(faces("pcb.pad_mask_removed"), ["top", "bottom"]);
+        assert_eq!(faces("pcb.pad_netlist_mask_open"), ["top", "bottom"]);
+    }
+
+    /// Each face of a drilled pad is judged on its own copper: a value that
+    /// closes the smaller face's opening leaves the larger face's open.
+    #[test]
+    fn a_drilled_pad_mask_is_judged_per_face() {
+        let src = apcb::Pad {
+            name: "7".into(),
+            hole: 10.0,
+            plated: true,
+            mask_expansion: Some(-12.0),
+            ..Default::default()
+        };
+        let mut doc = one_pad_board(Layer::MULTI_LAYER, 0.0);
+        doc.primitives.pads[0].hole = 10.0;
+        doc.primitives.pads[0].plated = true;
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        let mut out = board.footprints[0].pads[0].clone();
+        // 20 x 40 mil on top, 40 x 60 mil on the bottom.
+        out.layer_sizes = Some(signex_types::pcb::LayerSizes::TopMiddleBottom {
+            top: Point::new(mm(20.0), mm(40.0)),
+            middle: Point::new(mm(20.0), mm(40.0)),
+            bottom: Point::new(mm(40.0), mm(60.0)),
+        });
+        let mut report = Report::default();
+        crate::board_mask::report_drilled_mask(&src, &out, &mut report);
+        let got: Vec<(&str, &str)> = report
+            .items()
+            .iter()
+            .map(|i| (i.code, i.detail["face"].as_str().unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("pcb.pad_mask_removed", "top"),
+                ("pcb.pad_netlist_mask_open", "top")
+            ]
+        );
     }
 
     /// Gap 2 of #34: the board's whole-board mask and paste rules become

@@ -55,8 +55,9 @@ impl Rule {
     }
 }
 
-/// The rules of a board, and whether the stream ends in a record that does
-/// not read whole (the rules before it are kept).
+/// The rules of a board, and whether they do not read whole: the stream
+/// ends in a record that does not read (the rules before it are kept), or
+/// the stream itself does not read (none are).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rules {
     pub rules: Vec<Rule>,

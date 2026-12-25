@@ -11,6 +11,7 @@ use signex_types::pcb_pad_shape::outline_fault;
 use uuid::Uuid;
 
 use crate::area_geom::shapes_pad;
+use crate::board_mask::report_netlist_open;
 use crate::footprint_areas::{open_ring, pad_frame_outline};
 use crate::pad_openings::{BOARD_CODES, Openings, decide, report_removed};
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, zone};
@@ -114,7 +115,8 @@ fn opening_size(src: &apcb::Pad, pad: &Pad) -> Pt {
 /// Report, for every surface pad on the board, each opening its own
 /// expansion took away. A pad left with neither lists its copper alone;
 /// fabrication then gives it both, each grown by the pad's own value, so
-/// it opens nothing, as in the source.
+/// it opens nothing, as in the source; the IPC-356 netlist still marks it
+/// open, also reported (`board_mask::report_netlist_open`).
 pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, report: &mut Report) {
     for (src, at) in placed.doc.primitives.pads.iter().zip(&placed.at) {
         let Some((slot, k)) = *at else { continue };
@@ -124,6 +126,14 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         let fp = &board.footprints[slot];
         let open = decide(src, opening_size(src, &fp.pads[k]), true);
         report_removed(src, open, true, &BOARD_CODES, report);
+        if !open.paste && !open.mask {
+            let face = if src.common.layer == Layer::BOTTOM {
+                "bottom"
+            } else {
+                "top"
+            };
+            report_netlist_open(src, face, report);
+        }
     }
 }
 

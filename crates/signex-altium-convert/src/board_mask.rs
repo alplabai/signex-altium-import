@@ -7,12 +7,16 @@
 
 use altium_format::pcb::{self as apcb, PcbDoc};
 use altium_format::pcb_rules::{PASTE_MASK_EXPANSION, Rule, SOLDER_MASK_EXPANSION};
+use altium_format::sch::Pt;
+use signex_types::pcb::Pad;
+use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskValue, PadMask};
 
+use crate::pad_openings::BOARD_CODES;
 use crate::report::Report;
-use crate::units::mm;
+use crate::units::{MM_PER_MIL, mm};
 
-const RULES_UNREAD: &str = "the board's design rules end in a record that does not read; the rules after it are not imported";
+const RULES_UNREAD: &str = "the board's design rules do not read whole (the stream does not read, or ends in a record that does not); the rules not read are not imported";
 
 /// A pad's own expansions. A value of its own becomes a length in mm; a
 /// pad that follows the rule (or whose mode is not proven) sets none, so
@@ -28,12 +32,13 @@ pub(crate) fn pad_mask(pad: &apcb::Pad) -> PadMask {
     }
 }
 
-/// Report, once per board, the pads whose paste or mask mode byte is 0:
-/// read as following the rule, which is not proven.
-pub(crate) fn report_mode_zero(doc: &PcbDoc, report: &mut Report) {
-    let zero = doc
-        .primitives
-        .pads
+/// Report the pads' mode bytes whose reading is not proven, each read as
+/// following the board's rule: once per board the pads with a paste or
+/// mask mode byte of 0, and pad by pad a byte above 2, which no file read
+/// so far shows.
+pub(crate) fn report_modes(doc: &PcbDoc, report: &mut Report) {
+    let pads = &doc.primitives.pads;
+    let zero = pads
         .iter()
         .filter(|p| p.paste_mode == Some(0) || p.mask_mode == Some(0))
         .count();
@@ -46,6 +51,60 @@ pub(crate) fn report_mode_zero(doc: &PcbDoc, report: &mut Report) {
             serde_json::json!({ "pads": zero }),
         );
     }
+    for p in pads {
+        for (mode, what) in [(p.paste_mode, "paste"), (p.mask_mode, "mask")] {
+            if let Some(m) = mode.filter(|m| *m > 2) {
+                report.warn_detail(
+                    "pcb.pad_mode_unknown",
+                    format!(
+                        "pad {} has {what} mode byte {m}, which no file read so far shows; read as following the board's rule",
+                        p.name
+                    ),
+                    serde_json::json!({ "pad": p.name, "mode": what, "byte": m }),
+                );
+            }
+        }
+    }
+}
+
+/// Report each face of drilled pad `src` on which its own expansion takes
+/// the solder mask opening of `out`, the pad it became, away. The pad
+/// lists no mask layer: fabrication opens mask on both faces, each grown
+/// by the value on that face's copper ([`Pad::size_on`]).
+pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, report: &mut Report) {
+    let Some(e) = src.mask_expansion else {
+        return;
+    };
+    for (face, layer) in [("top", CopperLayer::Top), ("bottom", CopperLayer::Bottom)] {
+        let copper = out.size_on(layer);
+        if !src.mask_removed(Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL)) {
+            continue;
+        }
+        report.warn_detail(
+            BOARD_CODES.mask_removed,
+            format!(
+                "pad {} has no solder mask opening on its {face} face: its own solder mask expansion is {} mm",
+                src.name,
+                mm(e)
+            ),
+            serde_json::json!({ "pad": src.name, "expansion_mm": mm(e), "face": face }),
+        );
+        report_netlist_open(src, face, report);
+    }
+}
+
+/// Report a pad that lists no solder mask layer on `face` and opens no
+/// mask there: the mask Gerber covers it, but the IPC-356 netlist still
+/// marks it open (signex #4298).
+pub(crate) fn report_netlist_open(p: &apcb::Pad, face: &str, report: &mut Report) {
+    report.warn_detail(
+        "pcb.pad_netlist_mask_open",
+        format!(
+            "pad {}: the solder mask Gerber covers it on the {face} face, but the IPC-356 netlist still marks it open there (signex #4298)",
+            p.name
+        ),
+        serde_json::json!({ "pad": p.name, "face": face }),
+    );
 }
 
 /// The board's value rule, each kind from its whole-board rule, and a
@@ -62,28 +121,40 @@ pub(crate) fn mask_rule(doc: &PcbDoc, report: &mut Report) -> MaskExpansionRule 
 }
 
 /// The value of the enabled whole-board rule of `kind` with the highest
-/// priority, or none. `name` says which in the report.
+/// priority, or none. `name` says which in the report. A narrower rule
+/// below that one in priority never applies (the board-wide rule covers
+/// every object first), so only those above it are reported.
 fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Report) -> MaskValue {
     let what = name.replace('_', " ");
-    let enabled: Vec<&Rule> = rules
+    let of_kind: Vec<&Rule> = rules.iter().filter(|r| r.is_kind(kind)).collect();
+    let enabled: Vec<&Rule> = of_kind.iter().copied().filter(|r| r.enabled()).collect();
+    let winner = enabled
         .iter()
-        .filter(|r| r.is_kind(kind) && r.enabled())
-        .collect();
-    let scoped = enabled.iter().filter(|r| !r.is_board_wide()).count();
+        .filter(|r| r.is_board_wide())
+        .min_by_key(|r| r.priority());
+    let scoped = enabled
+        .iter()
+        .filter(|r| !r.is_board_wide() && winner.is_none_or(|w| r.priority() < w.priority()))
+        .count();
     if scoped > 0 {
         report.warn_detail(
             "pcb.mask_rule_scoped",
             format!(
-                "{scoped} {what} expansion rule(s) for only part of the board not imported; the objects they cover take the board-wide rule"
+                "{scoped} {what} expansion rule(s) for only part of the board not imported; the objects they cover take the board's value"
             ),
             serde_json::json!({ "rule": name, "count": scoped }),
         );
     }
-    let Some(rule) = enabled
-        .iter()
-        .filter(|r| r.is_board_wide())
-        .min_by_key(|r| r.priority())
-    else {
+    let Some(rule) = winner else {
+        if !of_kind.is_empty() {
+            report.warn_detail(
+                "pcb.mask_rule_none",
+                format!(
+                    "the board has {what} expansion rules but no enabled board-wide one; 0 is used"
+                ),
+                serde_json::json!({ "rule": name }),
+            );
+        }
         return MaskValue::ZERO;
     };
     if rule.tents() {
@@ -164,12 +235,14 @@ mod tests {
                 "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=2|EXPANSION=4mil"
             )),
             rule(&format!(
-                "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=1|EXPANSION=2mil"
+                "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=3|EXPANSION=2mil"
             )),
+            // Above the winner: it would apply to vias, so it is a loss.
             rule(
                 "|RULEKIND=SolderMaskExpansion|SCOPE1EXPRESSION=IsVia|SCOPE2EXPRESSION=All\
-                 |ENABLED=TRUE|PRIORITY=3|EXPANSION=0mil|ISTENTINGTOP=TRUE",
+                 |ENABLED=TRUE|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=TRUE",
             ),
+            // Below the winner: the board-wide rule covers its objects first.
             rule(
                 "|RULEKIND=SolderMaskExpansion|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION=All\
                  |ENABLED=TRUE|PRIORITY=4|EXPANSION=1mil",
@@ -177,19 +250,60 @@ mod tests {
             // A disabled rule applies to nothing: no loss.
             rule(
                 "|RULEKIND=SolderMaskExpansion|SCOPE1EXPRESSION=IsPad|SCOPE2EXPRESSION=All\
-                 |ENABLED=FALSE|PRIORITY=5|EXPANSION=9mil",
+                 |ENABLED=FALSE|PRIORITY=0|EXPANSION=9mil",
             ),
         ];
         let doc = board(rules, false);
         let mut report = Report::default();
         let got = mask_rule(&doc, &mut report);
-        assert_eq!(got.solder, MaskValue::Length { mm: 0.0508 });
+        assert_eq!(got.solder, MaskValue::Length { mm: 0.1016 });
         assert_eq!(got.paste, MaskValue::ZERO);
         let item = &report.items()[0];
         assert_eq!(item.code, "pcb.mask_rule_scoped");
-        assert_eq!(item.detail["count"], 2);
+        assert_eq!(item.detail["count"], 1);
         assert_eq!(item.detail["rule"], "solder_mask");
         assert_eq!(codes(&report), ["pcb.mask_rule_scoped"]);
+    }
+
+    #[test]
+    fn rules_of_a_kind_with_no_enabled_board_wide_one_are_reported_as_none() {
+        let rules = vec![
+            rule(
+                "|RULEKIND=SolderMaskExpansion|SCOPE1EXPRESSION=IsVia|SCOPE2EXPRESSION=All\
+                 |ENABLED=TRUE|PRIORITY=2|EXPANSION=1mil",
+            ),
+            rule(
+                "|RULEKIND=PasteMaskExpansion|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All\
+                 |ENABLED=FALSE|PRIORITY=1|EXPANSION=-2mil",
+            ),
+        ];
+        let doc = board(rules, false);
+        let mut report = Report::default();
+        let got = mask_rule(&doc, &mut report);
+        assert_eq!(got.solder, MaskValue::ZERO);
+        assert_eq!(got.paste, MaskValue::ZERO);
+        assert_eq!(
+            codes(&report),
+            [
+                "pcb.mask_rule_scoped",
+                "pcb.mask_rule_none",
+                "pcb.mask_rule_none"
+            ]
+        );
+        let items = report.items();
+        assert_eq!(items[0].detail["count"], 1);
+        assert_eq!(items[1].detail["rule"], "solder_mask");
+        assert_eq!(items[2].detail["rule"], "paste");
+        assert!(
+            items[1..]
+                .iter()
+                .all(|i| !i.message.contains("board-wide rule")),
+            "{items:?}"
+        );
+        // No rule of a kind at all says nothing.
+        let mut quiet = Report::default();
+        mask_rule(&board(Vec::new(), false), &mut quiet);
+        assert!(quiet.is_empty(), "{:?}", codes(&quiet));
     }
 
     #[test]
@@ -247,8 +361,53 @@ mod tests {
             });
         }
         let mut report = Report::default();
-        report_mode_zero(&doc, &mut report);
+        report_modes(&doc, &mut report);
         assert_eq!(codes(&report), ["pcb.pad_mode_zero"]);
         assert_eq!(report.items()[0].detail["pads"], 2);
+    }
+
+    #[test]
+    fn a_mode_byte_above_2_is_reported_pad_by_pad() {
+        let doc = PcbDoc {
+            primitives: apcb::Primitives {
+                pads: vec![
+                    apcb::Pad {
+                        name: "3".into(),
+                        paste_mode: Some(1),
+                        mask_mode: Some(7),
+                        mask_expansion: None,
+                        ..Default::default()
+                    },
+                    apcb::Pad {
+                        name: "4".into(),
+                        paste_mode: Some(3),
+                        mask_mode: Some(2),
+                        mask_expansion: Some(1.0),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        report_modes(&doc, &mut report);
+        assert_eq!(
+            codes(&report),
+            ["pcb.pad_mode_unknown", "pcb.pad_mode_unknown"]
+        );
+        let items = report.items();
+        assert_eq!(items[0].detail["pad"], "3");
+        assert_eq!(items[0].detail["mode"], "mask");
+        assert_eq!(items[0].detail["byte"], 7);
+        assert_eq!(items[1].detail["pad"], "4");
+        assert_eq!(items[1].detail["mode"], "paste");
+        assert!(
+            items[0].message.contains("which no file read so far shows"),
+            "{}",
+            items[0].message
+        );
+        // Such a pad sets no value of its own: it follows the board's rule.
+        assert_eq!(pad_mask(&doc.primitives.pads[0]).solder, None);
     }
 }

@@ -276,8 +276,9 @@ is a value of the pad's own, 1 follows the design rule.
   value of its own at 86 (-1 mm, for example) beside the rule's 4 mil mask.
 - **Open:** what mode value 0 means. Most pads of the libraries checked so
   far carry it; it is read as following the rule, and reported once per
-  footprint (once per board for board pads). Any value above 2 refuses the
-  footprint.
+  footprint (once per board for board pads). Any value above 2 refuses a
+  library footprint; on a board it is read as following the rule and
+  reported pad by pad.
 - **Open:** what byte 103 means (1 on every pad of the export, which
   shows paste enabled; 0 on most library pads). It is not read.
 
