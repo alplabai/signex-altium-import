@@ -43,8 +43,30 @@ pub(crate) fn openings(
     codes: &OpeningCodes,
     report: &mut Report,
 ) -> Openings {
-    let paste = surface && !p.paste_removed(size);
-    let mask = !p.mask_removed(size);
+    let open = decide(p, size, surface);
+    report_removed(p, open, surface, codes, report);
+    open
+}
+
+/// As [`openings`], without the report: for a board pad whose copper may
+/// still change (a region can give it its shape), reported once it is
+/// final.
+pub(crate) fn decide(p: &apcb::Pad, size: Pt, surface: bool) -> Openings {
+    Openings {
+        paste: surface && !p.paste_removed(size),
+        mask: !p.mask_removed(size),
+    }
+}
+
+/// Report each opening of `open` that pad `p`'s own expansion took away.
+pub(crate) fn report_removed(
+    p: &apcb::Pad,
+    open: Openings,
+    surface: bool,
+    codes: &OpeningCodes,
+    report: &mut Report,
+) {
+    let Openings { paste, mask } = open;
     for (gone, value, what, code) in [
         (
             surface && !paste,
@@ -66,7 +88,6 @@ pub(crate) fn openings(
             );
         }
     }
-    Openings { paste, mask }
 }
 
 /// The start of the line both callers write for a pad left with neither

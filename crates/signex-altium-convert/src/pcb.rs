@@ -19,9 +19,11 @@ use signex_types::pcb::{
 use signex_types::property::PcbProperty;
 use uuid::Uuid;
 
-use crate::board_areas::{PlacedPads, filled_poly, is_opening_layer, place_region};
+use crate::board_areas::{
+    PlacedPads, place_fill, place_region, report_pad_openings, surface_layers,
+};
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
-use crate::pad_openings::{BOARD_CODES, neither_opening, openings};
+use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
 
@@ -133,6 +135,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 );
                 let mut fp = free_pad_holder(pad, &frame);
                 let pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
+                placed.at[i] = Some((board.footprints.len(), 0));
                 fp.pads.push(pad);
                 board.footprints.push(fp);
             }
@@ -342,39 +345,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         } else if f.common.layer.plane().is_some() {
             report.warn("pcb.plane_void_keepout", PLANE_VOID);
             board.zones.push(plane_void(names.of(f.common.layer), pts));
-        } else if f.common.layer.is_copper() {
-            board
-                .zones
-                .push(zone(doc, f.common.net, names.of(f.common.layer), pts));
-        } else if let Some(slot) = owner(f.common.component) {
-            let fp = &mut board.footprints[slot];
-            let g = filled_poly(fp, names.of(f.common.layer), &pts);
-            fp.graphics.push(g);
         } else {
-            // The format has no filled board drawing.
-            let (code, what) = if is_opening_layer(f.common.layer) {
-                ("pcb.opening_fill_outline", OPENING_FILL_OUTLINE)
-            } else {
-                ("pcb.board_fill_outline", BOARD_FILL_OUTLINE)
-            };
-            report.warn_detail(
-                code,
-                what,
-                serde_json::json!({ "layer": names.of(f.common.layer) }),
-            );
-            board.graphics.push(BoardGraphic {
-                uuid: Uuid::new_v4(),
-                text: String::new(),
-                font_size: 0.0,
-                graphic_type: "poly".into(),
-                layer: names.of(f.common.layer),
-                width: 0.0,
-                start: None,
-                end: None,
-                center: None,
-                radius: 0.0,
-                points: pts,
-            });
+            place_fill(f, pts, &placed, &mut board, &names, report);
         }
     }
 
@@ -452,6 +424,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             );
         }
     }
+    // Once regions have given pads their shapes: the openings each pad's
+    // own expansion took away.
+    report_pad_openings(&placed, &board, report);
 
     for (ty, n) in &p.skipped {
         let (code, what) = match ty {
@@ -470,17 +445,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     Ok(board)
 }
 
-/// What a board does with a surface pad left with neither opening. A pad
-/// that lists neither mask nor paste may still get both when the board is
-/// fabricated, as a library pad does, so the loss is the user's to check.
-const NO_OPENING_ON_BOARD: &str = "; it is written with its copper layer alone, which may still open mask and paste when fabricated";
-
-const HOLE_MASK_KEPT: &str = "a drilled pad's own solder mask expansion removes its mask opening; drilled board pads list no mask layer, so this is not carried";
-
-const OPENING_FILL_OUTLINE: &str =
-    "a filled shape on a mask or paste layer outside a footprint is drawn as an outline";
-
-const BOARD_FILL_OUTLINE: &str = "a filled shape outside a footprint is drawn as an outline";
+/// A drilled pad lists no mask layer, and fabrication gives a pad that
+/// lists none its type's default: mask on both faces.
+const HOLE_MASK_KEPT: &str = "a drilled pad's own solder mask expansion removes its mask opening; a drilled pad lists no mask layer, so fabrication opens solder mask on both faces, the reverse of the source";
 
 const SPLIT_LINE_DROPPED: &str = "plane split line not imported: the plane is one pour on its net";
 
@@ -1095,29 +1062,8 @@ fn convert_pad(
             }
             vec!["TopCopper".into(), "BottomCopper".into()]
         }
-        _ => {
-            let open = openings(pad, size, true, &BOARD_CODES, report);
-            let (paste, mask) = if bottom {
-                ("BottomPaste", "BottomSolderMask")
-            } else {
-                ("TopPaste", "TopSolderMask")
-            };
-            let mut layers = vec![names.of(pad.common.layer)];
-            if open.paste {
-                layers.push(paste.into());
-            }
-            if open.mask {
-                layers.push(mask.into());
-            }
-            if !open.paste && !open.mask {
-                report.warn_detail(
-                    "pcb.pad_no_opening",
-                    format!("{}{NO_OPENING_ON_BOARD}", neither_opening(pad)),
-                    serde_json::json!({ "pad": pad.name, "footprint": fp.reference }),
-                );
-            }
-            layers
-        }
+        // Reported once the pad's shape is final (`report_pad_openings`).
+        _ => surface_layers(names.of(pad.common.layer), bottom, decide(pad, size, true)),
     };
     let drill = drilled.then(|| DrillDef {
         diameter: mm(pad.hole),
@@ -1810,6 +1756,7 @@ mod tests {
                 Pt::new(1050.0, 1950.0),
                 Pt::new(1050.0, 2050.0),
             ],
+            params: altium_format::Params::parse(b"|KIND=0|"),
             ..Default::default()
         });
         let mut report = Report::default();
@@ -1902,6 +1849,7 @@ mod tests {
                 Pt::new(1050.0, 1950.0),
                 Pt::new(1050.0, 2050.0),
             ],
+            params: altium_format::Params::parse(b"|KIND=0|"),
             ..Default::default()
         });
         let mut report = Report::default();
@@ -1956,9 +1904,134 @@ mod tests {
         assert!(
             report
                 .entries()
-                .any(|(m, n)| m == OPENING_FILL_OUTLINE && n == 1)
+                .any(|(m, n)| m == board_areas::OPENING_FILL_OUTLINE && n == 1)
         );
         assert!(board.zones.is_empty());
+    }
+
+    /// Copper a placed footprint's fill draws is board copper, which does
+    /// not move with the footprint: said so.
+    #[test]
+    fn a_footprint_copper_fill_is_board_copper_and_reported() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives.fills.push(apcb::Fill {
+            common: apcb::Common {
+                layer: Layer::TOP,
+                component: Some(0),
+                ..Default::default()
+            },
+            a: Pt::new(1080.0, 2040.0),
+            b: Pt::new(1120.0, 2060.0),
+            rotation: 0.0,
+        });
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.zones.len(), 1);
+        assert_eq!(board.zones[0].fill_type, "solid");
+        assert!(
+            report
+                .entries()
+                .any(|(m, n)| m == board_areas::FOOTPRINT_FILL_ZONE && n == 1)
+        );
+        assert!(
+            report
+                .items()
+                .iter()
+                .any(|i| i.code == "pcb.footprint_fill_zone")
+        );
+    }
+
+    /// An outline not read whole (holes, or data after its corners) is not
+    /// taken as a solid opening: reported, as the library refuses it.
+    #[test]
+    fn a_paste_region_with_holes_is_reported_not_filled() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer::TOP_PASTE,
+                component: Some(0),
+                ..Default::default()
+            },
+            outline: vec![
+                Pt::new(950.0, 1950.0),
+                Pt::new(1050.0, 1950.0),
+                Pt::new(1050.0, 2050.0),
+            ],
+            params: altium_format::Params::parse(b"|KIND=0|"),
+            outline_lossy: true,
+            ..Default::default()
+        });
+        // A linked region not read whole does not shape its pad either.
+        placeholder_pad(&mut doc);
+        let mut linked = linked_region(Layer::TOP, l_around(doc.primitives.pads[0].position));
+        linked.outline_lossy = true;
+        doc.primitives.regions.push(linked);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let fp = &board.footprints[0];
+        assert!(fp.graphics.is_empty());
+        assert_ne!(fp.pads[0].shape, PadShape::Custom);
+        let dropped: Vec<&crate::report::Item> = report
+            .items()
+            .iter()
+            .filter(|i| i.code == "pcb.footprint_region_dropped")
+            .collect();
+        assert_eq!(dropped.len(), 2);
+        assert!(dropped.iter().all(|i| {
+            i.detail["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("not read whole"))
+        }));
+    }
+
+    /// The 1 mil placeholder size of a pad whose shape is a region does not
+    /// decide its openings: a -1 mil mask expansion would take the
+    /// placeholder's opening away, not the outline's.
+    #[test]
+    fn a_shaped_pad_decides_its_openings_on_its_outline() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        placeholder_pad(&mut doc);
+        doc.primitives.pads[0].mask_expansion = Some(-1.0);
+        let outline = l_around(doc.primitives.pads[0].position);
+        doc.primitives
+            .regions
+            .push(linked_region(Layer::TOP, outline.clone()));
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let pad = &board.footprints[0].pads[0];
+        assert_eq!(pad.shape, PadShape::Custom);
+        assert_eq!(pad.layers, ["TopCopper", "TopPaste", "TopSolderMask"]);
+        assert!(
+            report
+                .items()
+                .iter()
+                .all(|i| i.code != "pcb.pad_mask_removed")
+        );
+        let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+        assert!(messages.contains(&board_areas::REGION_PAD_SHAPE));
+
+        // An expansion that removes the paste of the whole outline still
+        // removes it, and the report says what the pad lists.
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        placeholder_pad(&mut doc);
+        doc.primitives.pads[0].paste_expansion = Some(-3937.0);
+        doc.primitives
+            .regions
+            .push(linked_region(Layer::TOP, outline));
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(
+            board.footprints[0].pads[0].layers,
+            ["TopCopper", "TopSolderMask"]
+        );
+        let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+        assert!(messages.contains(&board_areas::REGION_PAD_SHAPE_NO_PASTE));
+        assert!(
+            report
+                .items()
+                .iter()
+                .any(|i| i.code == "pcb.pad_paste_removed")
+        );
     }
 
     /// A board arc read from start to end with the angle rising, in the
