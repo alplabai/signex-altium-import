@@ -3,6 +3,7 @@
 //! proven: `docs/FORMAT_NOTES.md`, "Design rules".
 
 use crate::bin::Reader;
+use crate::error::{Error, Result};
 use crate::params::Params;
 
 /// `RULEKIND` of the solder mask expansion rule.
@@ -62,6 +63,29 @@ impl Rule {
 pub struct Rules {
     pub rules: Vec<Rule>,
     pub unread: bool,
+    /// Why they do not read whole, when they do not.
+    pub error: Option<String>,
+}
+
+impl Rules {
+    fn stop(&mut self, e: Error) {
+        self.unread = true;
+        self.error = Some(e.to_string());
+    }
+}
+
+/// Read the `Rules6/Data` stream as the container gave it: a stream that
+/// does not read leaves the board without rules, marked unread, rather
+/// than failing the board (the rules are optional).
+pub fn rules_read(read: Result<Option<Vec<u8>>>) -> Rules {
+    match read {
+        Ok(data) => rules(data.as_deref()),
+        Err(e) => {
+            let mut out = Rules::default();
+            out.stop(e);
+            out
+        }
+    }
 }
 
 /// Read `Rules6/Data`; no stream is no rules.
@@ -72,13 +96,19 @@ pub fn rules(data: Option<&[u8]>) -> Rules {
     };
     let mut r = Reader::new(data, "Rules6");
     while !r.is_empty() {
-        let Ok(number) = r.u16("rule number") else {
-            out.unread = true;
-            break;
+        let number = match r.u16("rule number") {
+            Ok(n) => n,
+            Err(e) => {
+                out.stop(e);
+                break;
+            }
         };
-        let Ok(block) = r.block("rule record") else {
-            out.unread = true;
-            break;
+        let block = match r.block("rule record") {
+            Ok(b) => b,
+            Err(e) => {
+                out.stop(e);
+                break;
+            }
         };
         out.rules.push(Rule {
             number,
@@ -140,6 +170,17 @@ mod tests {
         let read = rules(Some(&data));
         assert!(read.unread);
         assert_eq!(read.rules.len(), 1);
+        assert!(read.error.is_some_and(|e| e.contains("Rules6")));
         assert!(rules(None).rules.is_empty() && !rules(None).unread);
+    }
+
+    /// A container fault on the stream marks the rules unread with the
+    /// fault's text; it does not fail the board.
+    #[test]
+    fn a_stream_that_does_not_read_is_no_rules_marked_unread() {
+        let read = rules_read(Err(Error::Malformed("bad sector chain".into())));
+        assert!(read.unread && read.rules.is_empty());
+        assert_eq!(read.error.as_deref(), Some("bad sector chain"));
+        assert_eq!(rules_read(Ok(None)), Rules::default());
     }
 }

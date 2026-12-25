@@ -6,7 +6,9 @@
 
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 use altium_format::sch::Pt;
+use signex_types::format::parse_pcb_layer;
 use signex_types::pcb::{BoardGraphic, Footprint, FpGraphic, Pad, PadShape, PcbBoard, Point};
+use signex_types::pcb_layer::BoardSide;
 use signex_types::pcb_pad_shape::outline_fault;
 use uuid::Uuid;
 
@@ -125,9 +127,12 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         }
         let fp = &board.footprints[slot];
         let open = decide(src, opening_size(src, &fp.pads[k]), true);
-        report_removed(src, open, true, &BOARD_CODES, report);
+        report_removed(src, open, true, None, &BOARD_CODES, report);
         if !open.paste && !open.mask {
-            let face = if src.common.layer == Layer::BOTTOM {
+            // The face the netlist gives the pad: its footprint's side (a
+            // free pad's holder is on top).
+            let side = parse_pcb_layer(&fp.layer).and_then(|l| l.side());
+            let face = if side == Some(BoardSide::Bottom) {
                 "bottom"
             } else {
                 "top"

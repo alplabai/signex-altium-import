@@ -12,7 +12,7 @@ use signex_types::pcb::Pad;
 use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskValue, PadMask};
 
-use crate::pad_openings::BOARD_CODES;
+use crate::pad_openings::{BOARD_CODES, decide, report_removed};
 use crate::report::Report;
 use crate::units::{MM_PER_MIL, mm};
 
@@ -72,24 +72,17 @@ pub(crate) fn report_modes(doc: &PcbDoc, report: &mut Report) {
 /// lists no mask layer: fabrication opens mask on both faces, each grown
 /// by the value on that face's copper ([`Pad::size_on`]).
 pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, report: &mut Report) {
-    let Some(e) = src.mask_expansion else {
-        return;
-    };
     for (face, layer) in [("top", CopperLayer::Top), ("bottom", CopperLayer::Bottom)] {
         let copper = out.size_on(layer);
-        if !src.mask_removed(Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL)) {
-            continue;
-        }
-        report.warn_detail(
-            BOARD_CODES.mask_removed,
-            format!(
-                "pad {} has no solder mask opening on its {face} face: its own solder mask expansion is {} mm",
-                src.name,
-                mm(e)
-            ),
-            serde_json::json!({ "pad": src.name, "expansion_mm": mm(e), "face": face }),
+        let open = decide(
+            src,
+            Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL),
+            false,
         );
-        report_netlist_open(src, face, report);
+        report_removed(src, open, false, Some(face), &BOARD_CODES, report);
+        if !open.mask {
+            report_netlist_open(src, face, report);
+        }
     }
 }
 
@@ -111,7 +104,11 @@ pub(crate) fn report_netlist_open(p: &apcb::Pad, face: &str, report: &mut Report
 /// report of every rule it cannot carry.
 pub(crate) fn mask_rule(doc: &PcbDoc, report: &mut Report) -> MaskExpansionRule {
     if doc.rules.unread {
-        report.warn("pcb.rules_unread", RULES_UNREAD);
+        report.warn_detail(
+            "pcb.rules_unread",
+            RULES_UNREAD,
+            serde_json::json!({ "error": doc.rules.error }),
+        );
     }
     let rules = &doc.rules.rules;
     MaskExpansionRule {
@@ -201,7 +198,11 @@ mod tests {
 
     fn board(rules: Vec<Rule>, unread: bool) -> PcbDoc {
         PcbDoc {
-            rules: Rules { rules, unread },
+            rules: Rules {
+                rules,
+                unread,
+                error: None,
+            },
             ..Default::default()
         }
     }
@@ -231,11 +232,13 @@ mod tests {
     #[test]
     fn a_narrower_rule_is_reported_and_the_highest_whole_board_one_wins() {
         let rules = vec![
-            rule(&format!(
-                "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=2|EXPANSION=4mil"
-            )),
+            // First in the stream but lower in priority: taking the first
+            // board-wide rule would give 2 mil.
             rule(&format!(
                 "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=3|EXPANSION=2mil"
+            )),
+            rule(&format!(
+                "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=2|EXPANSION=4mil"
             )),
             // Above the winner: it would apply to vias, so it is a loss.
             rule(

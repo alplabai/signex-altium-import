@@ -1907,6 +1907,27 @@ mod tests {
         assert_eq!(open[0].detail["pad"], "1");
         assert_eq!(open[0].detail["face"], "top");
 
+        // A free pad takes the netlist's face from its holder, which is on
+        // top, even when the pad is on the bottom.
+        let mut doc = one_pad_board(Layer::BOTTOM, 0.0);
+        let mut free = doc.primitives.pads[0].clone();
+        free.common.component = None;
+        free.name = "F".into();
+        free.paste_expansion = Some(-10.0);
+        free.mask_expansion = Some(-12.0);
+        doc.primitives.pads.push(free);
+        let mut report = Report::default();
+        convert(&doc, &mut report).expect("converts");
+        let faces: Vec<&serde_json::Value> = report
+            .items()
+            .iter()
+            .filter(|i| i.code == "pcb.pad_netlist_mask_open")
+            .map(|i| &i.detail)
+            .collect();
+        assert_eq!(faces.len(), 1, "{faces:?}");
+        assert_eq!(faces[0]["pad"], "F");
+        assert_eq!(faces[0]["face"], "top");
+
         // A pad that keeps its mask is not.
         let mut doc = one_pad_board(Layer::TOP, 0.0);
         doc.primitives.pads[0].paste_expansion = Some(-10.0);
@@ -2068,6 +2089,27 @@ mod tests {
             .expect("reads")
             .board;
         assert_eq!(back.options.mask_expansion, rule);
+    }
+
+    /// A container fault on the rules stream, read as the reader reads it,
+    /// still converts the board, with no rule, and reports it with the
+    /// fault's text.
+    #[test]
+    fn a_rules_stream_that_does_not_read_still_converts_the_board() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.rules = altium_format::pcb_rules::rules_read(Err(altium_format::Error::Malformed(
+            "bad sector chain".into(),
+        )));
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert!(board.options.mask_expansion.is_default());
+        let unread: Vec<&crate::report::Item> = report
+            .items()
+            .iter()
+            .filter(|i| i.code == "pcb.rules_unread")
+            .collect();
+        assert_eq!(unread.len(), 1);
+        assert_eq!(unread[0].detail["error"], "bad sector chain");
     }
 
     #[test]
