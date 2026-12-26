@@ -17,7 +17,7 @@ use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask
 use crate::board_bottom_mask::{
     report_drilled_bottom, report_rule_bottom_unheld, take_bottom_values,
 };
-use crate::board_drawn::DrawnFaces;
+use crate::board_drawn::{DrawnFaces, drilled_slot_held};
 use crate::board_paste::{
     PasteSizing, closes_any, report_paste_cache_differs, report_paste_rule_unused, take_no_paste,
 };
@@ -91,7 +91,7 @@ pub(crate) fn report_drilled_mask_drawn(
         if drawn.owns_mask(bottom) {
             // Held closed: the Gerber covers it, the netlist still marks
             // it open.
-            if crate::board_drawn::drilled_slot_held(src, out, &drawn, bottom) {
+            if drilled_slot_held(src, out, &drawn, bottom) {
                 report_netlist_open(src, face, report);
             }
             continue;

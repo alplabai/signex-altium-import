@@ -271,9 +271,6 @@ fn apply_surface_mask(
     }
 }
 
-/// One face's drawn solder mask on a drilled pad, which lists no mask
-/// layer: a slot on both faces is held by a value that closes both, a slot
-/// on one face where the board's own value closes it anyway.
 /// Whether the board holds drilled pad `src`'s slotted mask face (`bottom`
 /// or top) closed, as board pad `pad`: both faces are slotted (the pad's
 /// value closes them), or its own value already closes that face on the
@@ -297,6 +294,9 @@ pub(crate) fn drilled_slot_held(
     !decide(src, size, false).mask
 }
 
+/// One face's drawn solder mask on a drilled pad, which lists no mask
+/// layer: a slot on both faces is held by a value that closes both, a slot
+/// on one face where the board's own value closes it anyway.
 fn apply_drilled_mask(
     src: &apcb::Pad,
     pad: &mut Pad,
