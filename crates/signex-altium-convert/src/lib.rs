@@ -52,6 +52,7 @@ mod text;
 mod units;
 mod wire_joins;
 
+pub use overline::report_project_joins;
 pub use report::Report;
 
 /// The `generator` written into converted documents: a neutral id that
