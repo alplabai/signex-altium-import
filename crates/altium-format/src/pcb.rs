@@ -244,6 +244,10 @@ pub struct Pad {
     /// offset 120, value at 121, #44); `None` otherwise, when the bottom
     /// takes [`Pad::mask_expansion`].
     pub mask_expansion_bottom: Option<f64>,
+    /// The pad's solder mask is measured from its hole edge (#47): on its
+    /// own mask settings, bit 0x01 of the byte at offset 125. The opening
+    /// is then a disk of the hole's diameter plus twice the expansion.
+    pub mask_from_hole: bool,
     /// The shape codes of the main block as stored: top, mid, bottom.
     pub shape_codes: [u8; 3],
     /// The per-layer block, when the pad has one that reads whole.
@@ -993,6 +997,7 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         paste_rule_cache: expansion_in_mode(main, PASTE_MODE_AT, PASTE_VALUE_AT, MODE_RULE),
         mask_rule_cache: expansion_in_mode(main, MASK_MODE_AT, MASK_VALUE_AT, MODE_RULE),
         mask_expansion_bottom: manual_bottom_mask_expansion(main),
+        mask_from_hole: manual_mask_from_hole(main),
         shape_codes,
         ..Default::default()
     };
@@ -1047,6 +1052,18 @@ fn manual_bottom_mask_expansion(main: &[u8]) -> Option<f64> {
     let at = MASK_BOTTOM_VALUE_AT;
     let raw: [u8; 4] = main.get(at..at + 4)?.try_into().ok()?;
     Some(f64::from(i32::from_le_bytes(raw)) / 10_000.0)
+}
+
+/// Offset in the pad main block of the byte whose bit 0x01 says the solder
+/// mask is measured from the hole edge (#47).
+const MASK_FROM_HOLE_AT: usize = 125;
+
+/// Whether a pad on its own mask settings (mode 2 at 102) measures its
+/// solder mask from its hole edge; false under the rule or in a block too
+/// short to hold the byte.
+fn manual_mask_from_hole(main: &[u8]) -> bool {
+    main.get(MASK_MODE_AT) == Some(&MODE_MANUAL)
+        && main.get(MASK_FROM_HOLE_AT).is_some_and(|b| b & 0x01 != 0)
 }
 
 /// The expansion at `value_at` in mils when the mode byte at `mode_at` is
@@ -1329,6 +1346,25 @@ mod tests {
         };
         assert!(pad.mask_removed(Pt::new(20.0, 40.0)));
         assert!(!pad.paste_removed(Pt::new(20.0, 40.0)));
+    }
+
+    /// #47: bit 0x01 at 125 measures a manual pad's mask from its hole; the
+    /// rule's mode, a clear bit, other bits alone, or a short block do not.
+    #[test]
+    fn a_manual_pad_measures_its_mask_from_the_hole_by_a_bit() {
+        let mut main = vec![0u8; 126];
+        main[102] = 2;
+        assert!(!manual_mask_from_hole(&main), "clear");
+        main[125] = 0x01;
+        assert!(manual_mask_from_hole(&main));
+        main[125] = 0xFE;
+        assert!(!manual_mask_from_hole(&main), "other bits");
+        main[125] = 0x03;
+        assert!(manual_mask_from_hole(&main));
+        main[102] = 1;
+        assert!(!manual_mask_from_hole(&main), "rule mode");
+        main[102] = 2;
+        assert!(!manual_mask_from_hole(&main[..125]), "short");
     }
 
     /// #44: a manual pad's flag at 120 switches on the bottom expansion at

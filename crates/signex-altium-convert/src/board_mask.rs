@@ -455,6 +455,8 @@ pub(crate) fn with_rule_cache<'a>(
     };
     crate::board_tenting::take_rule_tenting(&mut out.doc, tenting);
     // A surface pad on the bottom takes its separate bottom value (#44).
+    // A mask measured from the hole edge, held as own values (#47).
+    crate::board_hole_mask::take_hole_masks(&mut out.doc, report);
     take_bottom_values(&mut out.doc);
     if rules.solder.bottom_differs {
         report_rule_bottom_unheld(doc, rules.solder.cache_reason(), report);

@@ -17,6 +17,7 @@ use signex_library::primitive::symbol::{
 };
 
 use crate::board_bottom_mask::{Kept, bottom_outcome, report_bottom, with_bottom_value};
+use crate::board_hole_mask::library_hole_mask;
 use crate::footprint_areas::{self, ProveJoin};
 use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
@@ -1054,7 +1055,9 @@ fn bounding_box(segs: &[([f64; 2], [f64; 2])]) -> Vec<[f64; 2]> {
 
 fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     // A surface pad on the bottom takes its separate bottom value (#44).
-    let own = with_bottom_value(p);
+    // A mask measured from the hole edge, held as own values (#47).
+    let held = library_hole_mask(p, report);
+    let own = with_bottom_value(&held);
     let p: &apcb::Pad = &own;
     let drilled = p.hole > 0.0;
     let bottom = p.common.layer == Layer::BOTTOM;

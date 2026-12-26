@@ -517,6 +517,37 @@ fn an_unplated_pad_bottom_value_is_judged_on_each_side_own_copper() {
     assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
 }
 
+/// #47: a round drilled library pad whose mask is measured from its hole
+/// (30 mil, +2 mil) on 60 mil copper takes the margin that grows it to the
+/// 34 mil disk, -13 mil; a rectangle keeps its own value, reported.
+#[test]
+fn a_library_pad_mask_from_the_hole_is_held_on_a_circle() {
+    let from_hole = |shape: apcb::PadShape| {
+        convert_with("Four pads", |f| {
+            let pad = &mut f.primitives.pads[1];
+            pad.common.layer = Layer::MULTI_LAYER;
+            (pad.hole, pad.plated) = (30.0, true);
+            (pad.shape_top, pad.shape_bottom) = (shape, shape);
+            let size = Pt::new(60.0, 60.0);
+            (pad.size_top, pad.size_mid, pad.size_bottom) = (size, size, size);
+            // One size and shape on every layer, as a library pad must be
+            // (shape code 1 round, 2 rectangle).
+            pad.layers = None;
+            let code = if shape == apcb::PadShape::Round { 1 } else { 2 };
+            pad.shape_codes = [code; 3];
+            pad.mask_mode = Some(2);
+            pad.mask_expansion = Some(2.0);
+            pad.mask_from_hole = true;
+        })
+    };
+    let (fp, report) = written(from_hole(apcb::PadShape::Round));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(-0.3302));
+    assert!(!codes(&report).contains(&"footprint.pad_mask_from_hole"));
+    let (fp, report) = written(from_hole(apcb::PadShape::Rect));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(0.0508));
+    assert!(codes(&report).contains(&"footprint.pad_mask_from_hole"));
+}
+
 /// #44: a footprint pad has one solder mask margin, the top one; a
 /// separate bottom value that differs is reported, an equal one is not.
 #[test]

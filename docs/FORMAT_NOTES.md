@@ -387,6 +387,19 @@ Pads under paste regions carry mode 2 and a value far below minus half the
 pad (-99999 mil, -1000 mm), which removes their own paste. Older blocks
 too short to hold offset 102 read as following the rule.
 
+A pad on its own mask settings (mode 2) may measure its solder mask from
+its hole edge (#47): bit 0x01 of the byte at offset 125. Its opening is
+then a disk of the hole's diameter plus twice its expansion, whatever its
+copper; under the rule the bit is ignored, and a block too short to hold
+the byte reads as clear.
+
+- **Open:** the offset, the bit and its meaning come from one read, not
+  yet from a capture with its fab outputs. If they mean something else, a
+  manual round drilled pad with the bit set gets its mask opening sized to
+  a disk the source does not open (or other pads are reported for
+  nothing), and a pad that does measure from its hole keeps its copper's
+  opening.
+
 A pad on its own mask settings (mode 2) may keep a separate bottom solder
 mask expansion (#44): a flag byte at offset 120 (nonzero = set) and the
 bottom value, an `i32` coordinate, at 121. With the flag set, the bottom
