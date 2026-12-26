@@ -308,6 +308,31 @@ fn parts_with_no_value_yet_are_one_line_per_sheet() {
         "{}",
         report.items()[0].message
     );
+    // Two single-unit parts not yet numbered are two parts, as are two
+    // that share a designator by mistake.
+    let mut unnumbered = doc(2);
+    for c in &mut unnumbered.components {
+        c.designator = Some(text("U?"));
+    }
+    let mut report = Report::default();
+    convert(&unnumbered, &SchOptions::default(), &mut report);
+    let message = &report.items()[0].message;
+    assert!(
+        message.starts_with("2 parts have no value yet"),
+        "{message}"
+    );
+    assert!(message.ends_with(": U?, U?"), "{message}");
+    let mut shared = doc(2);
+    for c in &mut shared.components {
+        c.designator = Some(text("U5"));
+    }
+    let mut report = Report::default();
+    convert(&shared, &SchOptions::default(), &mut report);
+    let message = &report.items()[0].message;
+    assert!(
+        message.starts_with("2 parts have no value yet"),
+        "{message}"
+    );
     // The two units of one part are one part, named once.
     let unit = |id: i32| Component {
         part_count: 2,
@@ -378,6 +403,9 @@ fn symbols_with_no_value_yet_are_one_line_per_library() {
         serde_json::json!(["lib:RX", "lib:RY"])
     );
     assert_eq!(item.detail["ids"].as_array().map(Vec::len), Some(2));
+    // The line is the library's, not its first symbol's.
+    assert_eq!(item.source, "lib");
+    assert_eq!(item.id, None);
 }
 
 /// #100: `=Description` reads the component's own description after its

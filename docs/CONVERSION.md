@@ -63,9 +63,10 @@ component's own description, then the sheet's parameters, then the
 project's (#100). For the part's value only (its `Value` and `Comment`),
 a component's `Value` is its own, as the source's compiled value: a sheet
 or project `Value` never answers it there; the component's other fields
-and drawn texts still read the sheet's and the project's. Sheet text looks at the sheet's and the project's; a library
-symbol and a library part have only their own (and their description). A value that is a reference itself is
-followed. A reference nothing answers stays as it is written and is reported
+and drawn texts still read the sheet's and the project's. Sheet text looks
+at the sheet's and the project's; a library symbol and a library part have
+only their own (and their description). A value that is a reference itself
+is followed. A reference nothing answers stays as it is written and is reported
 (`sch.reference_unresolved`, `symbol.reference_unresolved`,
 `part.reference_unresolved`); a title block field that holds one stays empty.
 A component `Comment` that refers to `Value` (directly or through a chain)
@@ -753,13 +754,14 @@ requires parameters the part lacks, one `info` item lists them
   part had none of its own; the part's value now takes its own `Value`
   only, as the source's compiled value, so such a part gets no value and
   is reported. Its other fields and drawn texts still read the sheet's
-  and the project's `Value`. `=Description` now reads the component's own description
-  after its parameters and before the sheet's. The "no value yet" report
-  is one line per library or sheet naming its symbols or parts ("3 parts
-  have no value yet (...): U1, U2, U3"), was one line per symbol or part
-  ("Comment is =Value and the part has no Value; its value is left
-  empty"). Other unresolved references keep their warning. The legacy
-  goldens do not change.
+  and the project's `Value`. `=Description` now reads the component's
+  own description after its parameters and before the sheet's. The "no
+  value yet" report is one line per library or sheet naming its symbols
+  or parts, the units of one part once ("3 parts have no value yet
+  (...): U1, U2, U3"); it was one line per symbol or part ("Comment is
+  =Value and the part has no Value; its value is left empty"). Other
+  unresolved references keep their warning. The legacy goldens do not
+  change.
 
 - **Board dimensions (#97, #83).** A board's dimensions were skipped
   without a word. Linear dimensions along a quarter turn or their own

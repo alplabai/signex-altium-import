@@ -57,6 +57,8 @@ pub fn symbols_scoped(
         "symbol",
         "symbols",
     );
+    // The merged line is the library's, not its first symbol's.
+    report.rescope_since(from, "symbol.comment_value_unset", library);
     out
 }
 

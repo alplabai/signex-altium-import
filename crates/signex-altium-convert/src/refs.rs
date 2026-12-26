@@ -68,8 +68,8 @@ const NAMED_OWNERS: usize = 8;
 
 /// Merge the "no value yet" lines of `code` after the first `from` items
 /// into one per file (#100), naming the owners; `noun` / `nouns` name
-/// what has no Value. Units of one part share a designator: an owner is
-/// named and counted once. The detail lists every owner (`owners`;
+/// what has no Value. The units of one multi-unit part (the same detail
+/// `part`) are named and counted once. The detail lists every owner (`owners`;
 /// `owner` too for one), each line's `sources` and `ids` where the site
 /// scoped them (a library's symbols), and `items` counts the lines.
 pub(crate) fn merge_value_unset(
@@ -84,17 +84,23 @@ pub(crate) fn merge_value_unset(
         code,
         |_| Some(String::new()),
         |group| {
+            // Lines of one multi-unit part (the same detail `part`) are one
+            // owner; every other line is an owner of its own, so two `U?`
+            // parts, or two parts that share a designator by mistake, stay
+            // two.
             let mut owners: Vec<String> = Vec::new();
+            let mut parts_seen: Vec<&serde_json::Value> = Vec::new();
             for i in group {
-                match i.detail["owner"].as_str().map(str::trim) {
-                    Some(o) if !o.is_empty() => {
-                        if !owners.iter().any(|seen| seen == o) {
-                            owners.push(o.to_string());
-                        }
+                if let Some(part) = i.detail.get("part") {
+                    if parts_seen.contains(&part) {
+                        continue;
                     }
-                    // An unnamed part is its own: never merged with another.
-                    _ => owners.push("(unnamed)".to_string()),
+                    parts_seen.push(part);
                 }
+                owners.push(match i.detail["owner"].as_str().map(str::trim) {
+                    Some(o) if !o.is_empty() => o.to_string(),
+                    _ => "(unnamed)".to_string(),
+                });
             }
             let sources: Vec<&str> = (group.iter())
                 .map(|i| i.source.as_str())
@@ -254,6 +260,15 @@ impl Params {
     pub(crate) fn report_comment_unset(comp: &Component, report: &mut Report) {
         let owner = comp.designator.as_ref().map_or("", |d| d.text.as_str());
         report_value_unset("sch.comment_value_unset", "part", owner, report);
+        // A unit of a multi-unit part names the part (the crate's one-part
+        // rule, `part_value::key`), so its units merge into one owner.
+        if let Some((designator, library)) = crate::part_value::key(comp) {
+            report.tag_since(
+                report.items().len() - 1,
+                "part",
+                serde_json::json!([designator, library]),
+            );
+        }
     }
 
     /// As [`Params::find`]; an unresolved reference is reported and stays as
