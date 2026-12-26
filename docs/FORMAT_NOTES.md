@@ -452,7 +452,26 @@ draw it, but the source's outputs do not.
   (reported) or, where another pad happens to lie under it, links the
   wrong pad, whose paste opening it then replaces. A `PADINDEX` of 0 that
   means "no pad" would link the board's first pad where it lies under the
-  region.
+  region. On one board a copper region's `PADINDEX` was measured to count
+  pad records from 1 ("Copper regions linked to a pad"); if opening regions
+  count the same way, this reading names the pad after the right one.
+
+### Copper regions linked to a pad
+
+On a board, a copper region's `PADINDEX` names its pad by record: the
+pad's place among the records of the board's pad stream (`Pads6`), from
+1 (`Pad::record`, `Region::pad_record`). Measured on one board: all 66 of
+its custom pads are top-layer kind-0 regions in no component, with no
+holes and nothing after their corners, and each region's `PADINDEX`
+names, by record, a placeholder pad whose centre lies in the region
+(66/66). The conversion gives that pad the region as its outline (#48),
+in a placed footprint before searching by place.
+
+- **Open:** measured on one board only, whose pads are all in one pad
+  stream in one order. A board that stores pads otherwise (another stream,
+  or records the reader skips) would make the record name another pad; the
+  pad must still be a surface pad on the region's layer that the region
+  covers, else the region stays copper, reported.
 - With a custom mask shape on its face, a linked solder mask region is
   the opening, as a paste one is: the pad lists no mask layer there.
 - **Open:** what a solder mask region linked to a pad does to the opening

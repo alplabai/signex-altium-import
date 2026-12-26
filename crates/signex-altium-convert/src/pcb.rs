@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::board_areas::{
     PlacedPads, RegionRoute, place_fill, place_region, region_route, report_pad_openings,
-    surface_layers,
+    shape_free_pad, surface_layers,
 };
 use crate::board_drawn::{apply_drawn, drawn_openings};
 use crate::board_mask::{
@@ -438,6 +438,13 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
         if route == RegionRoute::Footprint {
             place_region(r, &pts, &placed, &mut board, &names, report);
+            continue;
+        }
+        // A copper region in no component linked to a pad shapes it (#48);
+        // one that cannot stays board copper, below.
+        if route == RegionRoute::FreePadShape
+            && shape_free_pad(r, &pts, &placed, &mut board, &names, report)
+        {
             continue;
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
@@ -1818,7 +1825,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A board's pad link is not read, so a region over two pads of its
+    /// A pad link that names no pad by record (these pads have none) leaves
+    /// the search by place, so a region over two pads of its
     /// component is not given to either: it is reported.
     #[test]
     fn a_linked_region_over_two_pads_is_reported_not_guessed() {
