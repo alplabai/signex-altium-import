@@ -235,13 +235,13 @@ fn pad(r: &mut Reader) -> Result<Pad> {
 /// Offsets in the pad main block of the paste and mask mode bytes and of
 /// the expansions they qualify. Layout: `docs/FORMAT_NOTES.md`, "Pad mask
 /// and paste expansion".
-const PASTE_MODE_AT: usize = 101;
-const PASTE_VALUE_AT: usize = 86;
-const MASK_MODE_AT: usize = 102;
-const MASK_VALUE_AT: usize = 90;
+pub(super) const PASTE_MODE_AT: usize = 101;
+pub(super) const PASTE_VALUE_AT: usize = 86;
+pub(super) const MASK_MODE_AT: usize = 102;
+pub(super) const MASK_VALUE_AT: usize = 90;
 
 /// Mode byte 1: the stored expansion is the value the rule gave the pad.
-const MODE_RULE: u8 = 1;
+pub(super) const MODE_RULE: u8 = 1;
 /// Mode byte 2 (manual): the stored expansion is the pad's own.
 const MODE_MANUAL: u8 = 2;
 

@@ -17,8 +17,9 @@ mod records;
 
 #[cfg(test)]
 use records::{
-    apply_size_and_shape, expansion_in_mode, manual_bottom_mask_expansion, manual_mask_expansion,
-    manual_mask_from_hole, manual_paste_expansion, region,
+    MASK_MODE_AT, MASK_VALUE_AT, MODE_RULE, PASTE_MODE_AT, PASTE_VALUE_AT, apply_size_and_shape,
+    expansion_in_mode, manual_bottom_mask_expansion, manual_mask_expansion, manual_mask_from_hole,
+    manual_paste_expansion, region,
 };
 use records::{board, component, polygon, wide_strings};
 pub use records::{parse_primitives, text_records};
