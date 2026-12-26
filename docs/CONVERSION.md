@@ -50,6 +50,9 @@ Each approximation is also counted in the run's report.
 | Harness type of a port or sheet entry | the type of the harness it lies on; a sheet entry's is also stored in `entry_types` |
 | `.Harness` files of a project | `harness_definitions` in the `.snxprj` |
 | No ERC | no-ERC directive |
+| Note | a framed rich text note ("Notes, parameter sets and blankets" below; #78) |
+| Parameter set | a Differential Pair or Net Parameters directive at its foot, or its class on a blanket (below; #78) |
+| Blanket | a Net Blanket directive (below; #78) |
 | Lines, polylines, polygons, rectangles, arcs, ellipses, text | drawings and text notes |
 | Sheet parameters | title block (`title`, `rev`, `date`, `company`, …), and the source for parameter references |
 
@@ -95,6 +98,51 @@ marker: the symbol or part gets no value from it, and it is reported as info
   body undo that. Text covers the source's box in all 8 placements. A part's
   vertical text always reads down in Signex; one that reads up in the source
   covers the same box but reads down. Upside-down text is written upright.
+
+**Notes, parameter sets and blankets (#78).** Format notes:
+`docs/FORMAT_NOTES.md`, same title.
+
+- *Note.* A text note at the frame's top-left, sized as a fixed box of the
+  frame, with the margin as padding (50 mil when none is stored), the text
+  at the top, the font size of its `FontID`. `Alignment` 0 is centred, 1
+  left and 2 right; one description of the format numbers 0 left and 1
+  centre, so this is graded M, and a test holds that a stored 1 is left. A
+  plain note ignores its frame and box, so the note is a rich (Typst) note:
+  its text is escaped for Typst (each markup character behind a backslash,
+  each line break a forced break) so it reads as written. That escaping is
+  the importer's choice; leading spaces of a line collapse there. The frame
+  is filled in the paper's tone, or a border alone when the note's fill is
+  white. Every note is reported (`sch.note_not_carried`): its author, its
+  collapsed state, its own fill, border and text colours, its folded corner
+  and shadow, and its word-wrap and clip switches have no place.
+- *Parameter set.* One directive per set at its foot: a set with
+  `ClassName` becomes a Net Parameters directive with that net class, and a
+  `DifferentialPairClassName` without a pair becomes its diff-pair class. A
+  pair set (`DifferentialPair=True`) becomes a Differential Pair of its
+  pair class. The source puts one pair set on each half; Signex lists a
+  pair once per directive, so the two become one, at the positive half's
+  set (`_P`, `DP`, `+`, named by a net label on the set's wire), or at the
+  first in record order when the halves cannot be told. The other set is
+  reported (`sch.diff_pair_merged`, its place); sets with no net names pair
+  with the nearest pair set within 300 mil. Two pair classes that differ
+  keep the positive half's (`sch.diff_pair_class_mismatch`, both names); a
+  set with none takes the other's. A pair set with a `ClassName` also gives
+  a Net Parameters directive. Every set is reported for its flag's
+  orientation, style (large, tiny), colour and label
+  (`sch.directive_not_carried`); a `Rule` child (`sch.directive_rule_dropped`),
+  a `CompClassName` or a child no directive reads
+  (`sch.directive_child_dropped`), and a visible child's text
+  (`sch.directive_text_dropped`) are reported too. Parameter records owned
+  by a record that is not lifted are reported as `sch.record_dropped`
+  (record 41), no longer dropped silently.
+- *Blanket.* A Net Blanket over its outline's bounding box: exact for a
+  rectangle, reported for any other outline (`sch.blanket_bounding_box`).
+  Its outline colour, fill, line style and collapsed state are reported
+  (`sch.blanket_style_not_carried`); one with no vertices is not imported
+  (`sch.blanket_no_outline`). A `ClassName` set on its outline (on a
+  vertex or an edge) gives the blanket its net class and is no directive of
+  its own; nothing in the file links them, so it is reported as inferred
+  (`sch.blanket_class_inferred`, graded L).
 
 **Contact connections.** Altium connects objects that merely touch: a
 power port dropped on a pin, two pins tip to tip, a label on a pin.
@@ -619,6 +667,13 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Notes, parameter sets and blankets (#78).** Notes (209), parameter
+  sets (43) and blankets (225) were each reported as "schematic record
+  type N not imported", and the parameters a set owns were dropped with no
+  report. Notes are now framed rich text notes, sets Differential Pair or
+  Net Parameters directives (a pair's two sets one directive), and blankets
+  Net Blankets; what each loses is reported. A parameter owned by any other
+  record that is not lifted is now reported as record type 41.
 - **Pour island removal (#3).** A pour kept every island of its fill.
   It now takes the source's settings: islands touching no copper of its
   net are dropped unless the source turns that off, and islands under
@@ -1038,7 +1093,18 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
 | `sch.bezier_polygon` | approximated | Sheet bezier imported as its control polygon |
 | `sch.image_dropped` | dropped | Embedded image not imported |
-| `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
+| `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) owned by a record that is not lifted (#78) |
+| `sch.note_not_carried` | approximated | A note imported as a framed text note without its author, collapsed state, own colours, folded corner or shadow (#78; detail `author`, `collapsed`, `fill`, `border`, `text_color`, `word_wrap`, `clip`) |
+| `sch.directive_not_carried` | approximated | A parameter set imported without its flag's orientation, style, colour or label (#78; detail `name`, `orientation`, `style`, `color`) |
+| `sch.directive_rule_dropped` | dropped | A `Rule` parameter of a parameter set not imported (#78; detail `name`, `text`) |
+| `sch.directive_child_dropped` | dropped | A `CompClassName` parameter, or one no directive reads, of a parameter set not imported (#78; detail `name`, `text`) |
+| `sch.directive_text_dropped` | dropped | A visible parameter of a parameter set whose text is not drawn (#78; detail `name`, `text`) |
+| `sch.diff_pair_merged` | approximated | The pair set on the other half of a pair merged into the pair's one directive (#78; detail `kept`, `merged`: positions in mm) |
+| `sch.diff_pair_class_mismatch` | approximated | The two sets of a pair name different pair classes; the positive half's is kept (#78; detail `kept`, `dropped`) |
+| `sch.blanket_bounding_box` | approximated | A blanket outline that is not a rectangle imported as its bounding box (#78; detail `vertices`) |
+| `sch.blanket_style_not_carried` | approximated | A blanket imported without its outline colour, fill, line style or collapsed state (#78; detail `color`, `fill`, `line_style`, `collapsed`) |
+| `sch.blanket_no_outline` | dropped | A blanket with no outline vertices not imported (#78) |
+| `sch.blanket_class_inferred` | approximated | A blanket's net class taken from a parameter set on its outline, inferred from where the set stands (#78; detail `class`) |
 | `sch.junction_added` | info | A junction added where a wire end, bend point, pin end or power port lies on the middle of a wire, which the source joins there (detail `x`, `y` in mm, `objects`, `wires`: the directions through the point, `crossing`: two or more, so all are one net) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
 | `sch.harness_label_stub` | info | A harness signal's global label placed at the end of an added 100 mil stub: its net has no loose end (detail `name`, `x`, `y` in mm) |

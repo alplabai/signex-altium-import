@@ -141,6 +141,8 @@ pub(crate) fn lift(
                         out.wires.push(run);
                     }
                 }
+                // Read by `sch_directives::blankets` (#78).
+                kind::BLANKET => {}
                 _ if in_additional => *skipped.entry(rec).or_default() += 1,
                 _ => {}
             }

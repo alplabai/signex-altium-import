@@ -27,7 +27,10 @@ use crate::report::Report;
 use crate::sheet_text;
 use crate::units::{MM_PER_PT, deg, mm};
 
+mod blankets;
+mod directives;
 mod graphics;
+mod notes;
 mod sheets;
 
 use graphics::lib_graphic;
@@ -171,6 +174,9 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     for shape in &doc.shapes {
         sheet_shape(shape, &frame, &doc.setup, &params, &mut sheet, report);
     }
+    // Notes, blankets and parameter sets (#78).
+    notes::add_notes(&doc.notes, &doc.setup, &frame, &mut sheet, report);
+    directives::add_directives(doc, &frame, &mut sheet.directives, report);
     for (kind, n) in &doc.skipped {
         let (code, what) = match *kind {
             altium_format::sch::kind::IMAGE => ("sch.image_dropped", "embedded image".to_string()),

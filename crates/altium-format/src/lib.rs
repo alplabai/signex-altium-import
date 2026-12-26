@@ -27,7 +27,9 @@ mod pcb_pad_corners;
 pub mod pcb_rules;
 pub mod prj;
 pub mod sch;
+pub mod sch_directives;
 pub mod sch_harness;
+mod sch_shape;
 pub mod sch_stream;
 
 pub use container::Container;
