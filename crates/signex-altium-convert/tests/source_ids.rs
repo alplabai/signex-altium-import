@@ -59,8 +59,7 @@ fn a_re_import_keeps_footprint_ids() {
 fn a_re_import_keeps_symbol_and_child_sheet_ids() {
     let (symbols, sheets) = sheet_ids("simple.SchDoc");
     assert!(!symbols.is_empty() && !sheets.is_empty());
-    // Every symbol keeps its id: parts by their source id, power ports by
-    // their place in the file.
+    // Every symbol keeps its id: parts and power ports by their source id.
     let again = sheet_ids("simple.SchDoc");
     assert_eq!(symbols, again.0);
     assert_eq!(sheets, again.1, "the child sheet, so its instance path");
@@ -69,4 +68,36 @@ fn a_re_import_keeps_symbol_and_child_sheet_ids() {
     assert_eq!(symbols, sheet_ids("Simple.SchDoc").0);
     let moved = sheet_ids("sub/simple.SchDoc");
     assert!(symbols.iter().all(|s| !moved.0.contains(s)));
+}
+
+/// #89 review: power ports are keyed by their own source id, so deleting
+/// or reordering one does not re-id the others.
+#[test]
+fn power_port_ids_survive_a_delete_and_a_reorder() {
+    let doc = SchDoc::open(sample("simple.SchDoc")).unwrap();
+    let power: Vec<_> = doc.power_ports.iter().filter(|p| !p.cross_sheet).collect();
+    assert!(power.len() >= 2, "the sample has power ports");
+    assert!(power.iter().all(|p| !p.unique_id.trim().is_empty()));
+    let ids_of = |doc: &SchDoc| -> Vec<(String, Uuid)> {
+        let opts = SchOptions {
+            document: "simple.SchDoc".into(),
+            ..Default::default()
+        };
+        let sheet = signex_altium_convert::sch::convert(doc, &opts, &mut Report::default());
+        // Power-port symbols follow the parts, in the ports' order.
+        let ports = doc.power_ports.iter().filter(|p| !p.cross_sheet);
+        let first = doc.components.len();
+        ports
+            .zip(&sheet.symbols[first..])
+            .map(|(p, s)| (p.unique_id.clone(), s.uuid))
+            .collect()
+    };
+    let all = ids_of(&doc);
+    let mut fewer = doc.clone();
+    fewer.power_ports.remove(0);
+    fewer.power_ports.reverse();
+    for (source, id) in ids_of(&fewer) {
+        let before = all.iter().find(|(s, _)| *s == source).map(|(_, i)| *i);
+        assert_eq!(before, Some(id), "{source}");
+    }
 }

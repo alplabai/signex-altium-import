@@ -103,7 +103,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
         sheet.symbols.push(symbol);
     }
     ids.report("sch.source_id_fallback", "symbol", report);
-    let power_ids = crate::source_ids::SourceIds::new(&opts.document, "power port");
+    let mut power_ids = crate::source_ids::SourceIds::new(&opts.document, "power port");
     for (i, pp) in doc
         .power_ports
         .iter()
@@ -111,9 +111,10 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
         .filter(|(_, p)| !p.cross_sheet)
     {
         let mut symbol = power_port(pp, &frame, &mut libs);
-        symbol.uuid = power_ids.indexed(i);
+        symbol.uuid = power_ids.id(&pp.unique_id, "", i);
         sheet.symbols.push(symbol);
     }
+    power_ids.report("sch.source_id_fallback", "power port", report);
     sheet.lib_symbols = libs.symbols.into_iter().collect();
 
     for run in &doc.wires {

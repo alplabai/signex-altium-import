@@ -373,7 +373,7 @@ fn convert_project(
     let mut texts: Vec<(&String, String)> = Vec::new();
     for ((path, doc), name) in sheets.iter().zip(&sheet_names) {
         opts.sheet_name = stem(path);
-        opts.document = project_path(project_dir, path);
+        opts.document = project_path(project_dir, &prj, path);
         let sheet = signex_altium_convert::sch::convert(doc, &opts, report);
         entries.push(SheetEntry {
             name: stem(path),
@@ -395,7 +395,7 @@ fn convert_project(
         );
     }
     for ((path, doc), name) in boards.iter().zip(&board_names) {
-        let document = project_path(project_dir, path);
+        let document = project_path(project_dir, &prj, path);
         let board = signex_altium_convert::pcb::convert_document(doc, &document, report)
             .with_context(|| format!("converting {}", path.display()))?;
         texts.push((name, SnxPcb::new(board).write_string()?));
@@ -460,11 +460,16 @@ fn stem(p: &Path) -> String {
 
 /// A document's key for its derived ids: its path relative to the project
 /// folder, else (outside it) its file name.
-fn project_path(project_dir: &Path, p: &Path) -> String {
-    p.strip_prefix(project_dir)
-        .ok()
-        .and_then(|r| r.to_str())
-        .map(str::to_string)
+fn project_path(project_dir: &Path, prj: &Project, p: &Path) -> String {
+    if let Some(r) = p.strip_prefix(project_dir).ok().and_then(|r| r.to_str()) {
+        return r.to_string();
+    }
+    // An absolute path in the project: the project's own listed string
+    // (already `/`-separated), so same-named copies stay apart and every
+    // system gives the same key.
+    (prj.documents.iter())
+        .find(|d| project_dir.join(d) == p)
+        .cloned()
         .unwrap_or_else(|| file_name(p))
 }
 

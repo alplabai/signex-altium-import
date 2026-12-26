@@ -17,15 +17,30 @@ const NAMESPACE: Uuid = Uuid::from_u128(0x3f6a_c1d2_7b84_4e19_a5c0_5d2e_8b71_f4a
 
 /// The key of a document: its path relative to the project, `/`-separated
 /// and lower case (the source tool's file names are not case-sensitive),
-/// or its file name for a document opened alone.
+/// or its file name for a document opened alone. Normalised lexically:
+/// `a/./b`, `a//b` and `a/x/../b` are all `a/b`.
 pub fn document_key(path: &str) -> String {
-    path.replace('\\', "/")
-        .trim_start_matches("./")
-        .to_lowercase()
+    let path = path.replace('\\', "/").to_lowercase();
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                // Above the project's own folder stays as written.
+                if parts.last().is_some_and(|p| *p != "..") {
+                    parts.pop();
+                } else {
+                    parts.push("..");
+                }
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
 }
 
-/// The ids of one kind of item (`footprint`, `symbol`, `sheet`) in one
-/// document.
+/// The ids of one kind of item in one document: `footprint`, `free pad`,
+/// `symbol`, `power port` or `sheet` (a child sheet).
 pub struct SourceIds {
     document: Uuid,
     kind: &'static str,
@@ -83,6 +98,22 @@ impl SourceIds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_key_is_normalised_lexically() {
+        let want = "a/b.schdoc";
+        for path in [
+            "a/b.SchDoc",
+            "./a/b.SchDoc",
+            "a/./b.SchDoc",
+            "a//b.SchDoc",
+            "a/x/../b.SchDoc",
+            "a\\b.SchDoc",
+        ] {
+            assert_eq!(document_key(path), want, "{path}");
+        }
+        assert_eq!(document_key("../shared/c.SchDoc"), "../shared/c.schdoc");
+    }
 
     #[test]
     fn the_same_document_and_source_id_give_the_same_id() {
