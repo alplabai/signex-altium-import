@@ -15,7 +15,13 @@ pub(crate) fn near(a: Pt, b: Pt) -> bool {
 }
 
 /// Whether `p` is closer than `reach` to the segment.
-fn touches(p: Pt, (a, b): Segment, reach: f64) -> bool {
+fn touches(p: Pt, segment: Segment, reach: f64) -> bool {
+    let f = foot_on(p, segment);
+    (p.x - f.x).hypot(p.y - f.y) < reach
+}
+
+/// The point of `a`..`b` nearest to `p`.
+fn foot_on(p: Pt, (a, b): Segment) -> Pt {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len2 = dx * dx + dy * dy;
     let t = if len2 > 0.0 {
@@ -23,7 +29,7 @@ fn touches(p: Pt, (a, b): Segment, reach: f64) -> bool {
     } else {
         0.0
     };
-    (p.x - a.x - t * dx).hypot(p.y - a.y - t * dy) < reach
+    Pt::new(a.x + t * dx, a.y + t * dy)
 }
 
 /// How many directions `segments` run in; segments along one line count
@@ -162,15 +168,32 @@ impl SegmentIndex {
 
     /// The numbers of the segments `p` lies on, in order, each once.
     pub(crate) fn at(&self, p: Pt) -> Vec<usize> {
+        let mut out: Vec<usize> = self.touching(p).iter().map(|s| s.id).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The point of a segment `p` lies on nearest to it: `p` moved onto the
+    /// line (#31). Ties go to the first segment by number.
+    pub(crate) fn foot(&self, p: Pt) -> Option<Pt> {
+        let mut spans = self.touching(p);
+        spans.sort_by_key(|s| s.id);
+        let feet = spans.into_iter().map(|s| foot_on(p, s.segment));
+        let distance = |q: &Pt| (q.x - p.x).hypot(q.y - p.y);
+        feet.min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    }
+
+    fn touching(&self, p: Pt) -> Vec<&Span> {
         let mut out = Vec::new();
-        let mut search = |list: &[Span], v: f64| {
+        let mut search = |list: &'_ [Span], v: f64| {
             let end = list.partition_point(|s| s.from <= v + self.reach);
             for s in list[..end].iter().rev() {
                 if s.furthest < v - self.reach {
                     break;
                 }
                 if touches(p, s.segment, self.reach) {
-                    out.push(s.id);
+                    out.push(s);
                 }
             }
         };
@@ -182,8 +205,6 @@ impl SegmentIndex {
             }
         }
         search(&self.slanted, p.x);
-        out.sort_unstable();
-        out.dedup();
         out
     }
 }

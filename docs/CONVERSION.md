@@ -41,7 +41,7 @@ Each approximation is also counted in the run's report.
 | Net label | `Label` (net) |
 | Power port | Power `Symbol` with `lib_id` `power:<style>` and the net name as value. |
 | Off-sheet connector | global `Label` |
-| Port | `Label`, hierarchical when the design has sheet symbols, otherwise global. Override with `--ports`. Placed at whichever end of the port something touches, its body over the port's. An end touches a wire end, pin end or harness point within 0.5 mil on each axis, or within 2 mil on a sheet in metric units (`Display_Unit` odd), the source's own match; the label is placed on the point it touched, not the port's computed end, which can carry a fraction (#31). A port that touches nothing, with an end within 10 mil of such a point, is reported (`sch.port_end_unmatched`). **Open:** a port with wires at both ends is one short wire in the source; its label joins one end only. |
+| Port | `Label`, hierarchical when the design has sheet symbols, otherwise global. Override with `--ports`. Placed at whichever end of the port something touches, its body over the port's. An end touches a wire end, pin end or harness point within 0.5 mil on each axis, or within 2 mil on a sheet in metric units (`Display_Unit` odd), the source's own match; the label is placed on the point it touched, not the port's computed end, which can carry a fraction (#31). An end within that box of a wire's or harness line's middle, and of no end, is moved onto that line (its nearest point), so the label and the harness bundle meet there. A port that touches nothing, with an end within 10 mil of such a point, is reported (`sch.port_end_unmatched`). **Open:** a port with wires at both ends is one short wire in the source; its label joins one end only. |
 | Sheet symbol and entries | `ChildSheet` and `SheetPin`, file name rewritten to the converted `.snxsch` |
 | Harness connector, its entries and its type | `HarnessConnector` with `HarnessEntry` rows ("Signal harnesses" below) |
 | Signal harness line | `HarnessWire` |
@@ -175,7 +175,9 @@ display modes other than the one in use.
   wire end or bend point, the nearest to the entry first), in the first
   direction where the stub touches nothing (away from the connector, then
   across, then toward it): no wire, bus or harness line, pin end, junction,
-  label, sheet entry, connector body or symbol body; a junction is added
+  label, sheet entry, no-connect or no-ERC mark, pin line, sheet symbol,
+  connector body or symbol body, an edge or a stub placed before it; a
+  junction is added, unless one is there,
   where the stub's start then has three wire ends (#31,
   `sch.harness_label_stub`, info). Only when no stub is clear does it go on
   the entry, pointing away from the connector, over its wire
@@ -619,7 +621,8 @@ requires parameters the part lacks, one `info` item lists them
   (`sch.harness_label_on_wire`).
 - **Port ends (#31).** On a sheet in metric units a port end touches what
   lies within 2 mil of it, as in the source (0.5 mil, as before, in
-  imperial units), and the label is placed on the point the end touched.
+  imperial units), and the label is placed on the point the end touched,
+  or on the line whose middle it touched.
   A near miss is reported (`sch.port_end_unmatched`).
 - **Joins on the middle of a wire (#28).** A wire end or bend point, a shown
   pin's end or a power port on the middle of a wire with no junction was

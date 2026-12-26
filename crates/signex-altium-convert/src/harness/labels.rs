@@ -5,14 +5,14 @@
 use std::collections::{HashMap, HashSet};
 
 use altium_format::sch::{Pin, Pt, SchDoc};
-use altium_format::sch_harness::{HarnessConnector, HarnessEntry};
+use altium_format::sch_harness::HarnessConnector;
 use signex_types::schematic::{
     Label, LabelType, Point, SCHEMATIC_TEXT_MM, SchematicSheet, VAlign, Wire,
 };
 use uuid::Uuid;
 
 use super::bundles::Bundles;
-use super::stubs::{Clearance, STUB_MM};
+use super::stubs::{Clearance, STUB_MIL};
 use super::wiring::Wiring;
 use crate::geom::{PointIndex, SegmentIndex, near};
 use crate::report::Report;
@@ -117,7 +117,7 @@ impl<'a> Placer<'a> {
         // `on` is a point of the net the flag is on.
         let (label, on) = if let Some((at, turns)) = free {
             (self.label(text.clone(), at, turns), at)
-        } else if let Some((from, to, turns)) = self.stub_end(points[0]) {
+        } else if let Some((from, to, turns)) = points.iter().find_map(|p| self.stub_end(*p)) {
             self.write_stub(from, to, sheet);
             let detail = serde_json::json!({ "name": text, "x": to.x, "y": to.y });
             report.warn_detail("sch.harness_label_stub", STUB_LABEL, detail);
@@ -127,7 +127,10 @@ impl<'a> Placer<'a> {
         } else {
             // Outwards from the entry, over the wire and off the connector.
             let at = points[0];
-            self.report_on_wire(&text, at, report);
+            // Over its wire only where the entry has one.
+            if self.net_at(at).is_some() {
+                self.report_on_wire(&text, at, report);
+            }
             (self.label(text.clone(), at, self.outward(at)), at)
         };
         self.added.extend(self.net_at(on).map(|net| (net, text)));
@@ -172,10 +175,11 @@ impl<'a> Placer<'a> {
                 continue;
             }
             for turns in order {
-                // Source turns count with y up; the sheet's y runs down.
+                // In source mils, then on the sheet as everything else is.
                 let (dx, dy) =
-                    [(1.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (0.0, 1.0)][usize::from(turns)];
-                let to = Point::new(from.x + dx * STUB_MM, from.y + dy * STUB_MM);
+                    [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][usize::from(turns)];
+                let end = Pt::new(p.x + dx * STUB_MIL, p.y + dy * STUB_MIL);
+                let to = self.frame.world(end);
                 if !self.flags.contains(&to.um_key()) && self.clearance.clear(from, to) {
                     return Some((p, to, turns));
                 }
@@ -197,7 +201,8 @@ impl<'a> Placer<'a> {
         self.clearance.add_line(start, to);
         let key = start.um_key();
         let ends = sheet.wires.iter().flat_map(|w| [w.start, w.end]);
-        if ends.filter(|p| p.um_key() == key).count() >= 3 {
+        let has_dot = sheet.junctions.iter().any(|j| j.position.um_key() == key);
+        if !has_dot && ends.filter(|p| p.um_key() == key).count() >= 3 {
             sheet.junctions.push(junction(start));
         }
     }
@@ -207,9 +212,9 @@ impl<'a> Placer<'a> {
         let connectors = self.doc.harness.connectors.iter();
         let mut entries = connectors.flat_map(|c| c.entries.iter().map(move |e| (c, e)));
         let entry = entries.find(|(c, e)| near(c.entry_point(e), at));
-        let names =
-            |(c, e): (&HarnessConnector, &HarnessEntry)| (c.harness_type.as_str(), e.name.as_str());
-        let (harness, name) = entry.map_or(("", ""), names);
+        let (harness, name) = entry.map_or(("", ""), |(c, e)| {
+            (c.harness_type.as_str(), e.name.as_str())
+        });
         let place = self.frame.world(at);
         report.warn_detail(
             "sch.harness_label_on_wire",
@@ -348,13 +353,19 @@ impl<'a> Placer<'a> {
 
 /// The bodies of the connectors by place: the middle line of each, in units of
 /// the tallest, so that a point in a body is at most half a unit from its line.
-struct Bodies<'a> {
+pub(super) struct Bodies<'a> {
     connectors: &'a [HarnessConnector],
     unit: f64,
     middles: SegmentIndex,
 }
 
 impl<'a> Bodies<'a> {
+    /// A connector's body, source frame: its top left and bottom right.
+    pub(super) fn corners(c: &HarnessConnector) -> (Pt, Pt) {
+        let far = Pt::new(c.location.x + c.size.x, c.location.y - c.size.y);
+        (c.location, far)
+    }
+
     fn new(connectors: &'a [HarnessConnector]) -> Self {
         let unit = connectors.iter().map(|c| c.size.y).fold(1.0, f64::max);
         let middle = |c: &HarnessConnector| {
@@ -373,9 +384,8 @@ impl<'a> Bodies<'a> {
     fn cover(&self, p: Pt) -> bool {
         let near = Pt::new(p.x / self.unit, p.y / self.unit);
         self.middles.at(near).into_iter().any(|i| {
-            let c = &self.connectors[i];
-            let (x, y) = (p.x - c.location.x, c.location.y - p.y);
-            (0.0..=c.size.x).contains(&x) && (0.0..=c.size.y).contains(&y)
+            let (a, b) = Self::corners(&self.connectors[i]);
+            (a.x..=b.x).contains(&p.x) && (b.y..=a.y).contains(&p.y)
         })
     }
 }

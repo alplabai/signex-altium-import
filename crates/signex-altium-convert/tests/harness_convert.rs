@@ -384,6 +384,36 @@ fn a_label_stays_off_wires_and_parts_at_the_far_end() {
     assert_eq!(nets(&out), want);
 }
 
+/// The fixture above without the boxing wire (#31). A's far end, on the
+/// power port, has a clear stub, off the power symbol's body; B's far end
+/// is the port's own label, so B has no stub and falls back to its entry.
+#[test]
+fn at_the_far_end_a_takes_a_stub_and_b_falls_back() {
+    let sheet = doc(
+        &[
+            PORT,
+            SIGNAL_A,
+            SIGNAL_B,
+            "|RECORD=17|Text=VCC|Location.X=80|Location.Y=495|",
+            "|RECORD=18|Name=X|Location.X=30|Location.Y=485|Width=50|",
+        ],
+        &[&RIGHT[..], &[WIRE]].concat(),
+    );
+    let (out, report) = run(&sheet, &flat());
+    let codes = codes(&report);
+    let count = |code: &str| codes.iter().filter(|c| **c == code).count();
+    assert_eq!(count("sch.harness_label_stub"), 1);
+    assert_eq!(count("sch.harness_label_on_wire"), 1);
+    let a = out.labels.iter().find(|l| l.text == "P.A").unwrap();
+    let key = a.position.um_key();
+    assert_ne!(key, entry_at(&out, "A").um_key());
+    let stub = out.wires.iter().find(|w| w.end.um_key() == key).unwrap();
+    let crossed = signex_types::schematic::symbol_crossed_by(&out, stub.start, stub.end);
+    assert!(crossed.is_none(), "the stub crosses {crossed:?}");
+    let b = out.labels.iter().find(|l| l.text == "P.B").unwrap();
+    same(b.position, entry_at(&out, "B"));
+}
+
 /// #28: A's wire ends on the middle of an upright wire, so a junction joins
 /// them, and the signal's label goes to the loose end of the joined net.
 #[test]

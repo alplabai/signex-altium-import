@@ -56,12 +56,16 @@ impl Contacts {
 
     /// The connected end of `port` and the direction (quarter turns) its body
     /// runs from there. The default is the port's location. The point is the
-    /// one the end touches, where it touches one, so the label lies on it.
+    /// one the end touches, where it touches one, else its foot on the wire
+    /// or harness line whose middle it touches, so the label lies on it.
     pub(crate) fn end_of(&self, port: &Port) -> (Pt, u8) {
         let (vertical, far) = (port.style >= 4, far_end(port));
         let use_far = self.at_far(port, far);
         let end = if use_far { far } else { port.location };
-        let at = self.matched(end).unwrap_or(end);
+        let at = self
+            .matched(end)
+            .or_else(|| self.on_line(end))
+            .unwrap_or(end);
         let turns = match (vertical, use_far) {
             (false, false) => 0,
             (false, true) => 2,
@@ -88,15 +92,22 @@ impl Contacts {
             .or_else(|| self.on_point(end, true))
     }
 
+    /// `end` moved onto the wire, else the harness line, whose middle it
+    /// touches (#31): the point `Bundles` and the label then meet.
+    fn on_line(&self, end: Pt) -> Option<Pt> {
+        self.wires
+            .foot(end)
+            .or_else(|| self.harness_lines.foot(end))
+    }
+
     /// For a port that touches nothing, at either end, also not through a
     /// wire or harness line it lies on: the end nearest a point it could
     /// have touched within [`NEAR_MISS_MIL`], and how far that point is.
     fn near_miss(&self, port: &Port) -> Option<(Pt, f64)> {
         let ends = [port.location, far_end(port)];
-        let on_line = |p: Pt| !self.wires.at(p).is_empty() || !self.harness_lines.at(p).is_empty();
         if ends
             .iter()
-            .any(|&e| self.matched(e).is_some() || on_line(e))
+            .any(|&e| self.matched(e).or_else(|| self.on_line(e)).is_some())
         {
             return None;
         }
@@ -262,5 +273,48 @@ mod tests {
             ..port(500.0, 0)
         };
         assert_eq!(Contacts::new(&doc).end_of(&p), (line_end, 2));
+    }
+
+    /// #31: a far end 0.3 mil off a harness line's middle is moved onto
+    /// the line, so the bundle point and the label lie on it.
+    #[test]
+    fn a_far_end_off_a_harness_lines_middle_lands_on_the_line() {
+        let mut doc = SchDoc::default();
+        let line = vec![Pt::new(1500.3, 1800.0), Pt::new(1500.3, 2200.0)];
+        doc.harness.wires = vec![line];
+        let p = Port {
+            harness_type: Some("BUS".into()),
+            ..port(500.0, 0)
+        };
+        let c = Contacts::new(&doc);
+        assert_eq!(c.end_of(&p), (Pt::new(1500.3, 2000.0), 2));
+        assert!(c.near_miss(&p).is_none());
+    }
+
+    /// #31: a location 0.3 mil off a wire's middle is moved onto the wire.
+    #[test]
+    fn a_location_off_a_wire_middle_lands_on_the_wire() {
+        let doc = SchDoc {
+            wires: vec![vec![Pt::new(900.0, 2000.3), Pt::new(1100.0, 2000.3)]],
+            ..Default::default()
+        };
+        let c = Contacts::new(&doc);
+        assert_eq!(c.end_of(&port(500.0, 0)), (Pt::new(1000.0, 2000.3), 0));
+    }
+
+    /// A far end in the box of a wire end that also lies by another wire's
+    /// middle keeps the wire end: the end is matched before any middle.
+    #[test]
+    fn a_wire_end_in_the_box_wins_over_a_middle() {
+        let end = Pt::new(1500.3, 2000.0);
+        let doc = SchDoc {
+            wires: vec![
+                vec![end, Pt::new(1500.3, 2500.0)],
+                vec![Pt::new(1400.0, 2000.2), Pt::new(1600.0, 2000.2)],
+            ],
+            ..Default::default()
+        };
+        let c = Contacts::new(&doc);
+        assert_eq!(c.end_of(&port(500.0, 0)), (end, 2));
     }
 }

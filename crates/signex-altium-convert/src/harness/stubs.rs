@@ -9,14 +9,19 @@ use std::collections::{HashMap, HashSet};
 
 use altium_format::sch::SchDoc;
 use signex_types::schematic::{
-    Aabb, Point, SchematicSheet, body_bounds, pin_tips, segment_crosses_interior,
+    Aabb, PIN_LENGTH_MM, Pin, Point, SchematicSheet, SymbolTransform, body_bounds, pin_direction,
+    pin_tips, segment_crosses_interior,
 };
 
+use super::labels::Bodies;
 use crate::sch::Frame;
 use crate::units::MM_PER_MIL;
 
-/// The stub's length, mm (100 mil).
-pub(super) const STUB_MM: f64 = 100.0 * MM_PER_MIL;
+/// The stub's length, source mils.
+pub(super) const STUB_MIL: f64 = 100.0;
+
+/// The stub's length, mm.
+const STUB_MM: f64 = STUB_MIL * MM_PER_MIL;
 
 /// Closer than this (mm) is touching: half a micrometre.
 const TOUCH_MM: f64 = 0.0005;
@@ -93,13 +98,28 @@ impl Clearance {
             let Some(lib) = sheet.resolve_lib_symbol(sym) else {
                 continue;
             };
-            points.extend(pin_tips(&lib, sym).map(|(_, tip)| tip));
-            if let Some(b) = body_bounds(&lib, sym) {
-                out.bodies.add(&b, b);
+            let t = SymbolTransform::from_symbol(sym);
+            for (lp, tip) in pin_tips(&lib, sym) {
+                points.push(tip);
+                // The pin's line too: a stub along it would cover it.
+                if lp.pin.visible {
+                    out.add_line(tip, t.apply(pin_root(&lp.pin)));
+                }
             }
+            if let Some(b) = body_bounds(&lib, sym) {
+                let body = b.expand(TOUCH_MM);
+                out.bodies.add(&body, body);
+            }
+        }
+        for c in &sheet.child_sheets {
+            let far = Point::new(c.position.x + c.size.0, c.position.y + c.size.1);
+            let body = bounds(c.position, far).expand(TOUCH_MM);
+            out.bodies.add(&body, body);
         }
         points.extend(sheet.junctions.iter().map(|j| j.position));
         points.extend(sheet.labels.iter().map(|l| l.position));
+        points.extend(sheet.no_connects.iter().map(|n| n.position));
+        points.extend(sheet.no_erc_directives.iter().map(|d| d.position));
         let child_pins = sheet.child_sheets.iter().flat_map(|c| &c.pins);
         points.extend(child_pins.map(|p| p.position));
         for c in &sheet.harness.connectors {
@@ -113,13 +133,9 @@ impl Clearance {
             out.add_point(p);
         }
         for c in &doc.harness.connectors {
-            let a = frame.world(c.location);
-            let b = frame.world(altium_format::sch::Pt::new(
-                c.location.x + c.size.x,
-                c.location.y - c.size.y,
-            ));
+            let (a, b) = Bodies::corners(c);
             // Its edges too: a stub along a connector would cover it.
-            let body = bounds(a, b).expand(TOUCH_MM);
+            let body = bounds(frame.world(a), frame.world(b)).expand(TOUCH_MM);
             out.bodies.add(&body, body);
         }
         out
@@ -151,6 +167,18 @@ impl Clearance {
         let crosses = |b: &Aabb| segment_crosses_interior(b, start, to);
         !self.bodies.near(&reach).any(crosses)
     }
+}
+
+/// Where a pin's line meets its body, library frame: its length back from
+/// the tip along its direction, as symbol lowering draws it.
+fn pin_root(pin: &Pin) -> Point {
+    let (dx, dy) = pin_direction(pin.rotation);
+    let len = if pin.length > 0.0 {
+        pin.length
+    } else {
+        PIN_LENGTH_MM
+    };
+    Point::new(pin.position.x + dx * len, pin.position.y + dy * len)
 }
 
 /// The distance from `p` to the segment `a`..`b`.
