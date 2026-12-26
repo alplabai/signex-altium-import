@@ -578,7 +578,7 @@ fn pulled_back(outline: &[Point], pullback: f64, report: &mut Report) -> Vec<Poi
 }
 
 /// Whether an item is a keepout: flagged as one, or on the keep-out layer.
-fn is_keepout(c: &apcb::Common) -> bool {
+pub(crate) fn is_keepout(c: &apcb::Common) -> bool {
     c.keepout || c.layer == Layer::KEEP_OUT
 }
 

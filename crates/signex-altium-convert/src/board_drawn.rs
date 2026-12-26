@@ -1,55 +1,65 @@
-//! Pad openings the board draws instead of computing them (#45). A paste
-//! or solder mask region linked to a pad (`PADINDEX`, the pad's place in
-//! the board's pad list), and a custom mask shape slot of the pad's
-//! (`CustomMaskShapes/Data`), replace the pad's opening on that layer: a
-//! linked region is the opening; a slot with no region drawn opens
-//! nothing. The mapping is in `docs/CONVERSION.md`, "PCB".
+//! Pad openings the board draws instead of computing them (#45). A custom
+//! mask shape slot of the pad's (`CustomMaskShapes/Data`) replaces the
+//! pad's opening on its layer: a region drawn there and linked to the pad
+//! (`PADINDEX`, the pad's place in the board's pad list) is the opening;
+//! with none, the source opens nothing there. A linked paste region is the
+//! pad's paste opening whether a slot names it or not; a linked solder mask
+//! region with no slot leaves the mask as computed. The mapping is in
+//! `docs/CONVERSION.md`, "PCB".
 
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
-use signex_types::pcb::PcbBoard;
+use altium_format::sch::Pt;
+use signex_types::pcb::{Pad, PcbBoard};
+use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::MaskValue;
 
 use crate::area_geom::{meet, pad_outline};
-use crate::board_areas::PlacedPads;
+use crate::board_areas::{PlacedPads, draws_opening};
 use crate::board_paste::NO_PASTE_MILS;
+use crate::board_tenting::tented_on;
+use crate::pad_openings::decide;
 use crate::report::Report;
-use crate::units::mm;
+use crate::units::{MM_PER_MIL, mm};
 
-/// What replaces a pad's opening on one layer.
+/// What draws one face's opening of one kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Drawn {
-    /// Nothing: the pad's own or the rule's opening.
-    #[default]
-    Not,
-    /// A region linked to the pad is the opening.
-    Region,
-    /// A custom mask shape with no region drawn: no opening.
-    Gone,
+pub(crate) struct Face {
+    /// A region the board draws, linked to the pad.
+    pub(crate) region: bool,
+    /// A custom mask shape slot of the pad's.
+    pub(crate) slot: bool,
 }
 
-/// What replaces a pad's paste and solder mask openings, top then bottom.
+/// What draws a pad's paste and solder mask openings, top then bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct DrawnFaces {
-    pub(crate) paste: [Drawn; 2],
-    pub(crate) mask: [Drawn; 2],
+    pub(crate) paste: [Face; 2],
+    pub(crate) mask: [Face; 2],
 }
 
 impl DrawnFaces {
     /// Whether the paste on its bottom face when `bottom`, else its top,
-    /// is drawn: no rule, expansion or other report applies to it.
+    /// is drawn: no rule, expansion or removal report applies to it.
     pub(crate) fn owns_paste(&self, bottom: bool) -> bool {
-        self.paste[usize::from(bottom)] != Drawn::Not
+        let face = self.paste[usize::from(bottom)];
+        face.region || face.slot
     }
 
-    /// Whether the solder mask on that face is gone (a slot with no
-    /// region): no other report applies to it. A linked solder region
-    /// leaves the mask as it is (`pcb.pad_mask_drawn_unread`).
+    /// Whether a slot replaces the solder mask on that face: no other
+    /// report applies to it. A linked solder region with no slot leaves
+    /// the mask as it is (`pcb.pad_mask_drawn_unread`).
     pub(crate) fn owns_mask(&self, bottom: bool) -> bool {
-        self.mask[usize::from(bottom)] == Drawn::Gone
+        self.mask[usize::from(bottom)].slot
+    }
+
+    /// Whether a slot replaces the solder mask on both faces: a drilled pad
+    /// then holds it closed on both.
+    pub(crate) fn mask_slots_both(&self) -> bool {
+        self.mask.iter().all(|f| f.slot)
     }
 
     /// The paste faces when `paste`, else the solder mask ones.
-    fn kind(&mut self, paste: bool) -> &mut [Drawn; 2] {
+    fn kind(&mut self, paste: bool) -> &mut [Face; 2] {
         if paste {
             &mut self.paste
         } else {
@@ -79,9 +89,11 @@ fn copper_layer(pad: &apcb::Pad) -> Layer {
     }
 }
 
-/// What replaces each pad's openings on `doc`, by pad index; reported:
-/// each linked region whose pad is not under it or is past the end (not
-/// linked), and once the custom mask shape records that do not read.
+/// What draws each pad's openings on `doc`, by pad index. Only a region
+/// the board draws (`board_areas::draws_opening`) is linked, and only to a
+/// pad under it; one whose pad is not under it is reported and stays a
+/// drawing. Custom mask shape records that do not read or name no pad are
+/// reported once.
 pub(crate) fn drawn_openings(doc: &PcbDoc, report: &mut Report) -> Vec<DrawnFaces> {
     let pads = &doc.primitives.pads;
     let mut out = vec![DrawnFaces::default(); pads.len()];
@@ -89,14 +101,15 @@ pub(crate) fn drawn_openings(doc: &PcbDoc, report: &mut Report) -> Vec<DrawnFace
         let Some((paste, bottom)) = kind_face(r.common.layer) else {
             continue;
         };
-        let index = match r.pad_index() {
-            Ok(None) => continue,
-            Ok(Some(i)) => Some(i),
-            Err(_) => None,
+        // A region dropped, or one naming no pad, is no pad's opening.
+        let Ok(Some(i)) = r.pad_index() else {
+            continue;
         };
-        let pad = index.and_then(|i| pads.get(i).map(|p| (i, p)));
-        let linked = pad.filter(|(_, p)| meet(&r.outline, &pad_outline(p, copper_layer(p), 0.0)));
-        let Some((i, _)) = linked else {
+        if !draws_opening(r, doc) {
+            continue;
+        }
+        let pad = &pads[i];
+        if !meet(&r.outline, &pad_outline(pad, copper_layer(pad), 0.0)) {
             report.warn_detail(
                 "pcb.opening_region_link_mismatch",
                 "a paste or solder mask region names a pad that is not under it; it is not linked and stays a drawing",
@@ -106,8 +119,8 @@ pub(crate) fn drawn_openings(doc: &PcbDoc, report: &mut Report) -> Vec<DrawnFace
                 }),
             );
             continue;
-        };
-        out[i].kind(paste)[usize::from(bottom)] = Drawn::Region;
+        }
+        out[i].kind(paste)[usize::from(bottom)].region = true;
     }
     let mut unread = doc.mask_shapes.unread;
     for rec in &doc.mask_shapes.pads {
@@ -116,12 +129,8 @@ pub(crate) fn drawn_openings(doc: &PcbDoc, report: &mut Report) -> Vec<DrawnFace
             continue;
         };
         for s in &rec.slots {
-            let Some((paste, bottom)) = kind_face(s.layer) else {
-                continue;
-            };
-            let face = &mut faces.kind(paste)[usize::from(bottom)];
-            if *face == Drawn::Not {
-                *face = Drawn::Gone;
+            if let Some((paste, bottom)) = kind_face(s.layer) {
+                faces.kind(paste)[usize::from(bottom)].slot = true;
             }
         }
     }
@@ -129,7 +138,7 @@ pub(crate) fn drawn_openings(doc: &PcbDoc, report: &mut Report) -> Vec<DrawnFace
         report.warn_detail(
             "pcb.mask_shapes_unread",
             format!(
-                "{unread} custom mask shape record(s) do not read; their pads keep their openings"
+                "{unread} custom mask shape record(s) do not read or name no pad; their pads keep their openings"
             ),
             serde_json::json!({ "count": unread }),
         );
@@ -137,8 +146,8 @@ pub(crate) fn drawn_openings(doc: &PcbDoc, report: &mut Report) -> Vec<DrawnFace
     out
 }
 
-/// The no-paste value as a pad's own, so a pad left listing its copper
-/// alone opens nothing.
+/// The no-paste value as a pad's own, so an opening the pad no longer
+/// lists stays closed.
 fn closed() -> MaskValue {
     MaskValue::Length {
         mm: mm(NO_PASTE_MILS),
@@ -151,10 +160,13 @@ fn face_name(bottom: bool) -> &'static str {
 }
 
 /// Apply the drawn openings to the board's pads, once regions are placed
-/// and before the openings are reported: a drawn paste face drops the
-/// pad's paste layer (the region stays its paste drawing), a gone mask face
-/// its mask layer; each is reported pad by pad, as is a linked solder
-/// region, whose effect is not known and which leaves the mask as it is.
+/// and before the openings are reported. On a surface pad's copper face a
+/// drawn paste (a linked region, or a slot) drops the paste layer, and a
+/// slot drops the solder mask layer; each takes the no-paste value as its
+/// own. A drawn paste on a tented face drops the mask too, as the source
+/// covers it. A drilled pad lists no mask layer: a slot on both faces is
+/// held by a value that closes both; one face only is held where the
+/// board's own value already closes it. Each is reported pad by pad.
 pub(crate) fn apply_drawn(placed: &PlacedPads<'_>, board: &mut PcbBoard, report: &mut Report) {
     let pads = &placed.doc.primitives.pads;
     for (i, (src, at)) in pads.iter().zip(&placed.at).enumerate() {
@@ -166,68 +178,159 @@ pub(crate) fn apply_drawn(placed: &PlacedPads<'_>, board: &mut PcbBoard, report:
         let pad = &mut board.footprints[slot].pads[k];
         let drilled = src.hole > 0.0;
         let own = src.common.layer == Layer::BOTTOM;
-        let name = &src.name;
         for bottom in [false, true] {
-            let face = face_name(bottom);
-            let on_copper = drilled || bottom == own;
-            match faces.paste[usize::from(bottom)] {
-                Drawn::Region => {
-                    let had = drop_layer(&mut pad.layers, bottom, "Paste");
-                    if on_copper && !drilled {
-                        pad.mask.paste = Some(closed());
-                    }
-                    report.warn_detail(
-                        "pcb.pad_paste_drawn",
-                        format!("pad {name}: its {face} paste opening is the drawn region"),
-                        serde_json::json!({
-                            "pad": name,
-                            "face": face,
-                            "had_paste": had,
-                            "on_copper": on_copper && !drilled,
-                        }),
-                    );
-                }
-                Drawn::Gone if on_copper && !drilled => {
-                    drop_layer(&mut pad.layers, bottom, "Paste");
-                    pad.mask.paste = Some(closed());
-                    report_no_region(name, "paste", face, true, report);
-                }
-                _ => {}
-            }
-            match faces.mask[usize::from(bottom)] {
-                Drawn::Region => report.warn_detail(
-                    "pcb.pad_mask_drawn_unread",
-                    format!(
-                        "pad {name}: a solder mask region is linked to its {face} face; what it does to the opening is not known, so the opening is left as computed"
-                    ),
-                    serde_json::json!({ "pad": name, "face": face }),
-                ),
-                Drawn::Gone if on_copper && !drilled => {
-                    drop_layer(&mut pad.layers, bottom, "SolderMask");
-                    pad.mask.solder = Some(closed());
-                    report_no_region(name, "solder mask", face, true, report);
-                }
-                Drawn::Gone if drilled => {
-                    // A drilled pad lists no mask layer: only both faces
-                    // gone can be held, by a value that closes both.
-                    let both = faces.mask == [Drawn::Gone; 2];
-                    if both {
-                        pad.mask.solder = Some(closed());
-                    }
-                    report_no_region(name, "solder mask", face, both, report);
-                }
-                _ => {}
+            let surface_face = !drilled && bottom == own;
+            let at = usize::from(bottom);
+            let (paste, mask) = (faces.paste[at], faces.mask[at]);
+            apply_paste(src, pad, paste, bottom, surface_face, report);
+            if drilled {
+                apply_drilled_mask(src, pad, &faces, bottom, report);
+            } else {
+                apply_surface_mask(src, pad, mask, bottom, surface_face, report);
             }
             // A surface pad this pass left listing its copper alone (no
-            // paste and no mask there, as when it is tented) would open
-            // both: both values close, as for a pad its own values close.
+            // paste and no mask there) would open both: both values close,
+            // as for a pad its own values close.
             let touched = faces.owns_paste(bottom) || faces.owns_mask(bottom);
-            if touched && on_copper && !drilled && !lists_any(&pad.layers, bottom) {
+            if touched && surface_face && !lists_any(&pad.layers, bottom) {
                 pad.mask.paste = Some(closed());
                 pad.mask.solder = Some(closed());
             }
         }
     }
+}
+
+/// One face's drawn paste.
+fn apply_paste(
+    src: &apcb::Pad,
+    pad: &mut Pad,
+    face: Face,
+    bottom: bool,
+    surface_face: bool,
+    report: &mut Report,
+) {
+    let (name, side) = (&src.name, face_name(bottom));
+    if face.region {
+        let had = drop_layer(&mut pad.layers, bottom, "Paste");
+        if surface_face {
+            pad.mask.paste = Some(closed());
+            // A tented face opens no mask in the source (#41).
+            if tented_on(src, bottom) {
+                drop_layer(&mut pad.layers, bottom, "SolderMask");
+            }
+        }
+        report.warn_detail(
+            "pcb.pad_paste_drawn",
+            format!("pad {name}: its {side} paste opening is the drawn region"),
+            serde_json::json!({
+                "pad": name,
+                "face": side,
+                "had_paste": had,
+                "on_copper": surface_face,
+            }),
+        );
+    } else if face.slot && surface_face {
+        drop_layer(&mut pad.layers, bottom, "Paste");
+        pad.mask.paste = Some(closed());
+        report_no_region(name, "paste", side, true, report);
+    }
+}
+
+/// One face's drawn solder mask on a surface pad.
+fn apply_surface_mask(
+    src: &apcb::Pad,
+    pad: &mut Pad,
+    face: Face,
+    bottom: bool,
+    surface_face: bool,
+    report: &mut Report,
+) {
+    let (name, side) = (&src.name, face_name(bottom));
+    match (face.region, face.slot) {
+        (true, false) => report.warn_detail(
+            "pcb.pad_mask_drawn_unread",
+            format!(
+                "pad {name}: a solder mask region is linked to its {side} face with no custom mask shape; what it does to the opening is not known, so the opening is left as computed"
+            ),
+            serde_json::json!({ "pad": name, "face": side }),
+        ),
+        (region, true) if surface_face => {
+            drop_layer(&mut pad.layers, bottom, "SolderMask");
+            pad.mask.solder = Some(closed());
+            if region {
+                report.warn_detail(
+                    "pcb.pad_mask_drawn",
+                    format!("pad {name}: its {side} solder mask opening is the drawn region"),
+                    serde_json::json!({ "pad": name, "face": side }),
+                );
+            } else {
+                report_no_region(name, "solder mask", side, true, report);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One face's drawn solder mask on a drilled pad, which lists no mask
+/// layer: a slot on both faces is held by a value that closes both, a slot
+/// on one face where the board's own value closes it anyway.
+fn apply_drilled_mask(
+    src: &apcb::Pad,
+    pad: &mut Pad,
+    faces: &DrawnFaces,
+    bottom: bool,
+    report: &mut Report,
+) {
+    let face = faces.mask[usize::from(bottom)];
+    let (name, side) = (&src.name, face_name(bottom));
+    if face.region && !face.slot {
+        report.warn_detail(
+            "pcb.pad_mask_drawn_unread",
+            format!(
+                "pad {name}: a solder mask region is linked to its {side} face with no custom mask shape; what it does to the opening is not known, so the opening is left as computed"
+            ),
+            serde_json::json!({ "pad": name, "face": side }),
+        );
+        return;
+    }
+    if !face.slot {
+        return;
+    }
+    let both = faces.mask_slots_both();
+    let layer = if bottom {
+        CopperLayer::Bottom
+    } else {
+        CopperLayer::Top
+    };
+    let copper = pad.size_on(layer);
+    let size = Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL);
+    let held = both || !decide(src, size, false).mask;
+    if both {
+        pad.mask.solder = Some(closed());
+    }
+    if face.region {
+        let code = if held {
+            "pcb.pad_mask_drawn"
+        } else {
+            "pcb.pad_mask_drawn_open"
+        };
+        report.warn_detail(
+            code,
+            format!("pad {name}: its {side} solder mask opening is the drawn region"),
+            serde_json::json!({ "pad": name, "face": side }),
+        );
+    } else {
+        report_no_region(name, "solder mask", side, held, report);
+    }
+}
+
+/// Drop `pad`'s `what` layer on its bottom face when `bottom`, else its
+/// top; whether it had one.
+fn drop_layer(layers: &mut Vec<String>, bottom: bool, what: &str) -> bool {
+    let name = format!("{}{what}", if bottom { "Bottom" } else { "Top" });
+    let had = layers.contains(&name);
+    layers.retain(|l| *l != name);
+    had
 }
 
 /// Whether `layers` list a paste or solder mask layer on the bottom face
@@ -239,30 +342,28 @@ fn lists_any(layers: &[String], bottom: bool) -> bool {
         .any(|name| layers.contains(name))
 }
 
-/// Drop `pad`'s `what` layer on its bottom face when `bottom`, else its
-/// top; whether it had one.
-fn drop_layer(layers: &mut Vec<String>, bottom: bool, what: &str) -> bool {
-    let name = format!("{}{what}", if bottom { "Bottom" } else { "Top" });
-    let had = layers.iter().any(|l| *l == name);
-    layers.retain(|l| *l != name);
-    had
-}
-
-/// Report a custom mask shape slot with no region drawn: the source opens
-/// nothing there; `carried` says whether the board pad holds it.
+/// Report a custom mask shape slot with no region linked to it: the source
+/// opens nothing there. Held (`carried`, approximated) or, on a drilled
+/// pad whose other face opens, not: the board opens it (dropped).
 fn report_no_region(pad: &str, what: &str, face: &str, carried: bool, report: &mut Report) {
-    let held = if carried {
-        "it opens nothing there"
+    let detail = serde_json::json!({ "pad": pad, "layer": format!("{face} {what}") });
+    if carried {
+        report.warn_detail(
+            "pcb.pad_mask_shape_no_region",
+            format!(
+                "pad {pad}: a custom mask shape replaces its {face} {what} opening, and no region linked by PADINDEX is drawn there: it opens nothing there"
+            ),
+            detail,
+        );
     } else {
-        "the board pad, drilled, closes both faces or neither, so it keeps this one open"
-    };
-    report.warn_detail(
-        "pcb.pad_mask_shape_no_region",
-        format!(
-            "pad {pad}: a custom mask shape replaces its {face} {what} opening, but no region is drawn there; {held}"
-        ),
-        serde_json::json!({ "pad": pad, "layer": format!("{face} {what}"), "carried": carried }),
-    );
+        report.warn_detail(
+            "pcb.pad_mask_shape_open",
+            format!(
+                "pad {pad}: a custom mask shape replaces its {face} {what} opening, and no region linked by PADINDEX is drawn there, so the source opens nothing; the board pad, drilled, opens both faces or neither, so it opens this one"
+            ),
+            detail,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -272,8 +373,6 @@ mod tests {
     use altium_format::pcb::PadShape as APadShape;
     use altium_format::pcb_mask_shapes::{MaskShapeSlot, MaskShapes, PadMaskShapes, SlotShape};
     use altium_format::pcb_rules::{Rule, Rules};
-    use altium_format::sch::Pt;
-    use signex_types::pcb::Pad;
 
     use crate::pcb::convert;
     use crate::pcb::tests::one_pad_board;
@@ -323,6 +422,26 @@ mod tests {
         };
     }
 
+    /// The one pad's board with a region on `layer` linked to pad `index`
+    /// over the pad.
+    fn with_region(mut doc: PcbDoc, layer: Layer, index: &str) -> PcbDoc {
+        let centre = doc.primitives.pads[0].position;
+        doc.primitives
+            .regions
+            .push(opening_region(layer, centre, Some(index)));
+        doc
+    }
+
+    /// The one pad's board, drilled through two copper layers, 20 x 40 mil,
+    /// mask mode 2 with `mask` mil.
+    fn drilled(mask: f64) -> PcbDoc {
+        let mut doc = one_pad_board(Layer::MULTI_LAYER, 0.0);
+        let p = &mut doc.primitives.pads[0];
+        (p.hole, p.plated) = (10.0, true);
+        (p.mask_mode, p.mask_expansion) = (Some(2), Some(mask));
+        doc
+    }
+
     fn converted(doc: &PcbDoc) -> (PcbBoard, Report) {
         let mut report = Report::default();
         let board = convert(doc, &mut report).expect("converts");
@@ -338,7 +457,7 @@ mod tests {
     }
 
     fn lists(pad: &Pad, layer: &str) -> bool {
-        pad.layers.iter().any(|l| l == layer)
+        pad.layers.contains(&layer.to_string())
     }
 
     fn says(report: &Report, prefix: &str) -> bool {
@@ -349,16 +468,20 @@ mod tests {
         (report.items().iter()).filter(|i| i.code == code).collect()
     }
 
+    /// The `face` details of `report`'s items of `code`.
+    fn faces<'a>(report: &'a Report, code: &str) -> Vec<&'a str> {
+        (report.items().iter())
+            .filter(|i| i.code == code)
+            .map(|i| i.detail["face"].as_str().unwrap_or_default())
+            .collect()
+    }
+
     /// A paste region linked to the pad under it replaces its paste
     /// opening: the pad lists no paste, takes the no-paste value as its
     /// own, and the region stays the footprint's paste drawing.
     #[test]
     fn a_linked_paste_region_replaces_the_paste_opening() {
-        let mut doc = one_pad_board(Layer::TOP, 0.0);
-        let centre = doc.primitives.pads[0].position;
-        doc.primitives
-            .regions
-            .push(opening_region(Layer::TOP_PASTE, centre, Some("0")));
+        let doc = with_region(one_pad_board(Layer::TOP, 0.0), Layer::TOP_PASTE, "0");
         let (board, report) = converted(&doc);
         assert_eq!(pad(&board).layers, ["TopCopper", "TopSolderMask"]);
         assert_eq!(pad(&board).mask.paste, Some(closed()));
@@ -370,32 +493,56 @@ mod tests {
         assert!(graphics.iter().any(|g| g.layer == "TopPaste"));
     }
 
-    /// A region naming a pad that is not under it, or an index past the
-    /// end, is not linked and is reported; the pad keeps its paste.
+    /// A linked region the board does not draw (here a free one, with no
+    /// component) is no pad's opening: the pad keeps its paste, and nothing
+    /// says the region is linked.
     #[test]
-    fn a_region_whose_pad_is_not_under_it_is_not_linked() {
-        for (offset, index) in [(500.0, "0"), (0.0, "5")] {
-            let mut doc = one_pad_board(Layer::TOP, 0.0);
-            let p = doc.primitives.pads[0].position;
-            let centre = Pt::new(p.x + offset, p.y);
-            doc.primitives
-                .regions
-                .push(opening_region(Layer::TOP_PASTE, centre, Some(index)));
-            let (board, report) = converted(&doc);
-            assert!(lists(pad(&board), "TopPaste"), "{index}");
-            assert_eq!(of(&report, "pcb.opening_region_link_mismatch").len(), 1);
-            assert!(of(&report, "pcb.pad_paste_drawn").is_empty());
-        }
+    fn a_dropped_linked_region_leaves_the_pad_alone() {
+        let mut doc = with_region(one_pad_board(Layer::TOP, 0.0), Layer::TOP_PASTE, "0");
+        doc.primitives.regions[0].common.component = None;
+        let (board, report) = converted(&doc);
+        assert!(lists(pad(&board), "TopPaste"));
+        assert!(of(&report, "pcb.pad_paste_drawn").is_empty());
+        assert!(of(&report, "pcb.opening_region_link_mismatch").is_empty());
     }
 
-    /// A linked solder mask region leaves the mask as computed, reported.
+    /// A region naming a pad that is not under it is not linked and stays a
+    /// drawing; one naming no pad is drawn nowhere; a negative index is
+    /// dropped as any unreadable pad link is. The pad keeps its paste.
+    #[test]
+    fn an_unlinked_region_is_reported_by_why() {
+        let mut far = one_pad_board(Layer::TOP, 0.0);
+        let p = far.primitives.pads[0].position;
+        far.primitives.regions.push(opening_region(
+            Layer::TOP_PASTE,
+            Pt::new(p.x + 500.0, p.y),
+            Some("0"),
+        ));
+        let (board, report) = converted(&far);
+        assert!(lists(pad(&board), "TopPaste"));
+        assert_eq!(of(&report, "pcb.opening_region_link_mismatch").len(), 1);
+        let paste_drawing =
+            |b: &PcbBoard| (b.footprints[0].graphics.iter()).any(|g| g.layer == "TopPaste");
+        assert!(paste_drawing(&board));
+
+        let doc = with_region(one_pad_board(Layer::TOP, 0.0), Layer::TOP_PASTE, "5");
+        let (board, report) = converted(&doc);
+        assert!(lists(pad(&board), "TopPaste"));
+        assert_eq!(of(&report, "pcb.opening_region_no_pad").len(), 1);
+        assert!(!paste_drawing(&board));
+        assert!(of(&report, "pcb.opening_region_link_mismatch").is_empty());
+
+        let doc = with_region(one_pad_board(Layer::TOP, 0.0), Layer::TOP_PASTE, "-1");
+        let (board, report) = converted(&doc);
+        assert!(lists(pad(&board), "TopPaste"));
+        assert!(says(&report, "pcb.footprint_region_dropped"));
+        assert!(of(&report, "pcb.opening_region_link_mismatch").is_empty());
+    }
+
+    /// A linked solder mask region with no slot leaves the mask, reported.
     #[test]
     fn a_linked_solder_region_leaves_the_mask() {
-        let mut doc = one_pad_board(Layer::TOP, 0.0);
-        let centre = doc.primitives.pads[0].position;
-        doc.primitives
-            .regions
-            .push(opening_region(Layer::TOP_SOLDER, centre, Some("0")));
+        let doc = with_region(one_pad_board(Layer::TOP, 0.0), Layer::TOP_SOLDER, "0");
         let (board, report) = converted(&doc);
         assert_eq!(
             pad(&board).layers,
@@ -404,8 +551,21 @@ mod tests {
         assert_eq!(of(&report, "pcb.pad_mask_drawn_unread").len(), 1);
     }
 
+    /// A slot with a linked solder region: the region is the mask opening,
+    /// so the pad drops its mask layer and closes it.
+    #[test]
+    fn a_slot_with_a_solder_region_is_the_region() {
+        let mut doc = with_region(one_pad_board(Layer::TOP, 0.0), Layer::TOP_SOLDER, "0");
+        with_slots(&mut doc, &[Layer::TOP_SOLDER]);
+        let (board, report) = converted(&doc);
+        assert_eq!(pad(&board).layers, ["TopCopper", "TopPaste"]);
+        assert_eq!(pad(&board).mask.solder, Some(closed()));
+        assert_eq!(of(&report, "pcb.pad_mask_drawn").len(), 1);
+        assert!(of(&report, "pcb.pad_mask_drawn_unread").is_empty());
+    }
+
     /// A custom mask shape with no region opens nothing there: its layer
-    /// is dropped, the pad closes it with its own value, and no other
+    /// is dropped, the pad closes it with its own value, and no removal
     /// report of that opening is said.
     #[test]
     fn a_mask_shape_with_no_region_drops_its_layer() {
@@ -422,15 +582,21 @@ mod tests {
         assert!(of(&report, "pcb.pad_mask_removed").is_empty());
     }
 
-    /// A custom mask shape with a linked region: the region is the opening,
-    /// nothing is said of a missing one.
+    /// A bottom pad's bottom slot drops its bottom mask.
+    #[test]
+    fn a_bottom_pad_drops_its_bottom_slot_layer() {
+        let mut doc = one_pad_board(Layer::BOTTOM, 0.0);
+        with_slots(&mut doc, &[Layer::BOTTOM_SOLDER]);
+        let (board, report) = converted(&doc);
+        assert_eq!(pad(&board).layers, ["BottomCopper", "BottomPaste"]);
+        assert_eq!(of(&report, "pcb.pad_mask_shape_no_region").len(), 1);
+    }
+
+    /// A custom mask shape with a linked paste region: the region is the
+    /// opening, nothing is said of a missing one.
     #[test]
     fn a_mask_shape_with_a_region_is_the_region() {
-        let mut doc = one_pad_board(Layer::TOP, 0.0);
-        let centre = doc.primitives.pads[0].position;
-        doc.primitives
-            .regions
-            .push(opening_region(Layer::TOP_PASTE, centre, Some("0")));
+        let mut doc = with_region(one_pad_board(Layer::TOP, 0.0), Layer::TOP_PASTE, "0");
         with_slots(&mut doc, &[Layer::TOP_PASTE]);
         let (board, report) = converted(&doc);
         assert!(!lists(pad(&board), "TopPaste"));
@@ -438,8 +604,8 @@ mod tests {
         assert!(of(&report, "pcb.pad_mask_shape_no_region").is_empty());
     }
 
-    /// Records that do not read are reported once, and their pads stay as
-    /// they are.
+    /// Records that do not read or name no pad are reported once, and
+    /// their pads stay as they are.
     #[test]
     fn unreadable_mask_shapes_are_reported_once() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -460,28 +626,59 @@ mod tests {
         assert_eq!(unread[0].detail["count"], 3);
     }
 
-    /// A tented pad whose paste a region replaces lists its copper alone,
-    /// so both values close and it opens nothing, as in the source.
+    /// A tented pad whose paste a region replaces opens no mask either (the
+    /// source covers it): it lists its copper alone, both values close, and
+    /// the netlist line is said, as Signex's netlist still marks it open.
     #[test]
     fn a_tented_pad_with_a_drawn_paste_opens_nothing() {
-        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        let mut doc = with_region(one_pad_board(Layer::TOP, 0.0), Layer::TOP_PASTE, "0");
         doc.primitives.pads[0].mask_mode = Some(2);
         doc.primitives.pads[0].common.tent_top = true;
-        let centre = doc.primitives.pads[0].position;
-        doc.primitives
-            .regions
-            .push(opening_region(Layer::TOP_PASTE, centre, Some("0")));
         let (board, report) = converted(&doc);
         assert_eq!(pad(&board).layers, ["TopCopper"]);
         assert_eq!(pad(&board).mask.solder, Some(closed()));
         assert!(of(&report, "pcb.pad_tenting_lost").is_empty());
+        assert_eq!(faces(&report, "pcb.pad_netlist_mask_open"), ["top"]);
+    }
+
+    /// A drilled pad with a slot on both faces is held closed: each face is
+    /// said once, and the netlist line on each, as the Gerber covers it.
+    #[test]
+    fn a_drilled_pad_with_both_mask_faces_gone_is_closed() {
+        let mut doc = drilled(2.0);
+        with_slots(&mut doc, &[Layer::TOP_SOLDER, Layer::BOTTOM_SOLDER]);
+        let (board, report) = converted(&doc);
+        assert_eq!(pad(&board).mask.solder, Some(closed()));
+        assert_eq!(of(&report, "pcb.pad_mask_shape_no_region").len(), 2);
+        let netlist = faces(&report, "pcb.pad_netlist_mask_open");
+        assert_eq!(netlist, ["top", "bottom"]);
+    }
+
+    /// One face only: the board, drilled, opens it (not carried); the other
+    /// face's reports are still said (its tenting here), and the #44 bottom
+    /// report is not said for the slotted bottom.
+    #[test]
+    fn a_drilled_pad_with_one_mask_face_gone_is_not_carried() {
+        let mut doc = drilled(1.0);
+        doc.primitives.pads[0].mask_expansion_bottom = Some(-12.0);
+        doc.primitives.pads[0].common.tent_top = true;
+        with_slots(&mut doc, &[Layer::BOTTOM_SOLDER]);
+        let (board, report) = converted(&doc);
+        let top = MaskValue::Length { mm: 0.0254 };
+        assert_eq!(pad(&board).mask.solder, Some(top));
+        let open = of(&report, "pcb.pad_mask_shape_open");
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].detail["layer"], "bottom solder mask");
+        assert_eq!(faces(&report, "pcb.pad_tenting_lost"), ["top"]);
+        assert!(of(&report, "pcb.pad_mask_bottom_lost").is_empty());
+        assert!(of(&report, "pcb.pad_mask_bottom_unheld").is_empty());
     }
 
     /// A percent paste rule does not size a pad whose paste is drawn, and
     /// an octagon whose mask a slot replaced says nothing of that opening.
     #[test]
     fn drawn_faces_take_no_percent_or_octagon_report() {
-        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        let mut doc = with_region(one_pad_board(Layer::TOP, 0.0), Layer::TOP_PASTE, "0");
         doc.rules = Rules {
             rules: vec![Rule {
                 number: 14,
@@ -493,10 +690,6 @@ mod tests {
             unread: false,
             error: None,
         };
-        let centre = doc.primitives.pads[0].position;
-        doc.primitives
-            .regions
-            .push(opening_region(Layer::TOP_PASTE, centre, Some("0")));
         let (board, report) = converted(&doc);
         assert_eq!(pad(&board).mask.paste, Some(closed()));
         assert!(!says(&report, "pcb.paste_percent"));
@@ -508,6 +701,7 @@ mod tests {
         with_slots(&mut doc, &[Layer::TOP_SOLDER]);
         let (board, report) = converted(&doc);
         assert!(!lists(pad(&board), "TopSolderMask"));
+        assert_eq!(of(&report, "pcb.pad_mask_shape_no_region").len(), 1);
         let octagon: Vec<&str> = (report.items().iter())
             .filter(|i| i.code == "pcb.pad_octagon_opening")
             .map(|i| i.detail["opening"].as_str().unwrap_or_default())

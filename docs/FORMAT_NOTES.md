@@ -434,10 +434,15 @@ draw it, but the source's outputs do not.
   wrong pad, whose paste opening it then replaces. A `PADINDEX` of 0 that
   means "no pad" would link the board's first pad where it lies under the
   region.
+- With a custom mask shape on its face, a linked solder mask region is
+  the opening, as a paste one is: the pad lists no mask layer there.
 - **Open:** what a solder mask region linked to a pad does to the opening
-  is not known; the mask is left as computed. If the source opens the
-  region in place of the computed mask, the board opens both: the region
-  as a drawing and the computed opening.
+  when no custom mask shape names that face is not known; the mask is left
+  as computed. If the source opens the region in place of the computed
+  mask, the board opens both: the region as a drawing and the computed
+  opening.
+- A region whose `PADINDEX` names a pad the board does not have is drawn
+  nowhere by the source, and is not imported.
 - **Open:** the units of a `CUSTOM` slot's sizes; the slot is not drawn,
   so only whether a region is drawn there is read.
 

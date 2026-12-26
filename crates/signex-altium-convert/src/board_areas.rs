@@ -22,7 +22,7 @@ use crate::board_tenting::{
 use crate::footprint_areas::{open_ring, pad_frame_outline};
 use crate::octagon::is_board_octagon;
 use crate::pad_openings::{BOARD_CODES, Openings, decide, report_removed};
-use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, zone};
+use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, is_keepout, zone};
 use crate::report::Report;
 use crate::units::MM_PER_MIL;
 
@@ -166,18 +166,16 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         if ruled {
             report_no_paste_by_rule(src, report);
         }
-        if paste_drawn || mask_drawn {
-            continue;
-        }
-        if open.mask && !open.paste && surface_tented(src) {
-            let face = if src.common.layer == Layer::BOTTOM {
-                "bottom"
-            } else {
-                "top"
-            };
+        // Tenting and the netlist follow the openings the pad lists in the
+        // end (drawn openings, #45, included).
+        let side = if bottom { "Bottom" } else { "Top" };
+        let lists = |what: &str| fp.pads[k].layers.contains(&format!("{side}{what}"));
+        let (paste, mask) = (lists("Paste"), lists("SolderMask"));
+        if mask && !paste && surface_tented(src) {
+            let face = if bottom { "bottom" } else { "top" };
             report_tenting_lost(src, face, NO_PASTE_KEEPS_OPEN, report);
         }
-        if !open.paste && !open.mask {
+        if !paste && !mask {
             // The face the netlist gives the pad: its footprint's side (a
             // free pad's holder is on top).
             let side = parse_pcb_layer(&fp.layer).and_then(|l| l.side());
@@ -274,6 +272,31 @@ fn unconfirmed(r: &apcb::Region) -> Option<&'static str> {
     }
 }
 
+/// Whether region `r`'s `PADINDEX` names a pad past the end of `doc`'s pad
+/// list (#45).
+fn names_no_pad(r: &apcb::Region, doc: &PcbDoc) -> bool {
+    matches!(r.pad_index(), Ok(Some(i)) if i >= doc.primitives.pads.len())
+}
+
+/// Whether the region loop of `pcb::convert` and [`place_region`] draw
+/// region `r` as a paste or solder mask drawing of its footprint: on an
+/// opening layer, not a keepout nor poured copper, of 3 or more corners,
+/// of a component on the board, a confirmed kind-0 region with a pad link
+/// that reads, naming a pad the board has. Only such a region can be a
+/// pad's drawn opening (`board_drawn`).
+pub(crate) fn draws_opening(r: &apcb::Region, doc: &PcbDoc) -> bool {
+    let c = &r.common;
+    is_opening_layer(c.layer)
+        && !is_keepout(c)
+        && c.polygon.is_none()
+        && r.outline.len() >= 3
+        && c.component
+            .is_some_and(|i| usize::from(i) < doc.components.len())
+        && unconfirmed(r).is_none()
+        && r.pad_record().is_ok()
+        && !names_no_pad(r, doc)
+}
+
 /// One region of 3 or more corners, not a keepout, in a placed footprint;
 /// `world` is its outline in the board frame. Whatever is not carried is
 /// reported, with the reason.
@@ -301,6 +324,16 @@ pub(crate) fn place_region(
         return shape_pad(r, slot, world, placed, board, token, report);
     }
     if is_opening_layer(layer) {
+        // A paste or mask region whose PADINDEX names no pad is drawn
+        // nowhere by the source (#45).
+        if names_no_pad(r, placed.doc) {
+            report.warn_detail(
+                "pcb.opening_region_no_pad",
+                "a paste or solder mask region names a pad the board does not have; the source draws it nowhere, so it is not imported",
+                serde_json::json!({ "layer": token, "padindex": r.params.str("PADINDEX") }),
+            );
+            return;
+        }
         let fp = &mut board.footprints[slot];
         let g = filled_poly(fp, token, world);
         fp.graphics.push(g);
