@@ -12,11 +12,14 @@ use super::bundles::{Bundles, Leaf};
 use super::entry_names::entry_names;
 use super::wiring::Wiring;
 use crate::geom::PointIndex;
+use crate::overline::name;
 
 /// `PORT.ENTRY` (`PORT.ENTRY.ENTRY` when nested): the name a signal gets when
-/// nothing else claims it.
+/// nothing else claims it, each part written with its overbars (#30) before
+/// the parts are joined.
 pub(super) fn fallback(port: &str, path: &[String]) -> String {
-    format!("{}.{}", port.trim(), path.join("."))
+    let path: Vec<String> = path.iter().map(|p| name(p)).collect();
+    format!("{}.{}", name(port.trim()), path.join("."))
 }
 
 /// As [`fallback`], with the dots inside a name escaped: port `P.X` and entry
@@ -44,38 +47,43 @@ pub(super) fn by_path(leaves: &[Leaf]) -> BTreeMap<&[String], Vec<Pt>> {
     out
 }
 
-/// The net labels of a sheet by the net they name.
-struct NetLabels<'a> {
+/// The net labels of a sheet by the net they name, each as written (#30).
+struct NetLabels {
     wiring: Wiring,
     /// The net of each of the wiring's segments.
     net: Vec<usize>,
-    on_net: HashMap<usize, BTreeSet<&'a str>>,
-    by_place: PointIndex<&'a str>,
+    /// The written text of each label, by place in the sheet's labels.
+    texts: Vec<String>,
+    on_net: HashMap<usize, BTreeSet<usize>>,
+    by_place: PointIndex<usize>,
 }
 
-impl<'a> NetLabels<'a> {
-    fn new(doc: &'a SchDoc, bundles: &Bundles<'_>) -> Self {
+impl NetLabels {
+    fn new(doc: &SchDoc, bundles: &Bundles<'_>) -> Self {
         let wiring = Wiring::new(doc, bundles);
         let net = wiring.source_nets(doc);
-        let labels = doc.net_labels.iter().map(|l| (l.location, l.text.trim()));
-        let labels: Vec<(Pt, &str)> = labels.filter(|(_, text)| !text.is_empty()).collect();
-        let mut on_net: HashMap<usize, BTreeSet<&str>> = HashMap::new();
-        for (at, text) in &labels {
+        let labels = doc.net_labels.iter();
+        let labels = labels.map(|l| (l.location, name(l.text.trim())));
+        let (places, texts): (Vec<Pt>, Vec<String>) =
+            labels.filter(|(_, text)| !text.is_empty()).unzip();
+        let mut on_net: HashMap<usize, BTreeSet<usize>> = HashMap::new();
+        for (i, at) in places.iter().enumerate() {
             for segment in wiring.at(*at) {
-                on_net.entry(net[segment]).or_default().insert(*text);
+                on_net.entry(net[segment]).or_default().insert(i);
             }
         }
         Self {
             wiring,
             net,
+            texts,
             on_net,
-            by_place: PointIndex::new(labels),
+            by_place: PointIndex::new(places.into_iter().zip(0..)),
         }
     }
 
     /// The labels on the nets joined to the entries at `points`.
     fn at(&self, points: &[Pt], bundles: &Bundles<'_>) -> BTreeSet<String> {
-        let mut out: BTreeSet<&str> = BTreeSet::new();
+        let mut out: BTreeSet<usize> = BTreeSet::new();
         for p in points {
             if self.wiring.crossed(*p, bundles) {
                 continue;
@@ -85,7 +93,7 @@ impl<'a> NetLabels<'a> {
                 out.extend(self.on_net.get(&self.net[segment]).into_iter().flatten());
             }
         }
-        out.into_iter().map(str::to_string).collect()
+        out.into_iter().map(|i| self.texts[i].clone()).collect()
     }
 }
 
@@ -121,12 +129,13 @@ pub(super) fn sheet_signal_names(doc: &SchDoc) -> HashMap<String, String> {
 fn names(docs: &[&SchDoc], from_labels: bool) -> HashMap<String, String> {
     let renamed = entry_names(docs.iter().copied());
     let mut signals: BTreeMap<String, Signal> = BTreeMap::new();
-    let mut global_names: HashSet<&str> = HashSet::new();
-    let mut net_labels: Vec<HashSet<&str>> = Vec::new();
+    // Every name as written (#30), so two that are one when written are one.
+    let mut global_names: HashSet<String> = HashSet::new();
+    let mut net_labels: Vec<HashSet<String>> = Vec::new();
     for (sheet, &doc) in docs.iter().enumerate() {
-        global_names.extend(doc.ports.iter().map(|p| p.name.trim()));
-        global_names.extend(doc.power_ports.iter().map(|p| p.text.trim()));
-        net_labels.push(doc.net_labels.iter().map(|l| l.text.trim()).collect());
+        global_names.extend(doc.ports.iter().map(|p| name(p.name.trim())));
+        global_names.extend(doc.power_ports.iter().map(|p| name(p.text.trim())));
+        net_labels.push(doc.net_labels.iter().map(|l| name(l.text.trim())).collect());
         let bundles = Bundles::new(doc, &renamed);
         let on_nets = NetLabels::new(doc, &bundles);
         for (_, parts) in bundles.harnesses() {
@@ -185,8 +194,8 @@ fn names(docs: &[&SchDoc], from_labels: bool) -> HashMap<String, String> {
 /// The signals that can take the name their net labels agree on.
 fn label_names(
     signals: &BTreeMap<String, Signal>,
-    net_labels: &[HashSet<&str>],
-    global_names: &HashSet<&str>,
+    net_labels: &[HashSet<String>],
+    global_names: &HashSet<String>,
 ) -> HashMap<String, String> {
     // Which signals use a name: one shared by two would short them.
     let mut users: HashMap<&str, HashSet<&str>> = HashMap::new();

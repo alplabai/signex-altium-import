@@ -1,0 +1,199 @@
+//! Overlined names (#30). The source bars a character with a backslash
+//! after it: `E\N\` shows `EN`, both barred. Every backslash is dropped, a
+//! leading one bars nothing, and a doubled one bars the same character
+//! again. Signex writes an overbar as `_~text~_`. Names keep their
+//! backslashes in the source's nets, and Signex joins nets by the written
+//! text, so one conversion serves every kind of name. Rules:
+//! `docs/CONVERSION.md`, "Overlined names".
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use altium_format::sch::SchDoc;
+use signex_types::markup::{RichSegment, parse_signex_markup};
+
+use crate::report::Report;
+
+/// The characters Signex markup reads `\X` as a literal of.
+const SIGILS: &[char] = &['*', '~', '^', '_', '\\', '[', ']', '(', ')'];
+
+/// The characters `text` shows, each with whether it is barred.
+fn shown(text: &str) -> Vec<(char, bool)> {
+    let mut out: Vec<(char, bool)> = Vec::new();
+    for c in text.chars() {
+        if c == '\\' {
+            if let Some(last) = out.last_mut() {
+                last.1 = true;
+            }
+        } else {
+            out.push((c, false));
+        }
+    }
+    out
+}
+
+/// Runs of characters that are all barred or all plain, in order.
+fn runs(chars: &[(char, bool)]) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for &(c, barred) in chars {
+        match out.last_mut() {
+            Some((run, b)) if *b == barred => run.push(c),
+            _ => out.push((c.to_string(), barred)),
+        }
+    }
+    out
+}
+
+/// `runs` as markup; with `escape`, every sigil is written `\X`.
+fn markup(runs: &[(String, bool)], escape: bool) -> String {
+    let mut out = String::new();
+    for (run, barred) in runs {
+        let mut text = String::new();
+        for c in run.chars() {
+            if escape && SIGILS.contains(&c) {
+                text.push('\\');
+            }
+            text.push(c);
+        }
+        if *barred {
+            out.push_str("_~");
+            out.push_str(&text);
+            out.push_str("~_");
+        } else {
+            out.push_str(&text);
+        }
+    }
+    out
+}
+
+/// The segments Signex should read: plain runs and overbars.
+fn wanted(runs: &[(String, bool)]) -> Vec<RichSegment> {
+    let to = |(run, barred): &(String, bool)| {
+        if *barred {
+            RichSegment::Overbar(run.clone())
+        } else {
+            RichSegment::Normal(run.clone())
+        }
+    };
+    runs.iter().map(to).collect()
+}
+
+/// `text` in Signex overbar markup, or `None` where it is kept as it is:
+/// no backslash (unchanged), or nothing but spaces would be left.
+fn convert(text: &str) -> Option<String> {
+    if !text.contains('\\') {
+        return None;
+    }
+    let chars = shown(text);
+    if chars.iter().all(|(c, _)| c.is_whitespace()) {
+        return None;
+    }
+    let runs = runs(&chars);
+    let want = wanted(&runs);
+    // Unescaped where the markup reads it back exactly, as the plain
+    // characters mostly are; else every sigil escaped.
+    let plain = markup(&runs, false);
+    if parse_signex_markup(&plain) == want {
+        return Some(plain);
+    }
+    Some(markup(&runs, true))
+}
+
+/// The name `text` is written as: overbars in Signex markup, else `text`.
+pub(crate) fn name(text: &str) -> String {
+    convert(text).unwrap_or_else(|| text.to_string())
+}
+
+/// Report the names of `doc` that join nets: two source names written as
+/// one, and a name kept as it is because only spaces would be left.
+pub(crate) fn report(doc: &SchDoc, report: &mut Report) {
+    let labels = doc.net_labels.iter().map(|l| l.text.as_str());
+    let ports = doc.ports.iter().map(|p| p.name.as_str());
+    let power = doc.power_ports.iter().map(|p| p.text.as_str());
+    let entries = doc.sheet_symbols.iter().flat_map(|s| &s.entries);
+    let entries = entries.map(|e| e.name.as_str());
+    let mut written: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for source in labels.chain(ports).chain(power).chain(entries) {
+        let source = source.trim();
+        if source.contains('\\') && convert(source).is_none() {
+            report.warn_detail(
+                "sch.overline_kept",
+                format!(
+                    "name {source} kept as written: without its backslashes only spaces are left"
+                ),
+                serde_json::json!({ "text": source }),
+            );
+        }
+        written.entry(name(source)).or_default().insert(source);
+    }
+    for (as_written, names) in written.iter().filter(|(_, n)| n.len() > 1) {
+        let names: Vec<&str> = names.iter().copied().collect();
+        report.warn_detail(
+            "sch.overline_names_joined",
+            format!(
+                "names {} are all written {as_written}, so Signex joins nets the source keeps apart",
+                names.join(", ")
+            ),
+            serde_json::json!({ "written": as_written, "names": names }),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The characters Signex reads from `written`, each with its overbar.
+    fn read(written: &str) -> Vec<(char, bool)> {
+        let mut out = Vec::new();
+        for segment in parse_signex_markup(written) {
+            let (text, barred) = match segment {
+                RichSegment::Normal(t) => (t, false),
+                RichSegment::Overbar(t) => (t, true),
+                other => panic!("{written}: {other:?}"),
+            };
+            out.extend(text.chars().map(|c| (c, barred)));
+        }
+        out
+    }
+
+    #[test]
+    fn backslashes_become_overbars() {
+        for (source, written) in [
+            ("E\\N\\", "_~EN~_"),
+            ("OUT_E\\N\\", "OUT__~EN~_"),
+            ("\\C\\S\\", "_~CS~_"),
+            ("\\W\\P\\ (IO2)", "_~WP~_ (IO2)"),
+            ("R\\S\\T\\\\", "_~RST~_"),
+            ("A\\B\\C", "_~AB~_C"),
+            ("A\\BC\\D", "_~A~_B_~C~_D"),
+            ("P\\M\\I\\C\\_\\I\\R\\Q\\_\\N\\\\", "_~PMIC_IRQ_N~_"),
+            (
+                "PE_14/E\\M\\C\\_\\D\\Y\\C\\S\\3\\/GPIO7[14]",
+                "PE_14/_~EMC_DYCS3~_/GPIO7[14]",
+            ),
+        ] {
+            assert_eq!(name(source), written, "{source}");
+            assert_eq!(read(written), shown(source), "{source}");
+        }
+    }
+
+    /// Whatever the characters, the markup reads back exactly the source's,
+    /// barred where the source bars them.
+    #[test]
+    fn markup_characters_read_back_as_written() {
+        for source in [
+            "*E\\N\\", "E\\N\\*", "a~b\\c", "^X\\^", "[A\\](B)", "x\\~_y", "\\_\\~",
+        ] {
+            assert_eq!(read(&name(source)), shown(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn names_without_a_backslash_are_unchanged() {
+        for source in ["RESET", "~RESET", "A*B", ""] {
+            assert_eq!(name(source), source);
+        }
+        // Only spaces would be left: kept.
+        assert_eq!(name(" \\ \\"), " \\ \\");
+    }
+}

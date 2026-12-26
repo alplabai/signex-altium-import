@@ -26,6 +26,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("sch.record_dropped", D),
     ("sch.reference_unresolved", A),
     ("sch.pin_numbers_split", A),
+    ("sch.overline_names_joined", A),
+    ("sch.overline_kept", A),
     ("sch.pin_number_duplicate", A),
     ("sch.value_from_comment", A),
     ("sch.unit_value_replaced", A),

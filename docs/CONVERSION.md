@@ -37,6 +37,7 @@ Each approximation is also counted in the run's report.
 | Component | `Symbol` and an embedded `LibSymbol`. Designator → reference, `Value` (else resolved `Comment`) → value, current PCB footprint model → footprint, the other parameters → fields. |
 | Part *n* of a multi-part component | `unit` *n*. Graphics with `OwnerPartId` -1 are shared (unit 0). |
 | Pin | Pin at its electrical end, rotated to point at the body. Electrical type → `PinDirection`; clock and dot → `PinShapeStyle`. |
+| Overlined names (`E\N\`) | The source bars the character before each backslash and shows none of them: a leading backslash bars nothing, a doubled one bars the same character again. Such a name is written in Signex's overbar markup, each run of barred characters as one `_~…~_` (`E\N\` → `_~EN~_`, `PE_14/E\M\C\_\D\Y\C\S\3\/GPIO7[14]` → `PE_14/_~EMC_DYCS3~_/GPIO7[14]`), with a markup character escaped (`\X`) only where Signex would otherwise read it as markup, so the markup shows exactly the source's characters (#30). One conversion for pin names (sheet and library), net labels, ports, power ports and off-sheet connectors, sheet entries and harness entries and signal names (each part of `PORT.ENTRY` converted before the parts are joined; names are compared as written), so the ends of a net keep one name; the source keeps `EN` and `E\N\` apart, and so does Signex. A name with no backslash is unchanged; one that would be only spaces is kept as written (`sch.overline_kept`). Two source names written as one on a sheet (`N\`, `N\\`) join nets the source keeps apart (`sch.overline_names_joined`). Pin numbers, designators, parameters and free text are not touched. **Open:** the source tool's "single backslash" preference (not in the file) is taken as off; the joined-names check runs per sheet, not across a project. |
 | Grouped pin numbers (a designator listing pads, `1,10`) | The board gives the pin's net to each pad it lists, and a Signex pin has one number, so the pin is written once per pad, stacked at one point (#30): split at every comma, each part trimmed, empty parts and repeats left out (`A4B9`, with no comma, is one pad). The first pin is drawn as the source shows it, the others are hidden, so the drawn number shows the first pad. Same on a sheet and in a library symbol (`sch.pin_numbers_split`, `symbol.pin_numbers_split`); a pad number another pin of the same unit and mode also has is reported (`sch.pin_number_duplicate`, `symbol.pin_number_duplicate`). The pads-joined-by-copper check takes one pin per pad, and the whole text for a pad that has that very name. |
 | Wire, bus, bus entry, junction | the same object |
 | Net label | `Label` (net) |
@@ -594,6 +595,10 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Overlined names (#30).** A name with backslashes (`E\N\`) was written
+  with them, so Signex showed them. It is now written in overbar markup
+  (`_~EN~_`), on every kind of name that makes a net and on pin names, so
+  both ends of a net keep one name.
 - **Grouped pin numbers (#30).** A pin whose designator lists pads (`1,10`)
   was written with that number, which no pad has, so the netlist named an
   unknown pin and the pads got no net. It is now one stacked pin per pad,
@@ -919,6 +924,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
 | `sch.pin_numbers_split` | approximated | A placed part's pin listing several pads written as one stacked pin per pad, the first drawn (detail `designator`, `pin`, `pads`) |
+| `sch.overline_names_joined` | approximated | Two source names written as one overlined name on a sheet, so Signex joins nets the source keeps apart (detail `written`, `names`) |
+| `sch.overline_kept` | approximated | An overlined name kept with its backslashes: without them only spaces are left (detail `text`) |
 | `sch.pin_number_duplicate` | approximated | A pad of a split pin is also another pin's number in its unit and mode (detail `pin`, `number`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |

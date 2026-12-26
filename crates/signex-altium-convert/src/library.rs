@@ -206,7 +206,7 @@ fn xy(p: Pt) -> [f64; 2] {
 }
 
 fn pin(p: &APin, report: &mut Report) -> SymbolPin {
-    let mut pin = SymbolPin::new(p.designator.clone(), p.name.clone());
+    let mut pin = SymbolPin::new(p.designator.clone(), crate::overline::name(&p.name));
     pin.electrical = match p.electrical {
         Electrical::Input => PinDirection::Input,
         Electrical::InputOutput => PinDirection::Bidirectional,
