@@ -10,17 +10,18 @@
 //! ignored), then the part's own id alone, then the saved designator. In
 //! each pass a part claimed by two footprints, or one bound in an earlier
 //! pass, binds none of them; a key naming several parts binds none. A
-//! path through a repeated channel is not bound: Signex has no repeated
-//! sheets. Rules and report lines: `docs/CONVERSION.md`, "Link to the
-//! schematic part".
+//! repeated sheet is indexed once per Signex channel, its saved segment
+//! the channel value right before the sheet symbol's id; a repeat whose
+//! channels Signex cannot tell apart is not bound. Rules and report lines:
+//! `docs/CONVERSION.md`, "Link to the schematic part".
 
 use std::collections::{HashMap, HashSet};
 
 use altium_format::pcb::PcbDoc;
-use altium_format::sch::SchDoc;
+use altium_format::sch::{SchDoc, SheetSymbol};
 use serde_json::json;
 use signex_types::pcb::{PcbBoard, SymbolLink};
-use signex_types::schematic::InstancePath;
+use signex_types::schematic::{ChannelOccurrence, ChannelRepeat, InstancePath};
 use uuid::Uuid;
 
 use crate::report::Report;
@@ -55,8 +56,8 @@ pub struct SheetSource<'a> {
 
 /// One placed part: a sheet occurrence and the symbols of its units. A
 /// part on an occurrence with no whole path (through a sheet symbol with
-/// no id, or a repeat) is indexed so its own id and designator count, but
-/// is never bound.
+/// no id, or a refused repeat) is indexed so its own id and designator
+/// count, but is never bound.
 #[derive(Debug, Clone, PartialEq)]
 struct Part {
     sheet: InstancePath,
@@ -75,6 +76,41 @@ pub struct PartIndex {
     /// Occurrences were left out (a cap, the depth limit, a cycle): an
     /// own id or designator may not be unique, so only whole paths bind.
     incomplete: bool,
+    /// Repeats whose channels Signex cannot tell apart, by the saved path
+    /// of the sheet that places them: a board path through one is
+    /// `pcb.part_link_channel`, not broken.
+    refused: HashMap<String, Vec<RefusedRepeat>>,
+}
+
+/// A sheet symbol whose channels are not indexed one by one.
+#[derive(Debug)]
+struct RefusedRepeat {
+    /// Its own id, lower case.
+    id: String,
+    /// The source format reads it as a repeat (its saved segment is a
+    /// channel value and the id); else only Signex does (the id alone).
+    channel: bool,
+}
+
+impl RefusedRepeat {
+    /// Whether saved segment `segment` (lower case) runs through it.
+    fn holds(&self, segment: &str) -> bool {
+        if !self.channel {
+            return segment == self.id;
+        }
+        (segment.strip_suffix(self.id.as_str()))
+            .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+    }
+}
+
+/// How a sheet symbol places its child sheet.
+enum Placement {
+    /// Once, its saved segment its own id.
+    Plain,
+    /// Once per channel, each linked on its own.
+    Channels(Vec<ChannelOccurrence>),
+    /// Repeated, but the channels cannot be told apart in Signex.
+    Refused { channel: bool },
 }
 
 /// The walk over the sheets, with each sheet's ids made once.
@@ -83,6 +119,12 @@ struct Walk<'s, 'a> {
     by_file: HashMap<String, usize>,
     /// Per sheet: its symbol ids and its child-sheet ids, by index.
     ids: Vec<(Vec<Uuid>, Vec<Uuid>)>,
+    /// The project's `NewIndexingOfSheetSymbols`.
+    new_indexing: bool,
+    /// Per child document (lower-case file name) and upper-case sheet
+    /// name or repeat name: how many of the project's sheet symbols place
+    /// it under that name.
+    names: HashMap<(String, String), usize>,
     limits: Limits,
     index: PartIndex,
 }
@@ -92,15 +134,17 @@ impl PartIndex {
     /// each sheet no sheet symbol names. Sheets are told apart by lower-case
     /// file name, a later one of a name winning, as the sheets' own child
     /// links are; a sheet whose name a symbol names is never a root.
-    pub fn build(sheets: &[SheetSource]) -> Self {
+    /// `new_indexing` is the project's `NewIndexingOfSheetSymbols`: how
+    /// saved paths number a repeated sheet's channels.
+    pub fn build(sheets: &[SheetSource], new_indexing: bool) -> Self {
         let limits = Limits {
             occurrences: MAX_OCCURRENCES,
             parts: MAX_PARTS,
         };
-        Self::build_within(sheets, limits)
+        Self::build_within(sheets, new_indexing, limits)
     }
 
-    fn build_within(sheets: &[SheetSource], limits: Limits) -> Self {
+    fn build_within(sheets: &[SheetSource], new_indexing: bool, limits: Limits) -> Self {
         let lower = |s: &str| s.to_ascii_lowercase();
         let by_file: HashMap<String, usize> = (sheets.iter().enumerate())
             .map(|(i, s)| (lower(&s.file_name), i))
@@ -115,10 +159,21 @@ impl PartIndex {
                 (symbols, crate::sch::child_sheet_ids(s.doc, &s.document).0)
             })
             .collect();
+        let mut names: HashMap<(String, String), usize> = HashMap::new();
+        for s in sheets.iter().flat_map(|s| &s.doc.sheet_symbols) {
+            let name = match source_repeat(&s.name) {
+                Some(repeat) => repeat.name,
+                None => s.name.trim().to_uppercase(),
+            };
+            let file = lower(crate::sch::base_name(&s.file_name));
+            *names.entry((file, name)).or_default() += 1;
+        }
         let mut walk = Walk {
             sheets,
             by_file,
             ids,
+            new_indexing,
+            names,
             limits,
             index: Self::default(),
         };
@@ -166,16 +221,110 @@ impl Walk<'_, '_> {
                 continue;
             }
             let own = s.unique_id.trim().to_ascii_lowercase();
-            let repeat = s.name.trim().to_ascii_lowercase().starts_with("repeat(");
-            let next_prefix = match prefix {
-                Some(p) if !own.is_empty() && !repeat => Some(format!("{p}\\{own}")),
-                _ => None,
-            };
+            // The saved path of the sheet placing it, where it has one.
+            let base = prefix.filter(|_| !own.is_empty());
             stack.push(next);
-            self.walk(next, next_prefix.as_deref(), sheet.child(child), stack);
+            match self.placement(s, &file) {
+                Placement::Plain => {
+                    let next_prefix = base.map(|p| format!("{p}\\{own}"));
+                    self.walk(next, next_prefix.as_deref(), sheet.child(child), stack);
+                }
+                Placement::Channels(channels) => {
+                    for c in channels {
+                        let value = if self.new_indexing { c.number } else { c.index };
+                        let next_prefix = base.map(|p| format!("{p}\\{value}{own}"));
+                        let step = channel_uuid(child, c.number);
+                        self.walk(next, next_prefix.as_deref(), sheet.child(step), stack);
+                    }
+                }
+                Placement::Refused { channel } => {
+                    if let Some(p) = base {
+                        let refused = self.index.refused.entry(p.to_string()).or_default();
+                        refused.push(RefusedRepeat {
+                            id: own.clone(),
+                            channel,
+                        });
+                    }
+                    self.walk(next, None, sheet.child(child), stack);
+                }
+            }
             stack.pop();
         }
     }
+
+    /// How `s`, placing the child document `file` (lower case), places it.
+    /// Channels are linked one by one only when the source format and
+    /// Signex both read the repeat and no other symbol places `file` under
+    /// its repeat name (those share one channel counter).
+    fn placement(&self, s: &SheetSymbol, file: &str) -> Placement {
+        let signex = ChannelRepeat::parse(&crate::sch::child_sheet_name(s));
+        match (source_repeat(&s.name), signex) {
+            (None, None) => Placement::Plain,
+            (Some(source), Some(signex)) => {
+                let key = (file.to_string(), source.name);
+                if self.names.get(&key).copied().unwrap_or(0) > 1 {
+                    Placement::Refused { channel: true }
+                } else {
+                    Placement::Channels(signex.occurrences())
+                }
+            }
+            (Some(_), None) => Placement::Refused { channel: true },
+            (None, Some(_)) => Placement::Refused { channel: false },
+        }
+    }
+}
+
+/// A sheet name the source format reads as a repeat.
+struct SourceRepeat {
+    /// The repeat name, trimmed and upper case.
+    name: String,
+}
+
+/// The source format's repeat rule: the text before the first `(` is
+/// `repeat` (case ignored, trimmed); the text up to the next `)` is
+/// exactly three comma-separated parts, name, from and to, from and to
+/// 32-bit decimals with `0 <= from <= to`. Else the sheet is plain.
+fn source_repeat(name: &str) -> Option<SourceRepeat> {
+    let (keyword, rest) = name.split_once('(')?;
+    if !keyword.trim().eq_ignore_ascii_case("repeat") {
+        return None;
+    }
+    let (inner, _) = rest.split_once(')')?;
+    let mut parts = inner.split(',');
+    let (name, from, to) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let from: i32 = from.trim().parse().ok()?;
+    let to: i32 = to.trim().parse().ok()?;
+    (from >= 0 && to >= from).then(|| SourceRepeat {
+        name: name.trim().to_uppercase(),
+    })
+}
+
+/// The placement uuid of channel `number` of the child sheet `sheet_symbol`.
+/// It must equal `signex_net::channel_uuid` (Signex's project walk, where a
+/// channel's uuid replaces the sheet symbol's step in the occurrence path):
+/// two 64-bit FNV-1a passes over the symbol's 16 uuid bytes, `number` as 4
+/// little-endian bytes and `signex-channel`, from two seeds, made a
+/// version-8 uuid. That crate is not a dependency here.
+fn channel_uuid(sheet_symbol: Uuid, number: u32) -> Uuid {
+    const SEEDS: [u64; 2] = [0xcbf2_9ce4_8422_2325, 0x8422_2325_cbf2_9ce4];
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let number_bytes = number.to_le_bytes();
+    let mut bytes = [0u8; 16];
+    for (half, seed) in SEEDS.iter().enumerate() {
+        let mut h = *seed;
+        let input = (sheet_symbol.as_bytes().iter())
+            .chain(number_bytes.iter())
+            .chain(b"signex-channel".iter());
+        for b in input {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(PRIME);
+        }
+        bytes[half * 8..half * 8 + 8].copy_from_slice(&h.to_be_bytes());
+    }
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
 
 impl PartIndex {
@@ -224,6 +373,27 @@ impl PartIndex {
             }
             add(&mut self.by_leaf, own, slot);
         }
+    }
+
+    /// Whether saved path `segments` runs through a refused repeat: one of
+    /// its sheet segments, after a prefix the walk gave a sheet, is that
+    /// repeat's. Only the first levels the walk reaches are tried.
+    fn through_refused(&self, segments: &[String]) -> bool {
+        if self.refused.is_empty() {
+            return false;
+        }
+        let sheets = &segments[..segments.len() - 1];
+        let mut prefix = String::new();
+        for segment in sheets.iter().take(MAX_DEPTH + 1) {
+            if let Some(refused) = self.refused.get(&prefix)
+                && refused.iter().any(|r| r.holds(segment))
+            {
+                return true;
+            }
+            prefix.push('\\');
+            prefix.push_str(segment);
+        }
+        false
     }
 
     /// What `key` names in `map`.
@@ -345,15 +515,10 @@ fn links(doc: &PcbDoc, index: &PartIndex, report: &mut Report) -> Vec<Option<Sym
             open.push(i);
             continue;
         };
-        let through_channel = (segments[..segments.len() - 1].iter())
-            .any(|s| s.starts_with(|c: char| c.is_ascii_digit()));
-        if through_channel {
-            out.channel.push(i);
-            continue;
-        }
         match index.claim(&index.by_path, &format!("\\{}", segments.join("\\"))) {
             Claim::Part(slot) => claims.push((i, slot)),
             Claim::Several => out.ambiguous.push(i),
+            Claim::Nothing if index.through_refused(segments) => out.channel.push(i),
             Claim::Nothing => {
                 out.broken.push(i);
                 open.push(i);
@@ -456,7 +621,7 @@ impl Outcome {
             (
                 "pcb.part_link_channel",
                 self.channel,
-                "not linked to a schematic part: they sit in a repeated channel, and Signex has no repeated sheets",
+                "not linked to a schematic part: they sit in a repeated channel Signex cannot tell apart (a repeat form only one side reads as a repeat, or two repeats of one name placing one sheet)",
             ),
             (
                 "pcb.part_link_missing",

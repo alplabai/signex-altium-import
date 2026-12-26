@@ -38,6 +38,7 @@ mod sheets;
 
 use graphics::lib_graphic;
 pub use images::{ImageAsset, ImageNames};
+pub(crate) use sheets::child_sheet_name;
 pub use sheets::{base_name, snx_sheet_name};
 use sheets::{child_sheet, sheet_shape};
 

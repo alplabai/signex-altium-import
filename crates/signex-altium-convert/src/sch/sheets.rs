@@ -36,11 +36,7 @@ pub(super) fn child_sheet(s: &SheetSymbol, frame: &Frame, opts: &SchOptions) -> 
         .collect();
     ChildSheet {
         uuid: Uuid::new_v4(),
-        name: if s.name.is_empty() {
-            stem(&s.file_name)
-        } else {
-            s.name.clone()
-        },
+        name: child_sheet_name(s),
         filename,
         position: top_left,
         size,
@@ -51,6 +47,16 @@ pub(super) fn child_sheet(s: &SheetSymbol, frame: &Frame, opts: &SchOptions) -> 
         fields_autoplaced: false,
         pins,
         instances: Vec::new(),
+    }
+}
+
+/// The name a sheet symbol's child sheet is written with: its sheet name,
+/// else its file's stem. Signex reads a `Repeat(...)` form in it.
+pub(crate) fn child_sheet_name(s: &SheetSymbol) -> String {
+    if s.name.is_empty() {
+        stem(&s.file_name)
+    } else {
+        s.name.clone()
     }
 }
 
