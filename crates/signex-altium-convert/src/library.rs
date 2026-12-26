@@ -25,7 +25,9 @@ use crate::footprint_areas::{self, ProveJoin};
 use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
 use crate::pad_openings::{LIBRARY_CODES, Openings, decide, neither_opening, openings};
-use crate::pcb::{LayerNames, UNHELD_PREFIX, arc_polyline, is_full, report_layer_ids};
+use crate::pcb::{
+    LayerNames, UNHELD_PREFIX, arc_polyline, is_full, report_layer_ids, report_pairs,
+};
 use crate::refs::{comment_unset_in_library, resolve_in_library, resolve_shape};
 use crate::report::Report;
 use crate::units::{MM_PER_PT, deg, mm};
@@ -68,6 +70,7 @@ pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> Option<F
         .collect::<Vec<_>>()
         .into_iter();
     names.report_mechanical(true, report);
+    report_pairs(&lib.mechanical_pairs, "library", report);
     let first = match fps.next() {
         Some(fp) => fp,
         None if lib.footprints.is_empty() => Footprint::empty(name.to_string()),
@@ -107,6 +110,7 @@ pub fn footprints_scoped(
         .collect();
     report.set_scope("");
     names.report_mechanical(true, report);
+    report_pairs(&lib.mechanical_pairs, "library", report);
     out
 }
 

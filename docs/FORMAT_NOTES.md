@@ -829,6 +829,14 @@ layers, left out. In `LayerKindMapping` a layer of 17 and up is
 `0x04000000 + n`; the stream's kind wins over a `MECHKIND` text that
 differs.
 
+**Mechanical layer pairs** (#84). The board and library headers name the
+mechanical layers that swap when a footprint flips to the bottom as
+`MECHPAIR<k>L1` / `MECHPAIR<k>L2`, each a text layer token
+(`MECHANICAL<n>`, any n). Pairs mix ranges freely (Mechanical 20 with 4,
+24 with 25). The importer reads every `k` present, in ascending order; an
+entry with a side missing or a token that names no mechanical layer is
+skipped and reported.
+
 **Library footprints.** Each footprint is a storage whose `Data` stream
 starts with `[u32 len][length-prefixed name]` and is followed by
 primitive records of any type. The name block holds exactly the string:

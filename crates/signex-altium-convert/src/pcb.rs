@@ -53,7 +53,7 @@ use footprints::{convert_pad, footprint, free_pad_holder};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
 pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
-pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids};
+pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pairs};
 use planes::{cut_planes, plane_pours};
 pub(crate) use zones::zone;
 use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
@@ -505,6 +505,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     }
     names.report_unmapped(report);
     report_layer_ids(&doc.primitives, report);
+    report_pairs(&doc.board.mechanical_pairs, "board", report);
     // Its mechanical layers, after the copper (signex #3133).
     let mechanical = names.mechanical_rows(&board);
     board.layers.extend(mechanical);

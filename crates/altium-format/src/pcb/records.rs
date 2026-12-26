@@ -559,6 +559,7 @@ pub(super) fn board(p: &Params) -> Board {
         origin: Pt::new(mils(p, "ORIGINX"), mils(p, "ORIGINY")),
         outline: vertices(p),
         copper_stack: stack,
+        mechanical_pairs: super::mechanical_pairs(p),
         params: p.clone(),
     }
 }
