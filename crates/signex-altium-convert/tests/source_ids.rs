@@ -95,9 +95,11 @@ fn power_port_ids_survive_a_delete_and_a_reorder() {
     let all = ids_of(&doc);
     let index_of = |doc: &SchDoc, id: &str| doc.power_ports.iter().position(|p| p.unique_id == id);
     let check = |changed: &SchDoc| {
-        // Precondition: at least one surviving port sits at another record
-        // index, so an index-keyed id would have changed.
+        // Precondition: at least one surviving placed port (a cross-sheet
+        // one is no symbol) sits at another record index, so an
+        // index-keyed id would have changed.
         let moved = (changed.power_ports.iter())
+            .filter(|p| !p.cross_sheet)
             .any(|p| index_of(changed, &p.unique_id) != index_of(&doc, &p.unique_id));
         assert!(moved, "the change moves a port to another index");
         for (source, id) in ids_of(changed) {
