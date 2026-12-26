@@ -10,10 +10,12 @@ use std::borrow::Cow;
 
 use altium_format::pcb::{self as apcb, HoleShape, PadShape as APadShape, PcbDoc};
 use altium_format::sch::Pt;
+use signex_types::pcb::Pad;
+use signex_types::pcb_layer::CopperLayer;
 
 use crate::pad_openings::{BOARD_CODES, LIBRARY_CODES, OpeningCodes, decide};
 use crate::report::Report;
-use crate::units::mm;
+use crate::units::{MM_PER_MIL, mm};
 
 /// How far apart two values may be and still be one.
 const SAME: f64 = 1e-9;
@@ -48,7 +50,7 @@ fn face_values(p: &apcb::Pad) -> [f64; 2] {
 /// What pad `p`'s mask measured from its hole gives it. A face's disk is
 /// the hole plus twice that face's value; on a circle of diameter `d` the
 /// own value `(hole + 2e - d) / 2` grows it to that disk. A pad has one
-/// value: it is the top face's, and [`report_held`] says what the bottom
+/// value: it is the top face's, and [`report_held_face`] says what the bottom
 /// face then opens.
 pub(crate) fn from_hole(p: &apcb::Pad) -> FromHole {
     if !p.mask_from_hole {
@@ -79,21 +81,38 @@ pub(crate) fn from_hole(p: &apcb::Pad) -> FromHole {
     }))
 }
 
-/// Report, for held pad `held` made from `src`, each face's opening from
-/// the file's values, under `codes` and `area` (`pcb` or `footprint`): a
-/// face whose disk is of no size as its removed mask; a bottom face the one
-/// value opens otherwise than its disk, grown by another size (approximated)
-/// or open where the source closes it or closed where it opens it (lost).
-/// A tented face opens nothing in the source and is said by the tenting
-/// reports.
-fn report_held(
-    src: &apcb::Pad,
+/// One face of a held pad, as its report judges it.
+struct HeldFace {
+    /// The face named in the report; none where one report covers the pad
+    /// (a library pad keeps one size and one margin).
+    face: Option<&'static str>,
+    bottom: bool,
+    tented: bool,
+    /// The source's copper diameter there, and the one the converted pad
+    /// keeps there, in mils.
+    source: f64,
+    kept: f64,
+    /// Whether a disk of no size there is reported as the removed mask.
+    say_removed: bool,
+}
+
+/// Report one face `f` of held pad `held` from the file's face `values`,
+/// under `codes` and `area` (`pcb` or `footprint`). The source is judged
+/// on its own copper there, the converted pad on the copper it keeps. A
+/// disk of no size, where the kept pad closes too, is the removed mask,
+/// said as for any drilled pad, tented or not. Otherwise, on a face that
+/// is not tented (the source opens nothing there): the one value opening
+/// the face to another size (approximated), or open where the source
+/// closes it or closed where it opens it (lost).
+fn report_held_face(
     held: &apcb::Pad,
+    f: HeldFace,
+    values: [f64; 2],
     area: &str,
     codes: &OpeningCodes,
     report: &mut Report,
 ) {
-    let name = &src.name;
+    let name = &held.name;
     let (approximated, lost) = if area == "pcb" {
         ("pcb.pad_mask_from_hole", "pcb.pad_mask_from_hole_lost")
     } else {
@@ -102,68 +121,94 @@ fn report_held(
             "footprint.pad_mask_from_hole_lost",
         )
     };
-    let values = face_values(src);
-    let faces = [
-        ("top", src.size_top.x, src.common.tent_top),
-        ("bottom", src.size_bottom.x, src.common.tent_bottom),
-    ];
-    for ((face, d, tented), e) in faces.into_iter().zip(values) {
-        if tented {
-            continue;
-        }
-        let disk = src.hole + 2.0 * e;
-        let size = Pt::new(d, d);
-        let source = apcb::Pad {
-            mask_expansion: Some((disk - d) / 2.0),
-            ..held.clone()
-        };
-        let opened = d + 2.0 * held.mask_expansion.unwrap_or(0.0);
-        let detail = |extra: serde_json::Value| {
-            let mut out = serde_json::json!({ "pad": name, "face": face, "disk_mm": mm(disk) });
-            if let (Some(out), Some(extra)) = (out.as_object_mut(), extra.as_object()) {
-                out.extend(extra.clone());
-            }
-            out
-        };
-        match (decide(&source, size, false).mask, decide(held, size, false).mask) {
-            (false, false) => report.warn_detail(
+    let e = values[usize::from(f.bottom)];
+    let disk = held.hole + 2.0 * e;
+    let source = apcb::Pad {
+        mask_expansion: Some((disk - f.source) / 2.0),
+        ..held.clone()
+    };
+    let source_open = decide(&source, Pt::new(f.source, f.source), false).mask;
+    let kept_open = decide(held, Pt::new(f.kept, f.kept), false).mask;
+    let opened = f.kept + 2.0 * held.mask_expansion.unwrap_or(0.0);
+    let on = (f.face.map(|x| format!(" on its {x} face"))).unwrap_or_default();
+    let mut detail = serde_json::json!({ "pad": name, "disk_mm": mm(disk) });
+    if let Some(face) = f.face {
+        detail["face"] = face.into();
+    }
+    match (source_open, kept_open) {
+        (false, false) if f.say_removed => {
+            detail["expansion_mm"] = mm(e).into();
+            detail["from_hole"] = true.into();
+            report.warn_detail(
                 codes.mask_removed,
                 format!(
-                    "pad {name} has no solder mask opening on its {face} face: it is measured from its hole edge, and its own expansion of {} mm leaves a disk of no size",
+                    "pad {name} has no solder mask opening{on}: it is measured from its hole edge, and its own expansion of {} mm leaves a disk of no size",
                     mm(e)
                 ),
-                detail(serde_json::json!({ "expansion_mm": mm(e), "from_hole": true })),
-            ),
-            (true, true) if (opened - disk).abs() < SAME => {}
-            (true, true) => {
-                let why = if src.mask_expansion_bottom.is_some() {
-                    "its separate bottom value"
-                } else {
-                    "its bottom copper of another size"
-                };
-                report.warn_detail(
-                    approximated,
-                    format!(
-                        "pad {name}: its solder mask is measured from its hole edge, a disk of {} mm on its {face} face for {why}, but a pad has one value, so that face opens {} mm",
-                        mm(disk),
-                        mm(opened)
-                    ),
-                    detail(serde_json::json!({ "opened_mm": mm(opened), "why": why })),
-                );
-            }
-            (source_open, _) => {
-                let outcome = if source_open { "closed" } else { "opened" };
-                report.warn_detail(
-                    lost,
-                    format!(
-                        "pad {name}: its solder mask is measured from its hole edge, a disk of {} mm on its {face} face, but a pad has one value, which leaves that face {outcome}",
-                        mm(disk)
-                    ),
-                    detail(serde_json::json!({ "outcome": outcome })),
-                );
-            }
+                detail,
+            );
+        }
+        (false, false) => {}
+        _ if f.tented => {}
+        (true, true) if (opened - disk).abs() < SAME => {}
+        (true, true) => {
+            let why = if f.bottom && (values[0] - values[1]).abs() >= SAME {
+                "its separate bottom value"
+            } else {
+                "the copper it keeps there being of another size"
+            };
+            detail["opened_mm"] = mm(opened).into();
+            detail["why"] = why.into();
+            report.warn_detail(
+                approximated,
+                format!(
+                    "pad {name}: its solder mask is measured from its hole edge, a disk of {} mm{on}, but a pad has one value, so with {why} it opens {} mm",
+                    mm(disk),
+                    mm(opened)
+                ),
+                detail,
+            );
+        }
+        (source_open, _) => {
+            let outcome = if source_open { "closed" } else { "opened" };
+            detail["outcome"] = outcome.into();
+            report.warn_detail(
+                lost,
+                format!(
+                    "pad {name}: its solder mask is measured from its hole edge, a disk of {} mm{on}, but a pad has one value, which leaves it {outcome}",
+                    mm(disk)
+                ),
+                detail,
+            );
         }
     }
+}
+
+/// Report face `face` (`bottom` or top; `tented` there) of held board pad
+/// `held`, which became `out`, from the file's face `values`: called with
+/// the board's mask reports, so a face a custom mask shape owns (#45) is
+/// never said here.
+pub(crate) fn report_board_held_face(
+    held: &apcb::Pad,
+    out: &Pad,
+    (face, bottom, tented): (&'static str, bool, bool),
+    values: [f64; 2],
+    report: &mut Report,
+) {
+    let (layer, source) = if bottom {
+        (CopperLayer::Bottom, held.size_bottom.x)
+    } else {
+        (CopperLayer::Top, held.size_top.x)
+    };
+    let f = HeldFace {
+        face: Some(face),
+        bottom,
+        tented,
+        source,
+        kept: out.size_on(layer).x / MM_PER_MIL,
+        say_removed: true,
+    };
+    report_held_face(held, f, values, "pcb", &BOARD_CODES, report);
 }
 
 /// Report a pad whose mask measured from its hole is not held, for `why`,
@@ -194,16 +239,22 @@ fn report_unheld(p: &apcb::Pad, area: &str, disk: Option<f64>, why: &str, report
 
 /// Give each board pad whose mask is measured from its hole the value that
 /// holds it, or report it and clear its flag; the pads are copied only when
-/// one is flagged.
-pub(crate) fn take_hole_masks(doc: &mut Cow<'_, PcbDoc>, report: &mut Report) {
+/// one is flagged. The held pads by index, with the file's face values:
+/// their faces are reported with the board's mask reports
+/// ([`report_board_held_face`]), once the drawn faces are known.
+pub(crate) fn take_hole_masks(
+    doc: &mut Cow<'_, PcbDoc>,
+    report: &mut Report,
+) -> Vec<(usize, [f64; 2])> {
+    let mut held_pads = Vec::new();
     if !doc.primitives.pads.iter().any(|p| p.mask_from_hole) {
-        return;
+        return held_pads;
     }
-    for p in doc.to_mut().primitives.pads.iter_mut() {
+    for (i, p) in doc.to_mut().primitives.pads.iter_mut().enumerate() {
         match from_hole(p) {
             FromHole::Not => {}
             FromHole::Held(held) => {
-                report_held(p, &held, "pcb", &BOARD_CODES, report);
+                held_pads.push((i, face_values(p)));
                 *p = *held;
             }
             FromHole::Unheld { disk, why } => {
@@ -212,15 +263,34 @@ pub(crate) fn take_hole_masks(doc: &mut Cow<'_, PcbDoc>, report: &mut Report) {
             }
         }
     }
+    held_pads
 }
 
 /// Library pad `p` with its mask measured from its hole held, or with that
-/// reported and its flag cleared.
+/// reported and its flag cleared. A footprint pad keeps one size, the top
+/// one, and one margin: a disk of no size is said once, with no face, as
+/// for any drilled library pad; the bottom face is said only where it
+/// differs.
 pub(crate) fn library_hole_mask<'a>(p: &'a apcb::Pad, report: &mut Report) -> Cow<'a, apcb::Pad> {
     match from_hole(p) {
         FromHole::Not => Cow::Borrowed(p),
         FromHole::Held(held) => {
-            report_held(p, &held, "footprint", &LIBRARY_CODES, report);
+            let faces = [
+                (None, false, p.common.tent_top, p.size_top.x),
+                (Some("bottom"), true, p.common.tent_bottom, p.size_bottom.x),
+            ];
+            for (face, bottom, tented, source) in faces {
+                let f = HeldFace {
+                    face,
+                    bottom,
+                    tented,
+                    source,
+                    kept: p.size_top.x,
+                    say_removed: !bottom,
+                };
+                let values = face_values(p);
+                report_held_face(&held, f, values, "footprint", &LIBRARY_CODES, report);
+            }
             Cow::Owned(*held)
         }
         FromHole::Unheld { disk, why } => {
@@ -237,7 +307,6 @@ pub(crate) fn library_hole_mask<'a>(p: &'a apcb::Pad, report: &mut Report) -> Co
 mod tests {
     use super::*;
     use altium_format::pcb::Layer;
-    use signex_types::pcb::Pad;
     use signex_types::pcb_pad_mask::MaskValue;
 
     use crate::pcb::convert;
@@ -358,7 +427,8 @@ mod tests {
         let items = of(&report, "pcb.pad_mask_from_hole");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].detail["opened_mm"], mm(24.0));
-        assert_eq!(items[0].detail["why"], "its bottom copper of another size");
+        let why = "the copper it keeps there being of another size";
+        assert_eq!(items[0].detail["why"], why);
         assert!(of(&report, "pcb.pad_mask_bottom_unheld").is_empty());
     }
 

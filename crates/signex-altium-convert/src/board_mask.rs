@@ -18,6 +18,7 @@ use crate::board_bottom_mask::{
     report_drilled_bottom, report_rule_bottom_unheld, take_bottom_values,
 };
 use crate::board_drawn::{DrawnFaces, drilled_slot_held};
+use crate::board_hole_mask::report_board_held_face;
 use crate::board_paste::{
     PasteSizing, closes_any, report_paste_cache_differs, report_paste_rule_unused, take_no_paste,
 };
@@ -97,6 +98,10 @@ pub(crate) fn report_drilled_mask_drawn(
             continue;
         }
         report_removed(src, open, false, Some(face), saved, &BOARD_CODES, report);
+        // A mask measured from the hole, said from the file's values (#47).
+        if let Some(values) = saved.from_hole {
+            report_board_held_face(src, out, (face, bottom, tented), values, report);
+        }
         if !open.mask {
             report_netlist_open(src, face, report);
         } else if tented {
@@ -455,7 +460,11 @@ pub(crate) fn with_rule_cache<'a>(
     };
     crate::board_tenting::take_rule_tenting(&mut out.doc, tenting);
     // A mask measured from the hole edge, held as an own value (#47).
-    crate::board_hole_mask::take_hole_masks(&mut out.doc, report);
+    let count = out.doc.primitives.pads.len();
+    for (i, values) in crate::board_hole_mask::take_hole_masks(&mut out.doc, report) {
+        out.saved.resize(count, Saved::default());
+        out.saved[i].from_hole = Some(values);
+    }
     // A surface pad on the bottom takes its separate bottom value (#44).
     take_bottom_values(&mut out.doc);
     if rules.solder.bottom_differs {
@@ -858,6 +867,7 @@ mod tests {
         let mask = Saved {
             mask: true,
             paste: false,
+            ..Default::default()
         };
         assert_eq!(saved, [mask, mask, Saved::default(), Saved::default()]);
         assert_eq!(rules.value().solder, MaskValue::Length { mm: 0.1016 });
@@ -963,7 +973,8 @@ mod tests {
             out.saved(0),
             Saved {
                 mask: true,
-                paste: true
+                paste: true,
+                ..Default::default()
             }
         );
         // Pad "2" (mode 0 for both) has no saved value to take: counted

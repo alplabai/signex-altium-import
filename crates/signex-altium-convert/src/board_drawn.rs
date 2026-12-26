@@ -680,6 +680,27 @@ mod tests {
         assert!(of(&report, "pcb.pad_mask_bottom_unheld").is_empty());
     }
 
+    /// A pad whose mask is measured from its hole (#47) says nothing of a
+    /// face a custom mask shape owns: a closing disk (-15 mil on a 30 mil
+    /// hole) is reported removed on the top alone, and a separate bottom
+    /// value's other disk is not said under the slotted bottom.
+    #[test]
+    fn a_held_hole_mask_says_nothing_of_a_slotted_face() {
+        let held = |top: f64, bottom: Option<f64>| {
+            let mut doc = drilled(top);
+            let p = &mut doc.primitives.pads[0];
+            (p.hole, p.mask_from_hole, p.mask_expansion_bottom) = (30.0, true, bottom);
+            (p.shape_top, p.shape_bottom) = (APadShape::Round, APadShape::Round);
+            (p.size_top, p.size_bottom) = (Pt::new(60.0, 60.0), Pt::new(60.0, 60.0));
+            with_slots(&mut doc, &[Layer::BOTTOM_SOLDER]);
+            converted(&doc).1
+        };
+        let report = held(-15.0, None);
+        assert_eq!(faces(&report, "pcb.pad_mask_removed"), ["top"]);
+        let report = held(2.0, Some(5.0));
+        assert!(!says(&report, "pcb.pad_mask_from_hole"));
+    }
+
     /// One face only, held: the pad's own -12 mil closes its 20 x 40 mil
     /// bottom copper but not its 60 mil top. The slotted bottom is held
     /// closed, so the netlist line is said there (the Gerber covers it),

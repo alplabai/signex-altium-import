@@ -548,6 +548,27 @@ fn a_library_pad_mask_from_the_hole_is_held_on_a_circle() {
     assert!(codes(&report).contains(&"footprint.pad_mask_from_hole"));
 }
 
+/// #47: a held library pad is judged on the one size it keeps, the top.
+/// An unplated 70 mil hole with 60 mil top and 50 mil bottom copper, +2
+/// mil: the disk is 74 mil on both faces, and the footprint pad's margin,
+/// +7 mil on its 60 mil, opens 74 mil on both: nothing to say.
+#[test]
+fn a_held_library_pad_is_judged_on_the_size_it_keeps() {
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[1];
+        pad.common.layer = Layer::MULTI_LAYER;
+        (pad.hole, pad.plated) = (70.0, false);
+        (pad.shape_top, pad.shape_bottom) = (apcb::PadShape::Round, apcb::PadShape::Round);
+        (pad.size_top, pad.size_bottom) = (Pt::new(60.0, 60.0), Pt::new(50.0, 50.0));
+        pad.mask_mode = Some(2);
+        pad.mask_expansion = Some(2.0);
+        pad.mask_from_hole = true;
+    }));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(0.1778));
+    let said = |c: &&str| c.starts_with("footprint.pad_mask_from_hole");
+    assert!(!codes(&report).iter().any(said));
+}
+
 /// #44: a footprint pad has one solder mask margin, the top one; a
 /// separate bottom value that differs is reported, an equal one is not.
 #[test]
