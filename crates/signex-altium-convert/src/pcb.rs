@@ -28,7 +28,7 @@ use crate::board_mask::{
     mask_rule, pad_mask, report_drilled_mask_drawn, report_modes, with_rule_cache,
 };
 use crate::board_paste::apply_paste_percent;
-use crate::board_regions::place_free;
+use crate::board_regions::{place_copper, place_free};
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
 use crate::octagon::{board_shape, report_board_octagons};
@@ -375,6 +375,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
     }
 
+    // Footprint copper, decided once regions have shaped their pads (#61).
+    let mut pending = Vec::new();
     for f in &p.fills {
         let pts: Vec<Point> = rect_corners(f.a, f.b, f.rotation)
             .into_iter()
@@ -388,7 +390,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             report.warn("pcb.plane_void_keepout", PLANE_VOID);
             board.zones.push(plane_void(names.of(f.common.layer), pts));
         } else {
-            place_fill(f, pts, &placed, &mut board, &names, report);
+            place_fill(f, pts, &placed, &mut board, &names, &mut pending, report);
         }
     }
 
@@ -449,7 +451,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             continue;
         }
         // A footprint's region, or a free one that shapes its pad (#48).
-        if place_linked(route, r, &pts, &placed, &mut board, &names, report) {
+        if let Some(copper) = place_linked(route, r, &pts, &placed, &mut board, &names, report) {
+            pending.extend(copper);
             continue;
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
@@ -463,6 +466,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         } else {
             place_free(r, pts, doc, &mut board, &names, report);
         }
+    }
+    for copper in pending {
+        place_copper(copper, &placed, &mut board, report);
     }
     // Openings regions and custom mask shapes draw replace the computed
     // ones (#45), before any opening is reported.

@@ -17,8 +17,8 @@ use crate::board_drawn::DrawnFaces;
 use crate::board_mask::{CachedPads, report_netlist_open};
 use crate::board_paste::report_no_paste_by_rule;
 use crate::board_regions::{
-    CAVITY, FLAGGED_OTHER, FootprintCopper, OUTLINE_NOT_WHOLE, RegionKind, not_drawn, place_copper,
-    place_cutout, place_pour_cutouts,
+    CAVITY, FLAGGED_OTHER, FootprintCopper, OUTLINE_NOT_WHOLE, RegionKind, not_drawn, place_cutout,
+    place_pour_cutouts,
 };
 use crate::board_tenting::{
     NO_PASTE_KEEPS_OPEN, report_tenting_lost, surface_openings, surface_tented,
@@ -216,13 +216,16 @@ pub(crate) fn filled_poly(fp: &Footprint, layer: String, world: &[Point]) -> FpG
 /// One fill that is neither a keepout nor on a plane; `world` is its
 /// outline in the board frame. Copper is solid board copper; on another
 /// layer it is a filled drawing of its footprint, or, outside one, a board
-/// outline (the format has no filled board drawing), reported.
+/// outline (the format has no filled board drawing), reported. A
+/// footprint's copper goes to `pending`, decided once every pad has its
+/// shape (#61, [`crate::board_regions::place_copper`]).
 pub(crate) fn place_fill(
     f: &apcb::Fill,
     world: Vec<Point>,
     placed: &PlacedPads<'_>,
     board: &mut PcbBoard,
     names: &LayerNames,
+    pending: &mut Vec<FootprintCopper>,
     report: &mut Report,
 ) {
     let layer = f.common.layer;
@@ -237,18 +240,17 @@ pub(crate) fn place_fill(
     if layer.is_copper() {
         if let Some(slot) = slot {
             // The same rule as a footprint's copper region (#58).
-            let outline = fill_outline(f);
             let copper = FootprintCopper {
                 slot,
                 layer,
                 net: f.common.net,
-                outline: &outline,
+                outline: fill_outline(f),
                 world,
                 token,
                 code: "pcb.footprint_fill_zone",
                 message: FOOTPRINT_FILL_ZONE,
             };
-            return place_copper(copper, placed, board, report);
+            return pending.push(copper);
         }
         board
             .zones
@@ -434,8 +436,9 @@ pub(crate) fn draws_opening(r: &apcb::Region, doc: &PcbDoc) -> bool {
 
 /// Place region `r` (outline `world`, board frame) where its `route` links
 /// it: a footprint's region ([`place_region`]), or a free copper region
-/// that shapes the pad it names ([`shape_free_pad`], #48). Whether it is
-/// placed; a free region that does not shape its pad is the caller's, as
+/// that shapes the pad it names ([`shape_free_pad`], #48). `Some` when it
+/// is placed, with the footprint copper still to decide (#61); a free
+/// region that does not shape its pad is the caller's, as
 /// board copper.
 pub(crate) fn place_linked(
     route: RegionRoute,
@@ -445,26 +448,31 @@ pub(crate) fn place_linked(
     board: &mut PcbBoard,
     names: &LayerNames,
     report: &mut Report,
-) -> bool {
+) -> Option<Vec<FootprintCopper>> {
     match route {
         RegionRoute::Footprint => {
-            place_region(r, world, placed, board, names, report);
-            true
+            let mut pending = Vec::new();
+            place_region(r, world, placed, board, names, &mut pending, report);
+            Some(pending)
         }
-        RegionRoute::FreePadShape => shape_free_pad(r, world, placed, board, names, report),
-        _ => false,
+        RegionRoute::FreePadShape => {
+            shape_free_pad(r, world, placed, board, names, report).then(Vec::new)
+        }
+        _ => None,
     }
 }
 
 /// One region of 3 or more corners, not a keepout, in a placed footprint;
 /// `world` is its outline in the board frame. Whatever is not carried is
-/// reported, with the reason.
+/// reported, with the reason. Copper not linked to a pad goes to
+/// `pending` (#61, [`crate::board_regions::place_copper`]).
 pub(crate) fn place_region(
     r: &apcb::Region,
     world: &[Point],
     placed: &PlacedPads<'_>,
     board: &mut PcbBoard,
     names: &LayerNames,
+    pending: &mut Vec<FootprintCopper>,
     report: &mut Report,
 ) {
     let layer = r.common.layer;
@@ -514,13 +522,13 @@ pub(crate) fn place_region(
         slot,
         layer,
         net: r.common.net,
-        outline: &r.outline,
+        outline: r.outline.clone(),
         world: ring,
         token,
         code: "pcb.footprint_region_zone",
         message: FOOTPRINT_COPPER_ZONE,
     };
-    place_copper(copper, placed, board, report);
+    pending.push(copper);
 }
 
 fn dropped(layer: String, reason: &str, report: &mut Report) {
