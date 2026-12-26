@@ -239,6 +239,11 @@ pub struct Pad {
     /// trusted value is stored.
     pub paste_rule_cache: Option<f64>,
     pub mask_rule_cache: Option<f64>,
+    /// The pad's own bottom solder mask expansion in mils, when it is on
+    /// its own mask settings and keeps a separate bottom value (flag at
+    /// offset 120, value at 121, #44); `None` otherwise, when the bottom
+    /// takes [`Pad::mask_expansion`].
+    pub mask_expansion_bottom: Option<f64>,
     /// The shape codes of the main block as stored: top, mid, bottom.
     pub shape_codes: [u8; 3],
     /// The per-layer block, when the pad has one that reads whole.
@@ -965,6 +970,7 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         mask_mode: main.get(MASK_MODE_AT).copied(),
         paste_rule_cache: expansion_in_mode(main, PASTE_MODE_AT, PASTE_VALUE_AT, MODE_RULE),
         mask_rule_cache: expansion_in_mode(main, MASK_MODE_AT, MASK_VALUE_AT, MODE_RULE),
+        mask_expansion_bottom: manual_bottom_mask_expansion(main),
         shape_codes,
         ..Default::default()
     };
@@ -1000,6 +1006,25 @@ fn manual_paste_expansion(main: &[u8]) -> Option<f64> {
 /// at offset 102, value at 90.
 fn manual_mask_expansion(main: &[u8]) -> Option<f64> {
     expansion_in_mode(main, MASK_MODE_AT, MASK_VALUE_AT, MODE_MANUAL)
+}
+
+/// Offsets in the pad main block of the "separate bottom mask" flag byte
+/// and the bottom solder mask expansion it switches on (#44). Layout:
+/// `docs/FORMAT_NOTES.md`, "Pad mask and paste expansion".
+const MASK_BOTTOM_FLAG_AT: usize = 120;
+const MASK_BOTTOM_VALUE_AT: usize = 121;
+
+/// The pad's own bottom solder mask expansion in mils: a pad on its own
+/// mask settings (mode 2 at 102) whose flag at 120 is set (nonzero), the
+/// value an `i32` coordinate at 121. `None` otherwise, under the rule, or
+/// in a block too short to hold either.
+fn manual_bottom_mask_expansion(main: &[u8]) -> Option<f64> {
+    if *main.get(MASK_MODE_AT)? != MODE_MANUAL || *main.get(MASK_BOTTOM_FLAG_AT)? == 0 {
+        return None;
+    }
+    let at = MASK_BOTTOM_VALUE_AT;
+    let raw: [u8; 4] = main.get(at..at + 4)?.try_into().ok()?;
+    Some(f64::from(i32::from_le_bytes(raw)) / 10_000.0)
 }
 
 /// The expansion at `value_at` in mils when the mode byte at `mode_at` is
@@ -1277,6 +1302,27 @@ mod tests {
         };
         assert!(pad.mask_removed(Pt::new(20.0, 40.0)));
         assert!(!pad.paste_removed(Pt::new(20.0, 40.0)));
+    }
+
+    /// #44: a manual pad's flag at 120 switches on the bottom expansion at
+    /// 121; a clear flag, the rule's mode, or a block too short for either
+    /// gives none.
+    #[test]
+    fn a_manual_pad_keeps_a_separate_bottom_mask_expansion() {
+        let mut main = vec![0u8; 125];
+        main[102] = 2;
+        main[121..125].copy_from_slice(&(-120_000i32).to_le_bytes());
+        assert_eq!(manual_bottom_mask_expansion(&main), None, "flag clear");
+        main[120] = 1;
+        assert_eq!(manual_bottom_mask_expansion(&main), Some(-12.0));
+        main[120] = 0xFF;
+        assert_eq!(manual_bottom_mask_expansion(&main), Some(-12.0), "nonzero");
+        main[102] = 1;
+        assert_eq!(manual_bottom_mask_expansion(&main), None, "rule mode");
+        main[102] = 2;
+        let (short_value, short_flag) = (&main[..124], &main[..120]);
+        assert_eq!(manual_bottom_mask_expansion(short_value), None);
+        assert_eq!(manual_bottom_mask_expansion(short_flag), None);
     }
 
     /// Mode byte 1 marks the stored expansions as the rule's value at the

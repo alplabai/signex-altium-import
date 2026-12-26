@@ -387,6 +387,23 @@ Pads under paste regions carry mode 2 and a value far below minus half the
 pad (-99999 mil, -1000 mm), which removes their own paste. Older blocks
 too short to hold offset 102 read as following the rule.
 
+A pad on its own mask settings (mode 2) may keep a separate bottom solder
+mask expansion (#44): a flag byte at offset 120 (nonzero = set) and the
+bottom value, an `i32` coordinate, at 121. With the flag set, the bottom
+face uses that value in place of the one at 90; with it clear, under the
+rule, or in a block too short to hold both, the bottom takes the top
+value.
+
+- **Open:** the two offsets and the flag's meaning come from the issue's
+  description, not from a sample: no pad read so far sets the flag. If
+  they mean something else, a pad whose byte at 120 is nonzero has its
+  bottom opening sized by four unrelated bytes, or a real bottom value is
+  missed and the bottom is sized from the top value.
+- **Open:** a solder mask rule's own separate bottom value is not read:
+  no fact gives its field names (`EXPANSIONBOTTOM` is read only to choose
+  the bottom tenting, "Design rules"). A pad that follows such a rule has
+  its bottom opening sized from the rule's top value.
+
 **Design rules.** `Rules6/Data` holds one record per rule: a `u16`, a
 `u32` length, then that many bytes of `|KEY=VALUE` text ending in a NUL.
 `RULEKIND` names the kind (`SolderMaskExpansion`, `PasteMaskExpansion`,

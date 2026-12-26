@@ -14,6 +14,7 @@ use signex_types::pcb::Pad;
 use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask};
 
+use crate::board_bottom_mask::{report_bottom_unheld, take_bottom_values};
 use crate::board_paste::{
     PasteSizing, closes_any, report_paste_cache_differs, report_paste_rule_unused, take_no_paste,
 };
@@ -64,7 +65,10 @@ pub(crate) fn report_modes(doc: &PcbDoc, report: &mut Report) {
 /// Report each face of drilled pad `src` on which its own expansion takes
 /// the solder mask opening of `out`, the pad it became, away. The pad
 /// lists no mask layer: fabrication opens mask on both faces, each grown
-/// by the value on that face's copper ([`Pad::size_on`]).
+/// by the value on that face's copper ([`Pad::size_on`]). The source's
+/// opening on each face is judged on that face's own value (a separate
+/// bottom value on the bottom, #44); the board's, for the netlist and
+/// tenting reports, on the one value the board pad keeps.
 pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, saved: Saved, report: &mut Report) {
     for DrilledFace { face, open, tented } in drilled_faces(src, out) {
         report_removed(src, open, false, Some(face), saved, &BOARD_CODES, report);
@@ -74,6 +78,7 @@ pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, saved: Saved, repo
             report_tenting_lost(src, face, DRILLED_KEEPS_OPEN, report);
         }
     }
+    report_bottom_unheld(src, report);
 }
 
 /// One face of a drilled pad as the board's mask judgement sees it.
@@ -414,6 +419,8 @@ pub(crate) fn with_rule_cache<'a>(
         }
     };
     crate::board_tenting::take_rule_tenting(&mut out.doc, tenting);
+    // A surface pad on the bottom takes its separate bottom value (#44).
+    take_bottom_values(&mut out.doc);
     out
 }
 
