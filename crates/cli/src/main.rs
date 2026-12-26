@@ -32,7 +32,9 @@ use clap::{Parser, ValueEnum};
 use signex_altium_convert::Report;
 use signex_altium_convert::check::{EndCheck, track_ends};
 use signex_altium_convert::harness;
-use signex_altium_convert::sch::{PortScope, SchOptions, base_name, part_values, snx_sheet_name};
+use signex_altium_convert::sch::{
+    ImageAsset, ImageNames, PortScope, SchOptions, base_name, part_values, snx_sheet_name,
+};
 use signex_types::format::{SnxPcb, SnxSchematic};
 use signex_types::project::{ProjectData, SchematicDesignSettings, SheetEntry};
 
@@ -77,6 +79,8 @@ enum Ports {
 struct Summary {
     project: Option<PathBuf>,
     files: Vec<PathBuf>,
+    /// The files of `files` that were already there with the same bytes.
+    kept: Vec<PathBuf>,
     report: Report,
     /// The track-end self-check of a single converted board.
     track_ends: Option<EndCheck>,
@@ -126,6 +130,7 @@ fn run(cli: &Cli) -> Result<Summary> {
         dir,
         force: cli.force,
         written: Vec::new(),
+        kept: Vec::new(),
     };
     let mut summary = Summary::default();
     let ext = input
@@ -153,8 +158,19 @@ fn run(cli: &Cli) -> Result<Summary> {
             };
             let name = snx_sheet_name(&file_name(&input));
             out.check_free(std::slice::from_ref(&name))?;
-            let sheet = signex_altium_convert::sch::convert(&doc, &opts, &mut summary.report);
-            out.write(&name, &SnxSchematic::new(sheet).write_string()?)?;
+            let (sheet, assets) = signex_altium_convert::sch::convert_with_images(
+                &doc,
+                &opts,
+                &mut ImageNames::default(),
+                &mut summary.report,
+            );
+            out.check_assets(&assets)?;
+            let text = SnxSchematic::new(sheet).write_string()?;
+            let before = out.written.len();
+            out.write_assets(&assets)?;
+            out.write(&name, &text)?;
+            // The sheet stays the first file listed: the app opens it.
+            out.written[before..].rotate_right(1);
         }
         "pcbdoc" => {
             let doc = PcbDoc::open(&input)?;
@@ -184,6 +200,7 @@ fn run(cli: &Cli) -> Result<Summary> {
         other => bail!("unsupported input .{other}; expected {SUPPORTED}"),
     }
     summary.files = out.written;
+    summary.kept = out.kept;
     Ok(summary)
 }
 
@@ -214,6 +231,12 @@ fn write_footprints(
     out.write(name, &file.to_toml_string()?)
 }
 
+/// `path` is a file holding exactly `bytes` (its size is checked first).
+fn same_file(path: &Path, bytes: &[u8]) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+        && std::fs::read(path).is_ok_and(|b| b == bytes)
+}
+
 fn port_scope(ports: Ports, has_sheet_symbols: bool) -> PortScope {
     match ports {
         Ports::Hierarchical => PortScope::Hierarchical,
@@ -228,6 +251,9 @@ struct Output {
     dir: PathBuf,
     force: bool,
     written: Vec<PathBuf>,
+    /// Image files already there with the same bytes, left as they are
+    /// (also in `written`).
+    kept: Vec<PathBuf>,
 }
 
 impl Output {
@@ -238,6 +264,63 @@ impl Output {
         }
         if let Some(p) = names.iter().map(|n| self.dir.join(n)).find(|p| p.exists()) {
             bail!("{} already exists; pass --force to replace it", p.display());
+        }
+        Ok(())
+    }
+
+    /// Fail before anything is written if an image file the sheets refer to
+    /// (#92) is already there with other bytes, unless `--force`.
+    fn check_assets(&self, assets: &[ImageAsset]) -> Result<()> {
+        if assets.is_empty() {
+            return Ok(());
+        }
+        // Never write through a link, `--force` or not.
+        for dir in [
+            self.dir.join("assets"),
+            self.dir.join("assets").join("images"),
+        ] {
+            if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+                bail!(
+                    "{} is a symbolic link; image files are not written through it",
+                    dir.display()
+                );
+            }
+        }
+        if self.force {
+            return Ok(());
+        }
+        for a in assets {
+            let path = self.dir.join(&a.path);
+            if path.exists() && !same_file(&path, &a.bytes) {
+                bail!(
+                    "{} already exists; pass --force to replace it",
+                    path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Write each image file once; one already there with the same bytes
+    /// is kept, and listed as written and as kept.
+    fn write_assets(&mut self, assets: &[ImageAsset]) -> Result<()> {
+        for a in assets {
+            let path = self.dir.join(&a.path);
+            if self.written.contains(&path) {
+                continue;
+            }
+            if same_file(&path, &a.bytes) {
+                self.kept.push(path.clone());
+                self.written.push(path);
+                continue;
+            }
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)
+                    .with_context(|| format!("creating {}", dir.display()))?;
+            }
+            signex_types::atomic_io::atomic_write(&path, &a.bytes)
+                .with_context(|| format!("writing {}", path.display()))?;
+            self.written.push(path);
         }
         Ok(())
     }
@@ -371,10 +454,20 @@ fn convert_project(
     let mut entries = Vec::new();
     let mut root = None;
     let mut texts: Vec<(&String, String)> = Vec::new();
+    // One set of asset paths for the project: two pictures never share one.
+    let mut assets: Vec<ImageAsset> = Vec::new();
+    let mut image_names = ImageNames::default();
     for ((path, doc), name) in sheets.iter().zip(&sheet_names) {
         opts.sheet_name = stem(path);
         opts.document = project_path(project_dir, &prj, path);
-        let sheet = signex_altium_convert::sch::convert(doc, &opts, report);
+        let (sheet, images) =
+            signex_altium_convert::sch::convert_with_images(doc, &opts, &mut image_names, report);
+        // The same path is the same picture: written once.
+        for image in images {
+            if !assets.iter().any(|a| a.path == image.path) {
+                assets.push(image);
+            }
+        }
         entries.push(SheetEntry {
             name: stem(path),
             filename: name.clone(),
@@ -400,6 +493,8 @@ fn convert_project(
             .with_context(|| format!("converting {}", path.display()))?;
         texts.push((name, SnxPcb::new(board).write_string()?));
     }
+    out.check_assets(&assets)?;
+    out.write_assets(&assets)?;
     for (name, text) in &texts {
         out.write(name, text)?;
     }
@@ -507,13 +602,21 @@ fn summary_json(s: &Summary, error: Option<&str>) -> String {
             "on_other_net_pad": t.on_other_net_pad,
         })
     });
-    serde_json::json!({
+    let mut summary = serde_json::json!({
         "ok": error.is_none(),
         "error": error,
         "project": s.project,
         "files": s.files,
         "warnings": warnings,
         "track_ends": track_ends,
-    })
-    .to_string()
+    });
+    // Only when some are (#92), so other runs read as before.
+    if !s.kept.is_empty() {
+        summary["kept"] = serde_json::json!(s.kept);
+    }
+    summary.to_string()
 }
+
+#[cfg(test)]
+#[path = "output_tests.rs"]
+mod output_tests;

@@ -172,8 +172,34 @@ so connectivity survives and the drawing stays exactly as it was. Signex
 joins points by whole micrometres. Two objects at one point can round to two
 of them, on a 2.5 mil grid for example; a wire one micrometre long joins those.
 
-**Not imported:** images, the sheet template's artwork (Signex draws its own
-title block), rounded-rectangle corner radii (imported square), and alternate
+**Images (#92).** An embedded image on a sheet becomes a Signex image, and
+its picture a file under the project's `assets/images/`, named by the
+source file's safe name (at most 48 characters before the hash) and the
+start of its content hash (`assets/images/Logo-56afb2229688.png`; the
+whole hash where another picture of the project has that name already).
+The CLI writes it beside the sheets. A file already there with the same
+bytes is kept, still listed in `files` and also in `kept`; one with other
+bytes stops the run unless `--force`; an `assets` or `assets/images`
+folder that is a symbolic link stops it always. The box, keep aspect and
+border are kept. Signex places PNG, JPEG, GIF and SVG: a BMP is written
+as a PNG when it is an uncompressed 24- or 32-bit one. Native bytes that
+do not read fall back to the stored preview. Each stored picture is read,
+checked and hashed once, however many images name it; a document's
+pictures may inflate to 64 MiB together. Reported: a linked image
+(`sch.image_linked`, the file it names is not read), an image with no
+usable picture (`sch.image_dropped`, saying why), one placed from its
+stored preview (`sch.image_preview`: a metafile, or native bytes that do
+not read), and a turned one, placed unturned
+(`sch.image_rotation_dropped`). An image inside a placed part is not
+placed (`sch.image_dropped`, "inside part U7's symbol"), and one in a
+library symbol is reported (`symbol.record_dropped`): a Signex symbol
+holds no images. The template's images are its artwork, not imported
+with the rest of it (below). `sch::convert`, for a caller that writes no
+image files, leaves the images out and reports each (`sch.image_dropped`);
+`sch::convert_with_images` returns the files.
+
+**Not imported:** the sheet template's artwork (Signex draws its own title
+block), rounded-rectangle corner radii (imported square), and alternate
 display modes other than the one in use.
 
 ### Signal harnesses
@@ -714,6 +740,18 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Schematic images (#92).** An embedded image on a sheet was dropped
+  ("embedded image not imported"). It is now placed, with its picture
+  written under `assets/images/` (see "Images" above); what cannot be
+  carried is reported under the new codes `sch.image_linked`,
+  `sch.image_preview` and `sch.image_rotation_dropped`, and
+  `sch.image_dropped` now says why. An image of the sheet template is its
+  artwork and is no longer reported, as the rest of the template is not.
+  `sch::convert` keeps its signature and leaves the images out, each
+  reported; `sch::convert_with_images` returns the files. The CLI's JSON
+  summary has a `kept` list when an image file was already there.
+  Legacy golden: `simple.SchDoc.json` loses its one warning ("embedded
+  image not imported"): the sample's logo is owned by its template.
 - **One report line per footprint for repeated pad lines (#91).** A pad
   whose own paste expansion removes its paste opening, and a library
   pad's own solder mask or paste expansion that a board does not use,
@@ -1255,7 +1293,10 @@ rule; a free pad names none.
 | `part.pin_map_unread` | error | A footprint model has a pin map this reader cannot decode; part skipped |
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
 | `sch.bezier_polygon` | approximated | Sheet bezier imported as its control polygon |
-| `sch.image_dropped` | dropped | Embedded image not imported |
+| `sch.image_dropped` | dropped | An embedded image not imported: no stored bytes, bytes that do not inflate or read, or a picture Signex does not place (#92; detail `file`) |
+| `sch.image_linked` | dropped | A linked image not imported: the file it names is not read (#92; detail `file`) |
+| `sch.image_preview` | approximated | An image placed from its stored preview, at the preview's size: a metafile, or native bytes that do not read (#92; detail `file`) |
+| `sch.image_rotation_dropped` | approximated | A turned image placed unturned: a Signex image does not turn (#92; detail `file`, `orientation`, `rotation`) |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) whose owner keeps none, "parameter of a record of type N" (#78; detail `record`, `owner_record`) |
 | `sch.note_not_carried` | approximated | A note imported as a framed text note without its author, collapsed state, own colours, folded corner, shadow, or word-wrap and clip switches (#78; detail `author`, `collapsed`, `fill`, `border`, `text_color` as `#RRGGBB`, `word_wrap`, `clip`) |
 | `sch.note_tabs` | approximated | A note's text has tabs, each imported as a space: tab stops are not kept (#78) |
@@ -1472,7 +1513,7 @@ rule; a free pad names none.
 | `row.symbol_library_unreadable` | error | A row's symbol library exists but could not be read; skipped |
 | `row.footprint_library_unreadable` | error | A row's footprint library exists but could not be read; skipped |
 | `symbol.unreadable` | error | A component of a schematic library could not be read; not written |
-| `symbol.record_dropped` | dropped | A note, parameter set or blanket in a library symbol, or a parameter of another record there, not imported (#78; detail `record`) |
+| `symbol.record_dropped` | dropped | A note, parameter set, blanket or image (#92) in a library symbol, or a parameter of another record there, not imported (#78; detail `record`) |
 | `part.symbol_unreadable` | error | The part of a component that could not be read; not written |
 | `library.difat_repaired` | info | A library's compound file had stale sector-table entries past the declared count; read with them freed |
 | `library.storage_skipped` | info | A footprint library's root storage with data is not in its footprint list (for example its version info); skipped |
