@@ -68,8 +68,10 @@ const NAMED_OWNERS: usize = 8;
 
 /// Merge the "no value yet" lines of `code` after the first `from` items
 /// into one per file (#100), naming the owners; `noun` / `nouns` name
-/// what has no Value. The detail lists every owner (`owners`; `owner` too
-/// for one) and `items` counts them.
+/// what has no Value. Units of one part share a designator: an owner is
+/// named and counted once. The detail lists every owner (`owners`;
+/// `owner` too for one), each line's `sources` and `ids` where the site
+/// scoped them (a library's symbols), and `items` counts the lines.
 pub(crate) fn merge_value_unset(
     report: &mut Report,
     from: usize,
@@ -82,12 +84,23 @@ pub(crate) fn merge_value_unset(
         code,
         |_| Some(String::new()),
         |group| {
-            let owners: Vec<String> = (group.iter())
-                .map(|i| match i.detail["owner"].as_str().map(str::trim) {
-                    Some(o) if !o.is_empty() => o.to_string(),
-                    _ => "(unnamed)".to_string(),
-                })
+            let mut owners: Vec<String> = Vec::new();
+            for i in group {
+                match i.detail["owner"].as_str().map(str::trim) {
+                    Some(o) if !o.is_empty() => {
+                        if !owners.iter().any(|seen| seen == o) {
+                            owners.push(o.to_string());
+                        }
+                    }
+                    // An unnamed part is its own: never merged with another.
+                    _ => owners.push("(unnamed)".to_string()),
+                }
+            }
+            let sources: Vec<&str> = (group.iter())
+                .map(|i| i.source.as_str())
+                .filter(|s| !s.is_empty())
                 .collect();
+            let ids: Vec<&str> = group.iter().filter_map(|i| i.id.as_deref()).collect();
             let shown = owners[..owners.len().min(NAMED_OWNERS)].join(", ");
             let more = owners.len().saturating_sub(NAMED_OWNERS);
             let more = if more > 0 { format!(" and {more} more") } else { String::new() };
@@ -104,6 +117,12 @@ pub(crate) fn merge_value_unset(
             let mut detail = serde_json::json!({ "owners": owners });
             if let [one] = owners.as_slice() {
                 detail["owner"] = one.as_str().into();
+            }
+            if !sources.is_empty() {
+                detail["sources"] = serde_json::json!(sources);
+            }
+            if !ids.is_empty() {
+                detail["ids"] = serde_json::json!(ids);
             }
             (message, detail)
         },
@@ -188,35 +207,47 @@ impl Params {
     }
 
     /// What `name` names for `comp` (#100): its own parameter, then its
-    /// description for `Description`, then these. A component's `Value` is
-    /// only its own: a sheet or project `Value` does not answer it, as the
-    /// format's compiled value does not.
-    fn lookup<'a>(&'a self, comp: Option<&'a Component>, name: &str) -> Option<&'a str> {
+    /// description for `Description`, then these. For the part's value
+    /// (`value`), a component's `Value` is only its own: a sheet or project
+    /// `Value` does not answer it, as the format's compiled value does not.
+    /// The component's other texts (fields, drawn labels) still read them.
+    fn lookup<'a>(
+        &'a self,
+        comp: Option<&'a Component>,
+        name: &str,
+        value: bool,
+    ) -> Option<&'a str> {
         if let Some(c) = comp {
             if let Some(found) = own_or_description(c, name) {
                 return Some(found);
             }
-            if name.eq_ignore_ascii_case("Value") {
+            if value && name.eq_ignore_ascii_case("Value") {
                 return None;
             }
         }
         self.get(name)
     }
 
-    /// `text` resolved for `comp` as [`Params::lookup`] says; `None` for a
-    /// reference nothing answers.
+    /// `text` resolved for `comp` as [`Params::lookup`] says for a text it
+    /// shows; `None` for a reference nothing answers.
     pub(crate) fn find<'a>(
         &'a self,
         text: &'a str,
         comp: Option<&'a Component>,
     ) -> Option<&'a str> {
-        follow(text, |name| self.lookup(comp, name))
+        follow(text, |name| self.lookup(comp, name, false))
+    }
+
+    /// As [`Params::find`], for what decides the part's value (its `Value`
+    /// and `Comment`): `Value` is the component's own only.
+    pub(crate) fn find_value<'a>(&'a self, text: &'a str, comp: &'a Component) -> Option<&'a str> {
+        follow(text, |name| self.lookup(Some(comp), name, true))
     }
 
     /// Whether the Comment `text` of `comp` is the "no value yet" marker,
-    /// looked up as [`Params::find`] does.
+    /// looked up as [`Params::find_value`] does.
     pub(crate) fn comment_unset(&self, text: &str, comp: &Component) -> bool {
-        value_unset(text, |name| self.lookup(Some(comp), name))
+        value_unset(text, |name| self.lookup(Some(comp), name, true))
     }
 
     /// Report the Comment of `comp` as the "no value yet" marker.

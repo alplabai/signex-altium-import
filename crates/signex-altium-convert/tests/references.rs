@@ -236,9 +236,14 @@ fn a_sheet_or_project_value_does_not_answer_a_placed_comment_of_value() {
         project_parameters: vec![("Value".into(), "from the project".into())],
         ..Default::default()
     };
-    for opts in [SchOptions::default(), opts] {
+    // The sheet's Value; then the project's alone, on a sheet with none.
+    let project_only = SchDoc {
+        parameters: Vec::new(),
+        ..doc.clone()
+    };
+    for (doc, opts) in [(&doc, SchOptions::default()), (&project_only, opts)] {
         let mut report = Report::default();
-        let out = convert(&doc, &opts, &mut report);
+        let out = convert(doc, &opts, &mut report);
         assert_eq!(out.symbols[0].value, "");
         assert_eq!(codes(&report), ["sch.comment_value_unset"]);
     }
@@ -250,6 +255,28 @@ fn a_sheet_or_project_value_does_not_answer_a_placed_comment_of_value() {
     let out = convert(&label, &SchOptions::default(), &mut report);
     let shown: Vec<&str> = (out.text_notes.iter()).map(|t| t.text.as_str()).collect();
     assert!(shown.contains(&"from sheet"), "{shown:?}");
+}
+
+/// #100: only the part's value is its own; a field `=Value` on a part with
+/// no Value still shows the sheet's Value, without a warning.
+#[test]
+fn a_field_of_value_still_reads_the_sheet_value() {
+    let field = Parameter {
+        name: "Shown".into(),
+        text: text("=Value"),
+    };
+    let doc = SchDoc {
+        components: vec![placed("U7", vec![field])],
+        parameters: parameters(&[("Value", "from sheet")]),
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    let out = convert(&doc, &SchOptions::default(), &mut report);
+    assert_eq!(out.symbols[0].fields["Shown"], "from sheet");
+    assert!(
+        !codes(&report).contains(&"sch.reference_unresolved"),
+        "{report}"
+    );
 }
 
 /// #100: several parts with no value yet are one line for the sheet,
@@ -281,6 +308,27 @@ fn parts_with_no_value_yet_are_one_line_per_sheet() {
         "{}",
         report.items()[0].message
     );
+    // The two units of one part are one part, named once.
+    let unit = |id: i32| Component {
+        part_count: 2,
+        current_part_id: id,
+        ..placed("U9", vec![comment("=Value", false)])
+    };
+    let two_units = SchDoc {
+        components: vec![unit(1), unit(2)],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    convert(&two_units, &SchOptions::default(), &mut report);
+    assert_eq!(codes(&report), ["sch.comment_value_unset"]);
+    let item = &report.items()[0];
+    assert!(
+        item.message.starts_with("1 part has no value yet"),
+        "{}",
+        item.message
+    );
+    assert!(item.message.ends_with(": U9"), "{}", item.message);
+    assert_eq!(item.detail["owners"], serde_json::json!(["U9"]));
 }
 
 /// #100: a library's symbols with no value yet are one line, naming them.
@@ -312,6 +360,24 @@ fn symbols_with_no_value_yet_are_one_line_per_library() {
     );
     assert!(item.message.ends_with(": RX, RY"), "{}", item.message);
     assert_eq!(item.detail["owners"], serde_json::json!(["RX", "RY"]));
+
+    // The library-contract path too: one line, each symbol's scope and id
+    // kept in the detail.
+    let ids = [uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2)];
+    let lib = SchLib {
+        components: vec![symbol("RX"), symbol("RY")],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    signex_altium_convert::library::symbols_scoped(&lib, "lib", &ids, &mut report);
+    assert_eq!(codes(&report), ["symbol.comment_value_unset"]);
+    let item = &report.items()[0];
+    assert!(item.message.ends_with(": RX, RY"), "{}", item.message);
+    assert_eq!(
+        item.detail["sources"],
+        serde_json::json!(["lib:RX", "lib:RY"])
+    );
+    assert_eq!(item.detail["ids"].as_array().map(Vec::len), Some(2));
 }
 
 /// #100: `=Description` reads the component's own description after its

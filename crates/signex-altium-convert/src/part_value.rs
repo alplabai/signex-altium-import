@@ -95,7 +95,8 @@ impl Seen {
     fn of(comp: &Component, params: &Params) -> Self {
         let read = |name: &str| {
             let p = find(comp, name)?;
-            let found = params.find(&p.text.text, Some(comp));
+            // The part's value: its `Value` is its own only (#100).
+            let found = params.find_value(&p.text.text, comp);
             let text = found.unwrap_or(&p.text.text).to_string();
             let shown = !p.text.hidden && !is_blank(&text);
             Some((text, shown, found.is_some()))

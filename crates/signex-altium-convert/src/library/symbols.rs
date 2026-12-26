@@ -35,6 +35,7 @@ pub fn symbols_scoped(
     ids: &[uuid::Uuid],
     report: &mut Report,
 ) -> Vec<Symbol> {
+    let from = report.items().len();
     let out = lib
         .components
         .iter()
@@ -47,6 +48,15 @@ pub fn symbols_scoped(
         })
         .collect();
     report.set_scope("");
+    // One "no value yet" line for the library; each symbol's scope and id
+    // stay in its detail (#100).
+    crate::refs::merge_value_unset(
+        report,
+        from,
+        "symbol.comment_value_unset",
+        "symbol",
+        "symbols",
+    );
     out
 }
 
