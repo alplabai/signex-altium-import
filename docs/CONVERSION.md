@@ -139,11 +139,25 @@ marker: the symbol or part gets no value from it, and it is reported as info
   twice is harmless, a lost pair is not. Two pair classes that differ keep
   the positive half's (`sch.diff_pair_class_mismatch`, both names); a set
   with none takes the other's. A pair set with a `ClassName` also gives a
-  Net Parameters directive. Every set is reported for its flag's
-  orientation, style (large, tiny), colour and label
-  (`sch.directive_not_carried`); a `Rule` child (`sch.directive_rule_dropped`),
+  Net Parameters directive. A flag's look is judged once the set's kind
+  is known (#102), and each look the source sets away from its default
+  that Signex has no home for is reported on a line of its own
+  (`sch.directive_look_not_carried`): a direction other than the one
+  Signex draws (a Net Parameters flag points up, the source's 1; a pair's
+  glyph sits as the source's 0; a set folded into a blanket has no flag,
+  so any turn is said), a tiny style on a set that is no pair (Signex
+  here has no small flag), a colour other than the source's default red
+  (an absent colour is black, and said; Signex draws every directive in
+  one colour), and the label of a large flag that is no pair when it is
+  not the class Signex draws in its place (a `=Name` label reads the
+  sheet parameter). A pair set's style and label show nothing in the
+  source and are never said. The source's default direction on a Net
+  Parameters flag (0, pointing right) is not reported: Signex always
+  draws that flag pointing up, its own drawing rule. A visible
+  `DifferentialPairClassName` child of a Net Parameters flag is shown on
+  the flag (`show_on_flag`). A `Rule` child (`sch.directive_rule_dropped`),
   a `CompClassName` or a child no directive reads
-  (`sch.directive_child_dropped`), and a visible child's text
+  (`sch.directive_child_dropped`), and any other visible child's text
   (`sch.directive_text_dropped`) are reported too.
 - *Parameters of other records.* A parameter whose owner keeps none (a
   pin, the sheet record) is reported by the owner's record type
@@ -742,6 +756,18 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Parameter-set looks (#102).** Every parameter set was reported once
+  ("parameter set imported as a directive without its flag's
+  orientation, style, colour or label", `sch.directive_not_carried`),
+  before its kind was known and whether or not a look was set. Each look
+  that is set away from the source's default and has no home in Signex
+  is now its own line (`sch.directive_look_not_carried`: direction,
+  colour, tiny style, label), judged by what the set became; a set at
+  its defaults, a pair set's style and label, and a label equal to the
+  class are not reported. A visible pair class on a Net Parameters flag
+  now sets `show_on_flag` instead of being reported as dropped text. The
+  legacy goldens do not change.
+
 - **Board dimensions (#97, #83).** A board's dimensions were skipped
   without a word. Linear dimensions along a quarter turn or their own
   points and radial ones are now imported, on their layer, Mechanical 17
@@ -1324,7 +1350,7 @@ rule; a free pad names none.
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) whose owner keeps none, "parameter of a record of type N" (#78; detail `record`, `owner_record`) |
 | `sch.note_not_carried` | approximated | A note imported as a framed text note without its author, collapsed state, own colours, folded corner, shadow, or word-wrap and clip switches (#78; detail `author`, `collapsed`, `fill`, `border`, `text_color` as `#RRGGBB`, `word_wrap`, `clip`) |
 | `sch.note_tabs` | approximated | A note's text has tabs, each imported as a space: tab stops are not kept (#78) |
-| `sch.directive_not_carried` | approximated | A parameter set imported without its flag's orientation, style, colour or label (#78; detail `name`, `orientation`, `style`, `color` as `#RRGGBB`) |
+| `sch.directive_look_not_carried` | approximated | One look of a parameter set's flag that the source sets away from its default and Signex has no home for: direction, tiny style, colour or label, one line per look (#102; detail `look`, `value`, `position`, `became`: `net_parameters`, `diff_pair` or `blanket_class`). Was `sch.directive_not_carried`, one line per set |
 | `sch.directive_rule_dropped` | dropped | A `Rule` parameter of a parameter set not imported (#78; detail `name`, `text`) |
 | `sch.directive_child_dropped` | dropped | A `CompClassName` parameter, or one no directive reads, of a parameter set not imported (#78; detail `name`, `text`) |
 | `sch.directive_text_dropped` | dropped | A visible parameter of a parameter set whose text is not drawn (#78; detail `name`, `text`) |

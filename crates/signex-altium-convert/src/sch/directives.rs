@@ -16,8 +16,15 @@ use super::diff_pairs::{on_run, pair_directives, xy};
 use super::notes::hex;
 use crate::report::Report;
 
-const SET_NOT_CARRIED: &str = "parameter set imported as a directive without its flag's \
-     orientation, style, colour or label";
+const DIRECTION_NOT_CARRIED: &str =
+    "parameter set's flag direction not carried: Signex draws this directive in one direction";
+const COLOUR_NOT_CARRIED: &str =
+    "parameter set's flag colour not carried: Signex draws directives in one colour";
+const TINY_NOT_CARRIED: &str = "parameter set's tiny flag style not carried";
+const LABEL_NOT_CARRIED: &str =
+    "parameter set's flag label not carried: Signex draws the class in its place";
+/// The colour a new flag gets in the source (pure red, BGR 255).
+const DEFAULT_COLOUR: u32 = 255;
 const RULE_DROPPED: &str = "rule parameter of a parameter set not imported";
 const COMP_CLASS_DROPPED: &str = "component class parameter of a parameter set not imported";
 const UNKNOWN_DROPPED: &str = "parameter of a parameter set with a name no directive reads \
@@ -37,7 +44,6 @@ pub(super) fn add_directives(
     let mut pairs: Vec<usize> = Vec::new();
     let mut flags: Vec<(usize, SchDirective)> = Vec::new();
     for (i, set) in doc.parameter_sets.iter().enumerate() {
-        report_set(set, report);
         let class = child_text(set, "ClassName");
         let pair_class = child_text(set, "DifferentialPairClassName");
         let position = frame.world(set.location);
@@ -52,15 +58,37 @@ pub(super) fn add_directives(
             (Some(class), Some(blanket)) => give_class(blanket, class, position, report),
             _ => false,
         };
+        let folded_class = class.clone().filter(|_| took);
         let class = if took { None } else { class };
-        if set.is_diff_pair() {
+        // A visible pair-class child of a Net Parameters flag is shown by
+        // the flag itself (`show_on_flag`), not dropped (#102).
+        let shown_pair_class = !set.is_diff_pair()
+            && pair_class.is_some()
+            && set
+                .child("DifferentialPairClassName")
+                .is_some_and(|c| !c.text.hidden);
+        let became = if set.is_diff_pair() {
             pairs.push(i);
-            if let Some(net_class) = class {
-                flags.push((i, net_parameters(position, Some(net_class), None)));
+            if let Some(net_class) = class.clone() {
+                flags.push((i, net_parameters(position, Some(net_class), None, false)));
             }
+            Became::DiffPair
         } else if !took || pair_class.is_some() {
-            flags.push((i, net_parameters(position, class, pair_class)));
-        }
+            flags.push((
+                i,
+                net_parameters(position, class.clone(), pair_class, shown_pair_class),
+            ));
+            Became::NetParameters
+        } else {
+            Became::BlanketClass
+        };
+        // The looks are judged by what the set became (#102).
+        let drawn = match became {
+            Became::BlanketClass => folded_class,
+            _ => class,
+        };
+        report_looks(set, became, drawn.as_deref(), position, doc, report);
+        report_children(set, shown_pair_class, report);
     }
     flags.extend(pair_directives(doc, &pairs, frame, report));
     flags.sort_by_key(|(i, _)| *i);
@@ -97,6 +125,7 @@ fn net_parameters(
     position: Point,
     net_class: Option<String>,
     diff_pair_class: Option<String>,
+    show_on_flag: bool,
 ) -> SchDirective {
     SchDirective::NetParameters {
         uuid: Uuid::new_v4(),
@@ -104,8 +133,90 @@ fn net_parameters(
         net_class,
         diff_pair_class,
         rules: Default::default(),
-        show_on_flag: false,
+        show_on_flag,
     }
+}
+
+/// What a parameter set became.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Became {
+    NetParameters,
+    DiffPair,
+    BlanketClass,
+}
+
+impl Became {
+    fn name(self) -> &'static str {
+        match self {
+            Self::NetParameters => "net_parameters",
+            Self::DiffPair => "diff_pair",
+            Self::BlanketClass => "blanket_class",
+        }
+    }
+}
+
+/// Report each look of `set`'s flag that the source sets away from its
+/// default and Signex has no home for, one line per look (#102). `drawn`
+/// is the class Signex draws where the flag's label was.
+fn report_looks(
+    set: &ParameterSet,
+    became: Became,
+    drawn: Option<&str>,
+    at: Point,
+    doc: &SchDoc,
+    report: &mut Report,
+) {
+    let mut look = |name: &str, value: serde_json::Value, message: &'static str| {
+        let detail = serde_json::json!({
+            "look": name,
+            "value": value,
+            "position": xy(at),
+            "became": became.name(),
+        });
+        report.warn_detail("sch.directive_look_not_carried", message, detail);
+    };
+    let pair = became == Became::DiffPair;
+    let tiny = set.style == 1;
+    // Signex draws a Net Parameters flag up (the source's 1), a pair's
+    // glyph as the source's 0, and no flag for a folded set. The source's
+    // default 0 on a Net Parameters flag is Signex's own drawing rule, not
+    // a lost look (docs/CONVERSION.md).
+    let orientation = set.orientation & 3;
+    let direction_lost = match became {
+        Became::NetParameters => orientation > 1,
+        Became::DiffPair | Became::BlanketClass => orientation != 0,
+    };
+    if direction_lost {
+        look("orientation", orientation.into(), DIRECTION_NOT_CARRIED);
+    }
+    // A pair set's style has no visible effect in the source.
+    if tiny && !pair {
+        look("style", "tiny".into(), TINY_NOT_CARRIED);
+    }
+    if set.color != DEFAULT_COLOUR {
+        look("colour", hex(set.color).into(), COLOUR_NOT_CARRIED);
+    }
+    // Only a large ordinary flag draws its label.
+    if !pair && !tiny {
+        let label = shown_label(&set.name, doc);
+        if !label.is_empty() && drawn != Some(label.as_str()) {
+            look("label", label.into(), LABEL_NOT_CARRIED);
+        }
+    }
+}
+
+/// The flag's label as the source shows it: a `=Name` formula reads the
+/// sheet parameter of that name, case ignored; an empty result shows the
+/// stored text.
+fn shown_label(name: &str, doc: &SchDoc) -> String {
+    let stored = name.trim();
+    let found = stored.strip_prefix('=').and_then(|key| {
+        (doc.parameters.iter())
+            .find(|p| p.name.trim().eq_ignore_ascii_case(key.trim()))
+            .map(|p| p.text.text.trim())
+            .filter(|t| !t.is_empty())
+    });
+    found.unwrap_or(stored).to_string()
 }
 
 /// The trimmed text of `set`'s first child `name`, when not blank.
@@ -114,15 +225,9 @@ pub(super) fn child_text(set: &ParameterSet, name: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// Report what the set's flag loses, and each child no directive carries.
-fn report_set(set: &ParameterSet, report: &mut Report) {
-    let detail = serde_json::json!({
-        "name": set.name,
-        "orientation": set.orientation,
-        "style": if set.style == 1 { "tiny" } else { "large" },
-        "color": hex(set.color),
-    });
-    report.warn_detail("sch.directive_not_carried", SET_NOT_CARRIED, detail);
+/// Report each child no directive carries, and each visible child the
+/// directive does not draw; a pair class the flag shows is drawn.
+fn report_children(set: &ParameterSet, shown_pair_class: bool, report: &mut Report) {
     for child in &set.children {
         let name = child.name.to_ascii_lowercase();
         let dropped = match name.as_str() {
@@ -135,7 +240,8 @@ fn report_set(set: &ParameterSet, report: &mut Report) {
         if let Some((code, message)) = dropped {
             report.warn_detail(code, message, detail.clone());
         }
-        if !child.text.hidden {
+        let on_flag = shown_pair_class && name == "differentialpairclassname";
+        if !child.text.hidden && !on_flag {
             report.warn_detail("sch.directive_text_dropped", VISIBLE_DROPPED, detail);
         }
     }
@@ -322,7 +428,8 @@ mod tests {
 
     /// A class set on a wire is a Net Parameters directive; a pair set
     /// with a class is a pair and a Net Parameters directive. Rule and
-    /// visible children are reported; every set's flag is too.
+    /// visible children are reported; so is each set's flag colour (black
+    /// here, not the source's default red, #102).
     #[test]
     fn class_sets_are_net_parameters_and_lost_children_are_reported() {
         let class = set(
@@ -342,7 +449,8 @@ mod tests {
                 (K::DiffPair, None)
             ]
         );
-        assert_eq!(details(&report, "sch.directive_not_carried").len(), 2);
+        let looks = details(&report, "sch.directive_look_not_carried");
+        assert_eq!(looks.iter().filter(|d| d["look"] == "colour").count(), 2);
         assert_eq!(details(&report, "sch.directive_rule_dropped").len(), 1);
         let shown = details(&report, "sch.directive_text_dropped");
         assert_eq!(
@@ -418,5 +526,156 @@ mod tests {
         use signex_types::schematic::DirectiveKind as K;
         assert_eq!(kinds, [(K::Blanket, None), (K::NetParameters, Some("A"))]);
         assert!(details(&report, "sch.blanket_class_inferred").is_empty());
+    }
+
+    /// A class set at the source's defaults (orientation 0, red, large, its
+    /// label the class) on the wire at y = 500, then `change`d.
+    fn class_set(change: impl FnOnce(&mut ParameterSet)) -> ParameterSet {
+        let mut s = set((500.0, 500.0), vec![child("ClassName", "SDIO", true)]);
+        s.name = "SDIO".into();
+        s.color = DEFAULT_COLOUR;
+        change(&mut s);
+        s
+    }
+
+    /// The look lines of `report`: (look, value, became).
+    fn looks(report: &Report) -> Vec<(String, serde_json::Value, String)> {
+        (details(report, "sch.directive_look_not_carried").into_iter())
+            .map(|d| {
+                let text = |k: &str| d[k].as_str().unwrap_or_default().to_string();
+                (text("look"), d["value"].clone(), text("became"))
+            })
+            .collect()
+    }
+
+    /// #102: a set at its defaults says nothing about its flag; orientation
+    /// 0 on a Net Parameters flag is the source's default, and orientation
+    /// 1 is the way Signex draws it.
+    #[test]
+    fn a_set_at_its_defaults_reports_no_look() {
+        for orientation in [0, 1] {
+            let s = class_set(|s| s.orientation = orientation);
+            let (_, report) = convert(&doc(&[], vec![s]));
+            assert!(looks(&report).is_empty(), "{orientation}: {report}");
+        }
+    }
+
+    /// #102: a turned Net Parameters flag gives one direction line.
+    #[test]
+    fn a_turned_net_parameters_flag_reports_its_direction() {
+        let (_, report) = convert(&doc(&[], vec![class_set(|s| s.orientation = 3)]));
+        let want = (
+            "orientation".to_string(),
+            serde_json::json!(3),
+            "net_parameters".to_string(),
+        );
+        assert_eq!(looks(&report), [want]);
+        let item = report
+            .items()
+            .iter()
+            .find(|i| i.code == "sch.directive_look_not_carried");
+        assert!(item.unwrap().message.contains("direction"));
+    }
+
+    /// #102: a custom colour gives one colour line; an absent colour reads
+    /// black, a real look too.
+    #[test]
+    fn a_custom_colour_reports_its_colour() {
+        for (color, hex) in [(4_408_131, "#434343"), (0, "#000000")] {
+            let (_, report) = convert(&doc(&[], vec![class_set(|s| s.color = color)]));
+            let got = looks(&report);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert_eq!(
+                (got[0].0.as_str(), &got[0].1),
+                ("colour", &serde_json::json!(hex))
+            );
+        }
+    }
+
+    /// #102: a pair set's style and label have no visible effect: nothing
+    /// is said; its turned glyph is.
+    #[test]
+    fn a_pair_sets_style_and_label_are_never_reported() {
+        let mut pair = pair_set((500.0, 500.0), Some("USB0"));
+        pair.style = 1;
+        pair.name = "SOMETHING ELSE".into();
+        pair.color = DEFAULT_COLOUR;
+        let (_, report) = convert(&doc(&["USB_P"], vec![pair.clone()]));
+        assert!(looks(&report).is_empty(), "{report}");
+        pair.orientation = 2;
+        let (_, report) = convert(&doc(&["USB_P"], vec![pair]));
+        let got = looks(&report);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            (got[0].0.as_str(), got[0].2.as_str()),
+            ("orientation", "diff_pair")
+        );
+    }
+
+    /// #102: a set folded into a blanket's class has no flag: a turned
+    /// one gives one direction line.
+    #[test]
+    fn a_folded_set_reports_its_turned_flag() {
+        let mut sheet = blanket_sheet(&[(300.0, 800.0, "CLASS_RAM")]);
+        let s = &mut sheet.parameter_sets[0];
+        s.orientation = 1;
+        s.color = DEFAULT_COLOUR;
+        s.name = "CLASS_RAM".into();
+        let (_, report) = convert(&sheet);
+        let want = (
+            "orientation".to_string(),
+            serde_json::json!(1),
+            "blanket_class".to_string(),
+        );
+        assert_eq!(looks(&report), [want]);
+    }
+
+    /// #102: a tiny flag's style is said (no `display` here yet); a label
+    /// that is not the class is said only on a large flag.
+    #[test]
+    fn style_and_label_are_said_where_they_show() {
+        let (_, report) = convert(&doc(&[], vec![class_set(|s| s.style = 1)]));
+        assert_eq!(looks(&report)[0].0, "style");
+        let (_, report) = convert(&doc(&[], vec![class_set(|s| s.name = "Memory".into())]));
+        let got = looks(&report);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            (got[0].0.as_str(), &got[0].1),
+            ("label", &serde_json::json!("Memory"))
+        );
+        let tiny = class_set(|s| {
+            s.style = 1;
+            s.name = "Memory".into();
+        });
+        let (_, report) = convert(&doc(&[], vec![tiny]));
+        let names: Vec<String> = looks(&report).into_iter().map(|l| l.0).collect();
+        assert_eq!(names, ["style"]);
+    }
+
+    /// #102: a visible pair class on a Net Parameters flag is shown on the
+    /// flag, not dropped.
+    #[test]
+    fn a_visible_pair_class_is_shown_on_the_flag() {
+        let s = class_set(|s| {
+            s.children
+                .push(child("DifferentialPairClassName", "D90", false))
+        });
+        let (out, report) = convert(&doc(&[], vec![s]));
+        let [
+            SchDirective::NetParameters {
+                show_on_flag,
+                diff_pair_class,
+                ..
+            },
+        ] = out.as_slice()
+        else {
+            panic!("{out:?}")
+        };
+        assert!(*show_on_flag);
+        assert_eq!(diff_pair_class.as_deref(), Some("D90"));
+        assert!(
+            details(&report, "sch.directive_text_dropped").is_empty(),
+            "{report}"
+        );
     }
 }
