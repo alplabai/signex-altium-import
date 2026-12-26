@@ -12,6 +12,9 @@ pub struct Project {
     pub parameters: Vec<(String, String)>,
     /// `[ProjectVariant*]` descriptions.
     pub variants: Vec<String>,
+    /// `[Design] NewIndexingOfSheetSymbols`: how saved part paths number a
+    /// repeated sheet's channels. False when missing or not a boolean.
+    pub new_indexing_of_sheet_symbols: bool,
 }
 
 impl Project {
@@ -40,7 +43,11 @@ impl Project {
             };
             let (k, v) = (k.trim(), v.trim().to_string());
             let lower = section.to_ascii_lowercase();
-            if lower.starts_with("document") && !lower.starts_with("documentgroup") {
+            if lower == "design" {
+                if k.eq_ignore_ascii_case("NewIndexingOfSheetSymbols") {
+                    prj.new_indexing_of_sheet_symbols = ini_bool(&v).unwrap_or(false);
+                }
+            } else if lower.starts_with("document") && !lower.starts_with("documentgroup") {
                 if k.eq_ignore_ascii_case("DocumentPath") && !v.is_empty() {
                     prj.documents.push(v.replace('\\', "/"));
                 }
@@ -82,6 +89,15 @@ fn flush(prj: &mut Project, pending: &mut Option<(String, String)>) {
     }
 }
 
+/// `1`/`0` or `true`/`false` (case ignored); anything else is no boolean.
+fn ini_bool(v: &str) -> Option<bool> {
+    match v.to_ascii_lowercase().as_str() {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
 /// UTF-8 with or without BOM; anything else is read as Windows-1252.
 pub(crate) fn decode(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
@@ -105,5 +121,18 @@ mod tests {
         assert_eq!(p.parameters, [("Rev".to_string(), "B".to_string())]);
         let sch = p.documents_with_ext(Path::new("/p"), "schdoc");
         assert_eq!(sch, [PathBuf::from("/p/Sheets/Main.SchDoc")]);
+    }
+
+    #[test]
+    fn new_indexing_of_sheet_symbols_is_read_from_design() {
+        let read = |text: &str| Project::parse(text).new_indexing_of_sheet_symbols;
+        assert!(read("[Design]\nNewIndexingOfSheetSymbols=1\n"));
+        assert!(read("[design]\nnewindexingofsheetsymbols = TRUE\n"));
+        assert!(!read("[Design]\nNewIndexingOfSheetSymbols=0\n"));
+        assert!(!read("[Design]\nNewIndexingOfSheetSymbols=yes\n"));
+        assert!(!read("[Design]\nNewIndexingOfSheetSymbols=\n"));
+        assert!(!read("[Design]\nVersion=1.0\n"), "missing reads false");
+        // Only the [Design] section holds it.
+        assert!(!read("[Other]\nNewIndexingOfSheetSymbols=1\n"));
     }
 }

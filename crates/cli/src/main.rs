@@ -497,6 +497,7 @@ fn convert_project(
                 doc,
             })
             .collect::<Vec<_>>(),
+        prj.new_indexing_of_sheet_symbols,
     );
     for ((path, doc), name) in boards.iter().zip(&board_names) {
         let document = project_path(project_dir, &prj, path);

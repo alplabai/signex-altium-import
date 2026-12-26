@@ -91,7 +91,7 @@ fn link(sheet: InstancePath, units: &[Uuid]) -> Option<SymbolLink> {
 #[test]
 fn a_flat_path_links_the_part_on_the_top_sheet() {
     let docs = [("Main.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![]))];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let mut report = Report::default();
     let got = links(
         &board(&["|SOURCEUNIQUEID=\\wcjfftbl|"]),
@@ -110,7 +110,7 @@ fn a_renamed_reference_still_links_by_path() {
         "Main.SchDoc",
         sheet(vec![part("WCJFFTBL", "R1"), part("NINENINE", "R9")], vec![]),
     )];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let mut report = Report::default();
     let got = links(
         &board(&["|SOURCEUNIQUEID=\\WCJFFTBL|SOURCEDESIGNATOR=R9|"]),
@@ -135,7 +135,7 @@ fn a_nested_path_names_its_sheet_occurrence() {
         ),
         ("Leaf.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![])),
     ];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let mut report = Report::default();
     let pcb = board(&["|SOURCEUNIQUEID=\\KQPLMZRA\\TYUBNMEW\\WCJFFTBL|"]);
     let got = links(&pcb, &index, &mut report);
@@ -164,7 +164,7 @@ fn a_sheet_placed_twice_gives_two_parts_kept_apart() {
         ),
         ("Ch.SchDoc", sheet(vec![part("CCCCCCCC", "R1")], vec![])),
     ];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let mut report = Report::default();
     let pcb = board(&[
         "|SOURCEUNIQUEID=\\BBBBBBBB\\CCCCCCCC|",
@@ -198,7 +198,7 @@ fn an_occurrence_with_no_path_still_counts() {
         ),
         ("Ch.SchDoc", sheet(vec![part("CCCCCCCC", "R1")], vec![])),
     ];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let mut report = Report::default();
     let pcb = board(&[
         "|SOURCEUNIQUEID=\\AAAAAAAA\\CCCCCCCC|",
@@ -224,7 +224,7 @@ fn an_occurrence_with_no_path_still_counts() {
 #[test]
 fn two_claimants_of_one_part_bind_neither() {
     let docs = [("Main.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![]))];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     for keys in [
         [
             "|SOURCEUNIQUEID=\\WCJFFTBL|SOURCEDESIGNATOR=A|",
@@ -280,7 +280,7 @@ fn the_parts_cap_makes_the_index_incomplete() {
         occurrences: MAX_OCCURRENCES,
         parts: 2,
     };
-    let index = PartIndex::build_within(&sources(&docs), limits);
+    let index = PartIndex::build_within(&sources(&docs), false, limits);
     assert!(index.incomplete);
     assert_eq!(index.parts.len(), 1, "the child sheet would pass the cap");
     let mut report = Report::default();
@@ -299,7 +299,7 @@ fn a_multi_unit_part_links_every_unit() {
             vec![],
         ),
     )];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let mut report = Report::default();
     // The path names the highest unit; the second footprint names the
     // lowest by its own id, a later pass: the part is taken.
@@ -330,7 +330,7 @@ fn a_stale_path_falls_to_the_part_s_own_id_then_the_designator() {
             vec![],
         ),
     )];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let mut report = Report::default();
     let pcb = board(&[
         "|SOURCEUNIQUEID=\\GONEGONE\\WCJFFTBL|",
@@ -364,7 +364,7 @@ fn a_stale_path_falls_to_the_part_s_own_id_then_the_designator() {
 #[test]
 fn a_component_with_no_key_was_never_synced() {
     let docs = [("Main.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![]))];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let mut pcb = board(&["||"]);
     pcb.components[0].params = Params::parse(b"|SOURCEDESIGNATOR=|");
     let mut report = Report::default();
@@ -372,34 +372,296 @@ fn a_component_with_no_key_was_never_synced() {
     assert!(report.items()[0].message.contains("never synced"));
 }
 
+fn repeat(file: &str, uid: &str, name: &str) -> SheetSymbol {
+    SheetSymbol {
+        name: name.into(),
+        ..symbol(file, uid)
+    }
+}
+
+/// The links of a board of saved paths (`SOURCEUNIQUEID` only).
+fn links_of(index: &PartIndex, paths: &[&str], report: &mut Report) -> Vec<Option<SymbolLink>> {
+    let keys: Vec<String> = (paths.iter())
+        .map(|p| format!("|SOURCEUNIQUEID={p}|"))
+        .collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    links(&board(&keys), index, report)
+}
+
+/// Two channels: each saved path names its channel, linked to Signex's
+/// channel occurrence (the channel uuid in place of the sheet symbol's
+/// step). A part inside the repeat never binds by own id or designator:
+/// both name one part per channel.
 #[test]
-fn a_repeated_channel_is_not_linked() {
-    let mut repeat = symbol("Ch.SchDoc", "KQPLMZRA");
-    repeat.name = "Repeat(CH,1,2)".into();
+fn two_channels_link_by_path() {
     let docs = [
-        ("Top.SchDoc", sheet(vec![], vec![repeat])),
+        (
+            "Top.SchDoc",
+            sheet(
+                vec![],
+                vec![repeat("Ch.SchDoc", "KQPLMZRA", "Repeat(CH,1,2)")],
+            ),
+        ),
         ("Ch.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![])),
     ];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let mut report = Report::default();
     let pcb = board(&[
         "|SOURCEUNIQUEID=\\1KQPLMZRA\\WCJFFTBL|SOURCEDESIGNATOR=R1_A|",
         "|SOURCEUNIQUEID=\\2KQPLMZRA\\WCJFFTBL|SOURCEDESIGNATOR=R1_B|",
-        // A part inside a repeat never binds by own id or designator.
         "|SOURCEDESIGNATOR=R1|",
         "|SOURCEUNIQUEID=\\X\\WCJFFTBL|",
     ]);
-    assert_eq!(links(&pcb, &index, &mut report), [None, None, None, None]);
+    let got = links(&pcb, &index, &mut report);
+    let (_, top) = ids("Top.SchDoc", &docs[0].1);
+    let (ch, _) = ids("Ch.SchDoc", &docs[1].1);
+    let at = |n| InstancePath::root().child(channel_uuid(top[0], n));
+    assert_eq!(got[0], link(at(1), &ch));
+    assert_eq!(got[1], link(at(2), &ch));
+    assert_eq!(got[2..], [None, None]);
     assert_eq!(
         codes(&report),
-        [
-            "pcb.part_link_path_broken",
-            "pcb.part_link_ambiguous",
-            "pcb.part_link_channel"
-        ]
+        ["pcb.part_link_path_broken", "pcb.part_link_ambiguous"]
     );
-    let channel = &report.items()[2].message;
-    assert!(channel.starts_with("2 footprint(s)"), "{channel}");
+    assert_eq!(
+        named(&report, "pcb.part_link_ambiguous"),
+        [json!(["RES0603", "R1"])]
+    );
+}
+
+/// The vectors of Signex's own `channel_uuid` (signex-net).
+#[test]
+fn channel_uuids_are_signex_s() {
+    let a: Uuid = "6ba7b810-9dad-11d1-80b4-00c04fd430c8".parse().unwrap();
+    for (symbol, number, want) in [
+        (Uuid::nil(), 1, "5308e1a8-e323-82be-b0ee-a223e88c3bd7"),
+        (Uuid::nil(), 2, "9dd904c5-b8f5-8599-b618-4e9278a28250"),
+        (a, 1, "e306c621-e599-8ccf-8ed4-c3cb50107d5e"),
+        (a, 3, "09d7555e-8bc3-8b51-bea8-784f73355970"),
+    ] {
+        assert_eq!(channel_uuid(symbol, number).to_string(), want);
+    }
+}
+
+/// `Repeat(CH,3,4)`: old indexing saves the position 1..2, new indexing
+/// the repeat number 3..4; either way the link names channel 3 or 4. The
+/// other setting's paths name nothing.
+#[test]
+fn the_indexing_setting_picks_the_saved_channel_value() {
+    let docs = [
+        (
+            "Top.SchDoc",
+            sheet(
+                vec![],
+                vec![repeat("Ch.SchDoc", "KQPLMZRA", "Repeat(CH,3,4)")],
+            ),
+        ),
+        ("Ch.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![])),
+    ];
+    let (_, top) = ids("Top.SchDoc", &docs[0].1);
+    let (ch, _) = ids("Ch.SchDoc", &docs[1].1);
+    let at = |n| link(InstancePath::root().child(channel_uuid(top[0], n)), &ch);
+    let paths = [
+        "\\1KQPLMZRA\\WCJFFTBL",
+        "\\2KQPLMZRA\\WCJFFTBL",
+        "\\3KQPLMZRA\\WCJFFTBL",
+        "\\4KQPLMZRA\\WCJFFTBL",
+    ];
+    for (new_indexing, want) in [
+        (false, [at(3), at(4), None, None]),
+        (true, [None, None, at(3), at(4)]),
+    ] {
+        let index = PartIndex::build(&sources(&docs), new_indexing);
+        let mut report = Report::default();
+        assert_eq!(
+            links_of(&index, &paths, &mut report),
+            want,
+            "{new_indexing}"
+        );
+        let broken = named(&report, "pcb.part_link_path_broken");
+        assert_eq!(broken.len(), 1, "{new_indexing}");
+        assert_eq!(broken[0].as_array().unwrap().len(), 2, "{new_indexing}");
+        assert!(named(&report, "pcb.part_link_channel").is_empty());
+    }
+}
+
+/// A multi-digit channel value: `\10KQPLMZRA` is channel 10.
+#[test]
+fn a_multi_digit_channel_value_links() {
+    let docs = [
+        (
+            "Top.SchDoc",
+            sheet(
+                vec![],
+                vec![repeat("Ch.SchDoc", "KQPLMZRA", "Repeat(CH,9,10)")],
+            ),
+        ),
+        ("Ch.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![])),
+    ];
+    let (_, top) = ids("Top.SchDoc", &docs[0].1);
+    let (ch, _) = ids("Ch.SchDoc", &docs[1].1);
+    let at = |n| link(InstancePath::root().child(channel_uuid(top[0], n)), &ch);
+    let index = PartIndex::build(&sources(&docs), true);
+    let mut report = Report::default();
+    let got = links_of(
+        &index,
+        &["\\10KQPLMZRA\\WCJFFTBL", "\\9KQPLMZRA\\WCJFFTBL"],
+        &mut report,
+    );
+    assert_eq!(got, [at(10), at(9)]);
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+}
+
+/// A repeat inside a repeat: one channel step per level, outermost first.
+#[test]
+fn a_nested_repeat_gives_two_channel_steps() {
+    let docs = [
+        (
+            "Top.SchDoc",
+            sheet(
+                vec![],
+                vec![repeat("Mid.SchDoc", "OUTEROUT", "Repeat(A,1,2)")],
+            ),
+        ),
+        (
+            "Mid.SchDoc",
+            sheet(
+                vec![],
+                vec![
+                    repeat("Leaf.SchDoc", "INNERINN", "Repeat(B, 1, 2)"),
+                    symbol("Leaf.SchDoc", "PLAINPLA"),
+                ],
+            ),
+        ),
+        ("Leaf.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![])),
+    ];
+    let index = PartIndex::build(&sources(&docs), false);
+    let mut report = Report::default();
+    let got = links_of(
+        &index,
+        &[
+            "\\2OUTEROUT\\1INNERINN\\WCJFFTBL",
+            "\\1OUTEROUT\\2INNERINN\\WCJFFTBL",
+            "\\2OUTEROUT\\PLAINPLA\\WCJFFTBL",
+        ],
+        &mut report,
+    );
+    let (_, top) = ids("Top.SchDoc", &docs[0].1);
+    let (_, mid) = ids("Mid.SchDoc", &docs[1].1);
+    let (leaf, _) = ids("Leaf.SchDoc", &docs[2].1);
+    let outer = |n| InstancePath::root().child(channel_uuid(top[0], n));
+    assert_eq!(got[0], link(outer(2).child(channel_uuid(mid[0], 1)), &leaf));
+    assert_eq!(got[1], link(outer(1).child(channel_uuid(mid[0], 2)), &leaf));
+    assert_eq!(got[2], link(outer(2).child(mid[1]), &leaf));
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+}
+
+/// Two repeats of different names placing one sheet keep their own
+/// counters: each links on its own.
+#[test]
+fn repeats_of_different_names_on_one_sheet_link() {
+    let docs = [
+        (
+            "Top.SchDoc",
+            sheet(
+                vec![],
+                vec![
+                    repeat("Ch.SchDoc", "AAAAAAAA", "Repeat(A,1,2)"),
+                    repeat("Ch.SchDoc", "BBBBBBBB", "Repeat(B,1,2)"),
+                ],
+            ),
+        ),
+        ("Ch.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![])),
+    ];
+    let index = PartIndex::build(&sources(&docs), false);
+    let mut report = Report::default();
+    let got = links_of(
+        &index,
+        &["\\2AAAAAAAA\\WCJFFTBL", "\\2BBBBBBBB\\WCJFFTBL"],
+        &mut report,
+    );
+    let (_, top) = ids("Top.SchDoc", &docs[0].1);
+    let (ch, _) = ids("Ch.SchDoc", &docs[1].1);
+    let at = |s, n| link(InstancePath::root().child(channel_uuid(s, n)), &ch);
+    assert_eq!(got, [at(top[0], 2), at(top[1], 2)]);
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+}
+
+/// Repeats whose channels Signex cannot tell apart stay unlinked and are
+/// said as channel, not broken: a repeat form only the source reads
+/// (lower-case keyword, text after the `)`), one only Signex reads (a
+/// number past 32 bits: the source saves the plain id), and two repeats of
+/// one name, case ignored, placing one sheet (a shared counter).
+#[test]
+fn channels_signex_cannot_tell_apart_are_not_linked() {
+    let cases: [(Vec<SheetSymbol>, Vec<&str>); 4] = [
+        (
+            vec![repeat("Ch.SchDoc", "KQPLMZRA", "repeat(CH,1,2)")],
+            vec!["\\1KQPLMZRA\\WCJFFTBL", "\\2kqplmzra\\WCJFFTBL"],
+        ),
+        (
+            vec![repeat("Ch.SchDoc", "KQPLMZRA", "Repeat(CH,1,2) spare")],
+            vec!["\\1KQPLMZRA\\WCJFFTBL"],
+        ),
+        (
+            vec![repeat(
+                "Ch.SchDoc",
+                "KQPLMZRA",
+                "Repeat(CH,3000000000,3000000001)",
+            )],
+            vec!["\\KQPLMZRA\\WCJFFTBL"],
+        ),
+        (
+            vec![
+                repeat("Ch.SchDoc", "AAAAAAAA", "Repeat(ch,1,2)"),
+                repeat("Ch.SchDoc", "BBBBBBBB", "Repeat(CH,3,4)"),
+            ],
+            vec!["\\3AAAAAAAA\\WCJFFTBL", "\\1BBBBBBBB\\WCJFFTBL"],
+        ),
+    ];
+    for (symbols, paths) in cases {
+        let docs = [
+            ("Top.SchDoc", sheet(vec![], symbols)),
+            ("Ch.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![])),
+        ];
+        let index = PartIndex::build(&sources(&docs), false);
+        let mut report = Report::default();
+        let mut keys = paths.clone();
+        // A path through no channel still says broken.
+        keys.push("\\X\\WCJFFTBL");
+        let got = links_of(&index, &keys, &mut report);
+        assert!(got.iter().all(Option::is_none), "{paths:?}");
+        let channel = named(&report, "pcb.part_link_channel");
+        assert_eq!(channel.len(), 1, "{paths:?}");
+        assert_eq!(channel[0].as_array().unwrap().len(), paths.len());
+        assert_eq!(named(&report, "pcb.part_link_path_broken").len(), 1);
+    }
+}
+
+#[test]
+fn the_source_repeat_rule() {
+    for name in [
+        "Repeat(CH,1,2)",
+        " repeat ( ch , 0 , 0 ) tail",
+        "REPEAT(1x,+3,4)",
+        "Repeat(,1,2)",
+    ] {
+        assert!(source_repeat(name).is_some(), "{name}");
+    }
+    for name in [
+        "Repeat(CH,2,1)",
+        "Repeat(CH,-1,2)",
+        "Repeat(CH,1)",
+        "Repeat(CH,1,2,3)",
+        "Repeat(CH,1,2",
+        "Repeat(CH,1,3000000000)",
+        "Repeated(CH,1,2)",
+        "CH",
+        "",
+    ] {
+        assert!(source_repeat(name).is_none(), "{name}");
+    }
+    assert_eq!(source_repeat("Repeat( ch ,1,2)").unwrap().name, "CH");
 }
 
 #[test]
@@ -423,7 +685,7 @@ fn saved_paths_are_normalised_and_never_panic() {
     let long = "\\SEGMENTS".repeat(20_000);
     assert_eq!(saved_path(&long).map(|s| s.len()), Some(20_000));
     let docs = [("Main.SchDoc", sheet(vec![part("WCJFFTBL", "R1")], vec![]))];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let keys = format!("|SOURCEUNIQUEID={long}|");
     let mut report = Report::default();
     assert_eq!(
@@ -453,7 +715,7 @@ fn a_sheet_loop_ends() {
             ),
         ),
     ];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     assert_eq!(index.parts.len(), 1);
     assert!(index.incomplete);
 }
@@ -484,7 +746,7 @@ fn a_fan_out_past_the_cap_is_cut_and_said() {
     let named_docs: Vec<(&str, SchDoc)> = (docs.iter())
         .map(|(n, d)| (n.as_str(), d.clone()))
         .collect();
-    let index = PartIndex::build(&sources(&named_docs));
+    let index = PartIndex::build(&sources(&named_docs), false);
     assert!(index.incomplete);
     assert_eq!(index.occurrences, MAX_OCCURRENCES);
     let mut report = Report::default();
@@ -517,7 +779,7 @@ fn a_shadowed_sheet_is_no_root() {
         ("Ch.SchDoc", sheet(vec![part("LOSTLOST", "R1")], vec![])),
         ("ch.schdoc", sheet(vec![part("WONWONWO", "R2")], vec![])),
     ];
-    let index = PartIndex::build(&sources(&docs));
+    let index = PartIndex::build(&sources(&docs), false);
     let mut report = Report::default();
     let got = links(
         &board(&["|SOURCEUNIQUEID=\\LOSTLOST|"]),
@@ -530,5 +792,5 @@ fn a_shadowed_sheet_is_no_root() {
 
 #[test]
 fn no_sheets_give_an_empty_index() {
-    assert!(PartIndex::build(&[]).is_empty());
+    assert!(PartIndex::build(&[], false).is_empty());
 }
