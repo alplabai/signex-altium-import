@@ -65,7 +65,8 @@ fn converted_board_round_trips_and_matches_the_object_list() {
     // 279010000000.000384 internal units², the 1.8001 mm² simple.csv gives.
     let pour = board.zones.iter().find(|z| z.fill_type == "pour").unwrap();
     assert!(!pour.remove_dead_islands);
-    let want = 279_010_000_000.000_384 * 6.4516e-12;
+    // Parsed as the reader parses it: the literal is not an f64 exactly.
+    let want = "279010000000.000384".parse::<f64>().unwrap() * 6.4516e-12;
     assert!(
         (pour.min_island_area - want).abs() < 1e-9,
         "{}",
