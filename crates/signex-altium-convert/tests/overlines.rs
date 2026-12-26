@@ -161,3 +161,33 @@ fn a_pin_name_takes_the_overbar_and_its_number_does_not() {
     let pin = &file.symbols[0].pins[0];
     assert_eq!((pin.name.as_str(), pin.number.as_str()), ("_~CS~_", "1\\"));
 }
+
+/// A name is converted trimmed: ` \E\` on a label and `\E\` on a port are
+/// one name once Signex trims them, so one net.
+#[test]
+fn a_name_with_outer_spaces_is_the_same_name() {
+    let (out, _) = sheet(&SchDoc {
+        net_labels: vec![text(" \\E\\", 100.0)],
+        ports: vec![port("\\E\\", 100.0)],
+        ..Default::default()
+    });
+    let texts: Vec<&str> = out.labels.iter().map(|l| l.text.trim()).collect();
+    assert_eq!(texts, ["_~E~_", "_~E~_"]);
+}
+
+/// A board net and a sheet label of one overlined name are written alike.
+#[test]
+fn board_nets_are_written_as_the_schematic_writes_them() {
+    let doc = altium_format::pcb::PcbDoc {
+        nets: vec!["E\\N\\".into()],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    let board = signex_altium_convert::pcb::convert(&doc, &mut report).expect("converts");
+    let (out, _) = sheet(&SchDoc {
+        net_labels: vec![text("E\\N\\", 100.0)],
+        ..Default::default()
+    });
+    assert_eq!(board.nets[0].name, out.labels[0].text);
+    assert_eq!(board.nets[0].name, "_~EN~_");
+}

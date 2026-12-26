@@ -82,10 +82,11 @@ pub(crate) fn stack<P: StackedPin>(
     report: &mut Report,
 ) -> Vec<P> {
     let d = &source.designator;
-    if !d.contains(',') {
+    let pads = pads(d);
+    // No comma, or nothing but commas: the designator as it is.
+    if pads.len() == 1 && pads[0] == *d {
         return vec![pin];
     }
-    let pads = pads(d);
     let of = owner.map(|o| format!(" of {o}")).unwrap_or_default();
     let message = match &pads[..] {
         [one] => format!("pin {d}{of} written as pin {one}"),
@@ -129,26 +130,55 @@ pub(crate) fn sheet_pins(
     pins
 }
 
+/// The pins of library part `comp`: each pin `write` writes (`None` for a
+/// display mode with no body), stacked once per pad ([`stack`]), with what
+/// is reported.
+pub(crate) fn library_pins(
+    comp: &Component,
+    mut write: impl FnMut(&APin, &mut Report) -> Option<SymbolPin>,
+    report: &mut Report,
+) -> Vec<SymbolPin> {
+    let mut pins = Vec::new();
+    let mut written: Vec<&APin> = Vec::new();
+    for p in &comp.pins {
+        if let Some(pin) = write(p, report) {
+            pins.extend(stack(pin, p, None, &LIBRARY, report));
+            written.push(p);
+        }
+    }
+    report_duplicates(written, &LIBRARY, report);
+    pins
+}
+
+/// Whether pins `a` and `b` can be one unit's pins in one display mode: a
+/// unit of 0 or less is every unit, a mode of -1 every mode.
+fn shared(a: &APin, b: &APin) -> bool {
+    let (ua, ub) = (a.owner_part_id, b.owner_part_id);
+    let (ma, mb) = (a.display_mode, b.display_mode);
+    (ua <= 0 || ub <= 0 || ua == ub) && (ma == -1 || mb == -1 || ma == mb)
+}
+
 /// Report each pad number a split designator of `pins` gives that another
-/// pin of the same unit and display mode also has: two pins of one number.
+/// pin of a shared unit and display mode also has: two pins of one number.
 pub(crate) fn report_duplicates<'a>(
     pins: impl IntoIterator<Item = &'a APin>,
     codes: &Codes,
     report: &mut Report,
 ) {
     let pins: Vec<&APin> = pins.into_iter().collect();
-    let numbers: Vec<Vec<String>> = pins.iter().map(|p| pads(&p.designator)).collect();
+    let numbers: Vec<Vec<String>> = pins.iter().map(|p| pads(p.designator.trim())).collect();
     let mut said: BTreeSet<(i32, i32, &str)> = BTreeSet::new();
     for (i, p) in pins.iter().enumerate() {
-        if !p.designator.contains(',') {
+        let d = &p.designator;
+        if numbers[i].len() == 1 && numbers[i][0] == d.trim() {
             continue;
         }
-        let d = &p.designator;
         for number in &numbers[i] {
             let place = (p.owner_part_id, p.display_mode);
-            let other = (pins.iter().enumerate()).any(|(j, q)| {
-                j != i && (q.owner_part_id, q.display_mode) == place && numbers[j].contains(number)
-            });
+            let other = pins
+                .iter()
+                .enumerate()
+                .any(|(j, q)| j != i && shared(p, q) && numbers[j].contains(number));
             if other && said.insert((place.0, place.1, number.as_str())) {
                 report.warn_detail(
                     codes.duplicate,
@@ -177,6 +207,48 @@ mod tests {
         ];
         for (d, want) in cases {
             assert_eq!(pads(d), want, "{d}");
+        }
+    }
+
+    fn pin(d: &str, unit: i32, mode: i32) -> APin {
+        APin {
+            designator: d.into(),
+            owner_part_id: unit,
+            display_mode: mode,
+            ..Default::default()
+        }
+    }
+
+    fn duplicates(pins: &[APin]) -> Vec<String> {
+        let mut report = Report::default();
+        report_duplicates(pins, &SHEET, &mut report);
+        let items = report.items().iter();
+        items
+            .map(|i| i.detail["number"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Numbers compare trimmed; a pin of every unit (0) or every mode (-1)
+    /// shares one with any.
+    #[test]
+    fn duplicates_compare_trimmed_and_across_shared_units_and_modes() {
+        assert_eq!(duplicates(&[pin("1,10", 1, 0), pin(" 10 ", 1, 0)]), ["10"]);
+        assert_eq!(duplicates(&[pin("1,10", 1, 0), pin("10", 0, 0)]), ["10"]);
+        assert_eq!(duplicates(&[pin("1,10", 1, 0), pin("10", 1, -1)]), ["10"]);
+        assert!(duplicates(&[pin("1,10", 1, 0), pin("10", 2, 0)]).is_empty());
+        assert!(duplicates(&[pin("1,10", 1, 0), pin("10", 1, 1)]).is_empty());
+    }
+
+    /// A designator of nothing but commas stays as it is, unreported.
+    #[test]
+    fn a_comma_only_designator_is_not_split() {
+        for d in [",", " , "] {
+            assert_eq!(pads(d), [d]);
+            let mut report = Report::default();
+            let written = SymbolPin::new(d.to_string(), String::new());
+            let stacked = stack(written, &pin(d, 1, 0), None, &LIBRARY, &mut report);
+            assert_eq!(stacked.len(), 1, "{d:?}");
+            assert!(report.items().is_empty(), "{d:?}");
         }
     }
 }

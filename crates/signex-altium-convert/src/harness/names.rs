@@ -15,11 +15,14 @@ use crate::geom::PointIndex;
 use crate::overline::name;
 
 /// `PORT.ENTRY` (`PORT.ENTRY.ENTRY` when nested): the name a signal gets when
-/// nothing else claims it, each part written with its overbars (#30) before
-/// the parts are joined.
+/// nothing else claims it, each part read with its overbars (#30) and the
+/// joined text checked to read back (`overline::join`).
 pub(super) fn fallback(port: &str, path: &[String]) -> String {
-    let path: Vec<String> = path.iter().map(|p| name(p)).collect();
-    format!("{}.{}", name(port.trim()), path.join("."))
+    let parts: Vec<&str> = [port.trim()]
+        .into_iter()
+        .chain(path.iter().map(String::as_str))
+        .collect();
+    crate::overline::join(&parts)
 }
 
 /// As [`fallback`], with the dots inside a name escaped: port `P.X` and entry

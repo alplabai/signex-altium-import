@@ -77,30 +77,72 @@ fn wanted(runs: &[(String, bool)]) -> Vec<RichSegment> {
     runs.iter().map(to).collect()
 }
 
-/// `text` in Signex overbar markup, or `None` where it is kept as it is:
+/// `chars` in Signex markup: unescaped where the markup reads it back
+/// exactly, as the plain characters mostly are; else every sigil escaped.
+fn written(chars: &[(char, bool)]) -> String {
+    let runs = runs(chars);
+    let plain = markup(&runs, false);
+    if parse_signex_markup(&plain) == wanted(&runs) {
+        return plain;
+    }
+    markup(&runs, true)
+}
+
+/// The barred characters of `text`, or `None` where it is kept as it is:
 /// no backslash (unchanged), or nothing but spaces would be left.
-fn convert(text: &str) -> Option<String> {
+fn convert(text: &str) -> Option<Vec<(char, bool)>> {
     if !text.contains('\\') {
         return None;
     }
     let chars = shown(text);
-    if chars.iter().all(|(c, _)| c.is_whitespace()) {
-        return None;
-    }
-    let runs = runs(&chars);
-    let want = wanted(&runs);
-    // Unescaped where the markup reads it back exactly, as the plain
-    // characters mostly are; else every sigil escaped.
-    let plain = markup(&runs, false);
-    if parse_signex_markup(&plain) == want {
-        return Some(plain);
-    }
-    Some(markup(&runs, true))
+    (!chars.iter().all(|(c, _)| c.is_whitespace())).then_some(chars)
 }
 
-/// The name `text` is written as: overbars in Signex markup, else `text`.
+/// `text` split into its outer whitespace and the rest.
+fn outer(text: &str) -> (&str, &str, &str) {
+    let core = text.trim();
+    let lead = &text[..text.len() - text.trim_start().len()];
+    let tail = &text[text.trim_end().len()..];
+    (lead, core, tail)
+}
+
+/// The characters `text` shows as a name: its trimmed core converted, the
+/// outer whitespace plain; a name kept as it is, all plain.
+fn name_chars(text: &str) -> Vec<(char, bool)> {
+    let (lead, core, tail) = outer(text);
+    let plain = |s: &str| s.chars().map(|c| (c, false)).collect::<Vec<_>>();
+    let Some(core) = convert(core) else {
+        return plain(text);
+    };
+    [plain(lead), core, plain(tail)].concat()
+}
+
+/// The name `text` is written as: its trimmed core with overbars in Signex
+/// markup, else `text`.
 pub(crate) fn name(text: &str) -> String {
-    convert(text).unwrap_or_else(|| text.to_string())
+    let (lead, core, tail) = outer(text);
+    match convert(core) {
+        Some(chars) => format!("{lead}{}{tail}", written(&chars)),
+        None => text.to_string(),
+    }
+}
+
+/// `parts` written and joined with `.` (a harness signal's `PORT.ENTRY`):
+/// each part read as a name on its own, and the joined text checked as a
+/// whole, so markup across a `.` reads back too. With no backslash, the
+/// parts are joined as they are.
+pub(crate) fn join(parts: &[&str]) -> String {
+    if !parts.iter().any(|p| p.contains('\\')) {
+        return parts.join(".");
+    }
+    let mut chars: Vec<(char, bool)> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            chars.push(('.', false));
+        }
+        chars.extend(name_chars(part));
+    }
+    written(&chars)
 }
 
 /// Report the names of `doc` that join nets: two source names written as
@@ -111,8 +153,15 @@ pub(crate) fn report(doc: &SchDoc, report: &mut Report) {
     let power = doc.power_ports.iter().map(|p| p.text.as_str());
     let entries = doc.sheet_symbols.iter().flat_map(|s| &s.entries);
     let entries = entries.map(|e| e.name.as_str());
-    let mut written: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    for source in labels.chain(ports).chain(power).chain(entries) {
+    let harness = doc.harness.connectors.iter().flat_map(|c| &c.entries);
+    let harness = harness.map(|e| e.name.as_str());
+    let all = labels
+        .chain(ports)
+        .chain(power)
+        .chain(entries)
+        .chain(harness);
+    let mut by_written: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for source in all {
         let source = source.trim();
         if source.contains('\\') && convert(source).is_none() {
             report.warn_detail(
@@ -123,9 +172,9 @@ pub(crate) fn report(doc: &SchDoc, report: &mut Report) {
                 serde_json::json!({ "text": source }),
             );
         }
-        written.entry(name(source)).or_default().insert(source);
+        by_written.entry(name(source)).or_default().insert(source);
     }
-    for (as_written, names) in written.iter().filter(|(_, n)| n.len() > 1) {
+    for (as_written, names) in by_written.iter().filter(|(_, n)| n.len() > 1) {
         let names: Vec<&str> = names.iter().copied().collect();
         report.warn_detail(
             "sch.overline_names_joined",
@@ -195,5 +244,28 @@ mod tests {
         }
         // Only spaces would be left: kept.
         assert_eq!(name(" \\ \\"), " \\ \\");
+    }
+
+    /// The trimmed name is converted; outer whitespace stays, plain, so
+    /// ` \E\` and `\E\` are one name once trimmed.
+    #[test]
+    fn outer_whitespace_is_kept_plain() {
+        assert_eq!(name(" \\E\\"), " _~E~_");
+        assert_eq!(name(" \\E\\").trim(), name("\\E\\"));
+        assert_eq!(name("E\\N\\  "), "_~EN~_  ");
+    }
+
+    /// A joined `PORT.ENTRY` reads back as its parts do, also where markup
+    /// would run across the `.`.
+    #[test]
+    fn joined_parts_read_back_across_the_dot() {
+        let joined = join(&["*A\\", "B\\*"]);
+        let want: Vec<(char, bool)> = [('*', false), ('A', true), ('.', false)]
+            .into_iter()
+            .chain([('B', true), ('*', false)])
+            .collect();
+        assert_eq!(read(&joined), want, "{joined}");
+        assert_eq!(join(&["B\\U\\S\\", "D\\0\\"]), "_~BUS~_._~D0~_");
+        assert_eq!(join(&["P", "A*"]), "P.A*");
     }
 }

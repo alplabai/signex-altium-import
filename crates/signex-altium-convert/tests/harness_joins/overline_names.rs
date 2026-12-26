@@ -27,3 +27,21 @@ fn a_signal_name_joins_the_written_parts() {
     names.sort_unstable();
     assert_eq!(names, ["_~D0~_", "_~X~_"]);
 }
+
+/// Entries `D\` and `D\\` of one connector are one name when written.
+#[test]
+fn two_entries_written_as_one_are_reported() {
+    let connector = [
+        CONNECTOR[0],
+        "|RECORD=216|OwnerIndexAdditionalList=T|DistanceFromTop_Frac1=500000|Name=D\\|",
+        "|RECORD=216|OwnerIndexAdditionalList=T|DistanceFromTop=1|DistanceFromTop_Frac1=500000|Name=D\\\\|",
+        CONNECTOR[3],
+    ];
+    let d = doc(&[PORT, WIRE_A, WIRE_B], &[&connector[..], &[LINE]].concat());
+    let (_, report) = run(&d, &flat());
+    let joined = report
+        .items()
+        .iter()
+        .filter(|i| i.code == "sch.overline_names_joined");
+    assert_eq!(joined.count(), 1);
+}

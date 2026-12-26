@@ -23,7 +23,6 @@ use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
 use crate::pad_openings::{LIBRARY_CODES, Openings, decide, neither_opening, openings};
 use crate::pcb::{LayerNames, arc_polyline, is_full};
-use crate::pin_numbers;
 use crate::refs::{resolve_in_library, resolve_shape};
 use crate::report::Report;
 use crate::units::{MM_PER_PT, deg, mm};
@@ -147,19 +146,14 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
     // Display modes become body styles: mode 0 is the normal body, mode 1
     // the alternate (De Morgan) body, an item for no particular mode (-1)
     // belongs to both. Further modes have no Signex body.
-    for p in &c.pins {
-        match body_style(p.display_mode) {
-            Some(style) => {
-                let mut sp = pin(p, report);
-                sp.body_style = style;
-                // A grouped designator is one stacked pin per pad (#30).
-                let stacked = pin_numbers::stack(sp, p, None, &pin_numbers::LIBRARY, report);
-                s.pins.extend(stacked);
-            }
-            None => dropped_mode(p.display_mode, "pin", report),
+    let write = |p: &APin, report: &mut Report| {
+        let style = body_style(p.display_mode);
+        if style.is_none() {
+            dropped_mode(p.display_mode, "pin", report);
         }
-    }
-    pin_numbers::report_duplicates(&c.pins, &pin_numbers::LIBRARY, report);
+        style.map(|style| pin(p, style, report))
+    };
+    s.pins = crate::pin_numbers::library_pins(c, write, report);
     for (part, mode, shape) in &c.shapes {
         match body_style(*mode) {
             Some(style) => {
@@ -205,8 +199,9 @@ fn xy(p: Pt) -> [f64; 2] {
     [mm(p.x), mm(p.y)]
 }
 
-fn pin(p: &APin, report: &mut Report) -> SymbolPin {
+fn pin(p: &APin, body_style: u8, report: &mut Report) -> SymbolPin {
     let mut pin = SymbolPin::new(p.designator.clone(), crate::overline::name(&p.name));
+    pin.body_style = body_style;
     pin.electrical = match p.electrical {
         Electrical::Input => PinDirection::Input,
         Electrical::InputOutput => PinDirection::Bidirectional,
