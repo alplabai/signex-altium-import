@@ -260,9 +260,14 @@ pad).
 
 - Shown by the object-list export of `simple.PcbDoc`: a pad lists a stack
   mode and a size on the top layer, mid layers 1 to 30 and the bottom
-  layer; its pads, all in the Simple mode, hold their top size on every
-  layer. Which byte stores the stack mode is not known; the conversion
-  compares the stored sizes instead.
+  layer; its pads, all surface pads in the Simple mode, list their top
+  size on every layer. That is the size in use, not the bytes stored.
+  Which byte stores the stack mode is not known; the conversion compares
+  the stored sizes instead.
+- **Open:** the conversion assumes a Simple-mode pad's stored mid and
+  bottom fields (main block and per-layer block) equal its top. No
+  drilled pad has been read. A board with drilled pads in the Simple and
+  the Top-Middle-Bottom mode, with its object list, would settle it.
 - **Open:** which mid layer each of the 29 per-layer sizes is for, beside
   the main block's mid size (30 mid layers in all). No pad read so far
   has inner sizes that differ by layer, so a board pad's per-layer mid
