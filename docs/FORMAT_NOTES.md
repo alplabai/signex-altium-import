@@ -834,6 +834,18 @@ layers, left out. In `LayerKindMapping` a layer of 17 and up is
 `0x04000000 + n`; the stream's kind wins over a `MECHKIND` text that
 differs.
 
+**Mechanical layer pairs** (#84). The board and library headers name the
+mechanical layers that swap when a footprint flips to the bottom as
+`MECHPAIR<k>L1` / `MECHPAIR<k>L2`, each a text layer token
+(`MECHANICAL<n>`, any n). Pairs mix ranges freely (Mechanical 20 with 4,
+24 with 25). The importer reads every `k` present (digits only, no sign
+or leading zero), in ascending order, keeping the first value of a
+repeated key; an entry with a side missing or a token that names no
+mechanical layer is skipped and reported. So that each layer is in one
+pair at most, a layer paired with itself, a repeat of a pair (either way
+round) and a pair whose layer is already paired are skipped and reported
+too: the first pair by `k` wins.
+
 **Copper layers past the byte** (#82). The same placeholder rule holds
 for copper, by the format's behaviour (no sample has such a layer): a
 primitive on Mid 31 and up stores byte 31 (Mid 30's), one on Plane 17 and

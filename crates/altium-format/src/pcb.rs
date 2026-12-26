@@ -14,6 +14,7 @@ use crate::params::Params;
 use crate::sch::Pt;
 
 mod layer_ids;
+mod mech_pairs;
 mod records;
 mod stack;
 mod stack_extra;
@@ -21,6 +22,8 @@ mod stack_extra;
 pub use stack_extra::{DrillPair, ViaSpan, check_custom_data, drill_pairs, resolve_via};
 
 pub use stack::{BoardStack, Dielectric, StackFamily, StackRow, StackRowKind, read_stack};
+
+pub use mech_pairs::{MechPairs, mechanical_pairs};
 
 pub use layer_ids::{
     LayerKind, MECH_PLACEHOLDER, MECH_SAVED_BASE, MID_PLACEHOLDER, MechRow, PLANE_PLACEHOLDER,
@@ -437,6 +440,8 @@ pub struct Board {
     pub copper_stack: Vec<(Layer, String)>,
     /// The layer stack as read, with its family and notes (#86).
     pub stack: BoardStack,
+    /// The mechanical layer pairs the header defines (#84).
+    pub mechanical_pairs: MechPairs,
     pub params: Params,
 }
 
@@ -579,6 +584,8 @@ pub struct PcbLib {
     /// The library header (`Library/Data`): layer names and stack.
     pub params: Params,
     pub layer_kinds: HashMap<Layer, LayerKind>,
+    /// The mechanical layer pairs the header defines (#84).
+    pub mechanical_pairs: MechPairs,
     /// The container's root-entry modified time, if it records one.
     pub modified: Option<std::time::SystemTime>,
     /// The embedded model table (`Library/Models`), in stream order.
@@ -699,6 +706,7 @@ impl PcbLib {
             let mut r = Reader::new(&data, "Library/Data");
             if let Ok(block) = r.block("library header") {
                 lib.params = Params::parse(block);
+                lib.mechanical_pairs = mechanical_pairs(&lib.params);
                 listed = footprint_list(&mut r);
             }
         }

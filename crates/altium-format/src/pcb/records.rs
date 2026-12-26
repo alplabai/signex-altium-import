@@ -541,6 +541,7 @@ pub(super) fn board(p: &Params) -> Board {
         outline: vertices(p),
         copper_stack: stack.copper(),
         stack,
+        mechanical_pairs: super::mechanical_pairs(p),
         params: p.clone(),
     }
 }

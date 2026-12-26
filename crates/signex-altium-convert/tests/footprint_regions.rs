@@ -1899,3 +1899,36 @@ fn a_region_on_mid_31_refuses_its_footprint() {
     let why = refused(with_regions("Four pads", vec![r]), "Four pads");
     assert!(why.contains("copper on an inner layer"), "{why}");
 }
+
+/// #84: a library of many footprints reports its pairs once, under its
+/// name; a selection that keeps none of its footprints reports none.
+#[test]
+fn a_library_set_reports_its_pairs_once_by_name() {
+    use signex_altium_convert::library::footprints_scoped;
+    use signex_altium_convert::pad_joins::PadJoins;
+    let lib = sample_lib();
+    assert!(lib.footprints.len() >= 2);
+    let ids: Vec<uuid::Uuid> = (0..lib.footprints.len() as u128)
+        .map(uuid::Uuid::from_u128)
+        .collect();
+    let mut report = Report::default();
+    footprints_scoped(&lib, "Simple", &ids, &PadJoins::default(), &mut report);
+    let pairs: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "layer.mechanical_pairs_not_carried")
+        .collect();
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].source, "Simple");
+    assert!(
+        pairs[0].message.starts_with("library Simple defines"),
+        "{}",
+        pairs[0].message
+    );
+    // Nothing kept: no pair report.
+    let empty = PcbLib {
+        footprints: Vec::new(),
+        ..lib.clone()
+    };
+    let mut report = Report::default();
+    footprints_scoped(&empty, "Simple", &[], &PadJoins::default(), &mut report);
+    assert!(!codes(&report).contains(&"layer.mechanical_pairs_not_carried"));
+}

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use altium_format::pcb::{
-    MechRow, Primitives, is_known_saved_id, layer_id_disagrees, mechanical_rows,
+    MechPairs, MechRow, Primitives, is_known_saved_id, layer_id_disagrees, mechanical_rows,
 };
 use signex_types::format::parse_pcb_layer;
 use signex_types::pcb_layer::{MechanicalLayer, PcbLayer};
@@ -378,6 +378,35 @@ pub(crate) fn report_layer_ids(primitives: &Primitives, report: &mut Report) {
     }
 }
 
+/// Report the header's mechanical layer pairs (#84): Signex has none yet
+/// (signex #4331), so once per board or library that it defines N pairs
+/// that are not carried, and each pair that could not be read. `what`
+/// names it: "the board", "the library", or "library <name>" in a library
+/// set. No pairs: no report.
+pub(crate) fn report_pairs(pairs: &MechPairs, what: &str, report: &mut Report) {
+    if !pairs.pairs.is_empty() {
+        let n = pairs.pairs.len();
+        let list: Vec<String> = (pairs.pairs.iter())
+            .map(|(a, b)| format!("{a}-{b}"))
+            .collect();
+        report.warn_detail(
+            "layer.mechanical_pairs_not_carried",
+            format!(
+                "{what} defines {n} mechanical layer pair(s) ({}); Signex has no layer pairs yet, so they are not carried",
+                list.join(", ")
+            ),
+            serde_json::json!({ "pairs": pairs.pairs, "count": n, "of": what }),
+        );
+    }
+    for (k, why) in &pairs.unread {
+        report.warn_detail(
+            "layer.mechanical_pair_unread",
+            format!("mechanical layer pair {k} of {what} not read: {why}"),
+            serde_json::json!({ "pair": k, "of": what }),
+        );
+    }
+}
+
 #[cfg(test)]
 #[path = "layer_rows_tests.rs"]
 mod layer_rows_tests;
@@ -385,3 +414,7 @@ mod layer_rows_tests;
 #[cfg(test)]
 #[path = "mech_layer_tests.rs"]
 mod mech_layer_tests;
+
+#[cfg(test)]
+#[path = "mech_pair_report_tests.rs"]
+mod mech_pair_report_tests;
