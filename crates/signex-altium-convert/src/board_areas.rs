@@ -177,7 +177,17 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
             paste: open.paste || ruled || paste_drawn,
             mask: open.mask || mask_drawn,
         };
+        let before = report.items().len();
         report_removed(src, said, true, None, saved, &BOARD_CODES, report);
+        // The placed footprint the pad is on, so its lines merge per
+        // footprint (#91): its reference, else its footprint name.
+        let label = if fp.reference.trim().is_empty() {
+            fp.footprint_id.clone()
+        } else {
+            fp.reference.clone()
+        };
+        report.tag_since(before, "footprint", label.into());
+        report.tag_since(before, "footprint_slot", slot.into());
         if ruled {
             report_no_paste_by_rule(src, report);
         }

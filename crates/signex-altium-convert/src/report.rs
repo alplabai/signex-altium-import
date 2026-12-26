@@ -200,6 +200,17 @@ impl Report {
         counts.into_iter().collect()
     }
 
+    /// Set detail `key` to `value` on every item after the first `from`
+    /// (an item with no detail gets one).
+    pub fn tag_since(&mut self, from: usize, key: &str, value: Value) {
+        for item in self.items.iter_mut().skip(from) {
+            if !item.detail.is_object() {
+                item.detail = json!({});
+            }
+            item.detail[key] = value.clone();
+        }
+    }
+
     /// Merge the items after the first `from` whose code is `code` and for
     /// which `key` gives a key into one item per key (#91), at the place of
     /// each group's first item; an item `key` gives `None` stays as it is.

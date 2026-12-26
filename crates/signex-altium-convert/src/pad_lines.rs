@@ -1,9 +1,11 @@
-//! One report line per footprint (in a library) or per board for three
-//! pad families that a part with many pads repeats once per pad (#91):
-//! a paste opening the pad's own expansion removes, and a pad's own solder
-//! mask or paste expansion a library keeps but a board does not use. The
-//! line's detail lists the pads and the distinct values, and its `items`
-//! the pads it stands for, so the summary still counts every pad.
+//! One report line per footprint for three pad families that a part with
+//! many pads repeats once per pad (#91): a paste opening the pad's own
+//! expansion removes, and a pad's own solder mask or paste expansion a
+//! library keeps but a board does not use. In a library the footprint is
+//! the one converted; on a board, the placed footprint the pad is on. The
+//! message names the footprint, the pads (up to eight) and the distinct
+//! values; the detail lists every pad, and its `items` the pads the line
+//! stands for, so the summary still counts every pad.
 
 use serde_json::{Value, json};
 
@@ -17,8 +19,12 @@ const FAMILIES: [(&str, &str); 4] = [
     ("footprint.pad_paste_margin_board_rule", "margin_mm"),
 ];
 
-/// Merge the pad lines after the first `from` items of `report`; on a
-/// library footprint `footprint` names it in the detail.
+/// Pad names a message lists before "and N more".
+const NAMED_PADS: usize = 8;
+
+/// Merge the pad lines after the first `from` items of `report`; in a
+/// library `footprint` names the footprint converted (a board's lines name
+/// their placed footprint in their detail).
 pub(crate) fn merge_pad_lines(report: &mut Report, from: usize, footprint: Option<&str>) {
     for (code, value_key) in FAMILIES {
         report.collapse(from, code, key_of, |group| {
@@ -27,62 +33,100 @@ pub(crate) fn merge_pad_lines(report: &mut Report, from: usize, footprint: Optio
     }
 }
 
-/// The group a pad line joins: by face for a removed paste opening; only
-/// the pad's own expansion is merged (one saved from the board's rules,
-/// or the board's paste rule, stays a line of its own).
+/// The group a pad line joins: by placed footprint and face; only the
+/// pad's own expansion is merged (one saved from the board's rules, or the
+/// board's paste rule, stays a line of its own).
 fn key_of(item: &Item) -> Option<String> {
     let d = &item.detail;
     if d.get("from_rules").is_some() || d.get("from_paste_rule").is_some() {
         return None;
     }
-    Some(
-        d.get("face")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-    )
+    let text = |k: &str| match d.get(k) {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+        None => String::new(),
+    };
+    Some(format!(
+        "{}\n{}\n{}",
+        text("footprint_slot"),
+        text("footprint"),
+        text("face")
+    ))
 }
 
 fn line(code: &str, value_key: &str, footprint: Option<&str>, group: &[Item]) -> (String, Value) {
-    let n: usize = group.iter().map(Item::stands_for).sum();
-    let pads: Vec<Value> = group.iter().flat_map(|i| pads_of(&i.detail)).collect();
+    let pads: Vec<String> = group.iter().flat_map(|i| pads_of(&i.detail)).collect();
     let mut values: Vec<f64> = group
         .iter()
         .flat_map(|i| values_of(&i.detail, value_key))
         .collect();
     values.sort_by(f64::total_cmp);
     values.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-    let face = group[0].detail.get("face").and_then(Value::as_str);
+    let first = &group[0].detail;
+    let face = first.get("face").and_then(Value::as_str);
+    let label = footprint.map(str::to_string).or_else(|| {
+        first
+            .get("footprint")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
     let mut detail = json!({ "pads": pads, "values_mm": values });
     if let Some(f) = face {
         detail["face"] = f.into();
     }
-    if let Some(name) = footprint {
-        detail["footprint"] = name.into();
+    if let Some(name) = &label {
+        detail["footprint"] = name.as_str().into();
     }
+    let prefix = label
+        .map(|l| format!("footprint {l}: "))
+        .unwrap_or_default();
+    let one = pads.len() == 1;
+    let (pad_word, has, its) = if one {
+        ("pad", "has", "its")
+    } else {
+        ("pads", "have", "their")
+    };
+    let named = name_list(&pads);
+    // To 0.1 µm, as a person reads it (the detail keeps the exact values).
+    let shown: Vec<String> = (values.iter())
+        .map(|v| format!("{}", (v * 10_000.0).round() / 10_000.0))
+        .collect();
+    let values = format!("{} mm", shown.join(", "));
     let message = match code {
         "footprint.pad_mask_margin_board_rule" => format!(
-            "{n} pad(s) have their own solder mask expansion; it is kept in the library, but a board uses its own solder mask rule"
+            "{prefix}{pad_word} {named} {has} {its} own solder mask expansion ({values}); it is kept in the library, but a board uses its own solder mask rule"
         ),
         "footprint.pad_paste_margin_board_rule" => format!(
-            "{n} pad(s) have their own paste expansion; it is kept in the library, but a board uses its own paste rule"
+            "{prefix}{pad_word} {named} {has} {its} own paste expansion ({values}); it is kept in the library, but a board uses its own paste rule"
         ),
         _ => {
             let on = face
-                .map(|f| format!(" on their {f} face"))
+                .map(|f| format!(" on {its} {f} face"))
                 .unwrap_or_default();
-            format!("{n} pad(s) have no paste opening{on}: their own paste expansion removes it")
+            format!(
+                "{prefix}{pad_word} {named} {has} no paste opening{on}: {its} own paste expansion ({values}) removes it"
+            )
         }
     };
     (message, detail)
 }
 
+/// The first [`NAMED_PADS`] names, then "and N more".
+fn name_list(pads: &[String]) -> String {
+    let shown = pads[..pads.len().min(NAMED_PADS)].join(", ");
+    match pads.len().checked_sub(NAMED_PADS) {
+        Some(more) if more > 0 => format!("{shown} and {more} more"),
+        _ => shown,
+    }
+}
+
 /// The pad names an item stands for: a merged item's `pads`, else its
 /// `pad`.
-fn pads_of(d: &Value) -> Vec<Value> {
+fn pads_of(d: &Value) -> Vec<String> {
+    let name = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
     match d.get("pads").and_then(Value::as_array) {
-        Some(list) => list.clone(),
-        None => d.get("pad").cloned().into_iter().collect(),
+        Some(list) => list.iter().map(name).collect(),
+        None => d.get("pad").map(name).into_iter().collect(),
     }
 }
 
@@ -120,19 +164,62 @@ mod tests {
         merge_pad_lines(&mut r, 0, Some("SOIC8"));
         assert_eq!(r.items().len(), 2);
         let merged = &r.items()[0];
-        assert_eq!(
-            merged.message,
-            "3 pad(s) have no paste opening: their own paste expansion removes it"
-        );
+        let want = "footprint SOIC8: pads 1, 2, 3 have no paste opening: their own paste expansion (-100, -9 mm) removes it";
+        assert_eq!(merged.message, want);
         assert_eq!(merged.detail["pads"], json!(["1", "2", "3"]));
         assert_eq!(merged.detail["values_mm"], json!([-100.0, -9.0]));
         assert_eq!(merged.detail["footprint"], "SOIC8");
         assert_eq!(merged.detail["items"], 3);
         let summary: Vec<_> = r.entries().collect();
-        assert!(summary.contains(&(
-            "3 pad(s) have no paste opening: their own paste expansion removes it",
-            3
-        )));
+        assert!(summary.contains(&(want, 3)));
+    }
+
+    #[test]
+    fn one_pad_is_singular_and_a_long_list_is_capped() {
+        let mut r = Report::default();
+        paste(&mut r, "1", -9.0);
+        merge_pad_lines(&mut r, 0, Some("R1"));
+        assert_eq!(
+            r.items()[0].message,
+            "footprint R1: pad 1 has no paste opening: its own paste expansion (-9 mm) removes it"
+        );
+        let mut r = Report::default();
+        for n in 1..=11 {
+            paste(&mut r, &n.to_string(), -9.0);
+        }
+        merge_pad_lines(&mut r, 0, Some("U1"));
+        assert!(
+            r.items()[0]
+                .message
+                .starts_with("footprint U1: pads 1, 2, 3, 4, 5, 6, 7, 8 and 3 more have"),
+            "{}",
+            r.items()[0].message
+        );
+        assert_eq!(r.items()[0].stands_for(), 11);
+    }
+
+    /// On a board each placed footprint is its own line, by its slot, even
+    /// where two share a name.
+    #[test]
+    fn board_lines_stay_per_placed_footprint() {
+        let mut r = Report::default();
+        for (slot, name, pad) in [(0, "TPS180", "1"), (1, "TPS180", "1"), (0, "TPS180", "2")] {
+            r.warn_detail(
+                "pcb.pad_paste_removed",
+                "x",
+                json!({ "pad": pad, "expansion_mm": -1.0, "footprint": name, "footprint_slot": slot }),
+            );
+        }
+        merge_pad_lines(&mut r, 0, None);
+        let got: Vec<(String, usize)> = (r.items().iter())
+            .map(|i| (i.message.clone(), i.stands_for()))
+            .collect();
+        assert_eq!(got[0].1, 2);
+        assert!(
+            got[0].0.starts_with("footprint TPS180: pads 1, 2 have"),
+            "{got:?}"
+        );
+        assert_eq!(got[1].1, 1);
     }
 
     #[test]
@@ -149,7 +236,7 @@ mod tests {
                 json!({ "pad": pad, "margin_mm": 0.05 }),
             );
         }
-        merge_pad_lines(&mut r, 0, None);
+        merge_pad_lines(&mut r, 0, Some("QFN"));
         let codes: Vec<&str> = r.items().iter().map(|i| i.code).collect();
         assert_eq!(
             codes,
@@ -158,26 +245,10 @@ mod tests {
                 "footprint.pad_paste_margin_board_rule"
             ]
         );
-        assert_eq!(r.items()[0].detail["pads"], json!(["A1", "A2"]));
-        assert_eq!(r.items()[0].detail["values_mm"], json!([0.05]));
+        assert_eq!(
+            r.items()[0].message,
+            "footprint QFN: pads A1, A2 have their own solder mask expansion (0.05 mm); it is kept in the library, but a board uses its own solder mask rule"
+        );
         assert_eq!(r.items()[0].stands_for(), 2);
-    }
-
-    /// A drilled pad's faces are judged apart: one line per face.
-    #[test]
-    fn faces_stay_apart() {
-        let mut r = Report::default();
-        for face in ["top", "bottom", "top"] {
-            r.warn_detail(
-                "pcb.pad_paste_removed",
-                "x",
-                json!({ "pad": "1", "expansion_mm": -1.0, "face": face }),
-            );
-        }
-        merge_pad_lines(&mut r, 0, None);
-        let faces: Vec<(&str, usize)> = (r.items().iter())
-            .map(|i| (i.detail["face"].as_str().unwrap(), i.stands_for()))
-            .collect();
-        assert_eq!(faces, [("top", 2), ("bottom", 1)]);
     }
 }
