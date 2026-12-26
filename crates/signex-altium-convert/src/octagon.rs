@@ -121,9 +121,11 @@ pub(crate) fn report_board_octagons(
     report: &mut Report,
 ) {
     let pads = &placed.doc.primitives.pads;
-    for (src, at) in pads.iter().zip(&placed.at) {
+    for (i, (src, at)) in pads.iter().zip(&placed.at).enumerate() {
         let Some((slot, k)) = *at else { continue };
         let pad = &board.footprints[slot].pads[k];
+        // A face whose opening is drawn (#45) is said by `board_drawn`.
+        let drawn = placed.drawn.get(i).copied().unwrap_or_default();
         let octagonal = [src.shape_top, src.shape_bottom].contains(&APadShape::Octagonal);
         if !octagonal || !is_board_octagon(pad) {
             continue;
@@ -143,7 +145,14 @@ pub(crate) fn report_board_octagons(
             if is_zero(board.pad_mask_value(pad, kind)) {
                 continue;
             }
-            for face in open_faces(src, pad, kind) {
+            let owned = |face: &&str| {
+                let bottom = *face == "bottom";
+                match kind {
+                    MaskKind::Solder => drawn.owns_mask(bottom),
+                    MaskKind::Paste => drawn.owns_paste(bottom),
+                }
+            };
+            for face in open_faces(src, pad, kind).into_iter().filter(|f| !owned(f)) {
                 report.warn_detail(
                     "pcb.pad_octagon_opening",
                     format!(

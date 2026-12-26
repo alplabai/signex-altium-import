@@ -407,6 +407,40 @@ value.
   follows such a rule has its bottom opening sized from the rule's top
   value.
 
+**Custom mask shapes.** `CustomMaskShapes/Data` holds one record per pad
+whose paste or solder mask opening a shape of its own replaces (#45).
+`PRIMITIVEINDEX` is the pad's place in the board's pad list, from 0.
+Each slot `SPM<n>.` (or, when no `SPM0.` key exists, the older `S<n>.`)
+has `LAYER` (`TOPPASTE`, `BOTTOMPASTE`, `TOPSOLDER`, `BOTTOMSOLDER`),
+`SHAPE` (`ROUND`, `RECTANGLE`, `OCTAGONAL`, `ROUNDEDRECTANGLE`,
+`CUSTOM`), `XSIZE` and `YSIZE` (1/10000 mil), `CRPCT` (corner percent,
+missing reads 50, clamped to 0..100), and `XOFFSET`, `YOFFSET` (absent
+reads 0); slots are read for n = 0, 1, … while `LAYER` names one of the
+four. A slot replaces the pad's opening on its layer: a paste or solder
+mask region linked to the pad on that layer (its `PADINDEX`, the pad's
+place in the pad list from 0) is the opening; with none, the source opens
+nothing there. The slot's own shape is not drawn: a reference toolkit can
+draw it, but the source's outputs do not.
+
+- **Open:** that the stream is a run of `[u32 len][params]` records, as
+  the other text streams are, is assumed; no sample holds it. If it is
+  framed otherwise, it does not read and is reported
+  (`pcb.mask_shapes_unread`), and the pads keep their openings.
+- **Open:** a board region's `PADINDEX` as the pad's place in the board's
+  pad list, from 0, is not proven by a capture (a library region's counts
+  its footprint's records from 1, `Region::pad_record`). The pad must lie
+  under the region to be linked; a wrong reading leaves a region unlinked
+  (reported) or, where another pad happens to lie under it, links the
+  wrong pad, whose paste opening it then replaces. A `PADINDEX` of 0 that
+  means "no pad" would link the board's first pad where it lies under the
+  region.
+- **Open:** what a solder mask region linked to a pad does to the opening
+  is not known; the mask is left as computed. If the source opens the
+  region in place of the computed mask, the board opens both: the region
+  as a drawing and the computed opening.
+- **Open:** the units of a `CUSTOM` slot's sizes; the slot is not drawn,
+  so only whether a region is drawn there is read.
+
 **Design rules.** `Rules6/Data` holds one record per rule: a `u16`, a
 `u32` length, then that many bytes of `|KEY=VALUE` text ending in a NUL.
 `RULEKIND` names the kind (`SolderMaskExpansion`, `PasteMaskExpansion`,

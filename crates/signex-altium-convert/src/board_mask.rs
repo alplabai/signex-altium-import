@@ -17,6 +17,7 @@ use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask
 use crate::board_bottom_mask::{
     report_drilled_bottom, report_rule_bottom_unheld, take_bottom_values,
 };
+use crate::board_drawn::DrawnFaces;
 use crate::board_paste::{
     PasteSizing, closes_any, report_paste_cache_differs, report_paste_rule_unused, take_no_paste,
 };
@@ -64,14 +65,32 @@ pub(crate) fn report_modes(doc: &PcbDoc, report: &mut Report) {
     }
 }
 
+/// `report_drilled_mask_drawn` with nothing drawn.
+#[cfg(test)]
+pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, saved: Saved, report: &mut Report) {
+    report_drilled_mask_drawn(src, out, saved, DrawnFaces::default(), report);
+}
+
 /// Report each face of drilled pad `src` on which its own expansion takes
 /// the solder mask opening of `out`, the pad it became, away. The pad
 /// lists no mask layer: fabrication opens mask on both faces, each grown
 /// by the value on that face's copper ([`Pad::size_on`]). Each face is
 /// judged on the one value the board pad keeps; a separate bottom value is
-/// reported apart (`board_bottom_mask::report_drilled_bottom`, #44).
-pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, saved: Saved, report: &mut Report) {
-    for DrilledFace { face, open, tented } in drilled_faces(src, out) {
+/// reported apart (`board_bottom_mask::report_drilled_bottom`, #44). A face
+/// whose solder mask a custom mask shape replaced (`drawn`, #45) is left
+/// out: `board_drawn` reports it.
+pub(crate) fn report_drilled_mask_drawn(
+    src: &apcb::Pad,
+    out: &Pad,
+    saved: Saved,
+    drawn: DrawnFaces,
+    report: &mut Report,
+) {
+    let faces = drilled_faces(src, out).into_iter().zip([false, true]);
+    for (DrilledFace { face, open, tented }, bottom) in faces {
+        if drawn.owns_mask(bottom) {
+            continue;
+        }
         report_removed(src, open, false, Some(face), saved, &BOARD_CODES, report);
         if !open.mask {
             report_netlist_open(src, face, report);
@@ -80,7 +99,9 @@ pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, saved: Saved, repo
         }
     }
     // What a separate bottom value would have done there (#44).
-    report_drilled_bottom(src, out, report);
+    if !drawn.owns_mask(true) {
+        report_drilled_bottom(src, out, report);
+    }
 }
 
 /// One face of a drilled pad as the board's mask judgement sees it.

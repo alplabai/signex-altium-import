@@ -22,7 +22,10 @@ use uuid::Uuid;
 use crate::board_areas::{
     PlacedPads, place_fill, place_region, report_pad_openings, surface_layers,
 };
-use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
+use crate::board_drawn::{apply_drawn, drawn_openings};
+use crate::board_mask::{
+    mask_rule, pad_mask, report_drilled_mask_drawn, report_modes, with_rule_cache,
+};
 use crate::board_paste::apply_paste_percent;
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
@@ -131,6 +134,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         doc,
         at: vec![None; p.pads.len()],
         cache: &cached,
+        // Openings regions and custom mask shapes draw (#45).
+        drawn: drawn_openings(doc, report),
     };
     for (i, pad) in p.pads.iter().enumerate() {
         let net = pad_net(doc, pad.common.net);
@@ -156,7 +161,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         // A drilled pad's mask is judged per face once the pad is built.
         if let Some((slot, k)) = placed.at[i].filter(|_| pad.hole > 0.0) {
             let out = &board.footprints[slot].pads[k];
-            report_drilled_mask(pad, out, cached.saved(i), report);
+            let drawn = placed.drawn.get(i).copied().unwrap_or_default();
+            report_drilled_mask_drawn(pad, out, cached.saved(i), drawn, report);
         }
     }
 
@@ -447,6 +453,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             );
         }
     }
+    // Openings regions and custom mask shapes draw replace the computed
+    // ones (#45), before any opening is reported.
+    apply_drawn(&placed, &mut board, report);
     // Once regions have given pads their shapes: the openings each pad's
     // own expansion took away.
     report_pad_openings(&placed, &board, report);

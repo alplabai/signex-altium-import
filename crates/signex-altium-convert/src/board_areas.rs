@@ -13,6 +13,7 @@ use signex_types::pcb_pad_shape::outline_fault;
 use uuid::Uuid;
 
 use crate::area_geom::shapes_pad;
+use crate::board_drawn::DrawnFaces;
 use crate::board_mask::{CachedPads, report_netlist_open};
 use crate::board_paste::report_no_paste_by_rule;
 use crate::board_tenting::{
@@ -63,6 +64,9 @@ pub(crate) struct PlacedPads<'a> {
     pub(crate) at: Vec<Option<(usize, usize)>>,
     /// Which of each pad's expansions came from the rule cache.
     pub(crate) cache: &'a CachedPads<'a>,
+    /// What replaces each pad's openings (`board_drawn`, #45), by source
+    /// pad index.
+    pub(crate) drawn: Vec<DrawnFaces>,
 }
 
 impl PlacedPads<'_> {
@@ -147,16 +151,23 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         let fp = &board.footprints[slot];
         let open = decide(src, opening_size(src, &fp.pads[k]), true);
         let saved = placed.cache.saved(i);
+        // A face whose opening is drawn (#45) is said by `board_drawn`.
+        let drawn = placed.drawn.get(i).copied().unwrap_or_default();
+        let bottom = src.common.layer == Layer::BOTTOM;
+        let (paste_drawn, mask_drawn) = (drawn.owns_paste(bottom), drawn.owns_mask(bottom));
         // Paste the board's no-paste rule took away is said as the rule's,
         // not as a value of the pad's own (#43).
-        let ruled = placed.cache.no_paste(i);
+        let ruled = placed.cache.no_paste(i) && !paste_drawn;
         let said = Openings {
-            paste: open.paste || ruled,
-            ..open
+            paste: open.paste || ruled || paste_drawn,
+            mask: open.mask || mask_drawn,
         };
         report_removed(src, said, true, None, saved, &BOARD_CODES, report);
         if ruled {
             report_no_paste_by_rule(src, report);
+        }
+        if paste_drawn || mask_drawn {
+            continue;
         }
         if open.mask && !open.paste && surface_tented(src) {
             let face = if src.common.layer == Layer::BOTTOM {

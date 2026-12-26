@@ -345,6 +345,22 @@ impl Region {
         }
     }
 
+    /// A board paste or solder mask region's pad, as its place in the
+    /// board's pad list from 0 (#45): `PADINDEX` as stored, 0 included.
+    /// `Ok(None)` with none; `Err` with the text of a negative or
+    /// unreadable one. Not proven by a capture; the caller checks the pad
+    /// lies under the region (`docs/FORMAT_NOTES.md`, "Custom mask
+    /// shapes").
+    pub fn pad_index(&self) -> std::result::Result<Option<usize>, String> {
+        let Some(raw) = self.params.get("PADINDEX") else {
+            return Ok(None);
+        };
+        raw.trim()
+            .parse::<usize>()
+            .map(Some)
+            .map_err(|_| raw.to_string())
+    }
+
     /// The kind as the file states it (`KIND=`); `None` when it states none
     /// or one that does not read as a number.
     pub fn stated_kind(&self) -> Option<i64> {
@@ -517,6 +533,8 @@ pub struct PcbDoc {
     pub primitives: Primitives,
     pub layer_kinds: HashMap<u8, LayerKind>,
     pub rules: crate::pcb_rules::Rules,
+    /// The pads' custom mask shapes (`CustomMaskShapes/Data`, #45).
+    pub mask_shapes: crate::pcb_mask_shapes::MaskShapes,
 }
 
 impl PcbDoc {
@@ -554,6 +572,9 @@ impl PcbDoc {
         let layer_kinds = layer_kinds(c.stream_opt("LayerKindMapping/Data")?.as_deref());
         // Optional: a fault here marks the rules unread, not the board.
         let rules = crate::pcb_rules::rules_read(c.stream_opt("Rules6/Data"));
+        // Optional too: a fault is counted, the pads left as they are.
+        let mask_shapes =
+            crate::pcb_mask_shapes::mask_shapes_read(c.stream_opt("CustomMaskShapes/Data"));
         Ok(Self {
             board,
             nets,
@@ -562,6 +583,7 @@ impl PcbDoc {
             primitives: prims,
             layer_kinds,
             rules,
+            mask_shapes,
         })
     }
 
@@ -1456,5 +1478,10 @@ mod tests {
         assert!(with("|PADINDEX=-1|").pad_record().is_err());
         assert!(with("|PADINDEX=x|").pad_record().is_err());
         assert_eq!(with("|PADINDEX=7|").stated_kind(), None);
+        // #45: an opening region's index counts from 0, 0 included.
+        assert_eq!(with("|KIND=0|").pad_index(), Ok(None));
+        assert_eq!(with("|PADINDEX=0|").pad_index(), Ok(Some(0)));
+        assert_eq!(with("|PADINDEX=7|").pad_index(), Ok(Some(7)));
+        assert!(with("|PADINDEX=-1|").pad_index().is_err());
     }
 }
