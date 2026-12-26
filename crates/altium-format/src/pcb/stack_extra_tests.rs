@@ -235,3 +235,15 @@ fn a_description_past_the_cap_is_not_read() {
         "{notes:?}"
     );
 }
+
+/// #86 7.11/7.12 review 2: a non-ASCII GUID whose first match sits inside
+/// a longer token is rejected, and the search goes on past it without
+/// cutting a character in two.
+#[test]
+fn a_non_ascii_guid_rejected_once_is_still_found() {
+    let id = "\u{e9}1";
+    let text = format!("x{id} <{id}>");
+    let end = find_token(&text, id, 0).expect("the second, whole token");
+    assert_eq!(&text[..end], format!("x{id} <{id}"));
+    assert_eq!(find_token(&format!("x{id}"), id, 0), None);
+}

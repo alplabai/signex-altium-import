@@ -79,6 +79,9 @@ pub struct BoardStack {
     pub notes: Vec<String>,
     /// Why the legacy stack was refused (a loop), when it was.
     pub refused: Option<String>,
+    /// The internal planes of a refused stack: no stack holds them, so they
+    /// are not poured (reported as lost copper).
+    pub unpoured_planes: Vec<Layer>,
     /// The drill pairs the header defines, for vias on a placeholder byte.
     pub drill_pairs: Vec<super::DrillPair>,
 }
@@ -174,6 +177,7 @@ fn refuse_open_ends(stack: &mut BoardStack) {
             last.named()
         ));
     }
+    stack.unpoured_planes = copper.iter().copied().filter(|l| l.is_plane()).collect();
     stack.rows.clear();
 }
 
@@ -382,6 +386,9 @@ fn legacy(p: &Params) -> BoardStack {
             out.refused = Some(format!(
                 "the legacy layer chain returns to layer {at}: a loop, so the stack is not read"
             ));
+            out.unpoured_planes = (out.rows.iter())
+                .filter_map(|r| r.layer.filter(|l| l.is_plane()))
+                .collect();
             out.rows.clear();
             return out;
         }

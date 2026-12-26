@@ -214,9 +214,19 @@ pub(super) fn report_stack(stack: &BoardStack, report: &mut Report) {
         report.warn_detail(
             "pcb.stack_refused",
             format!(
-                "{why}; a two-layer board is assumed, and copper on other layers is on Unmapped layers"
+                "{why}; a two-layer board is assumed, copper on other layers is on Unmapped layers, and internal planes are not poured"
             ),
             serde_json::json!({}),
+        );
+    }
+    // A refused stack holds no plane, so no plane is poured: its copper is
+    // missing from the board.
+    for plane in &stack.unpoured_planes {
+        let name = plane.named();
+        report.warn_detail(
+            "pcb.plane_not_poured",
+            format!("{name} is not poured: the layer stack was refused, so the board has no such plane and its copper is missing"),
+            serde_json::json!({ "layer": name }),
         );
     }
 }

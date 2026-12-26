@@ -227,7 +227,8 @@ fn find_token(text: &str, id: &str, from: usize) -> Option<usize> {
         if !before && !after {
             return Some(end);
         }
-        at = start + 1;
+        // Past the match's first char, which may be more than one byte.
+        at = start + id.chars().next().map_or(1, char::len_utf8);
     }
     None
 }

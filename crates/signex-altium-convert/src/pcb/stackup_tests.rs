@@ -4,6 +4,7 @@
 use altium_format::Params;
 use altium_format::pcb::{self as apcb, Layer, read_stack};
 use altium_format::sch::Pt;
+use signex_types::pcb::PcbBoard;
 use signex_types::pcb_stack::StackLayerKind;
 
 use super::*;
@@ -200,9 +201,43 @@ fn a_stack_short_of_bottom_never_merges_bottom_copper() {
         let bottom = on[on.len() - 1];
         assert_eq!(bottom, "BottomCopper", "{header}");
         assert_ne!(mid1, bottom, "{header}: Mid 1 is not the bottom layer");
+        assert_eq!(mid1, "Unmapped2", "{header}: Mid 1's copper is kept");
         let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
         assert!(codes.contains(&"pcb.stack_refused"), "{header}: {codes:?}");
     }
+}
+
+fn refused_stack_planes_report() -> Report {
+    // Top, Plane 1, then nothing: refused, so Plane 1 is not poured.
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let header = "|V9_MASTERSTACK_ID={M}|V9_STACK_LAYER0_LAYERID=16777217|\
+        V9_STACK_LAYER1_LAYERID=16842753|";
+    doc.board.params = Params::parse(header.as_bytes());
+    doc.board.stack = read_stack(&doc.board.params);
+    doc.board.copper_stack = doc.board.stack.copper();
+    let mut report = Report::default();
+    convert(&doc, &mut report).expect("converts");
+    report
+}
+
+/// #86 7.11/7.12 review 2: a refused stack pours no internal plane; each
+/// plane it held is reported as lost copper, by name.
+#[test]
+fn a_refused_stack_reports_each_unpoured_plane() {
+    let report = refused_stack_planes_report();
+    let lost: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "pcb.plane_not_poured")
+        .map(|i| i.detail["layer"].clone())
+        .collect();
+    assert_eq!(lost, [serde_json::json!("Plane 1")]);
+    let refused = (report.items().iter())
+        .find(|i| i.code == "pcb.stack_refused")
+        .expect("refused");
+    assert!(
+        refused.message.contains("internal planes are not poured"),
+        "{}",
+        refused.message
+    );
 }
 
 /// Spec test 6 on a board whose V9 rows hold Mid 31: a track on byte 31
