@@ -63,6 +63,78 @@ fn report_value_unset(code: &'static str, noun: &str, owner: &str, report: &mut 
     );
 }
 
+/// Owners a merged "no value yet" line names before "and N more".
+const NAMED_OWNERS: usize = 8;
+
+/// Merge the "no value yet" lines of `code` after the first `from` items
+/// into one per file (#100), naming the owners; `noun` / `nouns` name
+/// what has no Value. The units of one multi-unit part (the same detail
+/// `part`) are named and counted once. The detail lists every owner (`owners`;
+/// `owner` too for one), each line's `sources` and `ids` where the site
+/// scoped them (a library's symbols), and `items` counts the lines.
+pub(crate) fn merge_value_unset(
+    report: &mut Report,
+    from: usize,
+    code: &'static str,
+    noun: &str,
+    nouns: &str,
+) {
+    report.collapse(
+        from,
+        code,
+        |_| Some(String::new()),
+        |group| {
+            // Lines of one multi-unit part (the same detail `part`) are one
+            // owner; every other line is an owner of its own, so two `U?`
+            // parts, or two parts that share a designator by mistake, stay
+            // two.
+            let mut owners: Vec<String> = Vec::new();
+            let mut parts_seen: Vec<&serde_json::Value> = Vec::new();
+            for i in group {
+                if let Some(part) = i.detail.get("part") {
+                    if parts_seen.contains(&part) {
+                        continue;
+                    }
+                    parts_seen.push(part);
+                }
+                owners.push(match i.detail["owner"].as_str().map(str::trim) {
+                    Some(o) if !o.is_empty() => o.to_string(),
+                    _ => "(unnamed)".to_string(),
+                });
+            }
+            let sources: Vec<&str> = (group.iter())
+                .map(|i| i.source.as_str())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let ids: Vec<&str> = group.iter().filter_map(|i| i.id.as_deref()).collect();
+            let shown = owners[..owners.len().min(NAMED_OWNERS)].join(", ");
+            let more = owners.len().saturating_sub(NAMED_OWNERS);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            let message = if let [one] = owners.as_slice() {
+                format!(
+                    "1 {noun} has no value yet (Comment is =Value and the {noun} has no Value; its value is left empty): {one}"
+                )
+            } else {
+                format!(
+                    "{} {nouns} have no value yet (Comment is =Value and no Value parameter; their values are left empty): {shown}{more}",
+                    owners.len()
+                )
+            };
+            let mut detail = serde_json::json!({ "owners": owners });
+            if let [one] = owners.as_slice() {
+                detail["owner"] = one.as_str().into();
+            }
+            if !sources.is_empty() {
+                detail["sources"] = serde_json::json!(sources);
+            }
+            if !ids.is_empty() {
+                detail["ids"] = serde_json::json!(ids);
+            }
+            (message, detail)
+        },
+    );
+}
+
 /// Whether the Comment `text` of a library component is the "no value yet"
 /// marker; if so, it is reported under `symbol.comment_value_unset`.
 pub(crate) fn comment_unset_in_library(text: &str, comp: &Component, report: &mut Report) -> bool {
@@ -90,6 +162,15 @@ fn own<'a>(comp: &'a Component, name: &str) -> Option<&'a str> {
         .map(|p| p.text.text.as_str())
 }
 
+/// A component's own parameter, else its description for the name
+/// `Description` (#100: the format's built-in after the parameters).
+fn own_or_description<'a>(comp: &'a Component, name: &str) -> Option<&'a str> {
+    own(comp, name).or_else(|| {
+        let d = comp.description.trim();
+        (name.eq_ignore_ascii_case("Description") && !d.is_empty()).then_some(d)
+    })
+}
+
 /// `text` of a library component, resolved against its own parameters. An
 /// unresolved reference is reported under `code` and stays as it is.
 pub(crate) fn resolve_in_library(
@@ -98,7 +179,7 @@ pub(crate) fn resolve_in_library(
     code: &'static str,
     report: &mut Report,
 ) -> String {
-    match follow(text, |name| own(comp, name)) {
+    match follow(text, |name| own_or_description(comp, name)) {
         Some(found) => found.to_string(),
         None => {
             report_unresolved(code, text, &comp.lib_reference, report);
@@ -131,28 +212,63 @@ impl Params {
         self.map.get(&name.to_ascii_lowercase()).map(String::as_str)
     }
 
-    /// `text` resolved against the parameters of `comp`, then these; `None`
-    /// for a reference nothing answers.
+    /// What `name` names for `comp` (#100): its own parameter, then its
+    /// description for `Description`, then these. For the part's value
+    /// (`value`), a component's `Value` is only its own: a sheet or project
+    /// `Value` does not answer it, as the format's compiled value does not.
+    /// The component's other texts (fields, drawn labels) still read them.
+    fn lookup<'a>(
+        &'a self,
+        comp: Option<&'a Component>,
+        name: &str,
+        value: bool,
+    ) -> Option<&'a str> {
+        if let Some(c) = comp {
+            if let Some(found) = own_or_description(c, name) {
+                return Some(found);
+            }
+            if value && name.eq_ignore_ascii_case("Value") {
+                return None;
+            }
+        }
+        self.get(name)
+    }
+
+    /// `text` resolved for `comp` as [`Params::lookup`] says for a text it
+    /// shows; `None` for a reference nothing answers.
     pub(crate) fn find<'a>(
         &'a self,
         text: &'a str,
         comp: Option<&'a Component>,
     ) -> Option<&'a str> {
-        follow(text, |name| {
-            comp.and_then(|c| own(c, name)).or_else(|| self.get(name))
-        })
+        follow(text, |name| self.lookup(comp, name, false))
+    }
+
+    /// As [`Params::find`], for what decides the part's value (its `Value`
+    /// and `Comment`): `Value` is the component's own only.
+    pub(crate) fn find_value<'a>(&'a self, text: &'a str, comp: &'a Component) -> Option<&'a str> {
+        follow(text, |name| self.lookup(Some(comp), name, true))
     }
 
     /// Whether the Comment `text` of `comp` is the "no value yet" marker,
-    /// looked up as [`Params::find`] does.
+    /// looked up as [`Params::find_value`] does.
     pub(crate) fn comment_unset(&self, text: &str, comp: &Component) -> bool {
-        value_unset(text, |name| own(comp, name).or_else(|| self.get(name)))
+        value_unset(text, |name| self.lookup(Some(comp), name, true))
     }
 
     /// Report the Comment of `comp` as the "no value yet" marker.
     pub(crate) fn report_comment_unset(comp: &Component, report: &mut Report) {
         let owner = comp.designator.as_ref().map_or("", |d| d.text.as_str());
         report_value_unset("sch.comment_value_unset", "part", owner, report);
+        // A unit of a multi-unit part names the part (the crate's one-part
+        // rule, `part_value::key`), so its units merge into one owner.
+        if let Some((designator, library)) = crate::part_value::key(comp) {
+            report.tag_since(
+                report.items().len() - 1,
+                "part",
+                serde_json::json!([designator, library]),
+            );
+        }
     }
 
     /// As [`Params::find`]; an unresolved reference is reported and stays as

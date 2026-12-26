@@ -35,7 +35,7 @@ type PartKey = (String, String);
 #[derive(Debug, Clone, Default)]
 pub struct PartValues(HashMap<PartKey, Choice>);
 
-fn key(comp: &Component) -> Option<PartKey> {
+pub(crate) fn key(comp: &Component) -> Option<PartKey> {
     let designator = comp.designator.as_ref()?.text.trim();
     // `U?` is a part that has no number yet, not one part.
     let one = comp.part_count > 1 && !designator.is_empty() && !designator.contains('?');
@@ -95,7 +95,8 @@ impl Seen {
     fn of(comp: &Component, params: &Params) -> Self {
         let read = |name: &str| {
             let p = find(comp, name)?;
-            let found = params.find(&p.text.text, Some(comp));
+            // The part's value: its `Value` is its own only (#100).
+            let found = params.find_value(&p.text.text, comp);
             let text = found.unwrap_or(&p.text.text).to_string();
             let shown = !p.text.hidden && !is_blank(&text);
             Some((text, shown, found.is_some()))

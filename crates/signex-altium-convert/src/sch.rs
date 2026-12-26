@@ -105,6 +105,7 @@ fn convert_sheet(
     place_images: bool,
     report: &mut Report,
 ) -> (SchematicSheet, Vec<ImageAsset>) {
+    let from = report.items().len();
     let size = doc.setup.size();
     let frame = Frame { height: size.y };
     let mut sheet = SchematicSheet {
@@ -251,6 +252,8 @@ fn convert_sheet(
             report.warn_detail("sch.record_dropped", message.clone(), detail.clone());
         }
     }
+    // One "no value yet" line for the sheet, naming its parts (#100).
+    crate::refs::merge_value_unset(report, from, "sch.comment_value_unset", "part", "parts");
     (sheet, assets)
 }
 
