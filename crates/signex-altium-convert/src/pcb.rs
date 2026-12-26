@@ -747,6 +747,8 @@ pub(crate) mod tests {
                 .iter()
                 .all(|p| !p.key.to_ascii_lowercase().contains("unique"))
         );
+        // Taken before the board moves into the writer.
+        let footprint_id = board.footprints[0].uuid;
         let text = signex_types::format::SnxPcb::new(board)
             .write_string()
             .expect("writes");
@@ -759,7 +761,7 @@ pub(crate) mod tests {
         // id derives from it.
         assert!(!messages.iter().any(|m| m.contains("unique id dropped")));
         let want = crate::source_ids::SourceIds::new("", "footprint").id("ABCDEFGH", "", 0);
-        assert_eq!(board.footprints[0].uuid, want);
+        assert_eq!(footprint_id, want);
     }
 
     #[test]

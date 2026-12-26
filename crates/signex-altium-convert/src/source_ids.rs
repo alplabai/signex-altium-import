@@ -36,7 +36,9 @@ pub fn document_key(path: &str) -> String {
             p => parts.push(p),
         }
     }
-    parts.join("/")
+    // An absolute path keeps its leading `/`: `/abs/x` is not `abs/x`.
+    let root = if path.starts_with('/') { "/" } else { "" };
+    format!("{root}{}", parts.join("/"))
 }
 
 /// The ids of one kind of item in one document: `footprint`, `free pad`,
@@ -113,6 +115,8 @@ mod tests {
             assert_eq!(document_key(path), want, "{path}");
         }
         assert_eq!(document_key("../shared/c.SchDoc"), "../shared/c.schdoc");
+        assert_eq!(document_key("/abs/x.SchDoc"), "/abs/x.schdoc");
+        assert_ne!(document_key("/abs/x.SchDoc"), document_key("abs/x.SchDoc"));
     }
 
     #[test]

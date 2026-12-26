@@ -459,7 +459,8 @@ fn stem(p: &Path) -> String {
 }
 
 /// A document's key for its derived ids: its path relative to the project
-/// folder, else (outside it) its file name.
+/// folder; outside it, the project's own listed string for it; its file
+/// name only for a document the project does not list.
 fn project_path(project_dir: &Path, prj: &Project, p: &Path) -> String {
     if let Some(r) = p.strip_prefix(project_dir).ok().and_then(|r| r.to_str()) {
         return r.to_string();
