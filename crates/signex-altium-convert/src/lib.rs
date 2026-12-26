@@ -31,6 +31,7 @@ mod keepouts;
 pub mod library;
 pub mod libset;
 mod octagon;
+mod pad_arc;
 pub mod pad_joins;
 mod pad_layer_sizes;
 mod pad_openings;

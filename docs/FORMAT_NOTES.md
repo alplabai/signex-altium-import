@@ -317,6 +317,37 @@ pad).
   has inner sizes that differ by layer, so a board pad's per-layer mid
   sizes are not placed one by one (`pcb.pad_layer_size_dropped`).
 
+**Pad shapes and corners.** Each face keeps its own corner (#54): the top
+face is a rounded rectangle when its main shape code or its per-layer
+shape (index 0) is 9, with corner radius index 0; the bottom face
+likewise from its own main code and index 31. Shape code
+4 is a rounded rectangle with its face's corner radius when that is above
+0, else round; shape code 5 is an arc, a thermal shape no Signex pad has,
+read as round. Any other code but 2, 3 and 9 reads as round.
+
+- **Open:** the indices (0 top, 31 bottom) and the meanings of codes 4
+  and 5 are read from the format's description, not yet from a file that
+  holds them. If they are wrong, a pad gets another face's corner, or a
+  code 4 or 5 pad the wrong shape.
+- **Checked, in Signex's fabrication output:** a rounded rectangle's
+  opening does not grow its corner radius by the expansion. `pad_marks`
+  (`signex-output`, `fab/collect.rs`) grows the pad's size by its
+  expansion on each side (`MaskValue::opening`), then `pad_aperture`
+  flashes that grown size with the radius `round_radius` gives: the pad's
+  `roundrect_ratio` times the grown size's shorter side, at most half of
+  it. For a shorter side `s`, ratio `k` and expansion `e`, Signex opens
+  with radius `k(s + 2e)`, the source with `ks + e`: equal only when
+  `e` is 0 or the corner is fully round (`k` 0.5). Nor does a shrinking
+  expansion sharpen the corner: `k(s + 2e)` stays above 0 while the
+  opening has a size, so the opening is a plain rectangle only where that
+  radius rounds to 0 nm, not wherever the source's `ks + e` is at or
+  below 0.
+- **Open:** so the mask or paste opening of a rounded pad with an
+  expansion differs at its corners (a smaller radius when grown, below a
+  fully round corner; a rounded corner where the source's is sharp when
+  shrunk). The import does not report it pad by pad; matching the source
+  is a change to Signex's fabrication output, not to the import.
+
 **Pad shapes.** Shape code 3 is an octagon. The file stores no cut: the
 conversion cuts each corner at 45 degrees, both legs a quarter of the
 shorter side (`min(w, h) / 4`), the same in library footprints and on

@@ -33,7 +33,8 @@ pub(crate) fn pad_outline(pad: &apcb::Pad, layer: Layer, grow: f64) -> Vec<Pt> {
         PadShape::Rect => rounded(hw + grow, hh + grow, 0.0),
         PadShape::Round => rounded(hw + grow, hh + grow, short + grow),
         PadShape::RoundedRect => {
-            let r = short * f64::from(pad.corner_radius_pct.min(100)) / 100.0;
+            let pct = pad.corner_pct(layer == Layer::BOTTOM);
+            let r = short * f64::from(pct.min(100)) / 100.0;
             rounded(hw + grow, hh + grow, r + grow)
         }
         // Cut again from the grown box, as every octagon is written.

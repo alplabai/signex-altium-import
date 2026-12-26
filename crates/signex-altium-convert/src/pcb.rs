@@ -1132,7 +1132,7 @@ fn convert_pad(
         // Altium: radius as a percentage of half the short side.
         // Signex: radius as a fraction of the short side.
         roundrect_ratio: if shape == PadShape::RoundRect {
-            f64::from(pad.corner_radius_pct.min(100)) / 200.0
+            f64::from(pad.corner_pct(bottom).min(100)) / 200.0
         } else {
             0.0
         },

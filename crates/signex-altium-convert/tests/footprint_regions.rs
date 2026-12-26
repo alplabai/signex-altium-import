@@ -569,6 +569,51 @@ fn a_held_library_pad_is_judged_on_the_size_it_keeps() {
     assert!(!codes(&report).iter().any(said));
 }
 
+/// #54: a surface pad on the bottom takes its bottom face's corner, the
+/// one its per-layer block keeps there (before, the footprint was refused
+/// as holding only the top one).
+#[test]
+fn a_bottom_surface_pad_takes_its_bottom_corner() {
+    let (fp, _) = written(convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[1];
+        (pad.common.layer, pad.hole) = (Layer::BOTTOM, 0.0);
+        pad.shape_bottom = apcb::PadShape::RoundedRect;
+        (pad.corner_radius_pct, pad.corner_radius_pct_bottom) = (50, 30);
+        let mut layers = pad.layers.clone().unwrap_or_default();
+        layers.shapes = Some(vec![9; 32]);
+        layers.corner_radii = vec![50; 32];
+        layers.corner_radii[31] = 30;
+        pad.layers = Some(layers);
+    }));
+    assert_eq!(fp.pads[1].shape, PadShape::RoundRect { radius_ratio: 0.15 });
+    assert_eq!(fp.pads[1].corner_radius_pct, Some(30.0));
+}
+
+/// #54: a plated library pad keeps one corner, so one whose bottom corner
+/// differs from its top is refused, also with no per-layer block to say
+/// so (main shape code 4 on every face, corners 50 and 20).
+#[test]
+fn a_plated_pad_whose_bottom_corner_differs_is_refused() {
+    let why = refused(
+        convert_with("Four pads", |f| {
+            let pad = &mut f.primitives.pads[1];
+            pad.common.layer = Layer::MULTI_LAYER;
+            (pad.hole, pad.plated) = (10.0, true);
+            (pad.size_mid, pad.size_bottom) = (pad.size_top, pad.size_top);
+            pad.shape_codes = [4, 4, 4];
+            let rounded = apcb::PadShape::RoundedRect;
+            (pad.shape_top, pad.shape_bottom) = (rounded, rounded);
+            (pad.corner_radius_pct, pad.corner_radius_pct_bottom) = (50, 20);
+            pad.layers = None;
+        }),
+        "Four pads",
+    );
+    assert!(
+        why.contains("a bottom corner other than the top one"),
+        "{why}"
+    );
+}
+
 /// #44: a footprint pad has one solder mask margin, the top one; a
 /// separate bottom value that differs is reported, an equal one is not.
 #[test]
