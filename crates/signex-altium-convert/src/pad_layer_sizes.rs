@@ -116,8 +116,11 @@ fn report_shapes(pad: &apcb::Pad, inner: bool, report: &mut Report) {
             shapes.get(i) != shapes.first() || radii.get(i) != radii.first()
         })
     };
+    // Each face's own corner (#54), also where no per-layer shape says so.
+    let rounded = [false, true].map(|b| pad.face_shape(b) == apcb::PadShape::RoundedRect);
+    let corners_differ = rounded.contains(&true) && pad.corner_pct(false) != pad.corner_pct(true);
     let mut layers = Vec::new();
-    if pad.shape_codes[2] != top_code || alt_differs(31) {
+    if pad.shape_codes[2] != top_code || alt_differs(31) || corners_differ {
         layers.push("bottom");
     }
     let mid_shapes_differ = pad
@@ -475,5 +478,18 @@ mod tests {
         layers.corner_radii = vec![50; 32];
         layers.corner_radii[31] = 20;
         assert_eq!(shape_drops(&doc), [serde_json::json!(["bottom"])]);
+
+        // #54: each face's own corner, with no per-layer shape saying so
+        // (a code 4 face); equal corners say nothing.
+        let corners = |top: u8, bottom: u8| {
+            let mut doc = drilled_pad_board(0);
+            let p = &mut doc.primitives.pads[0];
+            let rounded = apcb::PadShape::RoundedRect;
+            (p.shape_top, p.shape_bottom) = (rounded, rounded);
+            (p.corner_radius_pct, p.corner_radius_pct_bottom) = (top, bottom);
+            shape_drops(&doc)
+        };
+        assert_eq!(corners(50, 20), [serde_json::json!(["bottom"])]);
+        assert!(corners(50, 50).is_empty());
     }
 }

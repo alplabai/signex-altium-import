@@ -196,7 +196,10 @@ fn source_land(p: &apcb::Pad) -> (Land, f64, f64) {
         APadShape::Rect => Land::Rect,
         APadShape::Round => Land::Round,
         APadShape::Octagonal => Land::Octagon,
-        APadShape::RoundedRect => Land::Rounded(f64::from(p.corner_radius_pct.min(100)) / 100.0),
+        APadShape::RoundedRect => {
+            let pct = p.corner_pct(p.common.layer == Layer::BOTTOM);
+            Land::Rounded(f64::from(pct.min(100)) / 100.0)
+        }
     };
     (land, size.x.abs(), size.y.abs())
 }

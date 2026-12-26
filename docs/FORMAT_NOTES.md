@@ -317,6 +317,23 @@ pad).
   has inner sizes that differ by layer, so a board pad's per-layer mid
   sizes are not placed one by one (`pcb.pad_layer_size_dropped`).
 
+**Pad shapes and corners.** Each face keeps its own corner (#54): the top
+face is a rounded rectangle when its per-layer shape (index 0) is 9, with
+corner radius index 0; the bottom face likewise from index 31. Shape code
+4 is a rounded rectangle with its face's corner radius when that is above
+0, else round; shape code 5 is an arc, a thermal shape no Signex pad has,
+read as round. Any other code but 2, 3 and 9 reads as round.
+
+- **Open:** the indices (0 top, 31 bottom) and the meanings of codes 4
+  and 5 are read from the format's description, not yet from a file that
+  holds them. If they are wrong, a pad gets another face's corner, or a
+  code 4 or 5 pad the wrong shape.
+- **Open:** Signex's fabrication output grows a rounded rectangle's
+  opening as a whole shape; whether its corner radius grows by the
+  expansion, and becomes sharp at or below 0, as the source's does, is
+  not checked here. If it does not, a mask opening of a rounded pad
+  differs at its corners.
+
 **Pad shapes.** Shape code 3 is an octagon. The file stores no cut: the
 conversion cuts each corner at 45 degrees, both legs a quarter of the
 shorter side (`min(w, h) / 4`), the same in library footprints and on

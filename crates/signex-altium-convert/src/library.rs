@@ -810,12 +810,9 @@ fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
     }
     if let Some(shapes) = &l.shapes {
         let differs = |i: usize| shapes[i] != shapes[0] || l.corner_radii[i] != l.corner_radii[0];
+        // A surface pad on the bottom keeps its bottom corner (#54).
         if tht && (1..32).any(differs) {
             fault("a per-layer shape or corner of another kind than the top");
-        }
-        if kind == PadKind::Smd && p.common.layer == Layer::BOTTOM && shapes[31] == 9 && differs(31)
-        {
-            fault("a bottom corner radius other than the top one, which is the one read");
         }
     }
 }
@@ -1061,6 +1058,7 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     let p: &apcb::Pad = &own;
     let drilled = p.hole > 0.0;
     let bottom = p.common.layer == Layer::BOTTOM;
+    crate::pad_arc::report_arc(p, "footprint", report);
     let kind = match (drilled, p.plated) {
         (true, true) => PadKind::Tht,
         (true, false) => PadKind::NptHole,
@@ -1076,7 +1074,7 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
         APadShape::Round => PadShape::Oval,
         APadShape::Rect => PadShape::Rect,
         APadShape::RoundedRect => PadShape::RoundRect {
-            radius_ratio: f64::from(p.corner_radius_pct.min(100)) / 200.0,
+            radius_ratio: f64::from(p.corner_pct(bottom).min(100)) / 200.0,
         },
         // An octagon as a custom outline (the board refuses chamfered
         // pads), cut as every octagon is (`octagon`). The cut is not read
@@ -1205,8 +1203,8 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
         layers: layers.into_iter().map(LayerId::new).collect(),
         drill,
         hole_rotation_deg,
-        corner_radius_pct: (p.shape_top == APadShape::RoundedRect)
-            .then(|| f64::from(p.corner_radius_pct)),
+        corner_radius_pct: (p.face_shape(bottom) == APadShape::RoundedRect)
+            .then(|| f64::from(p.corner_pct(bottom))),
         paste_margin,
         solder_mask_margin,
         // The paste flags keep their default (on): the layers above say
