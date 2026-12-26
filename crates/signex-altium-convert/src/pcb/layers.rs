@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 
 use altium_format::pcb::{
-    MechPairs, MechRow, Primitives, is_known_saved_id, layer_id_disagrees, mechanical_of_saved_id,
-    mechanical_rows,
+    MechPairs, MechRow, Primitives, is_known_saved_id, layer_id_disagrees, mechanical_rows,
 };
 use signex_types::format::parse_pcb_layer;
 use signex_types::pcb_layer::{MechanicalLayer, PcbLayer};
@@ -37,6 +36,15 @@ pub(crate) struct LayerNames {
     /// Mechanical layers past 16 that items used and the header does not
     /// define or enable (#80).
     undefined: RefCell<BTreeSet<u16>>,
+    /// Mid 31 and up and Plane 17 and up that items used (#82).
+    copper_unheld: RefCell<BTreeSet<Layer>>,
+}
+
+/// The token of a mid layer or plane past what the byte names (#82):
+/// `UnmappedMid<m>` / `UnmappedPlane<m>`.
+fn copper_past_byte(l: Layer) -> Option<String> {
+    (l.mid_past_byte().map(|m| format!("UnmappedMid{m}")))
+        .or_else(|| l.plane_past_byte().map(|m| format!("UnmappedPlane{m}")))
 }
 
 impl LayerNames {
@@ -109,6 +117,7 @@ impl LayerNames {
             unmapped: RefCell::new(BTreeSet::new()),
             beyond: RefCell::new(BTreeSet::new()),
             undefined: RefCell::new(BTreeSet::new()),
+            copper_unheld: RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -177,6 +186,16 @@ impl LayerNames {
                 "pcb.layer_unmapped",
                 format!("source layer {n} has no Signex layer; its items are on Unmapped{n}"),
                 serde_json::json!({ "layer": n }),
+            );
+        }
+        for l in self.copper_unheld.borrow().iter() {
+            let token = copper_past_byte(*l).unwrap_or_default();
+            report.warn_detail(
+                "pcb.copper_layer_unheld",
+                format!(
+                    "source {l} is in no copper stack this importer reads (the stack is read by layer byte, which ends at Mid 30 and Plane 16); its items are on {token}, not on another copper layer, and are left out of fabrication output, DRC and connectivity until the layer is assigned in Signex"
+                ),
+                serde_json::json!({ "layer": l.to_string() }),
             );
         }
         self.report_mechanical(false, report);
@@ -256,6 +275,11 @@ impl LayerNames {
                     format!("Inner{n}Copper")
                 } else if let Some(n) = l.mechanical() {
                     self.mechanical_used(n)
+                } else if let Some(token) = copper_past_byte(l) {
+                    // No stack as read names it (#82): a layer of its own,
+                    // never another copper layer.
+                    self.copper_unheld.borrow_mut().insert(l);
+                    token
                 } else {
                     self.unmapped.borrow_mut().insert(l.0);
                     format!("Unmapped{}", l.0)
@@ -316,9 +340,10 @@ impl LayerNames {
 }
 
 /// Report each side layer id of `primitives` outside the families the
-/// format defines (`layer.id_unknown`), and each mechanical id that names
-/// another layer than the item's byte (`layer.id_disagrees`), once per id
-/// with its count (#80); the legacy byte placed the item.
+/// format defines (`layer.id_unknown`), and each signal, plane or
+/// mechanical id that names another layer than the item's byte
+/// (`layer.id_disagrees`), once per id and layer with its count (#80,
+/// #82); the legacy byte placed the item.
 pub(crate) fn report_layer_ids(primitives: &Primitives, report: &mut Report) {
     let p = primitives;
     let commons = (p.tracks.iter().map(|x| &x.common))
@@ -327,20 +352,21 @@ pub(crate) fn report_layer_ids(primitives: &Primitives, report: &mut Report) {
         .chain(p.texts.iter().map(|x| &x.common))
         .chain(p.pads.iter().map(|x| &x.common));
     let mut odd: BTreeMap<u32, usize> = BTreeMap::new();
-    let mut other: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut other: BTreeMap<(u32, Layer), usize> = BTreeMap::new();
     for c in commons.filter(|c| c.layer_id != 0) {
         if !is_known_saved_id(c.layer_id) {
             *odd.entry(c.layer_id).or_default() += 1;
         } else if layer_id_disagrees(c) {
-            *other.entry(c.layer_id).or_default() += 1;
+            *other.entry((c.layer_id, c.layer)).or_default() += 1;
         }
     }
-    for (id, count) in other {
-        let n = mechanical_of_saved_id(id).unwrap_or_default();
+    for ((id, layer), count) in other {
+        let (on, named) = (layer.named(), Layer::of_saved_id(id).map(Layer::named));
+        let named = named.unwrap_or_else(|| format!("{id:#010x}"));
         report.warn_detail(
             "layer.id_disagrees",
-            format!("{count} item(s) name Mechanical {n} in their layer id but another layer in their layer byte; the byte is used"),
-            serde_json::json!({ "layer_id": id, "mechanical": n, "count": count }),
+            format!("{count} item(s) on {on} name {named} in their layer id ({id:#010x}); the layer byte is used"),
+            serde_json::json!({ "layer_id": id, "layer": on, "id_layer": named, "count": count }),
         );
     }
     for (id, count) in odd {

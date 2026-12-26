@@ -143,6 +143,9 @@ fn a_pad_s_layer_facts() {
         (Layer(200), None, Position::Other),
         // #80: Mechanical 24 by saved id.
         (Layer::mechanical_n(24), Some(NonCopper), Position::Other),
+        // #82: Mid 31 and Plane 17 by saved id.
+        (Layer(0x0100_0020), Some(Signal), Position::Mid),
+        (Layer(0x0101_0011), Some(Plane), Position::Other),
     ] {
         assert_eq!(layer_facts(layer), (class, position), "{layer:?}");
     }

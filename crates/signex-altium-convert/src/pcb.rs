@@ -204,9 +204,10 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             ));
             continue;
         }
-        if let Some(n) = t.common.layer.plane() {
+        if t.common.layer.is_plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
-            split_planes.insert(n);
+            // A plane past the byte is in no stack: no pour to split.
+            split_planes.extend(t.common.layer.plane());
             continue;
         }
         if multilayer::dropped(doc, t.common.layer, t.common.component, "track", report) {
@@ -258,9 +259,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             board.zones.extend(zones);
             continue;
         }
-        if let Some(n) = a.common.layer.plane() {
+        if a.common.layer.is_plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
-            split_planes.insert(n);
+            split_planes.extend(a.common.layer.plane());
             continue;
         }
         if multilayer::dropped(doc, a.common.layer, a.common.component, "arc", report) {
@@ -385,7 +386,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             board
                 .zones
                 .extend(keepout_area(doc, &f.common, &pts, &names, &copper, report));
-        } else if f.common.layer.plane().is_some() {
+        } else if f.common.layer.is_plane() {
             voids.push((names.of(f.common.layer), pts));
         } else {
             place_fill(f, pts, &placed, &mut board, &names, &mut pending, report);
@@ -463,7 +464,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             continue;
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
-        if solid && r.common.layer.plane().is_some() {
+        if solid && r.common.layer.is_plane() {
             voids.push((names.of(r.common.layer), pts));
         } else if solid && r.common.layer.is_copper() {
             board

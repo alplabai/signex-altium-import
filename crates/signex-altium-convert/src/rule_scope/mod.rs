@@ -259,6 +259,9 @@ fn layer_facts(layer: Layer) -> (Option<LayerClass>, Position) {
         }
         l if l.mid().is_some() => (Some(LayerClass::Signal), Position::Mid),
         l if l.plane().is_some() => (Some(LayerClass::Plane), Position::Other),
+        // Mid 31 and up, Plane 17 and up, held by saved id (#82).
+        l if l.mid_past_byte().is_some() => (Some(LayerClass::Signal), Position::Mid),
+        l if l.plane_past_byte().is_some() => (Some(LayerClass::Plane), Position::Other),
         Layer(1..=74) => (Some(LayerClass::NonCopper), Position::Other),
         // Mechanical 17 and up, held by saved id (#80).
         l if l.mechanical().is_some() => (Some(LayerClass::NonCopper), Position::Other),
