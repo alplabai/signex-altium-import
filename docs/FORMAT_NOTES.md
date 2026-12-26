@@ -268,8 +268,10 @@ pad).
   bottom fields (main block and per-layer block) equal its top: its
   sizes, and also its shape codes (`mid_shapes`) and per-layer shapes and
   corner radii, which the shape report compares with the top's. No
-  drilled pad has been read; if those fields hold something else, the
-  shape report is a false one, never wrong copper. A board with drilled pads in the Simple and
+  drilled pad has been read. If its size fields hold something else, the
+  pad gets those sizes on its bottom and inner layers, so the copper
+  there can be wrong. If only its shape fields do, the result is a false
+  `shape_differs` report. A board with drilled pads in the Simple and
   the Top-Middle-Bottom mode, with its object list, would settle it.
 - **Open:** which mid layer each of the 29 per-layer sizes is for, beside
   the main block's mid size (30 mid layers in all). No pad read so far
