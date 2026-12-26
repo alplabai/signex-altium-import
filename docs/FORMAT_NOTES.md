@@ -265,8 +265,11 @@ pad).
   Which byte stores the stack mode is not known; the conversion compares
   the stored sizes instead.
 - **Open:** the conversion assumes a Simple-mode pad's stored mid and
-  bottom fields (main block and per-layer block) equal its top. No
-  drilled pad has been read. A board with drilled pads in the Simple and
+  bottom fields (main block and per-layer block) equal its top: its
+  sizes, and also its shape codes (`mid_shapes`) and per-layer shapes and
+  corner radii, which the shape report compares with the top's. No
+  drilled pad has been read; if those fields hold something else, the
+  shape report is a false one, never wrong copper. A board with drilled pads in the Simple and
   the Top-Middle-Bottom mode, with its object list, would settle it.
 - **Open:** which mid layer each of the 29 per-layer sizes is for, beside
   the main block's mid size (30 mid layers in all). No pad read so far
