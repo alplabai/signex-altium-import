@@ -36,7 +36,7 @@ mod notes;
 mod sheets;
 
 use graphics::lib_graphic;
-pub use images::ImageAsset;
+pub use images::{ImageAsset, ImageNames};
 pub use sheets::{base_name, snx_sheet_name};
 use sheets::{child_sheet, sheet_shape};
 
@@ -71,17 +71,36 @@ pub struct SchOptions {
     pub sheet_name: String,
 }
 
-/// The sheet of `doc`, without the files its images refer to: for a
-/// caller that writes no image files (see [`convert_with_images`]).
+/// The sheet of `doc` for a caller that writes no image files: its images
+/// are left out, each reported as not imported (`sch.image_dropped`). A
+/// caller that writes them uses [`convert_with_images`].
 pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> SchematicSheet {
-    convert_with_images(doc, opts, report).0
+    let (mut sheet, _) = convert_with_images(doc, opts, &mut ImageNames::default(), report);
+    let mut left_out = Vec::new();
+    sheet.drawings.retain(|d| match d {
+        SchDrawing::Image(i) => {
+            left_out.push(images::shown_name(&i.file));
+            false
+        }
+        _ => true,
+    });
+    for name in left_out {
+        report.warn_detail(
+            "sch.image_dropped",
+            format!("image {name} not imported: image files are not written by this caller"),
+            serde_json::json!({ "file": name }),
+        );
+    }
+    sheet
 }
 
 /// The sheet of `doc` and the image files it refers to (#92), each to be
-/// written at its `path` under the project root.
+/// written at its `path` under the project root. `names` holds the paths
+/// given out for the project so far, so two pictures never share one.
 pub fn convert_with_images(
     doc: &SchDoc,
     opts: &SchOptions,
+    names: &mut ImageNames,
     report: &mut Report,
 ) -> (SchematicSheet, Vec<ImageAsset>) {
     let size = doc.setup.size();
@@ -193,7 +212,7 @@ pub fn convert_with_images(
     notes::add_notes(&doc.notes, &doc.setup, &frame, &mut sheet, report);
     directives::add_directives(doc, &frame, &mut sheet.directives, report);
     // Images and the files they refer to (#92).
-    let assets = images::add_images(&doc.images, &frame, &mut sheet, report);
+    let assets = images::add_images(doc, &frame, &mut sheet, names, report);
     for (kind, n) in &doc.skipped {
         for _ in 0..*n {
             report.warn_detail(

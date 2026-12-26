@@ -163,7 +163,14 @@ parameter records (41) by `OwnerIndex`, counted as for a component's.
 
 From the clean-side spec of #92 (`crates/altium-format/src/sch_image.rs`).
 
-**Image (30).** A sheet object.
+**Image (30).** Routed by its `OwnerIndex` as a shape is:
+
+- no owner, or the sheet record (31): a sheet object, placed;
+- a component: inside the part's symbol;
+- any other record (the template link, 39, and the records it owns, the
+  title-block artwork among them): the template's.
+
+The sample sheet's logo is owned by its template link, record 1.
 
 - `Location` and `Corner`: two opposite corners of the box, in any order.
 - `KeepAspect`, `EmbedImage`, `IsSolid` (a border): `T`/`F`, absent false.
@@ -176,17 +183,26 @@ whose `Weight` is the row count (capped at 4096), then the rows. Each row
 is a length word, then tag `0xD0`, a name length byte and the name, an
 `i32` compressed length and zlib bytes. A row of 16 MiB or more stores its
 length in the whole word; the reader takes the whole word only when the
-row's own lengths add up to it. A payload is inflated to at most 16 MiB.
+row's own lengths add up to it.
 
+- The rows are indexed without inflating any. Only a row a sheet image
+  names is inflated, once however many images name it: to at most
+  16 MiB, and 64 MiB for all of a document's rows together.
+- A row in binary mode (a zero top byte in its length word), with another
+  tag, or whose name runs past it marks the stream damaged; fewer rows
+  than `Weight` counts does too. An image then not found has "its stored
+  bytes are damaged", not "no stored bytes are found".
 - A row is found by the image's key: `FileName`, plus
-  `|Orientation=<90 n> Degrees` (90, 180 or 270) for a turned image, case ignored, the first
-  of a name winning. A turned image with no unturned image of its name
-  falls back to the bare file name.
+  `|Orientation=<90 n> Degrees` (90, 180 or 270) for a turned image,
+  case ignored, the first of a name winning. The ANSI form of `FileName`
+  is tried first, then its `%UTF8%` form. A turned image with no
+  unturned image of its name falls back to the bare file name.
 - A payload is either a bare image (taken by its magic: PNG, JPEG, GIF,
   BMP, EMF, WMF, WebP, SVG) or a wrapper: a BMP preview, a class-name
   length byte and name, then the native bytes. A known class whose native
-  bytes are of its kind gives the native picture; an unknown class, bytes
-  of another kind, or a metafile (`TMetafile`) gives the preview.
+  bytes are of its kind gives the native picture, the preview kept beside
+  it; an unknown class, bytes of another kind, or a metafile
+  (`TMetafile`) gives the preview only.
 
 ### Integrated library (`.IntLib`)
 

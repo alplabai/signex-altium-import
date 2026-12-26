@@ -607,6 +607,10 @@ impl SchDoc {
         let mut impl_list_owner: HashMap<usize, usize> = HashMap::new();
         // Record index of a model or its map list -> (component, model).
         let mut impl_at: HashMap<usize, (usize, usize)> = HashMap::new();
+        // The sheet record: an image it owns is a sheet object (#92).
+        let sheet_index = records
+            .iter()
+            .position(|f| matches!(f, Frame::Text(p) if p.i64("RECORD") == Some(kind::SHEET)));
 
         for (index, frame) in records.iter().enumerate() {
             let p = match frame {
@@ -714,7 +718,18 @@ impl SchDoc {
                 kind::JUNCTION => doc.junctions.push(loc(p, "Location")),
                 kind::NET_LABEL => doc.net_labels.push(Text::from_params(p)),
                 kind::NO_ERC => doc.no_ercs.push(loc(p, "Location")),
-                kind::IMAGE => doc.images.push(crate::sch_image::SchImage::read(p)),
+                kind::IMAGE => {
+                    // Routed as a shape is: on the sheet, in a part, or the
+                    // template's (#92).
+                    use crate::sch_image::{ImageOwner, SchImage};
+                    let owner = match (owner_comp, owner) {
+                        (Some(slot), _) => ImageOwner::Component(slot),
+                        (None, None) => ImageOwner::Sheet,
+                        (None, Some(o)) if Some(o) == sheet_index => ImageOwner::Sheet,
+                        (None, Some(_)) => ImageOwner::Template,
+                    };
+                    doc.images.push(SchImage::read(p, owner));
+                }
                 kind::POWER_PORT => doc.power_ports.push(PowerPort {
                     text: p.string("Text"),
                     location: loc(p, "Location"),

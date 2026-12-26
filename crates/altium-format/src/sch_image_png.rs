@@ -18,7 +18,8 @@ fn u16_at(b: &[u8], at: usize) -> Option<u16> {
 
 /// The PNG of `bmp`; `Err` says why it is not read.
 pub fn bmp_to_png(bmp: &[u8]) -> Result<Vec<u8>, String> {
-    let bad = || "its BMP preview is no uncompressed 24- or 32-bit picture".to_string();
+    // Said of the bitmap, whether it is a preview or the image itself.
+    let bad = || "it is no uncompressed 24- or 32-bit bitmap".to_string();
     if !bmp.starts_with(b"BM") {
         return Err(bad());
     }
@@ -32,7 +33,7 @@ pub fn bmp_to_png(bmp: &[u8]) -> Result<Vec<u8>, String> {
     }
     let (w, h) = (width as u32, height.unsigned_abs());
     if w > MAX_SIDE || h > MAX_SIDE {
-        return Err("its BMP preview is larger than this importer reads".into());
+        return Err("it is larger than this importer reads".into());
     }
     let px = usize::from(bpp / 8);
     let stride = (w as usize * px).div_ceil(4) * 4;
@@ -146,5 +147,53 @@ mod tests {
         let mut short = bmp();
         short.truncate(56);
         assert!(bmp_to_png(&short).is_err());
+    }
+
+    /// Headers that lie: each is refused, none panics or allocates big.
+    #[test]
+    fn hostile_headers_are_refused() {
+        let with = |at: usize, bytes: &[u8]| {
+            let mut b = bmp();
+            b[at..at + bytes.len()].copy_from_slice(bytes);
+            b
+        };
+        let cases = [
+            ("width past 16384", with(18, &16_385i32.to_le_bytes())),
+            ("height past 16384", with(22, &16_385i32.to_le_bytes())),
+            ("height i32::MIN", with(22, &i32::MIN.to_le_bytes())),
+            ("zero width", with(18, &0i32.to_le_bytes())),
+            ("negative width", with(18, &(-2i32).to_le_bytes())),
+            ("compressed", with(30, &1u32.to_le_bytes())),
+            ("pixels past the end", with(10, &1_000u32.to_le_bytes())),
+            ("pixel offset u32::MAX", with(10, &u32::MAX.to_le_bytes())),
+            ("wide but short", with(18, &16_384i32.to_le_bytes())),
+        ];
+        for (what, b) in cases {
+            assert!(bmp_to_png(&b).is_err(), "{what}");
+        }
+        assert!(bmp_to_png(b"BM").is_err());
+    }
+
+    /// A top-down bitmap (negative height) keeps its row order; 32 bpp
+    /// drops the fourth byte.
+    #[test]
+    fn top_down_and_32_bit_bitmaps_are_read() {
+        let mut b = vec![0u8; 54];
+        b[0..2].copy_from_slice(b"BM");
+        b[10..14].copy_from_slice(&54u32.to_le_bytes());
+        b[14..18].copy_from_slice(&40u32.to_le_bytes());
+        b[18..22].copy_from_slice(&1i32.to_le_bytes());
+        b[22..26].copy_from_slice(&(-2i32).to_le_bytes());
+        b[26..28].copy_from_slice(&1u16.to_le_bytes());
+        b[28..30].copy_from_slice(&32u16.to_le_bytes());
+        // Top row red, bottom row blue (BGRA).
+        b.extend([0, 0, 255, 9, 255, 0, 0, 9]);
+        let png = bmp_to_png(&b).unwrap();
+        let idat_len = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
+        let mut raw = Vec::new();
+        flate2::read::ZlibDecoder::new(&png[41..41 + idat_len])
+            .read_to_end(&mut raw)
+            .unwrap();
+        assert_eq!(raw, [0, 255, 0, 0, 0, 0, 0, 255]);
     }
 }

@@ -40,6 +40,11 @@ Signex then opens the first entry of `files` (a `.snxsch`, `.snxpcb`,
 `.snxsym` or `.snxfpt`). Fields may be added; existing fields
 keep their meaning.
 
+`files` also lists the image files a sheet refers to, under
+`assets/images/` (#92), after the sheet. An image file that was already
+there with the same bytes is left as it is; it is still in `files`, and
+also in `kept`, a list present only when there is one.
+
 `track_ends` is a self-check of a single converted board (`.PcbDoc`
 input), `null` otherwise: `{ "total", "on_own_net_pad",
 "on_other_net_pad" }`, counting the ends of tracks and copper arcs

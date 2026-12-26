@@ -174,18 +174,29 @@ of them, on a 2.5 mil grid for example; a wire one micrometre long joins those.
 
 **Images (#92).** An embedded image on a sheet becomes a Signex image, and
 its picture a file under the project's `assets/images/`, named by the
-source file's name and the start of its content hash
-(`assets/images/Logo-56afb2229688.png`); the CLI writes it beside the
-sheets, keeping a file already there with the same bytes. The box, keep
-aspect and border are kept. Signex places PNG, JPEG, GIF and SVG: a BMP
-picture (a stored preview) is written as a PNG when it is an uncompressed
-24- or 32-bit one. Reported: a linked image (`sch.image_linked`, the file
-it names is not read), an image with no usable picture
-(`sch.image_dropped`, saying why), one placed from its stored preview
-(`sch.image_preview`: a metafile, or native bytes that do not read), and
-a turned one, placed unturned (`sch.image_rotation_dropped`). An image in
-a library symbol is reported (`symbol.record_dropped`): a Signex symbol
-holds no images.
+source file's safe name (at most 48 characters before the hash) and the
+start of its content hash (`assets/images/Logo-56afb2229688.png`; the
+whole hash where another picture of the project has that name already).
+The CLI writes it beside the sheets. A file already there with the same
+bytes is kept, still listed in `files` and also in `kept`; one with other
+bytes stops the run unless `--force`; an `assets` or `assets/images`
+folder that is a symbolic link stops it always. The box, keep aspect and
+border are kept. Signex places PNG, JPEG, GIF and SVG: a BMP is written
+as a PNG when it is an uncompressed 24- or 32-bit one. Native bytes that
+do not read fall back to the stored preview. Each stored picture is read,
+checked and hashed once, however many images name it; a document's
+pictures may inflate to 64 MiB together. Reported: a linked image
+(`sch.image_linked`, the file it names is not read), an image with no
+usable picture (`sch.image_dropped`, saying why), one placed from its
+stored preview (`sch.image_preview`: a metafile, or native bytes that do
+not read), and a turned one, placed unturned
+(`sch.image_rotation_dropped`). An image inside a placed part is not
+placed (`sch.image_dropped`, "inside part U7's symbol"), and one in a
+library symbol is reported (`symbol.record_dropped`): a Signex symbol
+holds no images. The template's images are its artwork, not imported
+with the rest of it (below). `sch::convert`, for a caller that writes no
+image files, leaves the images out and reports each (`sch.image_dropped`);
+`sch::convert_with_images` returns the files.
 
 **Not imported:** the sheet template's artwork (Signex draws its own title
 block), rounded-rectangle corner radii (imported square), and alternate
@@ -733,11 +744,13 @@ requires parameters the part lacks, one `info` item lists them
   written under `assets/images/` (see "Images" above); what cannot be
   carried is reported under the new codes `sch.image_linked`,
   `sch.image_preview` and `sch.image_rotation_dropped`, and
-  `sch.image_dropped` now says why. `sch::convert` keeps its signature
-  and drops the files; `sch::convert_with_images` returns them. Legacy
-  golden: `simple.SchDoc.json` loses its one warning and lists the logo's
-  file, `<OUT>/assets/images/ICS-logo-2019_FINAL-VERSION_05032019-Full-56afb2229688.png`,
-  before the sheet.
+  `sch.image_dropped` now says why. An image of the sheet template is its
+  artwork and is no longer reported, as the rest of the template is not.
+  `sch::convert` keeps its signature and leaves the images out, each
+  reported; `sch::convert_with_images` returns the files. The CLI's JSON
+  summary has a `kept` list when an image file was already there.
+  Legacy golden: `simple.SchDoc.json` loses its one warning ("embedded
+  image not imported"): the sample's logo is owned by its template.
 
 - **Copper layers past the byte (#82).** Copper on Mid 31 and up or Plane
   17 and up was read as Mid 30 or Plane 16 (the format stores those

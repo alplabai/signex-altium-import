@@ -2,16 +2,34 @@
 //! an embedded one, from the document's `Storage` stream. Layout:
 //! `docs/FORMAT_NOTES.md`, "Schematic images".
 
+use std::collections::HashMap;
 use std::io::Read;
+use std::ops::Range;
+use std::sync::Arc;
 
 use crate::params::Params;
 use crate::sch::{Pt, loc};
 
-/// The most a Storage row may inflate to.
+/// The most one Storage row may inflate to.
 pub const MAX_IMAGE_PAYLOAD: u64 = 16 << 20;
+
+/// The most the rows one document's images name may inflate to together.
+pub const MAX_DOCUMENT_IMAGES: u64 = 64 << 20;
 
 /// The most image rows read from one Storage stream.
 const MAX_ROWS: usize = 4096;
+
+/// What an image record belongs to, as its `OwnerIndex` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImageOwner {
+    /// No owner, or the sheet record: a sheet object.
+    #[default]
+    Sheet,
+    /// The sheet template (title-block artwork).
+    Template,
+    /// The component at this slot of `SchDoc::components`.
+    Component(usize),
+}
 
 /// One image record.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -22,9 +40,12 @@ pub struct SchImage {
     pub keep_aspect: bool,
     /// The bytes are in `Storage`; false: a linked file.
     pub embedded: bool,
-    /// The original file path (the UTF-8 sidecar when there is one); also
-    /// the Storage row's key.
+    /// The original file path (the UTF-8 form when there is one); also the
+    /// Storage row's key.
     pub file_name: String,
+    /// The ANSI form of the path, when a UTF-8 form replaced it: rows are
+    /// looked up by it first.
+    pub file_name_ansi: Option<String>,
     /// A border is drawn (`IsSolid`).
     pub border: bool,
     /// Quarter turns, 0..3.
@@ -32,52 +53,110 @@ pub struct SchImage {
     /// A free rotation angle in degrees, 0 when absent.
     pub rotation: f64,
     pub unique_id: String,
-    /// The picture of an embedded image, once `Storage` is read; `None`
-    /// for a linked image, or an embedded one with no row or no usable
-    /// bytes (`picture_note` says why).
+    pub owner: ImageOwner,
+    /// The picture of an embedded sheet image, once `Storage` is read;
+    /// `None` for a linked image, one not on the sheet, or an embedded one
+    /// with no usable row (`picture_note` says why).
     pub picture: Option<Picture>,
     pub picture_note: Option<String>,
 }
 
 impl SchImage {
-    pub(crate) fn read(p: &Params) -> Self {
+    pub(crate) fn read(p: &Params, owner: ImageOwner) -> Self {
         Self {
             location: loc(p, "Location"),
             corner: loc(p, "Corner"),
             keep_aspect: p.bool("KeepAspect"),
             embedded: p.bool("EmbedImage"),
             file_name: p.string("FileName"),
+            file_name_ansi: p.ansi_form("FileName").map(str::to_string),
             border: p.bool("IsSolid"),
             orientation: p.i64("Orientation").unwrap_or(0),
             rotation: p.f64("RotationAngle").unwrap_or(0.0),
             unique_id: p.string("UniqueID"),
+            owner,
             picture: None,
             picture_note: None,
         }
     }
 
-    /// The Storage key: the file name, with its orientation past 0.
-    fn key(&self) -> String {
+    /// The names a row may carry, ANSI form first.
+    fn names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.file_name_ansi.as_deref().into_iter().collect();
+        if !names.contains(&self.file_name.as_str()) {
+            names.push(&self.file_name);
+        }
+        names
+    }
+
+    /// A Storage key: the file name `name`, with the orientation past 0.
+    fn key(&self, name: &str) -> String {
         match self.orientation {
-            1..=3 => format!(
-                "{}|Orientation={} Degrees",
-                self.file_name,
-                self.orientation * 90
-            ),
-            _ => self.file_name.clone(),
+            1..=3 => format!("{name}|Orientation={} Degrees", self.orientation * 90),
+            _ => name.to_string(),
         }
     }
 }
 
-/// The bytes of an image file found for an embedded image.
+/// Why an image has no stored picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredError {
+    /// No row has the image's name.
+    Missing,
+    /// The stream, or the image's row, does not read as rows.
+    Damaged,
+    /// The row's compressed bytes run past the row.
+    CutShort,
+    /// The row's bytes do not inflate.
+    NoInflate,
+    /// The row inflates past [`MAX_IMAGE_PAYLOAD`].
+    PastCap,
+    /// The document's images inflate past [`MAX_DOCUMENT_IMAGES`].
+    PastBudget,
+    /// The bytes are no image this reader knows.
+    NotImage,
+}
+
+impl std::fmt::Display for StoredError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "no stored bytes are found for it",
+            Self::Damaged => "its stored bytes are damaged",
+            Self::CutShort => "its stored bytes are cut short",
+            Self::NoInflate => "its stored bytes do not inflate",
+            Self::PastCap => "its stored bytes inflate past 16 MiB",
+            Self::PastBudget => "the document's images inflate past 64 MiB together",
+            Self::NotImage => "its bytes are no image this importer knows",
+        })
+    }
+}
+
+/// The stored picture of an embedded image: the inflated row, holding its
+/// native image, a BMP preview, or both. One per row, shared by every
+/// image naming it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
-    pub bytes: Vec<u8>,
-    /// What the bytes are, by their magic.
-    pub kind: PictureKind,
-    /// The bytes are the BMP preview the row carries beside the native
-    /// image, not the native image itself.
-    pub from_preview: bool,
+    /// The Storage row: two images with one row have one picture.
+    pub row: usize,
+    payload: Arc<[u8]>,
+    native: Option<(PictureKind, Range<usize>)>,
+    preview: Option<Range<usize>>,
+    /// Why the native bytes are not taken, when there is a wrapper and
+    /// they are not.
+    pub note: Option<String>,
+}
+
+impl Picture {
+    /// The native image, by its magic, when it is taken.
+    pub fn native(&self) -> Option<(PictureKind, &[u8])> {
+        let (kind, r) = self.native.as_ref()?;
+        Some((*kind, &self.payload[r.clone()]))
+    }
+
+    /// The BMP preview a wrapper carries.
+    pub fn preview(&self) -> Option<&[u8]> {
+        Some(&self.payload[self.preview.clone()?])
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,95 +263,97 @@ fn bmp_len(b: &[u8]) -> Option<usize> {
     ok.then_some(size)
 }
 
-/// The picture in an inflated payload: a wrapper (BMP preview, class
-/// name, native bytes) gives the native bytes when the class is known and
-/// they are of its kind, else the preview (said in the note); a bare
-/// image is taken by its magic.
-pub fn unwrap_payload(payload: &[u8]) -> Result<(Picture, Option<String>), String> {
-    let Some(preview_len) = bmp_len(payload) else {
-        return match sniff(payload) {
-            Some(kind) => Ok((
-                Picture {
-                    bytes: payload.to_vec(),
-                    kind,
-                    from_preview: false,
-                },
-                None,
-            )),
-            None => Err("its bytes are no image this importer knows".into()),
-        };
+/// The picture in the inflated payload of `row`: a wrapper (BMP preview,
+/// class name, native bytes) keeps both, the native bytes only when the
+/// class is known, not a metafile, and they are of its kind (else `note`
+/// says why); a bare image is taken by its magic.
+pub fn unwrap_payload(row: usize, payload: Arc<[u8]>) -> Result<Picture, StoredError> {
+    let picture = |native, preview, note: Option<String>| Picture {
+        row,
+        payload: payload.clone(),
+        native,
+        preview,
+        note,
     };
-    let preview = || Picture {
-        bytes: payload[..preview_len].to_vec(),
-        kind: PictureKind::Bmp,
-        from_preview: true,
+    let Some(preview_len) = bmp_len(&payload) else {
+        let kind = sniff(&payload).ok_or(StoredError::NotImage)?;
+        return Ok(picture(Some((kind, 0..payload.len())), None, None));
     };
     let rest = &payload[preview_len..];
     let Some((&class_len, rest)) = rest.split_first() else {
         // A bare BMP file.
-        return Ok((
-            Picture {
-                from_preview: false,
-                ..preview()
-            },
+        return Ok(picture(
+            Some((PictureKind::Bmp, 0..preview_len)),
+            None,
             None,
         ));
     };
+    let preview = Some(0..preview_len);
     let class_len = usize::from(class_len);
     if rest.len() <= class_len {
-        return Ok((
-            preview(),
-            Some("the image's class name runs to the end of its bytes".into()),
-        ));
+        let note = "the image's class name runs to the end of its bytes";
+        return Ok(picture(None, preview, Some(note.into())));
     }
     let class = String::from_utf8_lossy(&rest[..class_len]).into_owned();
-    let native = &rest[class_len..];
+    let native_at = preview_len + 1 + class_len;
     let Some(kinds) = class_kind(&class) else {
-        return Ok((
-            preview(),
-            Some(format!("the image's class {class} is not known")),
-        ));
+        let note = format!("the image's class {class} is not known");
+        return Ok(picture(None, preview, Some(note)));
     };
     // A metafile draws as its preview: few readers draw EMF or WMF.
     if class == "TMetafile" {
-        return Ok((
-            preview(),
-            Some("the image is a metafile; its preview is used".into()),
-        ));
+        let note = "the image is a metafile; its preview is used";
+        return Ok(picture(None, preview, Some(note.into())));
     }
-    match sniff(native).filter(|k| kinds.contains(k)) {
-        Some(kind) => Ok((
-            Picture {
-                bytes: native.to_vec(),
-                kind,
-                from_preview: false,
-            },
+    match sniff(&payload[native_at..]).filter(|k| kinds.contains(k)) {
+        Some(kind) => Ok(picture(
+            Some((kind, native_at..payload.len())),
+            preview,
             None,
         )),
-        None => Ok((
-            preview(),
-            Some(format!("the image's {class} bytes are not of its kind")),
-        )),
+        None => {
+            let note = format!("the image's {class} bytes are not of its kind");
+            Ok(picture(None, preview, Some(note)))
+        }
     }
 }
 
-/// The rows of a `Storage` stream: (name, inflated payload or why not),
-/// at most [`MAX_ROWS`], each inflated to at most [`MAX_IMAGE_PAYLOAD`].
-/// A damaged stream gives the rows read before the damage.
-pub fn storage_rows(data: &[u8]) -> Vec<(String, Result<Vec<u8>, String>)> {
-    let mut rows = Vec::new();
+/// One row of a Storage stream: its name and where its compressed bytes
+/// are in the stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageRow {
+    pub name: String,
+    pub data: Result<Range<usize>, StoredError>,
+}
+
+/// The rows of a `Storage` stream, read without inflating any: at most
+/// [`MAX_ROWS`]. A damaged stream gives the rows read before the damage
+/// and says so.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StorageIndex {
+    pub rows: Vec<StorageRow>,
+    pub damaged: bool,
+}
+
+/// Index the rows of the Storage stream `data`.
+pub fn storage_rows(data: &[u8]) -> StorageIndex {
+    let mut index = StorageIndex::default();
     let Some(head) = u32_at(data, 0) else {
-        return rows;
+        index.damaged = !data.is_empty();
+        return index;
     };
     let head_len = (head & 0x00FF_FFFF) as usize;
     let Some(header) = data.get(4..4 + head_len) else {
-        return rows;
+        index.damaged = true;
+        return index;
     };
     let header = Params::parse(header);
     let weight = header.i64("Weight").unwrap_or(0).clamp(0, MAX_ROWS as i64) as usize;
     let mut at = 4 + head_len;
     for _ in 0..weight {
         let Some(word) = u32_at(data, at) else {
+            // Fewer rows than the header counts.
+            index.damaged = true;
             break;
         };
         let body_at = at + 4;
@@ -286,17 +367,22 @@ pub fn storage_rows(data: &[u8]) -> Vec<(String, Result<Vec<u8>, String>)> {
             low
         };
         let Some(row) = data.get(body_at..body_at.saturating_add(len)) else {
+            index.damaged = true;
             break;
         };
         at = body_at + len;
+        // A row in binary mode, or with another tag, is not one this
+        // reader knows.
         if word >> 24 == 0 || row.first() != Some(&0xD0) {
+            index.damaged = true;
             continue;
         }
-        if let Some(parsed) = row_of(row) {
-            rows.push(parsed);
+        match row_of(row, body_at) {
+            Some(r) => index.rows.push(r),
+            None => index.damaged = true,
         }
     }
-    rows
+    index
 }
 
 /// Whether a row of `len` bytes at `at` reads whole: tag, name, length
@@ -311,59 +397,86 @@ fn fits_whole(data: &[u8], at: usize, len: usize) -> bool {
         .is_some_and(|c| usize::from(name_len) + c + 6 == len)
 }
 
-fn row_of(row: &[u8]) -> Option<(String, Result<Vec<u8>, String>)> {
+/// The row `row`, which starts at `offset` in the stream; `None` when its
+/// name runs past it.
+fn row_of(row: &[u8], offset: usize) -> Option<StorageRow> {
     let name_len = usize::from(*row.get(1)?);
     let name = crate::params::decode_ansi(row.get(2..2 + name_len)?);
     let c_at = 2 + name_len;
-    let c = usize::try_from(i32_at(row, c_at)?).ok()?;
-    let Some(compressed) = row.get(c_at + 4..c_at + 4 + c) else {
-        return Some((name, Err("its stored bytes are cut short".into())));
+    let data = match i32_at(row, c_at).and_then(|c| usize::try_from(c).ok()) {
+        Some(c) if c_at + 4 + c <= row.len() => Ok(offset + c_at + 4..offset + c_at + 4 + c),
+        _ => Err(StoredError::CutShort),
     };
-    let mut out = Vec::new();
-    let read = flate2::read::ZlibDecoder::new(compressed)
-        .take(MAX_IMAGE_PAYLOAD + 1)
-        .read_to_end(&mut out);
-    let payload = match read {
-        Err(_) => Err("its stored bytes do not inflate".into()),
-        Ok(_) if out.len() as u64 > MAX_IMAGE_PAYLOAD => {
-            Err("its stored bytes inflate past 16 MiB".into())
-        }
-        Ok(_) => Ok(out),
-    };
-    Some((name, payload))
+    Some(StorageRow { name, data })
 }
 
-/// Give each embedded image of `images` its picture from the `Storage`
-/// stream `data` (#92): the row named by its key (case ignored, the first
-/// of a name wins), or for a turned image with no unturned record of its
-/// name, the row named by its bare file name.
+/// Inflate `compressed`, to at most [`MAX_IMAGE_PAYLOAD`] and what is left
+/// of `budget`, which it uses up.
+fn inflate(compressed: &[u8], budget: &mut u64) -> Result<Arc<[u8]>, StoredError> {
+    let limit = MAX_IMAGE_PAYLOAD.min(*budget);
+    let mut out = Vec::new();
+    flate2::read::ZlibDecoder::new(compressed)
+        .take(limit + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| StoredError::NoInflate)?;
+    let len = out.len() as u64;
+    if len > MAX_IMAGE_PAYLOAD {
+        return Err(StoredError::PastCap);
+    }
+    if len > *budget {
+        return Err(StoredError::PastBudget);
+    }
+    *budget -= len;
+    Ok(out.into())
+}
+
+/// Give each embedded sheet image of `images` its picture from the
+/// `Storage` stream `data` (#92). A row is found by the image's key, ANSI
+/// name first (case ignored, the first row of a name wins), or for a
+/// turned image with no unturned image of its name, by its bare name.
+/// Each row is inflated once, within [`MAX_DOCUMENT_IMAGES`] in all.
 pub fn attach(images: &mut [SchImage], data: Option<&[u8]>) {
-    let rows = data.map(storage_rows).unwrap_or_default();
-    let find = |key: &str| {
-        rows.iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(key))
-            .map(|(_, p)| p)
-    };
+    let data = data.unwrap_or_default();
+    let index = storage_rows(data);
+    let find = |key: &str| (index.rows.iter()).position(|r| r.name.eq_ignore_ascii_case(key));
+    let wanted = |i: &SchImage| i.embedded && i.owner == ImageOwner::Sheet;
     let unturned: Vec<String> = (images.iter())
-        .filter(|i| i.orientation == 0)
-        .map(|i| i.file_name.to_ascii_lowercase())
+        .filter(|i| wanted(i) && i.orientation == 0)
+        .flat_map(|i| {
+            i.names()
+                .into_iter()
+                .map(str::to_ascii_lowercase)
+                .collect::<Vec<_>>()
+        })
         .collect();
-    for image in images.iter_mut().filter(|i| i.embedded) {
+    let mut pictures: HashMap<usize, Result<Picture, StoredError>> = HashMap::new();
+    let mut budget = MAX_DOCUMENT_IMAGES;
+    for image in images.iter_mut().filter(|i| wanted(i)) {
+        let names = image.names();
+        let by_key = names.iter().find_map(|n| find(&image.key(n)));
         let bare = || {
-            let alone = !unturned.contains(&image.file_name.to_ascii_lowercase());
-            alone.then(|| find(&image.file_name)).flatten()
+            let alone = !names
+                .iter()
+                .any(|n| unturned.contains(&n.to_ascii_lowercase()));
+            alone.then(|| names.iter().find_map(|n| find(n))).flatten()
         };
-        let row = find(&image.key()).or_else(bare);
-        match row {
-            None => image.picture_note = Some("no stored bytes are found for it".into()),
-            Some(Err(why)) => image.picture_note = Some(why.clone()),
-            Some(Ok(payload)) => match unwrap_payload(payload) {
-                Ok((picture, note)) => {
-                    image.picture = Some(picture);
-                    image.picture_note = note;
-                }
-                Err(why) => image.picture_note = Some(why),
-            },
+        let Some(row) = by_key.or_else(bare) else {
+            let why = if index.damaged {
+                StoredError::Damaged
+            } else {
+                StoredError::Missing
+            };
+            image.picture_note = Some(why.to_string());
+            continue;
+        };
+        let got = pictures.entry(row).or_insert_with(|| {
+            let range = index.rows[row].data.clone()?;
+            let payload = inflate(&data[range], &mut budget)?;
+            unwrap_payload(row, payload)
+        });
+        match got {
+            Ok(picture) => image.picture = Some(picture.clone()),
+            Err(why) => image.picture_note = Some(why.to_string()),
         }
     }
 }
