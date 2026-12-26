@@ -74,6 +74,26 @@ fn a_label_on_the_entrys_own_wire_is_not_doubled() {
     assert!(nets.joined(a[0], a[1]));
 }
 
+/// #28: a wire that ends on the crossing at entry A gets a junction there,
+/// so the entry is on the crossing wires' net, and the label on one of them
+/// names the signal, not the fallback.
+#[test]
+fn a_label_reached_through_an_added_junction_names_the_signal() {
+    let label = "|RECORD=25|Location.X=90|Location.Y=495|Text=SIG|";
+    let through = "|RECORD=27|LocationCount=2|X1=80|Y1=495|X2=120|Y2=495|";
+    let down = "|RECORD=27|LocationCount=2|X1=100|Y1=520|X2=100|Y2=490|";
+    let ending = "|RECORD=27|LocationCount=2|X1=100|Y1=495|X2=120|Y2=520|";
+    let one = doc(&[PORT, through, down, ending, label], &with_connector(&[]));
+    let two = doc(&[PORT, WIRE_A, label], &with_connector(&[]));
+    let out = project(&[&one, &two]);
+    for s in &out {
+        assert!(s.labels.iter().all(|l| l.text != "P.A"), "{:?}", s.labels);
+    }
+    let nets = Nets::of(&[&out[0], &out[1]]);
+    let a = [0, 1].map(|i| (i, entry(&out[i], "A")));
+    assert!(nets.joined(a[0], a[1]));
+}
+
 #[test]
 fn a_label_on_crossing_wires_that_joins_them_is_reported() {
     let label = "|RECORD=25|Location.X=90|Location.Y=495|Text=SIG|";

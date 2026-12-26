@@ -48,6 +48,7 @@ pub mod sch;
 mod sheet_text;
 mod text;
 mod units;
+mod wire_joins;
 
 pub use report::Report;
 
