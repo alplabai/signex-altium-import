@@ -150,10 +150,10 @@ pub(super) fn convert_pad(
     // is the source's, counted as a footprint text's is (#3).
     let turn = text_own_turn(fp, comp_rotation, pad.rotation);
     // Within 1e-9 degrees of a whole turn either way is no turn.
-    let rotation = if turn < 1e-9 || turn > 360.0 - 1e-9 {
-        0.0
-    } else {
+    let rotation = if (1e-9..=360.0 - 1e-9).contains(&turn) {
         turn
+    } else {
+        0.0
     };
     let (sx, sy) = (size.x, size.y);
     let copper = Point::new(mm(sx), mm(sy));
