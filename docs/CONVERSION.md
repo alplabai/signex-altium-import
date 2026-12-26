@@ -1074,9 +1074,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.region_pad_copper` | approximated | A copper region or fill of one pad number written as a pad of that number, copper and mask, no paste (detail `pad`, `layer`, `region`) |
 | `footprint.region_pads_joined` | approximated | Copper joining pads of different numbers that every database row lands on one pin, counted one net; the next item says how it is written (detail `footprint`, `pads`, `pin`, `rows`, `layer`) |
 | `footprint.cutout` | info | A board cutout region written as a cutout (detail `region`) |
-| `footprint.keepout_flag_unexpected` | approximated | A library region or fill whose keepout flag byte has the keepout bit but is not exactly 2 is read as no keepout (#3; detail `kind`, `flags`); not said on the keep-out layer |
-| `footprint.keepout_mask_unread` | approximated | A library keepout region's restriction property is no 32-bit mask (#3; detail `value`) |
-| `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
+| `footprint.keepout_flag_unexpected` | approximated | A library region or fill whose keepout flag byte has the keepout bit but is not exactly 2 is read as no keepout (#3; detail `kind`, `flags`); not said on the keep-out layer || `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
 | `footprint.pad_paste_removed` | approximated | A pad's own paste expansion takes its paste opening away (detail `pad`, `expansion_mm`) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away, once per pad with no face, a drilled one included; for a mask measured from the hole (#47), the disk of no size, with the file's value (detail `pad`, `expansion_mm`; `disk_mm`, `from_hole` then) |
 | `footprint.courtyard_segments_dropped` | dropped | Courtyard lines outside the largest closed courtyard loop not imported (detail `segments`) |

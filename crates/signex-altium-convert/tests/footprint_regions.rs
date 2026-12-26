@@ -1518,25 +1518,38 @@ fn a_library_whose_every_footprint_is_refused_gives_no_file() {
 }
 
 /// #3: a library region whose keepout flag byte has the keepout bit but
-/// is not 2 is no keepout, said; a keepout region whose restriction
-/// property is no number is said too; both under footprint codes.
+/// is not 2 is no keepout: the footprint is written, and it is said under
+/// a footprint code.
 #[test]
-fn library_regions_report_odd_keepout_flags_and_unread_masks() {
+fn a_library_region_with_an_odd_keepout_flag_is_reported() {
     let mut odd = region(Layer::TOP_OVERLAY, "|KIND=0|", &square(0.0, 60.0, 5.0));
     odd.common.flags = 3;
-    let mut unread = region(
+    let (_, report) = written(with_regions("Four pads", vec![odd]));
+    let items = report.items().iter();
+    let flags: Vec<_> = items
+        .filter(|i| i.code == "footprint.keepout_flag_unexpected")
+        .map(|i| i.detail.clone())
+        .collect();
+    assert_eq!(flags, [serde_json::json!({ "kind": "region", "flags": 3 })]);
+}
+
+/// A keepout region refuses a library footprint, so whatever else it
+/// carries (here a restriction property that is no number) gives way to
+/// the refusal: no mask report.
+#[test]
+fn a_library_keepout_region_refuses_its_footprint_whatever_its_mask() {
+    let mut keepout = region(
         Layer::TOP,
         "|KIND=0|KEEPOUTRESTRICTIONS=x|",
         &square(0.0, -60.0, 5.0),
     );
-    unread.common.keepout = true;
-    let (_, report) = written(with_regions("Four pads", vec![odd, unread]));
-    let detail = |code: &str| -> Vec<serde_json::Value> {
-        let items = report.items().iter().filter(|i| i.code == code);
-        items.map(|i| i.detail.clone()).collect()
-    };
-    let flags = detail("footprint.keepout_flag_unexpected");
-    assert_eq!(flags, [serde_json::json!({ "kind": "region", "flags": 3 })]);
-    let masks = detail("footprint.keepout_mask_unread");
-    assert_eq!(masks, [serde_json::json!({ "value": "x" })]);
+    keepout.common.keepout = true;
+    let got = with_regions("Four pads", vec![keepout]);
+    let codes: Vec<&str> = got.1.items().iter().map(|i| i.code).collect();
+    assert!(
+        !codes.iter().any(|c| c.contains("mask_unread")),
+        "{codes:?}"
+    );
+    let why = refused(got, "Four pads");
+    assert!(why.contains("keepout region(s) or fill(s)"), "{why}");
 }
