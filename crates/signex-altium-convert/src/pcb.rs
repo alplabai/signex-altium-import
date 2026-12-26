@@ -44,6 +44,8 @@ mod footprints;
 mod geometry;
 mod layers;
 mod planes;
+mod stackup;
+mod vias;
 mod zones;
 
 use copper_arcs::add_copper_arc;
@@ -89,16 +91,35 @@ pub fn convert_document(
     let names = LayerNames::for_doc(doc)?;
     let copper = names.copper_tokens();
     crate::overline::report_board(doc, report);
+    // The source's physical stack, where its rows give thickness (#86).
+    let board_copper: Vec<Layer> = doc.board.copper_stack.iter().map(|(l, _)| *l).collect();
+    let stackup = match stackup::stackup(&doc.board.stack, &board_copper, &copper) {
+        Ok((s, notes)) => {
+            for note in notes {
+                report.warn("pcb.stack_note", note);
+            }
+            Some(s)
+        }
+        Err(why) => {
+            if let Some(why) = why {
+                report.warn("pcb.stack_note", why);
+            }
+            None
+        }
+    };
+    let thickness = (stackup.as_ref().map(|s| s.total_thickness_mm()))
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .unwrap_or(signex_types::pcb::PCB_DEFAULT_THICKNESS_MM);
     let mut board = PcbBoard {
         free: Default::default(),
         options: Default::default(),
         rooms: Vec::new(),
         sketch: None,
-        stackup: None,
+        stackup,
         uuid: Uuid::new_v4(),
         version: 1,
         generator: crate::GENERATOR.into(),
-        thickness: signex_types::pcb::PCB_DEFAULT_THICKNESS_MM,
+        thickness,
         outline: outline(&doc.board.outline)
             .into_iter()
             .map(|p| frame.world(p))
@@ -204,7 +225,7 @@ pub fn convert_document(
     }
 
     // Planes with split lines, whose other nets' areas are lost.
-    let mut split_planes: BTreeSet<u8> = BTreeSet::new();
+    let mut split_planes: BTreeSet<u16> = BTreeSet::new();
     for t in &p.tracks {
         report_odd_flag(ODD_FLAG, "track", &t.common, report);
         if is_keepout(&t.common) {
@@ -222,8 +243,7 @@ pub fn convert_document(
         }
         if t.common.layer.is_plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
-            // A plane past the byte is in no stack: no pour to split.
-            split_planes.extend(t.common.layer.plane());
+            split_planes.extend(t.common.layer.plane_number());
             continue;
         }
         if multilayer::dropped(doc, t.common.layer, t.common.component, "track", report) {
@@ -277,7 +297,7 @@ pub fn convert_document(
         }
         if a.common.layer.is_plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
-            split_planes.extend(a.common.layer.plane());
+            split_planes.extend(a.common.layer.plane_number());
             continue;
         }
         if multilayer::dropped(doc, a.common.layer, a.common.component, "arc", report) {
@@ -330,8 +350,12 @@ pub fn convert_document(
         }
     }
 
+    let mut via_spans = vias::ViaSpans::default();
     for v in &p.vias {
-        let through = v.start_layer == Layer::TOP && v.end_layer == Layer::BOTTOM;
+        // A via stores bytes only: an end on a placeholder (31, 54) is
+        // resolved against the drill pairs (#86).
+        let (start, end) = via_spans.resolve(v, &doc.board.stack.drill_pairs, &board_copper);
+        let through = start == Layer::TOP && end == Layer::BOTTOM;
         board.vias.push(Via {
             attributes: Default::default(),
             layer_sizes: None,
@@ -340,7 +364,7 @@ pub fn convert_document(
             position: frame.world(v.position),
             diameter: mm(v.diameter),
             drill: mm(v.hole),
-            layers: vec![names.of(v.start_layer), names.of(v.end_layer)],
+            layers: vec![names.of(start), names.of(end)],
             net: net_number(v.common.net),
             via_type: if through {
                 ViaType::Through
@@ -350,6 +374,7 @@ pub fn convert_document(
             unknown_columns: Default::default(),
         });
     }
+    via_spans.report(report);
 
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
@@ -520,6 +545,7 @@ pub fn convert_document(
             );
         }
     }
+    stackup::report_stack(&doc.board.stack, report);
     names.report_unmapped(report);
     report_layer_ids(&doc.primitives, report);
     report_pairs(&doc.board.mechanical_pairs, "the board", report);
@@ -529,7 +555,7 @@ pub fn convert_document(
     Ok(board)
 }
 
-const SPLIT_LINE_DROPPED: &str = "plane split line not imported: the plane is one pour on its net";
+const SPLIT_LINE_DROPPED: &str = "plane split line not imported: a plane is one pour on its net, or none for a plane outside the stack";
 
 /// The board's code for a keepout flag byte that is not the keepout value.
 const ODD_FLAG: &str = "pcb.keepout_flag_unexpected";

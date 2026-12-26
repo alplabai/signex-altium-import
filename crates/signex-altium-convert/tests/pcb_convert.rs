@@ -36,8 +36,8 @@ fn close(a: Point, b: Point) -> bool {
 }
 
 /// #82: every side layer id of the sample board names the layer its byte
-/// does, so a wrong reading of the signal, Bottom, plane or mechanical
-/// ids fails here.
+/// does, so a wrong reading of the signal, Bottom or mechanical ids fails
+/// here. The sample has nothing on a plane: it does not prove plane ids.
 #[test]
 fn the_sample_board_s_side_ids_agree_with_their_bytes() {
     let doc = PcbDoc::open(sample("simple.PcbDoc")).unwrap();
@@ -50,6 +50,33 @@ fn the_sample_board_s_side_ids_agree_with_their_bytes() {
     assert!(disagree.is_empty(), "{disagree:?}");
     // The check ran: the sample's items carry side ids.
     assert!(doc.primitives.tracks.iter().any(|t| t.common.layer_id != 0));
+}
+
+/// #86 (spec test 13): the sample board's stack comes from its V9 rows,
+/// gives the copper order its legacy chain gives, with saved ids, and
+/// notes no disagreement; its thickness comes from the rows.
+#[test]
+fn the_sample_stack_from_its_rows_matches_its_chain() {
+    use altium_format::pcb::{Layer, StackFamily};
+    let doc = PcbDoc::open(sample("simple.PcbDoc")).unwrap();
+    let stack = &doc.board.stack;
+    assert_eq!(stack.family, Some(StackFamily::V9));
+    assert!(stack.notes.is_empty(), "{:?}", stack.notes);
+    let copper: Vec<Layer> = doc.board.copper_stack.iter().map(|(l, _)| *l).collect();
+    assert_eq!(copper, [Layer::TOP, Layer::BOTTOM]);
+    let ids: Vec<u32> = (stack.rows.iter())
+        .filter(|r| r.layer.is_some())
+        .map(|r| r.layer_id)
+        .collect();
+    assert_eq!(ids, [0x0100_0001, 0x0100_FFFF]);
+    let mut report = Report::default();
+    let board = signex_altium_convert::pcb::convert(&doc, &mut report).expect("converts");
+    let stackup = board.stackup.as_ref().expect("a stack from the rows");
+    assert_eq!(stackup.copper_count(), 2);
+    assert!((board.thickness - stackup.total_thickness_mm()).abs() < 1e-9);
+    let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+    assert!(!codes.contains(&"pcb.stack_note"), "{codes:?}");
+    assert!(!codes.contains(&"pcb.stack_refused"), "{codes:?}");
 }
 
 #[test]
