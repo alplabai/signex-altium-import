@@ -222,18 +222,146 @@ fn a_placed_comment_of_value_with_no_value_leaves_the_value_empty() {
     }
 }
 
-/// A sheet `Value` answers the component's `=Value`, as today (Open 4).
+/// #100: a component's `=Value` is answered by its own `Value` only, as
+/// the format's compiled value: a sheet or project `Value` does not
+/// answer it (before #100 the sheet's did).
 #[test]
-fn a_sheet_value_answers_a_placed_comment_of_value() {
+fn a_sheet_or_project_value_does_not_answer_a_placed_comment_of_value() {
     let doc = SchDoc {
         components: vec![placed("U7", vec![comment("=Value", false)])],
         parameters: parameters(&[("Value", "from sheet")]),
         ..Default::default()
     };
+    let opts = SchOptions {
+        project_parameters: vec![("Value".into(), "from the project".into())],
+        ..Default::default()
+    };
+    for opts in [SchOptions::default(), opts] {
+        let mut report = Report::default();
+        let out = convert(&doc, &opts, &mut report);
+        assert_eq!(out.symbols[0].value, "");
+        assert_eq!(codes(&report), ["sch.comment_value_unset"]);
+    }
+    // Text that is no component's still reads the sheet's Value.
+    let mut label = doc.clone();
+    label.components.clear();
+    label.shapes = vec![Shape::Label(text("=Value"))];
+    let mut report = Report::default();
+    let out = convert(&label, &SchOptions::default(), &mut report);
+    let shown: Vec<&str> = (out.text_notes.iter()).map(|t| t.text.as_str()).collect();
+    assert!(shown.contains(&"from sheet"), "{shown:?}");
+}
+
+/// #100: several parts with no value yet are one line for the sheet,
+/// naming them (up to eight, then "and N more").
+#[test]
+fn parts_with_no_value_yet_are_one_line_per_sheet() {
+    let doc = |n: usize| SchDoc {
+        components: (1..=n)
+            .map(|i| placed(&format!("U{i}"), vec![comment("=Value", false)]))
+            .collect(),
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    let out = convert(&doc(3), &SchOptions::default(), &mut report);
+    assert!(out.symbols.iter().all(|s| s.value.is_empty()));
+    assert_eq!(codes(&report), ["sch.comment_value_unset"]);
+    let item = &report.items()[0];
+    assert_eq!(
+        item.message,
+        "3 parts have no value yet (Comment is =Value and no Value parameter; their values are left empty): U1, U2, U3"
+    );
+    assert_eq!(item.detail["owners"], serde_json::json!(["U1", "U2", "U3"]));
+    assert_eq!(item.detail["items"], 3);
+    let mut report = Report::default();
+    convert(&doc(10), &SchOptions::default(), &mut report);
+    assert_eq!(report.items().len(), 1);
+    assert!(
+        report.items()[0].message.ends_with("U7, U8 and 2 more"),
+        "{}",
+        report.items()[0].message
+    );
+}
+
+/// #100: a library's symbols with no value yet are one line, naming them.
+#[test]
+fn symbols_with_no_value_yet_are_one_line_per_library() {
+    let symbol = |name: &str| Component {
+        lib_reference: name.into(),
+        ..component(&[("Comment", "=Value")])
+    };
+    let lib = SchLib {
+        components: vec![
+            symbol("RX"),
+            symbol("RY"),
+            component(&[("Comment", "=Valu")]),
+        ],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    symbol_file(&lib, "lib", &mut report);
+    assert_eq!(
+        codes(&report),
+        ["symbol.comment_value_unset", "symbol.reference_unresolved"]
+    );
+    let item = &report.items()[0];
+    assert!(
+        item.message.starts_with("2 symbols have no value yet"),
+        "{}",
+        item.message
+    );
+    assert!(item.message.ends_with(": RX, RY"), "{}", item.message);
+    assert_eq!(item.detail["owners"], serde_json::json!(["RX", "RY"]));
+}
+
+/// #100: `=Description` reads the component's own description after its
+/// parameters, before the sheet's; on a library symbol too.
+#[test]
+fn description_is_the_component_s_own_after_its_parameters() {
+    let with_description = |list: &[(&str, &str)]| Component {
+        description: "IC BUS BUFFER".into(),
+        ..component(list)
+    };
+    let doc = SchDoc {
+        components: vec![with_description(&[("Comment", "=Description")])],
+        parameters: parameters(&[("Description", "from the sheet")]),
+        ..Default::default()
+    };
     let mut report = Report::default();
     let out = convert(&doc, &SchOptions::default(), &mut report);
-    assert_eq!(out.symbols[0].value, "from sheet");
+    assert_eq!(out.symbols[0].value, "IC BUS BUFFER");
     assert!(report.is_empty(), "{report}");
+    // Its own parameter of that name comes first.
+    let own = with_description(&[("Comment", "=Description"), ("Description", "own")]);
+    let (out, _) = sheet(own, &SchOptions::default());
+    assert_eq!(out.symbols[0].value, "own");
+    let lib = SchLib {
+        components: vec![with_description(&[("Comment", "=Description")])],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    let file = symbol_file(&lib, "lib", &mut report);
+    assert_eq!(file.symbols[0].comment, "IC BUS BUFFER");
+    assert!(report.is_empty(), "{report}");
+}
+
+/// #100: a `=Name` other than Value that nothing answers keeps its
+/// warning, one per reference.
+#[test]
+fn another_unresolved_name_keeps_its_warning() {
+    let doc = SchDoc {
+        components: vec![
+            placed("U1", vec![comment("=PartNo", false)]),
+            placed("U2", vec![comment("=PartNo", false)]),
+        ],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    convert(&doc, &SchOptions::default(), &mut report);
+    assert_eq!(
+        codes(&report),
+        ["sch.reference_unresolved", "sch.reference_unresolved"]
+    );
 }
 
 /// A unit whose Comment is the marker is a unit with a blank Comment: the

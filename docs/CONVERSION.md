@@ -58,15 +58,20 @@ Each approximation is also counted in the run's report.
 
 **Parameter references.** A text `=Name` or `="Name With Spaces"` shows the
 value of the parameter of that name, case ignored. Component texts look at
-the component's own parameters first, then the sheet's, then the project's;
-sheet text looks at the sheet's and the project's; a library symbol and a
-library part have only their own. A value that is a reference itself is
+the component's own parameters first, then (for `Description`) the
+component's own description, then the sheet's parameters, then the
+project's (#100); a component's `Value` is its own only, as the source's
+compiled value: a sheet or project `Value` never answers a component's
+`=Value`. Sheet text looks at the sheet's and the project's; a library
+symbol and a library part have only their own (and their description). A value that is a reference itself is
 followed. A reference nothing answers stays as it is written and is reported
 (`sch.reference_unresolved`, `symbol.reference_unresolved`,
 `part.reference_unresolved`); a title block field that holds one stays empty.
 A component `Comment` that refers to `Value` (directly or through a chain)
 when nothing it can look up answers that name is the source's "no value yet"
-marker: the symbol or part gets no value from it, and it is reported as info
+marker: the symbol or part gets no value from it (never the text `=Value`,
+the library reference or the description), and it is reported as info,
+once per library or sheet naming the symbols or parts
 (`symbol.comment_value_unset`, `sch.comment_value_unset`), not as a loss.
 
 **Text on a sheet.**
@@ -742,6 +747,18 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Comment `=Value` and other references (#100).** A placed part's
+  `=Value` was answered by a sheet or project `Value` when the part had
+  none of its own; it is now answered by the part's own `Value` only, as
+  the source's compiled value, so such a part gets no value and is
+  reported. `=Description` now reads the component's own description
+  after its parameters and before the sheet's. The "no value yet" report
+  is one line per library or sheet naming its symbols or parts ("3 parts
+  have no value yet (...): U1, U2, U3"), was one line per symbol or part
+  ("Comment is =Value and the part has no Value; its value is left
+  empty"). Other unresolved references keep their warning. The legacy
+  goldens do not change.
+
 - **Board dimensions (#97, #83).** A board's dimensions were skipped
   without a word. Linear dimensions along a quarter turn or their own
   points and radial ones are now imported, on their layer, Mechanical 17
@@ -1312,7 +1329,7 @@ rule; a free pad names none.
 | `symbol.reference_unresolved` | approximated | A parameter reference in a library symbol names none of its parameters; its text is kept (detail `reference`, `owner`) |
 | `symbol.pin_numbers_split` | approximated | A library pin listing several pads written as one stacked pin per pad, the first drawn (detail `pin`, `pads`) |
 | `symbol.pin_number_duplicate` | approximated | A pad of a split library pin is also another pin's number in its unit and mode (detail `pin`, `number`) |
-| `symbol.comment_value_unset` | info | A library symbol's `Comment` refers to `Value` and it has no Value, the source's "no value yet"; the symbol keeps the default comment (detail `owner`) |
+| `symbol.comment_value_unset` | info | Library symbols whose `Comment` refers to `Value` and which have no Value, the source's "no value yet"; each keeps the default comment. One line per library naming them (#100; detail `owners`, `owner` for one, `items`) |
 | `footprint.text_sanitized` | approximated | Control characters or a triple apostrophe in a pad number replaced |
 | `part.pin_map_unread` | error | A footprint model has a pin map this reader cannot decode; part skipped |
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
@@ -1344,7 +1361,7 @@ rule; a free pad names none.
 | `sch.overline_names_joined` | approximated | Two source names written as one overlined name on a sheet, so Signex joins nets the source keeps apart: net names together, and the entries of one harness together (detail `written`, `names`, and `harness` for entries); in a project also across sheets, for power ports, off-sheet connectors and global ports (#65; detail `written`, `names`, `sheets`: each name's sheets) |
 | `sch.overline_kept` | approximated | An overlined name kept with its backslashes: without them only spaces are left (detail `text`) |
 | `sch.pin_number_duplicate` | approximated | A pad of a split pin is also another pin's number in its unit and mode (detail `pin`, `number`) |
-| `sch.comment_value_unset` | info | A placed part's `Comment` refers to `Value` and nothing answers it, the source's "no value yet"; the Comment counts as blank (detail `owner`) |
+| `sch.comment_value_unset` | info | Placed parts whose `Comment` refers to `Value` and which have no Value of their own, the source's "no value yet"; the Comment counts as blank. One line per sheet naming them (#100; detail `owners`, `owner` for one, `items`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
 | `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is only a field (detail `owner`, `parameter`) |
