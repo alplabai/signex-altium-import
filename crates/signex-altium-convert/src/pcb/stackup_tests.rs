@@ -8,8 +8,8 @@ use signex_types::pcb::PcbBoard;
 use signex_types::pcb_stack::StackLayerKind;
 
 use super::*;
-use crate::pcb::convert;
 use crate::pcb::tests::one_pad_board;
+use crate::pcb::{ConvertError, convert};
 
 const V9: &str = "|V9_MASTERSTACK_ID={M}|\
     V9_STACK_LAYER0_LAYERID=16973832|V9_STACK_LAYER0_NAME=Top Paste|\
@@ -287,6 +287,71 @@ fn mid_31_in_the_rows_is_a_stack_layer() {
         .map(|i| i.detail.clone())
         .collect();
     assert_eq!(read, [serde_json::json!({ "family": "V9", "copper": 3 })]);
+}
+
+/// A one-pad board whose V9 rows are Top, Mid 1 .. Mid `mids`, Bottom,
+/// with one track on Mid 20 and one on Bottom.
+fn v9_board_of(mids: u32) -> apcb::PcbDoc {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let mut ids = vec![(0x0100_0001, "Top".to_string())];
+    ids.extend((1..=mids).map(|n| (0x0100_0001 + n, format!("Mid {n}"))));
+    ids.push((0x0100_FFFF, "Bottom".to_string()));
+    let mut header = String::from("|V9_MASTERSTACK_ID={M}|");
+    for (n, (id, name)) in ids.iter().enumerate() {
+        header.push_str(&format!(
+            "V9_STACK_LAYER{n}_LAYERID={id}|V9_STACK_LAYER{n}_NAME={name}|V9_STACK_LAYER{n}_COPTHICK=1.4mil|"
+        ));
+    }
+    doc.board.params = Params::parse(header.as_bytes());
+    doc.board.stack = read_stack(&doc.board.params);
+    doc.board.copper_stack = doc.board.stack.copper();
+    let track = |layer: Layer, id: u32, y: f64| apcb::Track {
+        common: apcb::Common {
+            layer,
+            layer_id: id,
+            ..Default::default()
+        },
+        a: Pt::new(0.0, y),
+        b: Pt::new(50.0, y),
+        width: 5.0,
+    };
+    doc.primitives.tracks.extend([
+        track(Layer(21), 0x0100_0015, 0.0),
+        track(Layer::BOTTOM, 0x0100_FFFF, 100.0),
+    ]);
+    doc
+}
+
+/// #86 "report and refuse past 32 copper layers": 40 copper rows (Top,
+/// Mid 1 .. Mid 38, Bottom) are read whole and the board is refused with
+/// the count and the limit, never cut down to 32 with copper moved onto
+/// another layer. 32 rows still convert, each track on its own layer.
+#[test]
+fn forty_copper_rows_refuse_the_board() {
+    let doc = v9_board_of(38);
+    assert_eq!(doc.board.copper_stack.len(), 40, "every row is read");
+    assert_eq!(doc.board.copper_stack[39].0, Layer::BOTTOM);
+    let err = convert(&doc, &mut Report::default()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ConvertError::TooManyCopperLayers { count: 40, max: 32 }
+        ),
+        "{err:?}"
+    );
+
+    let doc = v9_board_of(30);
+    assert_eq!(doc.board.copper_stack.len(), 32);
+    let board = convert(&doc, &mut Report::default()).expect("32 layers fit");
+    let names: Vec<&str> = board.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(
+        (names[0], names[30], names[31]),
+        ("TopCopper", "Inner30Copper", "BottomCopper")
+    );
+    let on: Vec<&str> = board.segments.iter().map(|s| s.layer.as_str()).collect();
+    assert!(on.contains(&"Inner20Copper"), "{on:?}");
+    assert!(on.contains(&"BottomCopper"), "{on:?}");
+    assert_eq!(on.len(), 2, "{on:?}");
 }
 
 /// A board of Top, Mid 31, Bottom (V9 rows) with drill pairs `pairs`
