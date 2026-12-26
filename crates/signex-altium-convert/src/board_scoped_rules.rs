@@ -435,6 +435,45 @@ mod tests {
         assert!(!codes(&report).contains(&"pcb.mask_rule_bottom_unheld"));
     }
 
+    /// What a narrow rule's pads cannot take is said once per rule, with
+    /// the rule's name: its separate bottom value where it covers a
+    /// drilled pad, a paste field that does not read.
+    #[test]
+    fn a_narrow_rule_reports_what_its_pads_cannot_take() {
+        let mut doc = two_pads(
+            SOLDER_MASK_EXPANSION,
+            &[
+                "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=4mil",
+                "|NAME=Pads|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil\
+                 |USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=2mil",
+            ],
+        );
+        let p = &mut doc.primitives.pads[1];
+        (p.common.layer, p.hole, p.plated) = (Layer::MULTI_LAYER, 10.0, true);
+        let (_, report) = converted(&doc);
+        let bottom: Vec<&crate::report::Item> = (report.items().iter())
+            .filter(|i| i.code == "pcb.mask_rule_bottom_unheld")
+            .collect();
+        assert_eq!(bottom.len(), 1, "{:?}", codes(&report));
+        assert_eq!(bottom[0].detail["scoped_rule"], "Pads");
+        assert_eq!(bottom[0].detail["count"], 1);
+
+        let doc = two_pads(
+            PASTE_MASK_EXPANSION,
+            &[
+                "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil",
+                "|NAME=Odd|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil|USEPASTE=maybe",
+            ],
+        );
+        let (_, report) = converted(&doc);
+        let unread: Vec<&crate::report::Item> = (report.items().iter())
+            .filter(|i| i.code == "pcb.paste_rule_field_unread")
+            .collect();
+        assert_eq!(unread.len(), 1, "{:?}", codes(&report));
+        assert_eq!(unread[0].detail["scoped_rule"], "Odd");
+        assert_eq!(unread[0].detail["fields"], serde_json::json!(["USEPASTE"]));
+    }
+
     /// The board and the per-pad choice read ENABLED and PRIORITY one way:
     /// a narrow rule enabled by `YES` at priority `1.0` makes the board
     /// scoped, and the GND pad takes it.
