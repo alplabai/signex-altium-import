@@ -507,7 +507,7 @@ They have no form a board places today:
 | Free plain region on a layer that is not copper | As a fill there: a `poly` board drawing, an outline only (reported). One whose outline was not read whole is reported, not imported. |
 | Region with fewer than 3 points, a free board cutout (the import writes no board sketch yet), a footprint region on a plane or the multi-layer, any other region not imported | Reported, not imported, with the reason (`reason`). **Open** (the conversion's choice, #58): a plain region on the multi-layer, free or owned, stays dropped. |
 | Arc on another layer, outside a footprint | A board arc from start to end with the angle rising in the Y-down board frame, so start and end swap for the Y flip |
-| Mechanical layer | Courtyard, assembly (`*Fab`) or outline by its name, else `MechanicalN` |
+| Mechanical layer | Courtyard, assembly (`*Fab`) or outline by its name, else `MechanicalN`. A board lists each `MechanicalN` in its layer table (signex #3133), after the copper rows, which keep their ids and order: every one an item is on (a board drawing, text, arc or dimension, or a footprint's drawing), and every one the source names in words of its own (not its default `Mechanical N`) though nothing is on it. The source's own name is the row's display name; the row has no layer type, as a native board's non-copper rows. So Signex counts the layer as the board's and names none as missing when a footprint is placed. The technical layers (silkscreen, mask, paste, courtyard, fab, outline) need no row: every board has them. |
 | Drill drawing, drill guide | `DrillDrawing`, `Notes` |
 | Any other layer | `Unmapped<n>`, reported |
 | Board shape | board outline (arc edges flattened) |
@@ -686,6 +686,14 @@ requires parameters the part lacks, one `info` item lists them
 (`part.template_incomplete`).
 
 ## Behaviour changes
+
+- **Mechanical layers in the board's layer table (signex #3133).** A
+  converted board listed its copper layers only, so Signex did not count
+  its mechanical layers as the board's and named them as missing when a
+  footprint was placed. Each mechanical layer an item is on, or that the
+  source names in its own words, is now a row after the copper, with the
+  source's name as its display name. Copper rows keep their ids and
+  order.
 
 - **Notes, parameter sets and blankets (#78).** Notes (209), parameter
   sets (43) and blankets (225) were each reported as "schematic record
