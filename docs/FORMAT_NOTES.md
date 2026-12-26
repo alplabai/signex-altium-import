@@ -553,7 +553,8 @@ From the clean-side spec of #97 (`crates/altium-format/src/pcb_dimensions.rs`).
 - A record: one byte, the kind; one byte, always 0, kept unread; a `u32`
   length L; L bytes of property text ending in a NUL (L counts it). No
   second length inside. The walk stops when fewer than 6 bytes remain or
-  L runs past the stream, keeping the records before.
+  L runs past the stream, keeping the records before and counting the
+  bytes left unread for a report; at most 100 000 records are read.
 - The text is the usual `|KEY=VALUE` list, Windows-1252, the first of a
   repeated key winning. `UNICODE=EXISTS` is a marker only. A
   `UNICODE__<KEY>` list of decimal UTF-16 units replaces `<KEY>` only when
@@ -567,9 +568,12 @@ From the clean-side spec of #97 (`crates/altium-format/src/pcb_dimensions.rs`).
   `V7_LAYER`, `DIMENSIONLAYER`, `LAYER` that parses as a layer token. A
   dimension on Mechanical 17 and up may store the token directly
   (`LAYER=MECHANICAL24`) or as `LAYER=MECHANICAL16` with the exact token
-  in `LAYER_V7`; both are read, and the second is no disagreement.
-- References: `REFERENCES_COUNT`, then per i `REFERENCE<i>POINTX/Y` (the
-  measured point, always kept), `REFERENCE<i>OBJECTSTRING` (wins) or
+  in `LAYER_V7`; both are read, and the second is no disagreement where
+  the exact-layer key (`LAYER_V7`, `DIMENSIONLAYER_V7`, `V7_LAYER`) wins.
+- References: `REFERENCES_COUNT`, not trusted: the reader stops at the
+  first index with neither X nor Y, and takes no more than the record has
+  pairs. Per i `REFERENCE<i>POINTX/Y` (the measured point; one of the two
+  missing is marked, never read as 0), `REFERENCE<i>OBJECTSTRING` (wins) or
   `REFERENCE<i>OBJECTID` (1 arc, 2 pad, 3 via, 4 track, 5 text, 6 fill,
   11 region, 25 board outline, -1 none), `REFERENCE<i>PRIM` (index in
   that family's stream as read; -1 none), `REFERENCE<i>ANCHOR`.

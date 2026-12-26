@@ -373,6 +373,268 @@ fn an_import_with_dimensions_stays_editable() {
         assert!(d.drawing().is_some(), "{d:?}");
     }
     let text = SnxPcb::new(board).write_string().expect("writes");
+    // No dimension is written as a kind Signex does not hold (the slot such
+    // a kind would take is `unknown_kind`).
+    assert!(!text.contains("unknown_kind"), "{text}");
     let back = SnxPcb::parse(&text).expect("reads back").board;
     assert_eq!(back.free.dimensions.len(), 2);
+}
+
+fn dropped_lines(report: &Report) -> Vec<&crate::report::Item> {
+    (report.items().iter())
+        .filter(|i| i.code == "pcb.dimension_dropped")
+        .collect()
+}
+
+fn look_lines(report: &Report) -> Vec<&str> {
+    (report.items().iter())
+        .filter(|i| i.code == "pcb.dimension_look")
+        .map(|i| i.message.as_str())
+        .collect()
+}
+
+/// A dimension storage that does not read keeps the board and is said
+/// once.
+#[test]
+fn an_unread_dimension_storage_keeps_the_board() {
+    let doc = PcbDoc {
+        dimension_storage: DimensionStorage {
+            unread: true,
+            error: Some("bad sector chain".into()),
+            ..DimensionStorage::default()
+        },
+        ..PcbDoc::default()
+    };
+    let (dims, report) = run(doc);
+    assert!(dims.is_empty());
+    let dropped = dropped_lines(&report);
+    assert_eq!(dropped.len(), 1);
+    assert!(
+        dropped[0].message.contains("dimension storage not read"),
+        "{}",
+        dropped[0].message
+    );
+}
+
+/// A stream cut short keeps the dimensions read before the cut and says
+/// how many bytes it did not read.
+#[test]
+fn a_cut_dimension_stream_keeps_its_records_and_reports() {
+    fn record(kind: u8, text: &[u8]) -> Vec<u8> {
+        let mut payload = text.to_vec();
+        payload.push(0);
+        let mut out = vec![kind, 0];
+        out.extend((payload.len() as u32).to_le_bytes());
+        out.extend(payload);
+        out
+    }
+    let linear = b"|LAYER=MECHANICAL1|DIMENSIONKIND=1|TEXTX=0mil|TEXTY=100mil|\
+REFERENCES_COUNT=2|REFERENCE0POINTX=0mil|REFERENCE0POINTY=0mil|\
+REFERENCE1POINTX=1000mil|REFERENCE1POINTY=0mil|";
+    let mut cut = record(1, linear);
+    cut.truncate(10);
+    let data = [record(1, linear), cut].concat();
+    let (records, storage) = altium_format::pcb_dimensions::dimensions_from(Ok(Some(data)));
+    let (dims, report) = run(PcbDoc {
+        dimensions: records,
+        dimension_storage: storage,
+        ..PcbDoc::default()
+    });
+    assert_eq!(dims.len(), 1);
+    let dropped = dropped_lines(&report);
+    assert_eq!(dropped.len(), 1);
+    assert!(
+        dropped[0].message.contains("10 bytes"),
+        "{}",
+        dropped[0].message
+    );
+    assert_eq!(dropped[0].detail["bytes_unread"], 10);
+}
+
+/// A linear dimension with a measured point missing its x or y is not
+/// placed at (0, 0): it is dropped and reported.
+#[test]
+fn a_dimension_missing_a_needed_point_is_dropped() {
+    let mut d = linear_dim(
+        Pt::new(0.0, 0.0),
+        Pt::new(1000.0, 0.0),
+        Pt::new(0.0, 100.0),
+        0.0,
+    );
+    d.refs_point_missing = vec![1];
+    let (dims, report) = run_dims(vec![d]);
+    assert!(dims.is_empty());
+    let dropped = dropped_lines(&report);
+    assert_eq!(dropped.len(), 1);
+    assert!(
+        dropped[0].message.contains("no x or y"),
+        "{}",
+        dropped[0].message
+    );
+}
+
+/// A manual text place skipped for a missing x or y is a look loss; the
+/// value sits beside the line.
+#[test]
+fn a_manual_text_place_missing_a_coordinate_is_said() {
+    let mut d = linear_dim(
+        Pt::new(0.0, 0.0),
+        Pt::new(1000.0, 0.0),
+        Pt::new(0.0, 100.0),
+        0.0,
+    );
+    d.text_position = "Manual".into();
+    d.texts_unplaced = vec![1];
+    let (dims, report) = run_dims(vec![d]);
+    assert_eq!(dims.len(), 1);
+    assert_eq!(dims[0].text_at, dims[0].above_text_at());
+    let looks = look_lines(&report);
+    assert!(
+        looks.iter().any(|m| m.contains("manual text place")),
+        "{looks:?}"
+    );
+}
+
+/// A radial dimension whose arc resolves is placed, and the lost link to
+/// its arc is said once per import.
+#[test]
+fn a_radial_dimension_says_it_does_not_follow_its_arc() {
+    let arc = apcb::Arc {
+        center: Pt::new(1000.0, 1000.0),
+        radius: 100.0,
+        end: 360.0,
+        width: 10.0,
+        common: apcb::Common {
+            layer: Layer::from_name("MECHANICAL2").unwrap(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let d = Dimension {
+        kind: 3,
+        layer: Layer::from_name("MECHANICAL2"),
+        refs: vec![
+            DimRef {
+                point: Pt::new(1000.0, 1000.0),
+                object: RefObject::Arc,
+                prim: Some(0),
+                anchor: 1,
+            },
+            free(1000.0, 1300.0),
+        ],
+        ..Dimension::default()
+    };
+    let mut doc = PcbDoc {
+        dimensions: vec![d.clone(), d],
+        ..PcbDoc::default()
+    };
+    doc.primitives.arcs.push(arc);
+    let (dims, report) = run(doc);
+    assert_eq!(dims.len(), 2);
+    let follows: Vec<_> = look_lines(&report)
+        .into_iter()
+        .filter(|m| m.contains("does not follow its arc"))
+        .collect();
+    assert_eq!(follows.len(), 1, "{follows:?}");
+}
+
+/// A stroke font other than the default and a text stroke width each
+/// give one look line per kind per import.
+#[test]
+fn a_stroke_font_and_text_stroke_width_are_said_once() {
+    let mut d = linear_dim(
+        Pt::new(0.0, 0.0),
+        Pt::new(1000.0, 0.0),
+        Pt::new(0.0, 100.0),
+        0.0,
+    );
+    d.font = "SERIF".into();
+    d.text_line_width = Some(10.0);
+    let mut sans = d.clone();
+    sans.font = "SANSSERIF".into();
+    let (_, report) = run_dims(vec![d, sans]);
+    let looks = look_lines(&report);
+    assert_eq!(
+        looks.iter().filter(|m| m.contains("stroke font")).count(),
+        1,
+        "{looks:?}"
+    );
+    assert_eq!(
+        looks.iter().filter(|m| m.contains("stroke width")).count(),
+        1,
+        "{looks:?}"
+    );
+}
+
+/// A dimension on copper, the multi-layer or the drill guide is never
+/// placed as board artwork: dropped and reported with its layer. One on
+/// an overlay is placed.
+#[test]
+fn a_dimension_off_the_drawing_layers_is_dropped() {
+    let on = |layer: Layer, token: &str| {
+        let mut d = linear_dim(
+            Pt::new(0.0, 0.0),
+            Pt::new(1000.0, 0.0),
+            Pt::new(0.0, 100.0),
+            0.0,
+        );
+        d.layer = Some(layer);
+        d.layer_token = token.into();
+        d
+    };
+    let (dims, report) = run_dims(vec![
+        on(Layer::MULTI_LAYER, "MULTILAYER"),
+        on(Layer::TOP, "TOP"),
+        on(Layer::DRILL_GUIDE, "DRILLGUIDE"),
+        on(Layer(2), "MID1"),
+        on(Layer::TOP_OVERLAY, "TOPOVERLAY"),
+    ]);
+    assert_eq!(dims.len(), 1);
+    assert_eq!(dims[0].layer, "TopSilkscreen");
+    let dropped = dropped_lines(&report);
+    assert_eq!(dropped.len(), 4);
+    let layers: Vec<_> = dropped.iter().map(|i| i.detail["layer"].clone()).collect();
+    for token in ["MULTILAYER", "TOP", "DRILLGUIDE", "MID1"] {
+        assert!(layers.contains(&serde_json::json!(token)), "{layers:?}");
+    }
+}
+
+/// Along its own points reversed (its direction + 180 degrees) a linear
+/// dimension is aligned too: the same measured length.
+#[test]
+fn a_linear_dimension_along_its_points_reversed_is_aligned() {
+    let along = (500.0f64).atan2(1000.0).to_degrees() + 180.0;
+    let d = linear_dim(
+        Pt::new(0.0, 0.0),
+        Pt::new(1000.0, 500.0),
+        Pt::new(0.0, 100.0),
+        along,
+    );
+    let (dims, report) = run_dims(vec![d]);
+    assert!(dropped_lines(&report).is_empty());
+    assert_eq!(dims[0].kind, DimensionKind::Aligned);
+    let length = (1000.0f64).hypot(500.0) * 0.0254;
+    assert!(close(dims[0].value_mm(), length), "{}", dims[0].value_mm());
+}
+
+/// A text turned by just under a full turn is not turned.
+#[test]
+fn a_text_angle_near_a_full_turn_is_not_turned() {
+    let mut d = linear_dim(
+        Pt::new(0.0, 0.0),
+        Pt::new(1000.0, 0.0),
+        Pt::new(0.0, 100.0),
+        0.0,
+    );
+    d.text_position = "Manual".into();
+    d.texts = vec![DimText {
+        at: Pt::new(500.0, 150.0),
+        angle: 359.995,
+        ..DimText::default()
+    }];
+    let mut below = d.clone();
+    below.texts[0].angle = -0.005;
+    let (_, report) = run_dims(vec![d, below]);
+    let looks = look_lines(&report);
+    assert!(looks.iter().all(|m| !m.contains("turned")), "{looks:?}");
 }

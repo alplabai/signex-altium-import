@@ -9,8 +9,8 @@
 
 use std::collections::BTreeSet;
 
-use altium_format::pcb::PcbDoc;
-use altium_format::pcb_dimensions::{DimRef, Dimension, RefObject};
+use altium_format::pcb::{Layer, PcbDoc};
+use altium_format::pcb_dimensions::{DimRef, DimText, Dimension, DimensionStorage, RefObject};
 use altium_format::sch::Pt;
 use signex_types::pcb_dimension::{DIMENSION_MAX_PRECISION, LinearDimension};
 use signex_types::pcb_dimension_kind::DimensionKind;
@@ -56,14 +56,19 @@ pub(super) fn add_dimensions(
     dimensions: &mut Vec<LinearDimension>,
     report: &mut Report,
 ) {
+    report_storage(&doc.dimension_storage, report);
     let mut looks: BTreeSet<(&'static str, &'static str)> = BTreeSet::new();
     for (index, d) in doc.dimensions.iter().enumerate() {
         let kind = kind_name(d.kind);
-        let dropped = |why: String, report: &mut Report| {
+        let dropped = |why: String, layer: Option<&str>, report: &mut Report| {
+            let mut detail = serde_json::json!({ "kind": d.kind, "record": index });
+            if let Some(layer) = layer {
+                detail["layer"] = serde_json::json!(layer);
+            }
             report.warn_detail(
                 "pcb.dimension_dropped",
                 format!("{kind} dimension not imported: {why}"),
-                serde_json::json!({ "kind": d.kind, "record": index }),
+                detail,
             );
         };
         let Some(layer) = d.layer else {
@@ -74,10 +79,26 @@ pub(super) fn add_dimensions(
             };
             dropped(
                 format!("its layer {token} is not one this importer knows"),
+                None,
                 report,
             );
             continue;
         };
+        if !is_drawing_layer(layer) {
+            let token = if d.layer_token.is_empty() {
+                format!("layer {}", layer.0)
+            } else {
+                d.layer_token.clone()
+            };
+            dropped(
+                format!(
+                    "it is on {token}, not a mechanical, overlay or drawing layer, and is never placed as copper or other board artwork"
+                ),
+                Some(token.as_str()),
+                report,
+            );
+            continue;
+        }
         if d.layer_disagrees {
             report.warn_detail(
                 "pcb.dimension_layer_disagrees",
@@ -95,10 +116,16 @@ pub(super) fn add_dimensions(
         let (kind_of, start, end) = match placed {
             Ok(p) => p,
             Err(why) => {
-                dropped(why, report);
+                dropped(why, None, report);
                 continue;
             }
         };
+        if d.kind == 3 && d.refs.first().is_some_and(|r| circle(r, doc).is_some()) {
+            looks.insert((
+                kind,
+                "does not follow its arc or pad after the import: Signex keeps no link to it",
+            ));
+        }
         let mut dim = LinearDimension::new(Uuid::new_v4(), start, end, 0.0);
         dim.kind = kind_of;
         dim.layer = names.of(layer);
@@ -123,6 +150,43 @@ pub(super) fn add_dimensions(
     }
 }
 
+/// A dimension storage that does not read, or reads cut short: said once
+/// each, the records read before a cut kept.
+fn report_storage(storage: &DimensionStorage, report: &mut Report) {
+    if storage.unread {
+        report.warn_detail(
+            "pcb.dimension_dropped",
+            "dimension storage not read: the board's dimensions are not imported",
+            serde_json::json!({ "error": storage.error }),
+        );
+    }
+    if storage.bytes_unread > 0 || storage.record_limit {
+        report.warn_detail(
+            "pcb.dimension_dropped",
+            format!(
+                "dimension storage not read whole: the {} bytes after the last record read are not imported",
+                storage.bytes_unread
+            ),
+            serde_json::json!({
+                "bytes_unread": storage.bytes_unread,
+                "record_limit": storage.record_limit,
+            }),
+        );
+    }
+}
+
+/// A layer a dimension may be drawn on: mechanical, overlay or the drill
+/// drawing. Copper, the multi-layer, the drill guide and the rest are not.
+fn is_drawing_layer(layer: Layer) -> bool {
+    layer.mechanical().is_some()
+        || [
+            Layer::TOP_OVERLAY,
+            Layer::BOTTOM_OVERLAY,
+            Layer::DRILL_DRAWING,
+        ]
+        .contains(&layer)
+}
+
 type Placed = Result<(DimensionKind, Point, Point), String>;
 
 /// A linear dimension: horizontal or vertical along a quarter turn,
@@ -137,8 +201,9 @@ fn linear(d: &Dimension, frame: &Frame) -> Placed {
         DimensionKind::Vertical
     } else {
         let own = (b.y - a.y).atan2(b.x - a.x).to_degrees().rem_euclid(360.0);
+        // Its own direction or the reverse: the same measured length.
         let off = (own - angle).rem_euclid(360.0);
-        if !(near(off, 0.0) || near(off, 360.0)) {
+        if ![0.0, 180.0, 360.0].iter().any(|&q| near(off, q)) {
             return Err(format!(
                 "it measures along {angle} degrees, neither a quarter turn nor the direction of its own points, and Signex has no such dimension"
             ));
@@ -153,21 +218,28 @@ fn linear(d: &Dimension, frame: &Frame) -> Placed {
 
 fn two_refs(d: &Dimension) -> Result<[Pt; 2], String> {
     match d.refs.as_slice() {
+        [_, _, ..] if point_missing(d, 0) || point_missing(d, 1) => {
+            Err("a measured point has no x or y".into())
+        }
         [a, b, ..] => Ok([a.point, b.point]),
         _ => Err("it has fewer than two measured points".into()),
     }
 }
 
-/// The circle a radial dimension measures: an arc's or a pad's, by its
-/// index; a free point is a circle of no size.
-fn circle(r: &DimRef, doc: &PcbDoc) -> (Pt, f64) {
+/// Reference `i`'s point has no x or y as read.
+fn point_missing(d: &Dimension, i: usize) -> bool {
+    d.refs_point_missing.contains(&i)
+}
+
+/// The circle a reference names: an arc's or a pad's, by its index;
+/// `None` for a free point or an index that does not resolve.
+fn circle(r: &DimRef, doc: &PcbDoc) -> Option<(Pt, f64)> {
     let p = &doc.primitives;
-    let found = match (&r.object, r.prim) {
+    match (&r.object, r.prim) {
         (RefObject::Arc, Some(i)) => p.arcs.get(i).map(|a| (a.center, a.radius)),
         (RefObject::Pad, Some(i)) => p.pads.get(i).map(|x| (x.position, x.size_top.x / 2.0)),
         _ => None,
-    };
-    found.unwrap_or((r.point, 0.0))
+    }
 }
 
 /// A radial dimension: from the circle's centre to its edge, toward the
@@ -176,11 +248,17 @@ fn radial(d: &Dimension, doc: &PcbDoc, frame: &Frame) -> Placed {
     let Some(first) = d.refs.first() else {
         return Err("it names no circle".into());
     };
-    let (centre, radius) = circle(first, doc);
+    // A free point is a circle of no size.
+    let (centre, radius) = match circle(first, doc) {
+        Some(found) => found,
+        None if point_missing(d, 0) => return Err("its centre point has no x or y".into()),
+        None => (first.point, 0.0),
+    };
     if !(radius.is_finite() && radius > 0.0) {
         return Err("it measures nothing: its circle has no size".into());
     }
-    let toward = (d.refs.get(1).map(|r| r.point))
+    let kink = (d.refs.get(1)).filter(|_| !point_missing(d, 1));
+    let toward = (kink.map(|r| r.point))
         .into_iter()
         .chain(d.text_point)
         .find(|t| (t.x - centre.x).hypot(t.y - centre.y) > 1e-9);
@@ -257,6 +335,20 @@ fn apply_look(
             kind,
             "TrueType font face is shown in Signex's own sans face",
         ));
+    } else {
+        let font = d.font.trim().to_ascii_lowercase();
+        if font == "sansserif" || font == "serif" {
+            looks.insert((
+                kind,
+                "stroke font other than the default is drawn in Signex's own face",
+            ));
+        }
+        if mm_of(d.text_line_width).is_some() {
+            looks.insert((
+                kind,
+                "text stroke width is not kept: Signex draws its text at its own width",
+            ));
+        }
     }
     if d.arrow_position.trim().eq_ignore_ascii_case("outside") {
         looks.insert((kind, "arrows outside its extension lines are drawn inside"));
@@ -292,8 +384,14 @@ fn place_text(
             DimensionTextPosition::Above
         }
     };
-    if let Some(t) = d.texts.first() {
-        if t.angle.rem_euclid(360.0).abs() > ANGLE_TOLERANCE && position == "manual" {
+    if position == "manual" && d.texts_unplaced.contains(&1) {
+        looks.insert((
+            kind,
+            "manual text place with no x or y is placed beside the line",
+        ));
+    }
+    if let Some(t) = first_text(d) {
+        if is_turned(t.angle) && position == "manual" {
             looks.insert((kind, "text turned on its own is drawn along the line"));
         }
         if t.mirror {
@@ -304,7 +402,7 @@ fn place_text(
         dim.text_at = dim.above_text_at();
         return;
     }
-    let (Some(t), Some((along, length))) = (d.texts.first(), dim.kind.measure(dim.start, dim.end))
+    let (Some(t), Some((along, length))) = (first_text(d), dim.kind.measure(dim.start, dim.end))
     else {
         dim.text_at = dim.above_text_at();
         return;
@@ -317,6 +415,22 @@ fn place_text(
     let at = frame.world(t.at);
     let (dx, dy) = (at.x - middle.x, at.y - middle.y);
     dim.text_at = Point::new(dx * along.x + dy * along.y, dx * normal.x + dy * normal.y);
+}
+
+/// `TEXT1`, the value's text; `None` when it was skipped for a missing X
+/// or Y (a later text is not the value's).
+fn first_text(d: &Dimension) -> Option<&DimText> {
+    if d.texts_unplaced.contains(&1) {
+        None
+    } else {
+        d.texts.first()
+    }
+}
+
+/// An angle off 0 by more than the tolerance either way, 360 counting as 0.
+fn is_turned(angle: f64) -> bool {
+    let a = angle.rem_euclid(360.0);
+    a > ANGLE_TOLERANCE && a < 360.0 - ANGLE_TOLERANCE
 }
 
 #[cfg(test)]

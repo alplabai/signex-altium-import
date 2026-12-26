@@ -162,3 +162,110 @@ TEXTGAP=10mil|TEXTGAP=99mil|UNICODE=EXISTS|";
     assert!(d.locked);
     assert_eq!(d.text_gap, Some(10.0));
 }
+
+/// A reference count is not trusted: the walk stops at the first index
+/// with neither X nor Y, so a stream of records that claim 256 references
+/// and hold none gives none, and a huge count gives none either.
+#[test]
+fn a_reference_count_alone_builds_no_references() {
+    let one = record(1, b"|REFERENCES_COUNT=256|");
+    let data = one.repeat(100_000);
+    let dims = dimensions_read(Some(&data));
+    assert_eq!(dims.len(), 100_000);
+    assert_eq!(dims.iter().map(|d| d.refs.len()).sum::<usize>(), 0);
+    let huge = record(1, b"|REFERENCES_COUNT=4000000000|LAYER=MECHANICAL1|");
+    assert!(dimensions_read(Some(&huge))[0].refs.is_empty());
+    // Two of three claimed: the walk stops at the third.
+    let two = record(
+        1,
+        b"|REFERENCES_COUNT=3|REFERENCE0POINTX=1mil|REFERENCE0POINTY=2mil|\
+REFERENCE1POINTX=3mil|REFERENCE1POINTY=4mil|",
+    );
+    assert_eq!(dimensions_read(Some(&two))[0].refs.len(), 2);
+}
+
+/// More records than the walk reads: the rest is marked, not silent.
+#[test]
+fn records_past_the_limit_are_marked() {
+    let data = record(1, b"|DIMENSIONKIND=1|").repeat(MAX_RECORDS + 1);
+    let (dims, storage) = dimensions_from(Ok(Some(data)));
+    assert_eq!(dims.len(), MAX_RECORDS);
+    assert!(storage.record_limit);
+    assert!(storage.bytes_unread > 0);
+    assert!(!storage.unread);
+}
+
+/// A stream that does not read keeps the board: no records, marked
+/// unread with its error.
+#[test]
+fn a_stream_that_does_not_read_is_marked_unread() {
+    let (dims, storage) = dimensions_from(Err(crate::error::Error::Malformed(
+        "bad sector chain".into(),
+    )));
+    assert!(dims.is_empty());
+    assert!(storage.unread);
+    assert!(
+        storage
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("bad sector chain"))
+    );
+    let (dims, storage) = dimensions_from(Ok(None));
+    assert!(dims.is_empty());
+    assert_eq!(storage, DimensionStorage::default());
+}
+
+/// A length past the end keeps the records before it and marks the bytes
+/// it did not read; a whole stream marks none.
+#[test]
+fn a_cut_stream_keeps_its_records_and_marks_the_rest() {
+    let mut cut = record(1, b"|DIMENSIONKIND=1|");
+    cut.truncate(cut.len() - 3);
+    let cut_len = cut.len();
+    let data = [record(1, LINEAR), cut].concat();
+    let (dims, storage) = dimensions_from(Ok(Some(data)));
+    assert_eq!(dims.len(), 1);
+    assert_eq!(storage.bytes_unread, cut_len);
+    assert!(!storage.record_limit && !storage.unread);
+    let whole = [record(1, LINEAR), record(3, RADIAL)].concat();
+    assert_eq!(
+        dimensions_from(Ok(Some(whole))).1,
+        DimensionStorage::default()
+    );
+}
+
+/// A reference with only one of X and Y is kept at its index, marked
+/// missing; a text with only one is skipped and named.
+#[test]
+fn a_missing_coordinate_is_marked_not_zero() {
+    let text = b"|REFERENCES_COUNT=2|REFERENCE0POINTX=10mil|\
+REFERENCE1POINTX=30mil|REFERENCE1POINTY=40mil|TEXT1X=5mil|TEXT2X=6mil|TEXT2Y=7mil|";
+    let d = &dimensions_read(Some(&record(1, text)))[0];
+    assert_eq!(d.refs.len(), 2);
+    assert_eq!(d.refs_point_missing, vec![0]);
+    assert_eq!(d.refs[1].point, Pt::new(30.0, 40.0));
+    assert_eq!(d.texts_unplaced, vec![1]);
+    assert_eq!(d.texts.len(), 1);
+    assert_eq!(d.texts[0].at, Pt::new(6.0, 7.0));
+}
+
+/// The Mechanical 16 exact-layer form holds only where an exact-layer key
+/// wins: `DIMENSIONLAYER` on Mechanical 24 beside `LAYER` on Mechanical 16
+/// is a disagreement.
+#[test]
+fn mechanical_16_is_the_exact_form_only_beside_an_exact_key() {
+    let d = &dimensions_read(Some(&record(
+        1,
+        b"|LAYER=MECHANICAL16|DIMENSIONLAYER=MECHANICAL24|",
+    )))[0];
+    assert_eq!(d.layer, Layer::from_name("MECHANICAL24"));
+    assert!(d.layer_disagrees);
+}
+
+/// The stroke font is kept for the converter.
+#[test]
+fn the_stroke_font_is_read() {
+    let d = &dimensions_read(Some(&record(1, b"|FONT=SERIF|USETTFONTS=FALSE|")))[0];
+    assert_eq!(d.font, "SERIF");
+    assert!(!d.truetype);
+}
