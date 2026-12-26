@@ -6,6 +6,7 @@ mod contact_keys;
 mod crossing;
 mod depth;
 mod entry_names;
+mod flag_stubs;
 mod junction;
 mod keys;
 mod line_over;

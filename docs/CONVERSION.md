@@ -170,8 +170,18 @@ display modes other than the one in use.
   the one whose ends come first. Where wires cross at such a label and the other
   one gets a global label of that name, the name makes them one net, and that is
   reported (`sch.harness_label_crossing`). Otherwise the global label goes to
-  the nearest loose end of the wire, pointing away from it, and only when
-  there is none to the entry, pointing away from the connector. Its text is
+  the nearest loose end of the wire, pointing away from it. With none, it
+  goes at the end of a 100 mil stub wire added from a point of the net (a
+  wire end or bend point, the nearest to the entry first), in the first
+  direction where the stub touches nothing (away from the connector, then
+  across, then toward it): no wire, bus or harness line, pin end, junction,
+  label, sheet entry, connector body or symbol body; a junction is added
+  where the stub's start then has three wire ends (#31,
+  `sch.harness_label_stub`, info). Only when no stub is clear does it go on
+  the entry, pointing away from the connector, over its wire
+  (`sch.harness_label_on_wire`). **Open:** the stub's length and direction
+  order are the conversion's choice; symbol bodies are their drawn boxes,
+  without field or pin texts. Its text is
   the net label the sheets already put on that net, so the nets keep matching
   the board, when all sheets agree on one and no other net could claim it;
   otherwise it is `PORT.ENTRY` (`PORT.ENTRY.ENTRY` for a harness in a
@@ -602,6 +612,11 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Harness signal labels on a stub (#31).** Where a signal's net has no
+  loose end, its global label went on the entry, along its wire. It now
+  goes at the end of a short stub wire from a clear point of the net
+  (`sch.harness_label_stub`), and only else on the entry, reported
+  (`sch.harness_label_on_wire`).
 - **Port ends (#31).** On a sheet in metric units a port end touches what
   lies within 2 mil of it, as in the source (0.5 mil, as before, in
   imperial units), and the label is placed on the point the end touched.
@@ -939,6 +954,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
 | `sch.junction_added` | info | A junction added where a wire end, bend point, pin end or power port lies on the middle of a wire, which the source joins there (detail `x`, `y` in mm, `objects`, `wires`: the directions through the point, `crossing`: two or more, so all are one net) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
+| `sch.harness_label_stub` | info | A harness signal's global label placed at the end of an added 100 mil stub: its net has no loose end (detail `name`, `x`, `y` in mm) |
+| `sch.harness_label_on_wire` | approximated | A harness signal's global label placed on its entry, over its wire: no loose end and no clear stub (detail `name`, `harness`, `entry`, `x`, `y` in mm) |
 | `sch.port_end_unmatched` | approximated | A port touches nothing, but an end is within 10 mil of a wire end, pin end or harness point (detail `port`, `distance_mil`: the nearest, `x`, `y` in mm) |
 | `sch.comment_value_unset` | info | A placed part's `Comment` refers to `Value` and nothing answers it, the source's "no value yet"; the Comment counts as blank (detail `owner`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |

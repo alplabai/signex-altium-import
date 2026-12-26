@@ -354,6 +354,9 @@ fn a_label_of_the_same_name_becomes_the_global_one() {
 #[test]
 fn a_label_stays_off_wires_and_parts_at_the_far_end() {
     // A's wire ends on a power port, B's on a port: neither end is free.
+    // A wire of another net boxes both far ends in (left, above A, below
+    // B), so no stub is clear (#31) and the labels fall back to the
+    // entries.
     let sheet = doc(
         &[
             PORT,
@@ -361,10 +364,16 @@ fn a_label_stays_off_wires_and_parts_at_the_far_end() {
             SIGNAL_B,
             "|RECORD=17|Text=VCC|Location.X=80|Location.Y=495|",
             "|RECORD=18|Name=X|Location.X=30|Location.Y=485|Width=50|",
+            "|RECORD=27|LocationCount=4|X1=85|Y1=500|X2=75|Y2=500|X3=75|Y3=480|X4=85|Y4=480|",
         ],
         &[&RIGHT[..], &[WIRE]].concat(),
     );
-    let (out, _) = run(&sheet, &flat());
+    let (out, report) = run(&sheet, &flat());
+    let on_wire = codes(&report);
+    let on_wire = on_wire
+        .iter()
+        .filter(|c| **c == "sch.harness_label_on_wire");
+    assert_eq!(on_wire.count(), 2);
     for (entry, text) in [("A", "P.A"), ("B", "P.B")] {
         let l = out.labels.iter().find(|l| l.text == text).unwrap();
         same(l.position, entry_at(&out, entry));

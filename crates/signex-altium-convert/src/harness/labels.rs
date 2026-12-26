@@ -5,16 +5,22 @@
 use std::collections::{HashMap, HashSet};
 
 use altium_format::sch::{Pin, Pt, SchDoc};
-use altium_format::sch_harness::HarnessConnector;
-use signex_types::schematic::{Label, LabelType, SCHEMATIC_TEXT_MM, SchematicSheet, VAlign};
+use altium_format::sch_harness::{HarnessConnector, HarnessEntry};
+use signex_types::schematic::{
+    Label, LabelType, Point, SCHEMATIC_TEXT_MM, SchematicSheet, VAlign, Wire,
+};
 use uuid::Uuid;
 
 use super::bundles::Bundles;
+use super::stubs::{Clearance, STUB_MM};
 use super::wiring::Wiring;
 use crate::geom::{PointIndex, SegmentIndex, near};
 use crate::report::Report;
-use crate::sch::Frame;
+use crate::sch::{Frame, junction};
 use crate::sheet_text::flag;
+
+const STUB_LABEL: &str =
+    "harness signal flag placed at the end of an added 100 mil stub: its net has no loose end";
 
 /// A point by the whole micrometres Signex compares.
 type Key = (i64, i64);
@@ -38,6 +44,8 @@ pub(super) struct Placer<'a> {
     flags: HashSet<Key>,
     /// The nets that got a label of their own, with its text.
     added: HashSet<(usize, String)>,
+    /// What a flag's stub must keep clear of (#31).
+    clearance: Clearance,
 }
 
 impl<'a> Placer<'a> {
@@ -68,6 +76,7 @@ impl<'a> Placer<'a> {
             written: HashMap::new(),
             flags: HashSet::new(),
             added: HashSet::new(),
+            clearance: Clearance::of(doc, sheet, frame),
         };
         for (i, l) in doc.net_labels.iter().enumerate() {
             if let Some(n) = out.net_at(l.location) {
@@ -91,28 +100,130 @@ impl<'a> Placer<'a> {
         }
     }
 
-    /// Give the net at `points`, one signal's entries, the global name `text`.
-    /// `points` is not empty.
-    pub(super) fn name_net(&mut self, text: String, points: &[Pt], sheet: &mut SchematicSheet) {
+    /// Give the net at `points`, one signal's entries, the global name `text`:
+    /// at a loose end of the net, else at the end of a stub from it (#31),
+    /// else on the entry. `points` is not empty.
+    pub(super) fn name_net(
+        &mut self,
+        text: String,
+        points: &[Pt],
+        sheet: &mut SchematicSheet,
+        report: &mut Report,
+    ) {
         if points.iter().any(|at| self.rename(&text, *at, sheet)) {
             return;
         }
         let free = points.iter().find_map(|at| self.free_end(*at));
-        let (at, turns) = free.unwrap_or_else(|| {
+        // `on` is a point of the net the flag is on.
+        let (label, on) = if let Some((at, turns)) = free {
+            (self.label(text.clone(), at, turns), at)
+        } else if let Some((from, to, turns)) = self.stub_end(points[0]) {
+            self.write_stub(from, to, sheet);
+            let detail = serde_json::json!({ "name": text, "x": to.x, "y": to.y });
+            report.warn_detail("sch.harness_label_stub", STUB_LABEL, detail);
+            let mut label = self.label(text.clone(), from, turns);
+            label.position = to;
+            (label, from)
+        } else {
             // Outwards from the entry, over the wire and off the connector.
-            let turns = match self.wiring.entry_side(points[0]) {
-                0 => 2,
-                2 => 1,
-                3 => 3,
-                _ => 0,
-            };
-            (points[0], turns)
-        });
-        self.added
-            .extend(self.net_at(at).map(|net| (net, text.clone())));
-        let label = self.label(text, at, turns);
+            let at = points[0];
+            self.report_on_wire(&text, at, report);
+            (self.label(text.clone(), at, self.outward(at)), at)
+        };
+        self.added.extend(self.net_at(on).map(|net| (net, text)));
+        self.clearance.add_point(label.position);
         self.note(&label, sheet.labels.len());
         sheet.labels.push(label);
+    }
+
+    /// The quarter turns pointing away from the connector at entry `at`.
+    fn outward(&self, at: Pt) -> u8 {
+        match self.wiring.entry_side(at) {
+            0 => 2,
+            2 => 1,
+            3 => 3,
+            _ => 0,
+        }
+    }
+
+    /// A clear stub for the net at entry `at`: its start (a wire end or
+    /// bend point of the net, the nearest first, ties by x then y), its far
+    /// end on the sheet, and its direction, tried away from the connector
+    /// first, then across, then toward it.
+    fn stub_end(&self, at: Pt) -> Option<(Pt, Point, u8)> {
+        let net = self.net_at(at)?;
+        let ends = self
+            .segments
+            .get(&net)?
+            .iter()
+            .map(|s| self.wiring.segments[*s]);
+        let mut starts: Vec<Pt> = ends.flat_map(|(a, b)| [a, b]).collect();
+        let distance = |p: &Pt| (p.x - at.x).hypot(p.y - at.y);
+        starts.sort_by(|a, b| {
+            let by_place = a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
+            distance(a).total_cmp(&distance(b)).then(by_place)
+        });
+        starts.dedup_by(|a, b| near(*a, *b));
+        let out = self.outward(at);
+        let order = [out, (out + 1) % 4, (out + 3) % 4, (out + 2) % 4];
+        for p in starts {
+            let from = self.frame.world(p);
+            if self.flags.contains(&from.um_key()) {
+                continue;
+            }
+            for turns in order {
+                // Source turns count with y up; the sheet's y runs down.
+                let (dx, dy) =
+                    [(1.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (0.0, 1.0)][usize::from(turns)];
+                let to = Point::new(from.x + dx * STUB_MM, from.y + dy * STUB_MM);
+                if !self.flags.contains(&to.um_key()) && self.clearance.clear(from, to) {
+                    return Some((p, to, turns));
+                }
+            }
+        }
+        None
+    }
+
+    /// Write the stub from `from` (source) to `to`, with a junction at its
+    /// start when three or more wire ends then meet there.
+    fn write_stub(&mut self, from: Pt, to: Point, sheet: &mut SchematicSheet) {
+        let start = self.frame.world(from);
+        sheet.wires.push(Wire {
+            uuid: Uuid::new_v4(),
+            start,
+            end: to,
+            ..Default::default()
+        });
+        self.clearance.add_line(start, to);
+        let key = start.um_key();
+        let ends = sheet.wires.iter().flat_map(|w| [w.start, w.end]);
+        if ends.filter(|p| p.um_key() == key).count() >= 3 {
+            sheet.junctions.push(junction(start));
+        }
+    }
+
+    /// Report a flag put on the entry at `at`, over its wire.
+    fn report_on_wire(&self, text: &str, at: Pt, report: &mut Report) {
+        let connectors = self.doc.harness.connectors.iter();
+        let mut entries = connectors.flat_map(|c| c.entries.iter().map(move |e| (c, e)));
+        let entry = entries.find(|(c, e)| near(c.entry_point(e), at));
+        let names =
+            |(c, e): (&HarnessConnector, &HarnessEntry)| (c.harness_type.as_str(), e.name.as_str());
+        let (harness, name) = entry.map_or(("", ""), names);
+        let place = self.frame.world(at);
+        report.warn_detail(
+            "sch.harness_label_on_wire",
+            format!(
+                "harness signal {text} labelled on entry {name} of {harness}, over its wire: its net has no loose end and no clear stub"
+            ),
+            serde_json::json!({
+                "name": text,
+                "harness": harness,
+                "entry": name,
+                "x": place.x,
+                "y": place.y,
+            }),
+        );
     }
 
     /// Report each net label of the source on crossing wires when the wire

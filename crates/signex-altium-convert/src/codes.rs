@@ -26,6 +26,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("sch.junction_added", I),
     ("sch.reference_unresolved", A),
     ("sch.port_end_unmatched", A),
+    ("sch.harness_label_stub", I),
+    ("sch.harness_label_on_wire", A),
     ("sch.comment_value_unset", I),
     ("sch.value_from_comment", A),
     ("sch.unit_value_replaced", A),
