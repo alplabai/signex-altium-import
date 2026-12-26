@@ -101,7 +101,8 @@ impl Seen {
             Some((text, shown, found.is_some()))
         };
         // A Comment of `=Value` that nothing answers counts as blank.
-        let unset = find(comp, "Comment").is_some_and(|p| params.comment_unset(&p.text.text, comp));
+        let unset_text = |p: &Parameter| params.comment_unset(&p.text.text, comp);
+        let unset = find(comp, "Comment").is_some_and(unset_text);
         let (value, comment) = (read("Value"), read("Comment").filter(|_| !unset));
         Self {
             value_shown: value.as_ref().is_some_and(|v| v.1),

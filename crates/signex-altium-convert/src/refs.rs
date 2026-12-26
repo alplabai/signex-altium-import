@@ -53,11 +53,12 @@ fn value_unset<'a>(text: &'a str, find: impl Fn(&str) -> Option<&'a str>) -> boo
     false
 }
 
-/// Report a Comment that is the "no value yet" marker.
-fn report_value_unset(code: &'static str, owner: &str, report: &mut Report) {
+/// Report a Comment that is the "no value yet" marker; `noun` names what
+/// has no Value.
+fn report_value_unset(code: &'static str, noun: &str, owner: &str, report: &mut Report) {
     report.warn_detail(
         code,
-        "Comment is =Value and the part has no Value; its value is left empty",
+        format!("Comment is =Value and the {noun} has no Value; its value is left empty"),
         serde_json::json!({ "owner": owner }),
     );
 }
@@ -67,7 +68,8 @@ fn report_value_unset(code: &'static str, owner: &str, report: &mut Report) {
 pub(crate) fn comment_unset_in_library(text: &str, comp: &Component, report: &mut Report) -> bool {
     let unset = value_unset(text, |name| own(comp, name));
     if unset {
-        report_value_unset("symbol.comment_value_unset", &comp.lib_reference, report);
+        let owner = &comp.lib_reference;
+        report_value_unset("symbol.comment_value_unset", "symbol", owner, report);
     }
     unset
 }
@@ -150,7 +152,7 @@ impl Params {
     /// Report the Comment of `comp` as the "no value yet" marker.
     pub(crate) fn report_comment_unset(comp: &Component, report: &mut Report) {
         let owner = comp.designator.as_ref().map_or("", |d| d.text.as_str());
-        report_value_unset("sch.comment_value_unset", owner, report);
+        report_value_unset("sch.comment_value_unset", "part", owner, report);
     }
 
     /// As [`Params::find`]; an unresolved reference is reported and stays as

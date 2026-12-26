@@ -155,10 +155,18 @@ fn a_library_comment_of_value_with_no_value_keeps_the_default() {
         assert_eq!(codes(&report), ["symbol.comment_value_unset"], "{comment}");
         assert_eq!(report.items()[0].detail["owner"], "RX");
     }
-    // Through a chain that ends on the missing Value.
+    // Through a chain that ends on the missing Value. The Alias field
+    // itself is still an unresolved reference, kept as it is.
     let (s, report) = library_symbol(&[("Comment", "=Alias"), ("Alias", "=Value")]);
     assert_eq!(s.comment, empty.comment);
-    assert_eq!(codes(&report), ["symbol.comment_value_unset"]);
+    assert_eq!(
+        codes(&report),
+        ["symbol.comment_value_unset", "symbol.reference_unresolved"]
+    );
+    let alias = ParamValue::Text("=Value".into());
+    assert_eq!(s.schematic_params["Alias"], alias);
+    let message = &report.items()[0].message;
+    assert!(message.contains("the symbol has no Value"), "{message}");
 }
 
 /// A Value that exists answers, even an empty one; another missing name is
