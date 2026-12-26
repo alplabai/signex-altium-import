@@ -1727,7 +1727,7 @@ pub(crate) mod tests {
 
     /// A region outline (mils) around `centre`: an L whose upright holds
     /// the centre, clear of its corners.
-    fn l_around(centre: Pt) -> Vec<Pt> {
+    pub(crate) fn l_around(centre: Pt) -> Vec<Pt> {
         [
             (-10.0, -10.0),
             (20.0, -10.0),
@@ -1741,7 +1741,7 @@ pub(crate) mod tests {
         .collect()
     }
 
-    fn linked_region(layer: Layer, outline: Vec<Pt>) -> apcb::Region {
+    pub(crate) fn linked_region(layer: Layer, outline: Vec<Pt>) -> apcb::Region {
         apcb::Region {
             common: apcb::Common {
                 layer,
@@ -1756,7 +1756,7 @@ pub(crate) mod tests {
 
     /// Make the board's pad a 1 mil round pad, the placeholder size a pad
     /// whose shape is a region carries.
-    fn placeholder_pad(doc: &mut PcbDoc) {
+    pub(crate) fn placeholder_pad(doc: &mut PcbDoc) {
         let pad = &mut doc.primitives.pads[0];
         pad.size_top = Pt::new(1.0, 1.0);
         pad.size_bottom = Pt::new(1.0, 1.0);

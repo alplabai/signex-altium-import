@@ -56,7 +56,29 @@ impl Rule {
     /// A solder mask rule that covers (tents) the objects in its scope on
     /// either face.
     pub fn tents(&self) -> bool {
-        self.params.bool("ISTENTINGTOP") || self.params.bool("ISTENTINGBOTTOM")
+        self.tenting().contains(&Some(true))
+    }
+
+    /// The tenting fields this rule's [`Rule::tenting`] reads whose value
+    /// is neither empty nor a boolean (`T`, `TRUE`, `1`, `F`, `FALSE`,
+    /// `0`); each reads as none saved.
+    pub fn tenting_unread(&self) -> Vec<&'static str> {
+        let mut keys = vec!["ISTENTINGTOP"];
+        if self.separate_bottom() {
+            keys.push("ISTENTINGBOTTOM");
+        }
+        keys.retain(|key| {
+            let value = self.params.str(key).trim();
+            !value.is_empty() && saved_bool(value).is_none()
+        });
+        keys
+    }
+
+    /// Whether the rule keeps a separate bottom value: the bottom face
+    /// copies the top otherwise.
+    fn separate_bottom(&self) -> bool {
+        self.params.bool("USESEPARATEEXPANSIONS")
+            && !self.params.str("EXPANSIONBOTTOM").trim().is_empty()
     }
 
     /// The tenting a solder mask rule saved for the top and the bottom
@@ -66,16 +88,24 @@ impl Rule {
     /// not empty); then it is `ISTENTINGBOTTOM`. Layout:
     /// `docs/FORMAT_NOTES.md`, "Design rules".
     pub fn tenting(&self) -> [Option<bool>; 2] {
-        let saved = |key: &str| self.params.get(key).map(|_| self.params.bool(key));
+        let saved = |key: &str| saved_bool(self.params.str(key).trim());
         let top = saved("ISTENTINGTOP");
-        let separate = self.params.bool("USESEPARATEEXPANSIONS")
-            && !self.params.str("EXPANSIONBOTTOM").trim().is_empty();
-        let bottom = if separate {
+        let bottom = if self.separate_bottom() {
             saved("ISTENTINGBOTTOM")
         } else {
             top
         };
         [top, bottom]
+    }
+}
+
+/// A saved boolean field's value: `None` when empty or not a boolean
+/// ([`Rule::tenting_unread`] names the latter).
+fn saved_bool(value: &str) -> Option<bool> {
+    match value.to_ascii_uppercase().as_str() {
+        "T" | "TRUE" | "1" => Some(true),
+        "F" | "FALSE" | "0" => Some(false),
+        _ => None,
     }
 }
 
@@ -187,6 +217,20 @@ mod tests {
             tenting(&format!("{separate}|ISTENTINGTOP=TRUE")),
             [Some(true), None]
         );
+        // An empty or unreadable field saves none; the unreadable one is
+        // named.
+        let rule = |text: &str| Rule {
+            number: 13,
+            params: Params::parse(text.as_bytes()),
+        };
+        assert_eq!(tenting("|ISTENTINGTOP="), [None, None]);
+        assert!(rule("|ISTENTINGTOP=").tenting_unread().is_empty());
+        let odd = rule("|ISTENTINGTOP=maybe");
+        assert_eq!(odd.tenting(), [None, None]);
+        assert_eq!(odd.tenting_unread(), ["ISTENTINGTOP"]);
+        // Only a face that tents makes the rule tent.
+        assert!(!rule("|ISTENTINGTOP=FALSE|ISTENTINGBOTTOM=TRUE").tents());
+        assert!(rule(&format!("{separate}|ISTENTINGTOP=F|ISTENTINGBOTTOM=T")).tents());
     }
 
     #[test]

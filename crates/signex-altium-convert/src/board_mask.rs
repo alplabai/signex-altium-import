@@ -242,6 +242,17 @@ fn board_value(
             serde_json::json!({ "rule": name }),
         );
     }
+    let unread = rule.tenting_unread();
+    if !unread.is_empty() {
+        report.warn_detail(
+            "pcb.mask_rule_tenting_unread",
+            format!(
+                "the board-wide {what} rule's tenting field {} does not read as true or false; pads that follow the rule keep their own tenting on that face",
+                unread.join(", ")
+            ),
+            serde_json::json!({ "rule": name, "fields": unread }),
+        );
+    }
     let value = rule.expansion_mils().and_then(length);
     if value.is_none() {
         report.warn_detail(
@@ -303,7 +314,17 @@ pub(crate) fn with_rule_cache<'a>(
             None => report_cache_differs(&doc.primitives.pads, kind, rule.value, report),
         }
     }
-    crate::board_tenting::take_rule_tenting(&mut out.doc, rules.solder.tenting);
+    // The board-wide rule's tenting only where that rule is the one that
+    // applies; else a following pad keeps its own bits (reported).
+    let tenting = match rules.solder.cache_reason() {
+        None => rules.solder.tenting,
+        Some(why) => {
+            let board = rules.solder.tenting;
+            crate::board_tenting::report_rule_tenting_unused(doc, board, why, report);
+            [None, None]
+        }
+    };
+    crate::board_tenting::take_rule_tenting(&mut out.doc, tenting);
     out
 }
 
@@ -581,7 +602,7 @@ mod tests {
         let doc = board(
             vec![
                 rule(&format!(
-                    "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=1|EXPANSION=4mil|ISTENTINGBOTTOM=TRUE"
+                    "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=1|EXPANSION=4mil|ISTENTINGTOP=TRUE"
                 )),
                 rule(&format!(
                     "|RULEKIND=PasteMaskExpansion{WIDE}|PRIORITY=1|EXPANSION=wide"

@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
+use altium_format::pcb_rules::SOLDER_MASK_EXPANSION;
 
 use crate::pad_openings::Openings;
 use crate::report::Report;
@@ -38,6 +39,39 @@ pub(crate) fn take_rule_tenting(doc: &mut Cow<'_, PcbDoc>, rule: [Option<bool>; 
     for p in &mut doc.to_mut().primitives.pads {
         [p.common.tent_top, p.common.tent_bottom] = pad_tenting(p, rule);
     }
+}
+
+/// Report once that the board-wide solder mask rule's tenting is not used:
+/// narrower mask rules apply (`why` is `scoped`) or the rules do not read
+/// (`unread`), so the rule that covers a pad is not known. Each pad of
+/// `doc` that follows the rule keeps its own tent bits, which may not be
+/// its rule's; they are counted. Said only where tenting can matter: an
+/// enabled solder mask rule of `doc` tents, or the board-wide rule's
+/// tenting `board` would change a following pad.
+pub(crate) fn report_rule_tenting_unused(
+    doc: &PcbDoc,
+    board: [Option<bool>; 2],
+    why: &str,
+    report: &mut Report,
+) {
+    let following: Vec<&apcb::Pad> = (doc.primitives.pads.iter())
+        .filter(|p| p.mask_mode != Some(MODE_OWN))
+        .collect();
+    let tents = (doc.rules.rules.iter())
+        .any(|r| r.is_kind(SOLDER_MASK_EXPANSION) && r.enabled() && r.tents());
+    let differs = (following.iter())
+        .any(|p| pad_tenting(p, board) != [p.common.tent_top, p.common.tent_bottom]);
+    let count = following.len();
+    if count == 0 || !(tents || differs) {
+        return;
+    }
+    report.warn_detail(
+        "pcb.rule_tenting_unused",
+        format!(
+            "{count} pad(s) follow the solder mask rule, but which rule covers them is not known ({why}); each keeps its own tenting, which may not be its rule's"
+        ),
+        serde_json::json!({ "why": why, "count": count }),
+    );
 }
 
 /// Whether pad `p` is tented on its bottom face when `bottom`, else on its
@@ -199,6 +233,119 @@ mod tests {
         let mut plain = one_pad_board(Layer::TOP, 0.0);
         plain.primitives.pads[0].mask_mode = Some(2);
         assert_eq!(layers(&converted(&plain).0), layers(&board));
+    }
+
+    fn codes(report: &Report) -> Vec<&str> {
+        report.items().iter().map(|i| i.code).collect()
+    }
+
+    /// `doc` with the solder mask rules `rules` (field text after the
+    /// kind), the rules stream `unread` or not.
+    fn with_rules(mut doc: PcbDoc, rules: &[&str], unread: bool) -> PcbDoc {
+        doc.rules = Rules {
+            rules: (rules.iter())
+                .map(|more| Rule {
+                    number: 13,
+                    params: Params::parse(
+                        format!("|RULEKIND=SolderMaskExpansion|ENABLED=TRUE{more}").as_bytes(),
+                    ),
+                })
+                .collect(),
+            unread,
+            error: None,
+        };
+        doc
+    }
+
+    /// A narrower rule above the board-wide one: which rule covers the pad
+    /// is not known, so a following pad keeps its own bits (open here),
+    /// reported once.
+    #[test]
+    fn on_a_scoped_board_a_rule_pad_keeps_its_bits() {
+        let doc = with_rules(
+            tent_board(Layer::TOP, 1, [false, false], ""),
+            &[
+                "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil|ISTENTINGTOP=TRUE",
+                "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=FALSE",
+            ],
+            false,
+        );
+        let (board, report) = converted(&doc);
+        assert_eq!(layers(&board), ["TopCopper", "TopPaste", "TopSolderMask"]);
+        let unused: Vec<&crate::report::Item> = (report.items().iter())
+            .filter(|i| i.code == "pcb.rule_tenting_unused")
+            .collect();
+        assert_eq!(unused.len(), 1, "{:?}", codes(&report));
+        assert_eq!(unused[0].detail["why"], "scoped");
+        assert_eq!(unused[0].detail["count"], 1);
+    }
+
+    /// Rules that do not read whole: a following pad keeps its own bits
+    /// (tented here), reported once.
+    #[test]
+    fn when_the_rules_do_not_read_a_rule_pad_keeps_its_bits() {
+        let doc = with_rules(
+            tent_board(Layer::TOP, 1, [true, false], ""),
+            &["|SCOPE1EXPRESSION=All|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=FALSE"],
+            true,
+        );
+        let (board, report) = converted(&doc);
+        assert_eq!(layers(&board), ["TopCopper", "TopPaste"]);
+        assert!(codes(&report).contains(&"pcb.rule_tenting_unused"));
+    }
+
+    /// An empty tenting field saves none: the pad's own bits stand.
+    #[test]
+    fn an_empty_rule_tenting_field_leaves_the_pad_its_bits() {
+        let doc = tent_board(Layer::TOP, 1, [true, false], "|ISTENTINGTOP=");
+        let (board, report) = converted(&doc);
+        assert_eq!(layers(&board), ["TopCopper", "TopPaste"]);
+        assert!(!codes(&report).contains(&"pcb.mask_rule_tenting_unread"));
+        // A value that is not a boolean saves none either, and is named.
+        let doc = tent_board(Layer::TOP, 1, [true, false], "|ISTENTINGTOP=maybe");
+        let (board, report) = converted(&doc);
+        assert_eq!(layers(&board), ["TopCopper", "TopPaste"]);
+        assert!(codes(&report).contains(&"pcb.mask_rule_tenting_unread"));
+    }
+
+    /// A drilled pad that follows a tenting rule takes it, and since the
+    /// model cannot close a drilled face, each tented face is reported.
+    #[test]
+    fn a_drilled_rule_pad_taking_the_rule_tenting_is_reported() {
+        let mut doc = tent_board(Layer::MULTI_LAYER, 1, [false, false], "|ISTENTINGTOP=TRUE");
+        doc.primitives.pads[0].hole = 10.0;
+        doc.primitives.pads[0].plated = true;
+        assert_eq!(lost(&converted(&doc).1), ["top", "bottom"]);
+    }
+
+    /// The bottom bit (0x40) tents a bottom pad; a top pad with only the
+    /// bottom bit stays open.
+    #[test]
+    fn each_bit_tents_its_own_face() {
+        let doc = tent_board(Layer::BOTTOM, 2, [false, true], "");
+        assert_eq!(layers(&converted(&doc).0), ["BottomCopper", "BottomPaste"]);
+        let doc = tent_board(Layer::TOP, 2, [false, true], "");
+        assert_eq!(
+            layers(&converted(&doc).0),
+            ["TopCopper", "TopPaste", "TopSolderMask"]
+        );
+    }
+
+    /// A tented pad that a linked region gives its outline still opens no
+    /// mask, and the region line says why.
+    #[test]
+    fn a_tented_pad_shaped_by_a_region_opens_no_mask() {
+        use crate::pcb::tests::{l_around, linked_region, placeholder_pad};
+        let mut doc = tent_board(Layer::TOP, 2, [true, false], "");
+        placeholder_pad(&mut doc);
+        let outline = l_around(doc.primitives.pads[0].position);
+        doc.primitives
+            .regions
+            .push(linked_region(Layer::TOP, outline));
+        let (board, report) = converted(&doc);
+        assert_eq!(layers(&board), ["TopCopper", "TopPaste"]);
+        let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+        assert!(messages.contains(&crate::board_areas::REGION_PAD_SHAPE_TENTED));
     }
 
     /// What the pad model cannot hold is reported face by face: a tented

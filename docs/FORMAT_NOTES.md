@@ -254,6 +254,15 @@ are not read.
   the rule cache does for the expansion, the result is the same; if the
   rule's tenting is not meant to reach pads, a following pad on a board
   whose rule tents loses openings the source keeps.
+- **Open:** on a board with narrower mask rules, or whose rules do not
+  read, which rule's tenting covers a following pad is not evaluated; the
+  pad keeps its own bits (`pcb.rule_tenting_unused`). If its bits are not
+  its rule's result, it is tented or open against the source: an opening
+  lost, or kept where the source covers it. Evaluating rule scopes, or a
+  board whose bits are shown to hold the rule's result, would settle it.
+- A tenting field that is empty saves no tenting (as an empty
+  `EXPANSIONBOTTOM` keeps no bottom value); a value other than `T`,
+  `TRUE`, `1`, `F`, `FALSE` or `0` also saves none and is reported.
 
 The type-specific fields that follow, from offset 13:
 
