@@ -11,6 +11,18 @@ use crate::bin::Reader;
 use crate::error::Result;
 use crate::params::Params;
 
+/// A layer as messages show it: the legacy byte's number, or `Mechanical
+/// <n>` for one the byte cannot name (#80).
+impl std::fmt::Display for Layer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (u8::try_from(self.0), self.mechanical()) {
+            (Ok(byte), _) => write!(f, "{byte}"),
+            (Err(_), Some(n)) => write!(f, "Mechanical {n}"),
+            (Err(_), None) => write!(f, "{:#010x}", self.0),
+        }
+    }
+}
+
 /// The saved layer id of mechanical layer 0: `0x01000000 + (2 << 16)`.
 pub const MECH_SAVED_BASE: u32 = 0x0102_0000;
 
@@ -86,10 +98,11 @@ pub fn is_known_saved_id(id: u32) -> bool {
 
 /// The side field of a track, arc, fill, text or pad: the saved id at
 /// `at` of `b` when `b` is long enough (`len` bytes or more). It is kept in
-/// `common.layer_id`; when it names a mechanical layer it decides the layer
-/// (a primitive on Mechanical 17 and up stores the placeholder byte 72, as
-/// does one really on Mechanical 16, whose id is `0x01020010`). Zero,
-/// missing or of another family: the legacy byte stays.
+/// `common.layer_id`. It decides the layer only on the placeholder byte 72
+/// and only for Mechanical 17 and up (a primitive really on Mechanical 16
+/// also stores 72, with id `0x01020010`). Any other byte stays whatever
+/// the id says: the converter reports an id that names another layer
+/// (`layer_id_disagrees`). Zero or missing: the byte stays.
 pub(crate) fn apply_side_id(common: &mut Common, b: &[u8], at: usize, len: usize) {
     if b.len() < len {
         return;
@@ -99,9 +112,19 @@ pub(crate) fn apply_side_id(common: &mut Common, b: &[u8], at: usize, len: usize
     };
     let id = u32::from_le_bytes(raw);
     common.layer_id = id;
-    if let Some(n) = mechanical_of_saved_id(id) {
+    if common.layer != Layer(MECH_PLACEHOLDER) {
+        return;
+    }
+    if let Some(n) = mechanical_of_saved_id(id).filter(|&n| n > 16) {
         common.layer = Layer::mechanical_n(n);
     }
+}
+
+/// Whether a mechanical-family side id names a layer other than the one
+/// the item is on (#80): the reader kept the byte. Ids of other families
+/// are not compared.
+pub fn layer_id_disagrees(common: &Common) -> bool {
+    mechanical_of_saved_id(common.layer_id).is_some_and(|n| common.layer.mechanical() != Some(n))
 }
 
 /// A `V7_LAYER` / `LAYER_V7` property token that names a mechanical layer

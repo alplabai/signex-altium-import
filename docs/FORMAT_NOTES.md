@@ -811,9 +811,11 @@ its saved id in a side field, read at these offsets of the main subrecord
 | text | `u32` at 226 | 230 bytes or more |
 | pad | `u32` at 114 | 118 bytes or more |
 
-A side id in the mechanical family decides the layer; zero, missing or of
-another family leaves the byte. One really on Mechanical 16 also stores
-72, with id `0x01020010`. Component bodies and regions name such a layer
+The importer lets a side id for Mechanical 17 and up decide the layer
+only on byte 72 (the pad offset is not proven by a sample on those
+layers, and a copper pad must not move). Zero, missing, of another family
+or on another byte: the byte stays. One really on Mechanical 16 also
+stores 72, with id `0x01020010`. Component bodies and regions name such a layer
 in a `V7_LAYER` property (`MECHANICAL24`), polygons in `LAYER_V7`.
 
 The header names Mechanical 1..16 in `LAYER<57..72>NAME` and

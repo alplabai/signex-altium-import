@@ -65,13 +65,13 @@ pub(super) fn place_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<Stri
     if !drilled && layer != Layer::TOP && layer != Layer::BOTTOM {
         refusals.push(format!(
             "pad {} has no hole and lies on layer {}, not on top or bottom copper",
-            p.name, layer.0
+            p.name, layer
         ));
     }
     if drilled && layer != Layer::MULTI_LAYER {
         refusals.push(format!(
             "pad {} is drilled but lies on layer {} alone, not on every layer",
-            p.name, layer.0
+            p.name, layer
         ));
     }
     let (hx, hy) = hole_extent(p);

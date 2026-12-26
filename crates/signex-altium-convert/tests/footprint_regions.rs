@@ -1823,5 +1823,39 @@ fn a_line_past_mechanical_32_is_dropped_not_moved() {
         codes.contains(&"footprint.graphic_layer_unmapped"),
         "{codes:?}"
     );
-    assert!(codes.contains(&"layer.mechanical_beyond"), "{codes:?}");
+    assert!(codes.contains(&"footprint.mechanical_beyond"), "{codes:?}");
+    assert!(!codes.contains(&"layer.mechanical_beyond"), "{codes:?}");
+}
+
+/// #80 review: role before the cap. A layer past 32 the kind table makes
+/// a courtyard is the footprint's courtyard, as Mechanical 1..32 are.
+#[test]
+fn a_courtyard_role_past_mechanical_32_is_the_courtyard() {
+    let m40 = Layer::mechanical_n(40);
+    let line = |y: f64| apcb::Track {
+        common: Common {
+            layer: m40,
+            ..Default::default()
+        },
+        a: Pt::new(-50.0, y),
+        b: Pt::new(50.0, y),
+        width: 5.0,
+    };
+    let mut lib = sample_lib();
+    lib.layer_kinds.insert(m40, apcb::LayerKind::CourtyardTop);
+    let f = lib
+        .footprints
+        .iter_mut()
+        .find(|f| f.name == "Four pads")
+        .unwrap();
+    f.primitives.tracks.push(line(500.0));
+    let before = written(convert_lib(&sample_lib(), "Four pads")).0;
+    let (fp, report) = written(convert_lib(&lib, "Four pads"));
+    let codes = codes(&report);
+    assert!(!codes.contains(&"footprint.mechanical_beyond"), "{codes:?}");
+    assert!(
+        !codes.contains(&"footprint.graphic_layer_unmapped"),
+        "{codes:?}"
+    );
+    assert_eq!(fp.layer_graphics, before.layer_graphics);
 }

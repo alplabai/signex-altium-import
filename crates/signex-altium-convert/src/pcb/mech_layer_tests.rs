@@ -87,6 +87,21 @@ fn mechanical_33_is_reported_and_not_moved() {
     assert_eq!(beyond, 1);
 }
 
+/// Role before the cap: a layer past 32 that its name or the kind table
+/// makes an assembly or courtyard layer is that technical layer.
+#[test]
+fn a_role_past_32_wins_over_the_cap() {
+    let params = "|LAYERV7_23LAYERID=16908328|LAYERV7_23NAME=Top Assembly|\
+                  LAYERV7_23MECHENABLED=TRUE|";
+    let m40 = Layer::mechanical_n(40);
+    let m41 = Layer::mechanical_n(41);
+    let mut doc = board_with(params, &[(m40, 0x0102_0028), (m41, 0x0102_0029)]);
+    doc.layer_kinds.insert(m41, LayerKind::CourtyardBottom);
+    let (graphics, _, report) = graphic_layers(&doc);
+    assert_eq!(graphics, ["TopFab", "BottomCourtyard"]);
+    assert!(!codes(&report).contains(&"layer.mechanical_beyond"));
+}
+
 /// Items on a layer past 16 the header does not enable are reported; the
 /// items stay on that layer.
 #[test]

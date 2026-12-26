@@ -17,7 +17,7 @@ use signex_library::primitive::symbol::{
     SymbolGraphicKind, SymbolPin,
 };
 use signex_types::format::parse_pcb_layer;
-use signex_types::pcb_layer::{MechanicalLayer, PcbLayer, TechnicalLayer};
+use signex_types::pcb_layer::{PcbLayer, TechnicalLayer};
 
 use crate::board_bottom_mask::{Kept, bottom_outcome, report_bottom, with_bottom_value};
 use crate::board_hole_mask::library_hole_mask;
@@ -25,7 +25,7 @@ use crate::footprint_areas::{self, ProveJoin};
 use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
 use crate::pad_openings::{LIBRARY_CODES, Openings, decide, neither_opening, openings};
-use crate::pcb::{LayerNames, arc_polyline, is_full, report_layer_ids};
+use crate::pcb::{LayerNames, UNHELD_PREFIX, arc_polyline, is_full, report_layer_ids};
 use crate::refs::{comment_unset_in_library, resolve_in_library, resolve_shape};
 use crate::report::Report;
 use crate::units::{MM_PER_PT, deg, mm};
@@ -67,7 +67,7 @@ pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> Option<F
         .filter_map(|f| footprint(f, &names, &|_| None, report))
         .collect::<Vec<_>>()
         .into_iter();
-    names.report_mechanical(report);
+    names.report_mechanical(true, report);
     let first = match fps.next() {
         Some(fp) => fp,
         None if lib.footprints.is_empty() => Footprint::empty(name.to_string()),
@@ -106,7 +106,7 @@ pub fn footprints_scoped(
         })
         .collect();
     report.set_scope("");
-    names.report_mechanical(report);
+    names.report_mechanical(true, report);
     out
 }
 
@@ -145,14 +145,13 @@ fn slot(layer: Layer, names: &LayerNames) -> Option<Slot> {
 /// `Err` says why a graphic there is dropped.
 fn other_layer(layer: Layer, names: &LayerNames) -> Result<PcbLayer, &'static str> {
     use TechnicalLayer as T;
-    // Past Signex's mechanical layers: refused, never moved (#80).
-    if layer
-        .mechanical()
-        .is_some_and(|n| n > u16::from(MechanicalLayer::MAX))
-    {
+    let token = names.of(layer);
+    // Past Signex's mechanical layers, with no technical role: refused,
+    // never moved (#80).
+    if token.starts_with(UNHELD_PREFIX) {
         return Err("Signex holds mechanical layers 1 to 32 only");
     }
-    let board = parse_pcb_layer(&names.of(layer)).ok_or("no such layer")?;
+    let board = parse_pcb_layer(&token).ok_or("no such layer")?;
     match board {
         PcbLayer::Technical(T::EdgeCuts | T::Margin) => {
             Err("a footprint does not draw the board's edge")

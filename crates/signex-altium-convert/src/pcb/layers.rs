@@ -2,11 +2,17 @@
 
 use std::collections::BTreeMap;
 
-use altium_format::pcb::{MechRow, Primitives, is_known_saved_id, mechanical_rows};
+use altium_format::pcb::{
+    MechRow, Primitives, is_known_saved_id, layer_id_disagrees, mechanical_of_saved_id,
+    mechanical_rows,
+};
 use signex_types::format::parse_pcb_layer;
 use signex_types::pcb_layer::{MechanicalLayer, PcbLayer};
 
 use super::*;
+
+/// The token prefix of a mechanical layer past what Signex holds (#80).
+pub(crate) const UNHELD_PREFIX: &str = "UnmappedMechanical";
 
 /// Altium layer -> the layer name `.snxpcb` files use.
 pub(crate) struct LayerNames {
@@ -173,20 +179,32 @@ impl LayerNames {
                 serde_json::json!({ "layer": n }),
             );
         }
-        self.report_mechanical(report);
+        self.report_mechanical(false, report);
     }
 
     /// One report line per mechanical layer past what Signex holds or not
     /// defined by the header that items used, and per layer whose kinds
-    /// disagree (#80). A library reports these alone: its items on a
-    /// layer past Signex's are refused with the footprint's reasons.
-    pub(crate) fn report_mechanical(&self, report: &mut Report) {
+    /// disagree (#80). A board keeps items past Signex's layers on a layer
+    /// of their own (`layer.mechanical_beyond`); a library drops its
+    /// graphics there (`footprint.mechanical_beyond`).
+    pub(crate) fn report_mechanical(&self, library: bool, report: &mut Report) {
+        let max = MechanicalLayer::MAX;
         for n in self.beyond.borrow().iter() {
+            let (code, what) = if library {
+                (
+                    "footprint.mechanical_beyond",
+                    "footprint graphics there are dropped".to_string(),
+                )
+            } else {
+                (
+                    "layer.mechanical_beyond",
+                    format!("its items are on {UNHELD_PREFIX}{n}"),
+                )
+            };
             report.warn_detail(
-                "layer.mechanical_beyond",
+                code,
                 format!(
-                    "source Mechanical {n} has no Signex layer (Signex holds Mechanical 1 to {}); its items are on UnmappedMechanical{n}",
-                    MechanicalLayer::MAX
+                    "source Mechanical {n} has no Signex layer (Signex holds Mechanical 1 to {max}); {what}"
                 ),
                 serde_json::json!({ "mechanical": n }),
             );
@@ -246,19 +264,23 @@ impl LayerNames {
         }
     }
 
-    /// The token of mechanical layer `n` an item is on (#80): past what
-    /// Signex holds it is kept on a layer of its own, `UnmappedMechanical<n>`,
-    /// never moved onto another, and reported; past 16 and not defined or
-    /// enabled by the header it is reported too.
+    /// The token of mechanical layer `n` an item is on (#80). Its role
+    /// comes first: a layer the kind table or its name makes a courtyard,
+    /// assembly or outline layer is that technical layer, whatever its
+    /// number. Otherwise, past what Signex holds, it is kept on a layer of
+    /// its own, `UnmappedMechanical<n>`, never moved onto another, and
+    /// reported. Past 16 and not defined or enabled by the header it is
+    /// reported too.
     fn mechanical_used(&self, n: u16) -> String {
-        if n > u16::from(MechanicalLayer::MAX) {
-            self.beyond.borrow_mut().insert(n);
-            return format!("UnmappedMechanical{n}");
-        }
         if n > 16 && !self.mech.get(&n).is_some_and(|row| row.enabled) {
             self.undefined.borrow_mut().insert(n);
         }
-        self.mechanical(n)
+        let token = self.mechanical(n);
+        if n > u16::from(MechanicalLayer::MAX) && token == format!("Mechanical{n}") {
+            self.beyond.borrow_mut().insert(n);
+            return format!("{UNHELD_PREFIX}{n}");
+        }
+        token
     }
 
     /// A mechanical layer's role: the kind table first, else its name.
@@ -294,18 +316,32 @@ impl LayerNames {
 }
 
 /// Report each side layer id of `primitives` outside the families the
-/// format defines (#80), once per id with its count
-/// (`layer.id_unknown`); the legacy byte placed the item.
+/// format defines (`layer.id_unknown`), and each mechanical id that names
+/// another layer than the item's byte (`layer.id_disagrees`), once per id
+/// with its count (#80); the legacy byte placed the item.
 pub(crate) fn report_layer_ids(primitives: &Primitives, report: &mut Report) {
     let p = primitives;
-    let ids = (p.tracks.iter().map(|x| x.common.layer_id))
-        .chain(p.arcs.iter().map(|x| x.common.layer_id))
-        .chain(p.fills.iter().map(|x| x.common.layer_id))
-        .chain(p.texts.iter().map(|x| x.common.layer_id))
-        .chain(p.pads.iter().map(|x| x.common.layer_id));
+    let commons = (p.tracks.iter().map(|x| &x.common))
+        .chain(p.arcs.iter().map(|x| &x.common))
+        .chain(p.fills.iter().map(|x| &x.common))
+        .chain(p.texts.iter().map(|x| &x.common))
+        .chain(p.pads.iter().map(|x| &x.common));
     let mut odd: BTreeMap<u32, usize> = BTreeMap::new();
-    for id in ids.filter(|&id| id != 0 && !is_known_saved_id(id)) {
-        *odd.entry(id).or_default() += 1;
+    let mut other: BTreeMap<u32, usize> = BTreeMap::new();
+    for c in commons.filter(|c| c.layer_id != 0) {
+        if !is_known_saved_id(c.layer_id) {
+            *odd.entry(c.layer_id).or_default() += 1;
+        } else if layer_id_disagrees(c) {
+            *other.entry(c.layer_id).or_default() += 1;
+        }
+    }
+    for (id, count) in other {
+        let n = mechanical_of_saved_id(id).unwrap_or_default();
+        report.warn_detail(
+            "layer.id_disagrees",
+            format!("{count} item(s) name Mechanical {n} in their layer id but another layer in their layer byte; the byte is used"),
+            serde_json::json!({ "layer_id": id, "mechanical": n, "count": count }),
+        );
     }
     for (id, count) in odd {
         report.warn_detail(

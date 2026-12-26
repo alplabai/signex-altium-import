@@ -109,7 +109,7 @@ pub fn parse_primitives(
     Ok(())
 }
 
-fn body(b: &[u8], s: &str) -> Result<Body> {
+pub(super) fn body(b: &[u8], s: &str) -> Result<Body> {
     let mut r = Reader::new(b, s);
     let mut common = common(&mut r)?;
     r.skip(5, "body reserved")?;

@@ -531,7 +531,7 @@ They have no form a board places today:
 | Region with fewer than 3 points, a free board cutout (the import writes no board sketch yet), a footprint region on a plane or the multi-layer, any other region not imported | Reported, not imported, with the reason (`reason`). **Open** (the conversion's choice, #58): a plain region on the multi-layer, free or owned, stays dropped. |
 | Arc on another layer, outside a footprint | A board arc from start to end with the angle rising in the Y-down board frame, so start and end swap for the Y flip |
 | Mechanical layer | Courtyard, assembly (`*Fab`) or outline by its name, else `MechanicalN`. A board lists each `MechanicalN` in its layer table (signex #3133), after the copper rows, which keep their ids and order: every one an item is on (a board drawing, text, arc or dimension, or a footprint's drawing), and every one the source names in words of its own (not its default `Mechanical N`) though nothing is on it. The source's own name is the row's display name; the row has no layer type, as a native board's non-copper rows. So Signex counts the layer as the board's and names none as missing when a footprint is placed. The technical layers (silkscreen, mask, paste, courtyard, fab, outline) need no row: every board has them. Mechanical 17 to 32 (#80) are read from the side id or property token the format gives them (`docs/FORMAT_NOTES.md`, "Mechanical layers past 16") and named and typed from their header rows and the layer-kind table, as 1 to 16 are; the table's kind wins over a header kind text that differs (`layer.kind_conflict`). Items on a layer past 16 that the header does not define or enable keep their layer and are reported (`layer.mechanical_undefined`); a side id outside the format's families is reported and the layer byte used (`layer.id_unknown`). |
-| Mechanical 33 and up | Signex holds Mechanical 1 to 32. A board item keeps a layer of its own, `UnmappedMechanical<n>`, never another mechanical layer; a footprint graphic there is dropped ("Signex holds mechanical layers 1 to 32 only"). Each such layer is reported once (`layer.mechanical_beyond`). |
+| Mechanical 33 and up | Role first: one the layer-kind table or its name makes a courtyard, assembly or outline layer is that technical layer, as Mechanical 1 to 32 are. Otherwise, Signex holds Mechanical 1 to 32 only: a board item keeps a layer of its own, `UnmappedMechanical<n>`, never another mechanical layer (`layer.mechanical_beyond`); a footprint graphic there is dropped ("Signex holds mechanical layers 1 to 32 only", `footprint.mechanical_beyond`). Each such layer is reported once. A side id decides the layer only on the placeholder byte 72; one that names another mechanical layer than an item's byte is reported and the byte kept (`layer.id_disagrees`). |
 | Drill drawing, drill guide | `DrillDrawing`, `Notes` |
 | Any other layer | `Unmapped<n>`, reported |
 | Board shape | board outline (arc edges flattened) |
@@ -717,9 +717,12 @@ requires parameters the part lacks, one `info` item lists them
   kind. Items are now on their own `MechanicalN` up to 32, named and typed
   from the header rows and the layer-kind table (whose entries past 16
   were dropped before); a named layer 17 to 32 is listed in the board's
-  layer table. Past 32 a board item is on `UnmappedMechanical<n>` and a
-  footprint graphic is dropped, each layer reported. A text layer name
-  of any mechanical number is read (`MECHANICAL250` was refused). No
+  layer table. Past 32, unless its kind or name makes it a courtyard,
+  assembly or outline layer, a board item is on `UnmappedMechanical<n>`
+  and a footprint graphic is dropped, each layer reported. A text layer
+  name of any mechanical number is read (`MECHANICAL250` was refused):
+  a polygon or component whose `LAYER` is `MECHANICAL<n>` with n above
+  16 fell back to the top layer and is now on Mechanical n. No
   sample golden moves: the samples' items past 16 are none, and their
   header names 17 to 32 only by default.
 - **Footprint graphics on mechanical layers (signex #3133).** A library
@@ -1326,7 +1329,9 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.pullback_not_applied` | approximated | Plane pullback could not be applied; the pour covers the outline |
 | `pcb.pullback_corner_beveled` | approximated | Plane pullback beveled at an inner corner of the board outline, where rounding it could not be cut (the cut would split the pour, or the outline is narrower there than twice the pullback): the plane comes a little closer to that corner (detail `layer`, `x`, `y` in mm) |
 | `pcb.layer_unmapped` | approximated | Source layer with no Signex layer; its items are on `Unmapped<n>` (detail `layer`) |
-| `layer.mechanical_beyond` | dropped | A board's or library's items are on a mechanical layer past 32, which Signex does not hold: board items on `UnmappedMechanical<n>`, footprint graphics dropped; once per layer (detail `mechanical`) |
+| `layer.mechanical_beyond` | approximated | A board's items are on a mechanical layer past 32 with no technical role, which Signex does not hold; they are on `UnmappedMechanical<n>`; once per layer (detail `mechanical`) |
+| `footprint.mechanical_beyond` | dropped | A library's footprint graphics are on a mechanical layer past 32 with no technical role, which Signex does not hold; they are dropped; once per layer (detail `mechanical`) |
+| `layer.id_disagrees` | approximated | Items whose side layer id names another mechanical layer than their layer byte; the byte places them (detail `layer_id`, `mechanical`, `count`) |
 | `layer.mechanical_undefined` | info | Items on a mechanical layer past 16 that the header does not define or enable; they keep that layer (detail `mechanical`) |
 | `layer.kind_conflict` | approximated | The layer-kind table and a mechanical layer's header kind text name different kinds; the table's is used (detail `mechanical`) |
 | `layer.id_unknown` | approximated | Items whose side layer id is in no family the format defines; their layer byte places them (detail `layer_id`, `count`) |

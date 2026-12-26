@@ -108,11 +108,16 @@ pub(crate) fn drawn_openings(doc: &PcbDoc, report: &mut Report) -> Vec<DrawnFace
         }
         let pad = &pads[i];
         if !meet(&r.outline, &pad_outline(pad, copper_layer(pad), 0.0)) {
+            // The byte's number, or "Mechanical <n>" past a byte (#80).
+            let layer = match u8::try_from(r.common.layer.0) {
+                Ok(byte) => serde_json::json!(byte),
+                Err(_) => serde_json::json!(r.common.layer.to_string()),
+            };
             report.warn_detail(
                 "pcb.opening_region_link_mismatch",
                 "a paste or solder mask region names a pad that is not under it; it is not linked and stays a drawing",
                 serde_json::json!({
-                    "layer": r.common.layer.0,
+                    "layer": layer,
                     "padindex": r.params.str("PADINDEX"),
                 }),
             );

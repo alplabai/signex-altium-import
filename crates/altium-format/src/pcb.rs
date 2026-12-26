@@ -17,8 +17,8 @@ mod layer_ids;
 mod records;
 
 pub use layer_ids::{
-    LayerKind, MECH_PLACEHOLDER, MECH_SAVED_BASE, MechRow, is_known_saved_id, layer_kinds,
-    mechanical_of_saved_id, mechanical_rows,
+    LayerKind, MECH_PLACEHOLDER, MECH_SAVED_BASE, MechRow, is_known_saved_id, layer_id_disagrees,
+    layer_kinds, mechanical_of_saved_id, mechanical_rows,
 };
 #[cfg(test)]
 use records::{

@@ -2,7 +2,33 @@
 //! layer-kind table.
 
 use super::*;
-use crate::pcb::records::{arc, fill, polygon, track};
+use crate::pcb::records::{arc, body, fill, polygon, region, track};
+
+/// A body or region subrecord on byte 72: the 13-byte common part, 5
+/// reserved bytes, the property block, then (for a region) an empty
+/// outline.
+fn property_record(props: &str, vertex_count: bool) -> Vec<u8> {
+    let mut b = vec![0u8; 18];
+    b[0] = 72;
+    b.extend((props.len() as u32).to_le_bytes());
+    b.extend(props.as_bytes());
+    if vertex_count {
+        b.extend(0u32.to_le_bytes());
+    }
+    b
+}
+
+#[test]
+fn a_body_and_a_region_on_byte_72_read_their_v7_token() {
+    let props = "|V7_LAYER=MECHANICAL24|";
+    let b = body(&property_record(props, false), "b").unwrap();
+    assert_eq!(b.common.layer, Layer::mechanical_n(24));
+    let r = region(&property_record(&format!("{props}KIND=0|"), true), "r").unwrap();
+    assert_eq!(r.common.layer, Layer::mechanical_n(24));
+    // No token: byte 72 stays Mechanical 16.
+    let plain = body(&property_record("|KIND=0|", false), "b").unwrap();
+    assert_eq!(plain.common.layer, Layer(72));
+}
 
 /// A track main subrecord of `len` bytes (49 current, 45 older) on legacy
 /// byte `byte`, with `side` at offset 41 when it fits.
@@ -56,6 +82,38 @@ fn a_side_id_of_another_family_keeps_the_byte_and_is_kept() {
     assert!(!is_known_saved_id(0x0700_0001));
 }
 
+/// The pad offset is Medium: a mechanical id there moves only an item on
+/// the placeholder byte, never a copper pad.
+#[test]
+fn a_mechanical_id_moves_only_the_placeholder_byte() {
+    let mut main = vec![0u8; 118];
+    main[114..118].copy_from_slice(&0x0102_0018u32.to_le_bytes());
+    let mut top = Common {
+        layer: Layer::TOP,
+        ..Default::default()
+    };
+    apply_side_id(&mut top, &main, 114, 118);
+    assert_eq!(top.layer, Layer::TOP);
+    assert_eq!(top.layer_id, 0x0102_0018);
+    assert!(layer_id_disagrees(&top));
+    let mut placeholder = Common {
+        layer: Layer(MECH_PLACEHOLDER),
+        ..Default::default()
+    };
+    apply_side_id(&mut placeholder, &main, 114, 118);
+    assert_eq!(placeholder.layer, Layer::mechanical_n(24));
+    assert!(!layer_id_disagrees(&placeholder));
+    // Byte 72 with an id in 1..15 is no placeholder use: the byte stays.
+    let mut low = Common {
+        layer: Layer(72),
+        ..Default::default()
+    };
+    main[114..118].copy_from_slice(&0x0102_0005u32.to_le_bytes());
+    apply_side_id(&mut low, &main, 114, 118);
+    assert_eq!(low.layer, Layer(72));
+    assert!(layer_id_disagrees(&low));
+}
+
 #[test]
 fn arcs_and_fills_read_their_side_fields() {
     let mut a = vec![0u8; 60];
@@ -98,6 +156,12 @@ fn a_v7_token_past_16_decides_the_layer() {
     // Medium: polygons carry `LAYER_V7` beside `LAYER=UNKNOWN`.
     let poly = polygon(&params("|LAYER=UNKNOWN|LAYER_V7=MECHANICAL24|"));
     assert_eq!(poly.layer, Layer::mechanical_n(24));
+}
+
+#[test]
+fn a_layer_shows_its_byte_or_its_mechanical_number() {
+    assert_eq!(Layer(35).to_string(), "35");
+    assert_eq!(Layer::mechanical_n(24).to_string(), "Mechanical 24");
 }
 
 #[test]
