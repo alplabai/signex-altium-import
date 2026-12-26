@@ -1281,9 +1281,10 @@ pub(crate) mod tests {
             outline: vec![Pt::new(0.0, 0.0), Pt::new(100.0, 0.0)],
             ..Default::default()
         });
-        // Copper whose outline crosses itself is no simple path, so it is
-        // not made board copper; silkscreen inside a footprint is its
-        // filled drawing (#58), whatever its outline.
+        // Copper whose outline crosses itself, a figure eight, is its two
+        // lobes (#63): with no net and no pad under them, two copper
+        // drawings. Silkscreen inside a footprint is its filled drawing
+        // (#58), whatever its outline.
         for layer in [Layer::TOP, Layer::TOP_OVERLAY] {
             doc.primitives.regions.push(apcb::Region {
                 common: apcb::Common {
@@ -1324,16 +1325,24 @@ pub(crate) mod tests {
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
         assert!(board.zones.is_empty());
-        assert_eq!(board.footprints[0].graphics.len(), 1);
-        assert_eq!(board.footprints[0].graphics[0].layer, "TopSilkscreen");
+        let layers: Vec<&str> = (board.footprints[0].graphics.iter())
+            .map(|g| g.layer.as_str())
+            .collect();
+        assert_eq!(layers, ["TopSilkscreen", "TopCopper", "TopCopper"]);
         let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
         assert!(messages.contains(&"region with fewer than 3 points not imported"));
         assert!(messages.contains(&"region inside a placed footprint not imported"));
         assert!(
             report
                 .entries()
-                .any(|(m, n)| m == board_areas::FOOTPRINT_REGION_DROPPED && n == 3)
+                .any(|(m, n)| m == board_areas::FOOTPRINT_REGION_DROPPED && n == 2)
         );
+        let split = report.items().iter();
+        let split: Vec<_> = split
+            .filter(|i| i.code == "pcb.footprint_region_split")
+            .collect();
+        assert_eq!(split.len(), 1);
+        assert_eq!(split[0].detail["pieces"], 2);
         let reasons: Vec<&str> = report
             .items()
             .iter()
@@ -1343,7 +1352,6 @@ pub(crate) mod tests {
         assert_eq!(
             reasons,
             [
-                "its copper outline is not a simple polygon",
                 "it does not state kind 0 (copper or an opening)",
                 "its outline was not read whole (holes, or data after its corners)",
             ]

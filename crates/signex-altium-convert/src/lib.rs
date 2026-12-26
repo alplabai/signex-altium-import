@@ -32,6 +32,7 @@ mod keepouts;
 pub mod library;
 pub mod libset;
 mod octagon;
+mod outline_loops;
 mod overline;
 mod pad_arc;
 pub mod pad_joins;

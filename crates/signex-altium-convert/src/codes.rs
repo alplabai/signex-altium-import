@@ -87,6 +87,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.plane_void_keepout", A),
     ("pcb.pour_hatch_solid", A),
     ("pcb.region_too_few_points", D),
+    ("pcb.footprint_region_split", I),
     ("pcb.footprint_region_dropped", D),
     ("pcb.region_cutout_dropped", D),
     ("pcb.footprint_cutout", I),
