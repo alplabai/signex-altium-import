@@ -92,7 +92,7 @@ pub(crate) fn report_drilled_mask_drawn(
         if drawn.owns_mask(bottom) {
             // Held closed: the Gerber covers it, the netlist still marks
             // it open.
-            if drilled_slot_held(src, out, &drawn, bottom) {
+            if drilled_slot_held(&drawn, open.mask) {
                 report_netlist_open(src, face, report);
             }
             continue;
@@ -100,7 +100,8 @@ pub(crate) fn report_drilled_mask_drawn(
         report_removed(src, open, false, Some(face), saved, &BOARD_CODES, report);
         // A mask measured from the hole, said from the file's values (#47).
         if let Some(values) = saved.from_hole {
-            report_board_held_face(src, out, (face, bottom, tented), values, report);
+            let held_face = (face, bottom, tented, open.mask);
+            report_board_held_face(src, out, held_face, values, report);
         }
         if !open.mask {
             report_netlist_open(src, face, report);

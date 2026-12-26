@@ -21,7 +21,7 @@ use crate::board_hole_mask::library_hole_mask;
 use crate::footprint_areas::{self, ProveJoin};
 use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
-use crate::pad_openings::{LIBRARY_CODES, Openings, neither_opening, openings};
+use crate::pad_openings::{LIBRARY_CODES, Openings, decide, neither_opening, openings};
 use crate::pcb::{LayerNames, arc_polyline, is_full};
 use crate::refs::{resolve_in_library, resolve_shape};
 use crate::report::Report;
@@ -1163,7 +1163,8 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     // separate bottom value is classified as on a board (#44).
     // The source's bottom on its bottom copper; the footprint pad's on the
     // one size it keeps.
-    if drilled && let Some(outcome) = bottom_outcome(p, p.size_bottom, size) {
+    let kept_open = decide(p, size, false).mask;
+    if drilled && let Some(outcome) = bottom_outcome(p, p.size_bottom, kept_open) {
         let said = outcome.said(Kept::Footprint);
         report_bottom(p, Kept::Footprint, outcome, said, report);
     }

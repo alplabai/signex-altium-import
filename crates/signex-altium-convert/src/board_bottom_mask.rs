@@ -13,12 +13,12 @@ use std::borrow::Cow;
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 use altium_format::sch::Pt;
 use signex_types::pcb::Pad;
-use signex_types::pcb_layer::CopperLayer;
 
+use crate::board_mask::drilled_faces;
 use crate::octagon::is_board_octagon;
 use crate::pad_openings::{decide, takes_rule};
 use crate::report::Report;
-use crate::units::{MM_PER_MIL, mm};
+use crate::units::mm;
 
 /// Give each surface pad on the bottom that keeps a separate bottom value
 /// that value as its own solder mask expansion: its copper is on that face
@@ -97,9 +97,8 @@ pub(crate) fn report_rule_bottom_unheld(doc: &PcbDoc, why: Option<&str>, report:
 /// (`pcb.pad_mask_bottom_unheld`). Nothing when the values are equal or
 /// both close it.
 pub(crate) fn report_drilled_bottom(src: &apcb::Pad, out: &Pad, report: &mut Report) {
-    let copper = out.size_on(CopperLayer::Bottom);
-    let kept = Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL);
-    let Some(outcome) = bottom_outcome(src, src.size_bottom, kept) else {
+    let [_, bottom] = drilled_faces(src, out);
+    let Some(outcome) = bottom_outcome(src, src.size_bottom, bottom.open.mask) else {
         return;
     };
     let said = match outcome {
@@ -163,14 +162,15 @@ pub(crate) enum Kept {
 
 /// How drilled pad `src`'s separate bottom value differs on its bottom face
 /// from its top value, which is kept: the source's opening judged on its
-/// bottom copper `source_size`, the kept pad's on its copper `kept_size`
-/// (mils). `None` when the values are equal, both close it, or the bottom
-/// is tented (the source opens nothing there whatever the value; a kept
-/// opening is `pcb.pad_tenting_lost`'s).
+/// bottom copper `source_size` (mils), the kept pad's as judged where it
+/// is kept (`kept_open`: the board's `drilled_faces`, a footprint's on its
+/// one size). `None` when the values are equal, both close it, or the
+/// bottom is tented (the source opens nothing there whatever the value; a
+/// kept opening is `pcb.pad_tenting_lost`'s).
 pub(crate) fn bottom_outcome(
     src: &apcb::Pad,
     source_size: Pt,
-    kept_size: Pt,
+    kept_open: bool,
 ) -> Option<BottomOutcome> {
     let (Some(top), Some(bottom)) = (src.mask_expansion, src.mask_expansion_bottom) else {
         return None;
@@ -182,10 +182,7 @@ pub(crate) fn bottom_outcome(
         mask_expansion: Some(bottom),
         ..src.clone()
     };
-    let (source_open, kept_open) = (
-        decide(&source, source_size, false).mask,
-        decide(src, kept_size, false).mask,
-    );
+    let source_open = decide(&source, source_size, false).mask;
     match (source_open, kept_open) {
         (false, true) => Some(BottomOutcome::Opened),
         (true, false) => Some(BottomOutcome::Closed),

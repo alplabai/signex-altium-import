@@ -255,18 +255,13 @@ fn apply_surface_mask(
     }
 }
 
-/// Whether the board holds drilled pad `src`'s slotted mask face (`bottom`
-/// or top) closed, as board pad `pad`: both faces are slotted (the pad's
-/// value closes them), or its own value already closes that face on the
-/// copper it keeps there, as the board's mask judgement has it
-/// ([`drilled_faces`]). Shared by the change and its reports.
-pub(crate) fn drilled_slot_held(
-    src: &apcb::Pad,
-    pad: &Pad,
-    faces: &DrawnFaces,
-    bottom: bool,
-) -> bool {
-    faces.mask_slots_both() || !drilled_faces(src, pad)[usize::from(bottom)].open.mask
+/// Whether the board holds a drilled pad's slotted mask face closed: both
+/// faces are slotted (the pad's value closes them), or the face's own
+/// opening, as the board's mask judgement has it (`open`, from
+/// [`drilled_faces`]), is closed already. Shared by the change and its
+/// reports.
+pub(crate) fn drilled_slot_held(faces: &DrawnFaces, open: bool) -> bool {
+    faces.mask_slots_both() || !open
 }
 
 /// One face's drawn solder mask on a drilled pad, which lists no mask
@@ -288,7 +283,8 @@ fn apply_drilled_mask(
         return;
     }
     let both = faces.mask_slots_both();
-    let held = drilled_slot_held(src, pad, faces, bottom);
+    let open = drilled_faces(src, pad)[usize::from(bottom)].open.mask;
+    let held = drilled_slot_held(faces, open);
     if both {
         pad.mask.solder = Some(no_paste_value());
     }

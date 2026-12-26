@@ -92,6 +92,9 @@ struct HeldFace {
     /// keeps there, in mils.
     source: f64,
     kept: f64,
+    /// Whether the converted pad opens that face, as judged where it is
+    /// kept (the board's `drilled_faces`, a footprint's on its one size).
+    kept_open: bool,
     /// Whether a disk of no size there is reported as the removed mask.
     say_removed: bool,
 }
@@ -128,7 +131,7 @@ fn report_held_face(
         ..held.clone()
     };
     let source_open = decide(&source, Pt::new(f.source, f.source), false).mask;
-    let kept_open = decide(held, Pt::new(f.kept, f.kept), false).mask;
+    let kept_open = f.kept_open;
     let opened = f.kept + 2.0 * held.mask_expansion.unwrap_or(0.0);
     let on = (f.face.map(|x| format!(" on its {x} face"))).unwrap_or_default();
     let mut detail = serde_json::json!({ "pad": name, "disk_mm": mm(disk) });
@@ -184,14 +187,14 @@ fn report_held_face(
     }
 }
 
-/// Report face `face` (`bottom` or top; `tented` there) of held board pad
-/// `held`, which became `out`, from the file's face `values`: called with
-/// the board's mask reports, so a face a custom mask shape owns (#45) is
-/// never said here.
+/// Report face `face` (`bottom` or top; `tented` there; `kept_open` as
+/// `drilled_faces` judged it) of held board pad `held`, which became
+/// `out`, from the file's face `values`: called with the board's mask
+/// reports, so a face a custom mask shape owns (#45) is never said here.
 pub(crate) fn report_board_held_face(
     held: &apcb::Pad,
     out: &Pad,
-    (face, bottom, tented): (&'static str, bool, bool),
+    (face, bottom, tented, kept_open): (&'static str, bool, bool, bool),
     values: [f64; 2],
     report: &mut Report,
 ) {
@@ -206,6 +209,7 @@ pub(crate) fn report_board_held_face(
         tented,
         source,
         kept: out.size_on(layer).x / MM_PER_MIL,
+        kept_open,
         say_removed: true,
     };
     report_held_face(held, f, values, "pcb", &BOARD_CODES, report);
@@ -286,6 +290,8 @@ pub(crate) fn library_hole_mask<'a>(p: &'a apcb::Pad, report: &mut Report) -> Co
                     tented,
                     source,
                     kept: p.size_top.x,
+                    // The footprint pad's one size, judged here.
+                    kept_open: decide(&held, Pt::new(p.size_top.x, p.size_top.x), false).mask,
                     say_removed: !bottom,
                 };
                 let values = face_values(p);
