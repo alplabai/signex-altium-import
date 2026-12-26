@@ -511,6 +511,8 @@ pub struct PcbDoc {
     pub mask_shapes: crate::pcb_mask_shapes::MaskShapes,
     /// The object classes (`Classes6/Data`, #55).
     pub classes: crate::pcb_classes::Classes,
+    /// The dimensions (`Dimensions6/Data`, #97).
+    pub dimensions: Vec<crate::pcb_dimensions::Dimension>,
 }
 
 impl PcbDoc {
@@ -561,6 +563,9 @@ impl PcbDoc {
             rules,
             mask_shapes,
             classes: crate::pcb_classes::classes_read(c.stream_opt("Classes6/Data")),
+            dimensions: crate::pcb_dimensions::dimensions_read(
+                c.stream_opt("Dimensions6/Data")?.as_deref(),
+            ),
         })
     }
 

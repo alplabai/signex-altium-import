@@ -40,6 +40,7 @@ use crate::report::Report;
 use crate::units::{deg, mm};
 
 mod copper_arcs;
+mod dimensions;
 mod footprints;
 mod geometry;
 mod layers;
@@ -180,6 +181,8 @@ fn convert_board(
     // From here the pads carry the rule cache where narrower rules apply
     // or the rules do not read.
     let cached = with_rule_cache(doc, &rules, report);
+    // Dimensions index the primitive lists as read (#97).
+    let as_read = doc;
     let doc: &PcbDoc = &cached.doc;
 
     // Footprints first, so owned primitives can find their parent. Slot i
@@ -557,6 +560,8 @@ fn convert_board(
             );
         }
     }
+    // Dimensions, before the layer reports so theirs are counted (#97).
+    dimensions::add_dimensions(as_read, &frame, &names, &mut board.free.dimensions, report);
     stackup::report_stack(&doc.board.stack, report);
     names.report_unmapped(report);
     report_layer_ids(&doc.primitives, report);
