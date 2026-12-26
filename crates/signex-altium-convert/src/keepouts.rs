@@ -7,10 +7,11 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use altium_format::pcb::{Common, Layer};
+use altium_format::pcb::{Common, Layer, PcbDoc};
 use signex_types::pcb::{Point, Zone};
 use uuid::Uuid;
 
+use crate::board_areas::component_slot;
 use crate::pcb::LayerNames;
 use crate::report::Report;
 
@@ -33,13 +34,14 @@ pub(crate) const KEEPOUT_RESTRICTIONS: &str =
 /// A keepout area (fill or region) as keepout zones on the copper it keeps
 /// clear.
 pub(crate) fn keepout_area(
+    doc: &PcbDoc,
     c: &Common,
     outline: &[Point],
     names: &LayerNames,
     copper: &[String],
     report: &mut Report,
 ) -> Vec<Zone> {
-    let Some(layers) = keepout_layers(c, names, copper, report) else {
+    let Some(layers) = keepout_layers(doc, c, names, copper, report) else {
         return Vec::new();
     };
     zones_on(&layers, outline)
@@ -48,6 +50,7 @@ pub(crate) fn keepout_area(
 /// A keepout track or arc (as a polyline) as one thin keepout per segment,
 /// `width` wide, with round ends so the segments join.
 pub(crate) fn keepout_line(
+    doc: &PcbDoc,
     c: &Common,
     points: &[Point],
     width: f64,
@@ -59,7 +62,7 @@ pub(crate) fn keepout_line(
         report.warn("pcb.keepout_line_no_width", KEEPOUT_LINE_NO_WIDTH);
         return Vec::new();
     }
-    let Some(layers) = keepout_layers(c, names, copper, report) else {
+    let Some(layers) = keepout_layers(doc, c, names, copper, report) else {
         return Vec::new();
     };
     points
@@ -77,6 +80,7 @@ pub(crate) fn plane_void(layer: String, outline: Vec<Point>) -> Zone {
 /// keep-out layer, the item's own layer for a keepout on copper, none
 /// (reported) for any other layer. Also reports what Signex cannot carry.
 fn keepout_layers(
+    doc: &PcbDoc,
     c: &Common,
     names: &LayerNames,
     copper: &[String],
@@ -90,7 +94,8 @@ fn keepout_layers(
         report.warn("pcb.keepout_non_copper", KEEPOUT_NON_COPPER);
         return None;
     };
-    if c.component.is_some() {
+    // A component index past the board's list is no owner.
+    if component_slot(doc, c.component).is_some() {
         report.warn("pcb.footprint_keepout_moved", FOOTPRINT_KEEPOUT);
     }
     report.warn("pcb.keepout_restrictions_merged", KEEPOUT_RESTRICTIONS);
@@ -296,6 +301,35 @@ mod tests {
         );
         let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
         assert!(messages.contains(&FOOTPRINT_KEEPOUT));
+        assert!(messages.contains(&KEEPOUT_RESTRICTIONS));
+    }
+
+    /// A keepout whose component index is past the board's list is no
+    /// footprint's (#58): a board keepout, not said to stay behind.
+    #[test]
+    fn a_keepout_of_a_component_the_board_lacks_is_the_boards() {
+        let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
+        doc.components.push(apcb::Component::default());
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer::TOP,
+                keepout: true,
+                component: Some(3),
+                ..Default::default()
+            },
+            outline: vec![
+                Pt::new(0.0, 0.0),
+                Pt::new(100.0, 0.0),
+                Pt::new(100.0, 100.0),
+            ],
+            ..Default::default()
+        });
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let keepouts = board.zones.iter().filter(|z| z.fill_type == KEEPOUT_FILL);
+        assert_eq!(keepouts.count(), 1);
+        let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+        assert!(!messages.contains(&FOOTPRINT_KEEPOUT), "{messages:?}");
         assert!(messages.contains(&KEEPOUT_RESTRICTIONS));
     }
 

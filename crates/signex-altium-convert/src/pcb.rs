@@ -183,6 +183,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         if is_keepout(&t.common) {
             let line = [frame.world(t.a), frame.world(t.b)];
             board.zones.extend(keepout_line(
+                doc,
                 &t.common,
                 &line,
                 mm(t.width),
@@ -242,6 +243,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 .map(|p| frame.world(p))
                 .collect();
             board.zones.extend(keepout_line(
+                doc,
                 &a.common,
                 &line,
                 mm(a.width),
@@ -381,7 +383,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         if is_keepout(&f.common) {
             board
                 .zones
-                .extend(keepout_area(&f.common, &pts, &names, &copper, report));
+                .extend(keepout_area(doc, &f.common, &pts, &names, &copper, report));
         } else if f.common.layer.plane().is_some() {
             report.warn("pcb.plane_void_keepout", PLANE_VOID);
             board.zones.push(plane_void(names.of(f.common.layer), pts));
@@ -443,7 +445,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         if route == RegionRoute::Keepout {
             board
                 .zones
-                .extend(keepout_area(&r.common, &pts, &names, &copper, report));
+                .extend(keepout_area(doc, &r.common, &pts, &names, &copper, report));
             continue;
         }
         // A footprint's region, or a free one that shapes its pad (#48).

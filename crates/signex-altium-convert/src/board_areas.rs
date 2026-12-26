@@ -83,7 +83,7 @@ impl PlacedPads<'_> {
 }
 
 /// The footprint of component `c` on `doc`, when the board has it.
-fn component_slot(doc: &PcbDoc, c: Option<u16>) -> Option<usize> {
+pub(crate) fn component_slot(doc: &PcbDoc, c: Option<u16>) -> Option<usize> {
     c.map(usize::from).filter(|&i| i < doc.components.len())
 }
 
