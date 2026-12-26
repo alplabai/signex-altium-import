@@ -39,12 +39,14 @@ use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
 
+mod copper_arcs;
 mod footprints;
 mod geometry;
 mod layers;
 mod planes;
 mod zones;
 
+use copper_arcs::add_copper_arc;
 #[cfg(test)]
 use footprints::rotate;
 use footprints::{convert_pad, footprint, free_pad_holder};
@@ -54,7 +56,7 @@ use geometry::{arc_points, outline};
 pub(crate) use layers::LayerNames;
 use planes::{cut_planes, plane_pours};
 pub(crate) use zones::zone;
-use zones::{pour, report_island_measure};
+use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
 
 /// The footprint id of the holder a free pad (one in no component) gets.
 const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
@@ -266,21 +268,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
         let layer = names.of(a.common.layer);
         if a.common.layer.is_copper() {
-            report.warn(
-                "pcb.copper_arc_flattened",
-                "copper arc imported as straight track segments",
-            );
-            let pts = arc_polyline(a.center, a.radius, a.start, a.end);
-            for w in pts.windows(2) {
-                board.segments.push(segment(
-                    &frame,
-                    w[0],
-                    w[1],
-                    a.width,
-                    layer.clone(),
-                    a.common.net,
-                ));
-            }
+            add_copper_arc(&mut board, &frame, a, layer, report);
             continue;
         }
         let full = is_full(a.start, a.end);
@@ -411,6 +399,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         .max()
         .unwrap_or(0)
         .max(0);
+    let mut necks = 0;
     for poly in &doc.polygons {
         let pts: Vec<Point> = outline(&poly.vertices)
             .into_iter()
@@ -426,6 +415,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 "hatched polygon pour imported as a solid pour",
             );
         }
+        necks += usize::from(removes_necks(poly));
         board.zones.push(pour(
             doc,
             poly,
@@ -436,13 +426,12 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         ));
     }
     report_island_measure(&board.zones, report);
-    board.zones.extend(plane_pours(
-        doc,
-        &names,
-        &board.outline,
-        &split_planes,
-        report,
-    ));
+    report_neck_removal(necks, report);
+    let planes = plane_pours(doc, &names, &board.outline, &split_planes, report);
+    // The plane pours themselves, for their voids: a polygon pour on a
+    // plane layer comes first in the zones but is not the plane.
+    let plane_ids: Vec<Uuid> = planes.iter().map(|z| z.uuid).collect();
+    board.zones.extend(planes);
 
     for r in &p.regions {
         report_odd_flag(ODD_FLAG, "region", &r.common, report);
@@ -487,7 +476,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     for owed in pending {
         place_copper(owed, &placed, &mut board, report);
     }
-    cut_planes(doc, &names, voids, &mut board, report);
+    cut_planes(doc, &names, voids, &plane_ids, &mut board, report);
     // Openings regions and custom mask shapes draw replace the computed
     // ones (#45), before any opening is reported.
     apply_drawn(&placed, &mut board, report);

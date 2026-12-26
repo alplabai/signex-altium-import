@@ -65,10 +65,18 @@ pub fn track_ends(board: &PcbBoard) -> EndCheck {
     pads.sort_by(|a, b| a.center.x.total_cmp(&b.center.x));
     let widest = pads.iter().map(|p| p.reach).fold(0.0, f64::max);
     let mut check = EndCheck::default();
-    let ends = board
+    // A copper arc is a track too (#76): its two ends count.
+    let segment_ends = board
         .segments
         .iter()
         .flat_map(|s| [(s.start, s.net, &s.layer), (s.end, s.net, &s.layer)]);
+    let arc_ends = board
+        .free
+        .arcs
+        .iter()
+        .filter(|a| a.pcb_layer().is_some_and(|l| l.is_copper()))
+        .flat_map(|a| [(a.start, a.net, &a.layer), (a.end, a.net, &a.layer)]);
+    let ends = segment_ends.chain(arc_ends);
     for (at, net, layer) in ends {
         check.ends += 1;
         let from = pads.partition_point(|p| p.center.x < at.x - widest);

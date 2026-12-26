@@ -105,6 +105,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pour_hatch_solid", A),
     ("pcb.pour_island_area_unread", A),
     ("pcb.pour_island_area_measure", A),
+    ("pcb.pour_neck_removal_lost", A),
     ("pcb.region_too_few_points", D),
     ("pcb.footprint_region_split", I),
     ("pcb.footprint_region_dropped", D),

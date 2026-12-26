@@ -7,6 +7,7 @@ use signex_sketch::geom::{
     BoolOp, CornerStyle, Point2, Sign, offset_polygon, orient2d, polygon_op, signed_area,
 };
 use signex_types::pcb::{Footprint, PcbBoard, Point, Zone};
+use uuid::Uuid;
 
 use super::LayerNames;
 use super::zones::{POUR_FILL, zone};
@@ -16,6 +17,9 @@ use crate::units::mm;
 
 pub(super) const SPLIT_PLANE_NETS_LOST: &str = "split plane written as one pour on its plane net: \
      the plane areas of its other nets are lost";
+
+pub(super) const PLANE_CUTOUT: &str = "footprint cutout grown by the plane pullback imported as \
+     a void (keepout) in the plane's pour, not a hole in it";
 
 pub(super) const PULLBACK_NOT_APPLIED: &str =
     "plane pullback could not be applied to the board outline; the plane pours to the board edge";
@@ -76,11 +80,13 @@ fn pullback(doc: &PcbDoc, n: u8) -> f64 {
 /// cutout of a footprint, grown by the plane's pullback, becomes a hole in
 /// the plane's pour when it is one there (strictly inside, apart from the
 /// other holes: `Zone::usable_holes`). Else it is a keepout zone on the
-/// plane, reported.
+/// plane, reported. `plane_ids` are the plane pours' own zones: a polygon
+/// pour on the plane layer is not the plane and gets no hole.
 pub(super) fn cut_planes(
     doc: &PcbDoc,
     names: &LayerNames,
     voids: Vec<(String, Vec<Point>)>,
+    plane_ids: &[Uuid],
     board: &mut PcbBoard,
     report: &mut Report,
 ) {
@@ -103,15 +109,19 @@ pub(super) fn cut_planes(
         let at = board
             .zones
             .iter()
-            .position(|z| z.layer == *token && z.fill_type == POUR_FILL);
+            .position(|z| z.layer == *token && plane_ids.contains(&z.uuid));
         let mut kept = Vec::new();
         for (outline, cutout) in candidates {
             let hole = at.is_some_and(|i| try_hole(&mut board.zones[i], outline));
             if !hole {
                 kept.push(plane_void(token.clone(), outline.clone()));
-                let kind = if cutout { "cutout" } else { "void" };
+                let (kind, message) = if cutout {
+                    ("cutout", PLANE_CUTOUT)
+                } else {
+                    ("void", super::PLANE_VOID)
+                };
                 let detail = serde_json::json!({ "layer": token, "kind": kind });
-                report.warn_detail("pcb.plane_void_keepout", super::PLANE_VOID, detail);
+                report.warn_detail("pcb.plane_void_keepout", message, detail);
             }
         }
         board.zones.extend(kept);
@@ -472,7 +482,48 @@ mod tests {
             assert_eq!(pour(&board).holes.len(), holes);
             assert_eq!(plane_keepouts(&board), 1);
             assert_eq!(void_kinds(&report), ["cutout"]);
+            // Its own message: a summary grouped by message keeps it
+            // apart from the voids.
+            let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+            assert!(messages.contains(&PLANE_CUTOUT), "{messages:?}");
+            assert!(!messages.contains(&crate::pcb::PLANE_VOID), "{messages:?}");
         }
+    }
+
+    /// Review of #3: a polygon pour on the plane layer comes before the
+    /// plane in the zones; a void under it is a hole in the plane pour,
+    /// not in the polygon.
+    #[test]
+    fn a_void_under_a_polygon_on_the_plane_is_a_hole_in_the_plane() {
+        let mut doc = plane_board(&SQUARE, "");
+        let corners = [
+            (50.0, 50.0),
+            (1500.0, 50.0),
+            (1500.0, 1500.0),
+            (50.0, 1500.0),
+        ];
+        doc.polygons.push(apcb::Polygon {
+            layer: Layer(39),
+            vertices: corners
+                .iter()
+                .map(|&(x, y)| Vertex {
+                    at: Pt::new(x, y),
+                    arc: None,
+                })
+                .collect(),
+            params: altium_format::Params::parse(b"|KIND=0|"),
+            ..Default::default()
+        });
+        plane_fill(&mut doc, (100.0, 100.0), (300.0, 300.0));
+        let (board, report) = converted(&doc);
+        let on = |z: &&Zone| z.layer == "Inner1Copper" && z.fill_type == POUR_FILL;
+        let pours: Vec<&Zone> = board.zones.iter().filter(on).collect();
+        let [polygon, plane] = pours.as_slice() else {
+            panic!("{pours:?}")
+        };
+        assert!(polygon.holes.is_empty());
+        assert_eq!(plane.holes.len(), 1);
+        assert!(void_kinds(&report).is_empty());
     }
 
     /// #3: with no pullback a cutout makes no hole in the plane.

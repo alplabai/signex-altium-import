@@ -30,7 +30,7 @@ Project…** finds `signex-altium-import` on your `PATH` (or at the path in
 `SIGNEX_ALTIUM_IMPORT`) and opens the result.
 
 Every run ends with a list of what was approximated or skipped, for
-example copper arcs flattened to segments or 3D bodies left out. Read it
+example hatched pours imported as solid or 3D bodies left out. Read it
 before trusting an imported board for fabrication.
 
 ```text

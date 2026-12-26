@@ -75,6 +75,27 @@ pub(super) fn report_island_measure(zones: &[Zone], report: &mut Report) {
     }
 }
 
+pub(super) const NECK_REMOVAL_LOST: &str = "pour neck removal not carried, as Signex has no such \
+     setting: the source cuts narrow necks before it removes islands, so Signex can keep copper the \
+     source removes; Signex also keeps an island that touches copper of its net at a single point, \
+     where the source needs them to overlap";
+
+/// Whether polygon pour `poly` removes narrow necks (`REMOVENECKS`, on
+/// unless set off), which Signex cannot do (#3).
+pub(super) fn removes_necks(poly: &apcb::Polygon) -> bool {
+    let p = &poly.params;
+    p.get("REMOVENECKS").is_none() || p.bool("REMOVENECKS")
+}
+
+/// Report once per board, when `pours` of its polygon pours remove necks,
+/// what Signex fills differently (#3).
+pub(super) fn report_neck_removal(pours: usize, report: &mut Report) {
+    if pours > 0 {
+        let detail = serde_json::json!({ "pours": pours });
+        report.warn_detail("pcb.pour_neck_removal_lost", NECK_REMOVAL_LOST, detail);
+    }
+}
+
 /// Report a pour whose `AREATHRESHOLD` is there but no number: its island
 /// limit is then the source's default (#3).
 fn report_unread_threshold(poly: &apcb::Polygon, report: &mut Report) {
@@ -221,6 +242,22 @@ mod tests {
         assert_eq!(measure_reports(&two), [serde_json::json!({ "pours": 2 })]);
         let off = ["|REMOVEISLANDSBYAREA=FALSE|", "|AREATHRESHOLD=0|"];
         assert!(measure_reports(&pours_board(&off)).is_empty());
+    }
+
+    /// Review of #3: a board whose pours remove necks (on unless set off)
+    /// is told once that Signex does not; with necks off, nothing is said.
+    #[test]
+    fn lost_neck_removal_is_said_once_per_board() {
+        let necks = |doc: &PcbDoc| -> Vec<serde_json::Value> {
+            let mut report = Report::default();
+            crate::pcb::convert(doc, &mut report).expect("converts");
+            let items = report.items().iter();
+            let found = items.filter(|i| i.code == "pcb.pour_neck_removal_lost");
+            found.map(|i| i.detail.clone()).collect()
+        };
+        let two = pours_board(&["|KIND=0|", "|REMOVENECKS=TRUE|", "|REMOVENECKS=FALSE|"]);
+        assert_eq!(necks(&two), [serde_json::json!({ "pours": 2 })]);
+        assert!(necks(&pours_board(&["|REMOVENECKS=FALSE|"])).is_empty());
     }
 
     /// A pour with no net has no copper of its net to keep islands by: no
