@@ -1462,6 +1462,13 @@ mod tests {
         assert_eq!(pad.hole_shape_unknown, None);
         assert_eq!((pad.slot_length, pad.hole_rotation), (0.0, 0.0));
         assert!(pad.layers.is_none());
+        // Cut inside the offsets, after the slot length (60) and the hole
+        // rotation (90) are read: neither is written either.
+        let mut pad = Pad::default();
+        assert!(apply_size_and_shape(&b[..300], &mut pad).is_err());
+        assert_eq!(pad.hole_shape, HoleShape::Round);
+        assert_eq!((pad.slot_length, pad.hole_rotation), (0.0, 0.0));
+        assert!(pad.layers.is_none());
         // The y half of the offsets runs from 403 (32 x values, then 32 y
         // values); with "shapes present" 0, the per-layer shapes are not
         // taken, whatever they hold.
