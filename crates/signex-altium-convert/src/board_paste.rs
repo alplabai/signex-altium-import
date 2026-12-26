@@ -23,6 +23,14 @@ use crate::units::{MM_PER_MIL, mm};
 /// value pads under paste regions carry (`docs/FORMAT_NOTES.md`).
 pub(crate) const NO_PASTE_MILS: f64 = -99999.0;
 
+/// [`NO_PASTE_MILS`] as a pad's own value, so an opening the pad no longer
+/// lists stays closed.
+pub(crate) fn no_paste_value() -> MaskValue {
+    MaskValue::Length {
+        mm: mm(NO_PASTE_MILS),
+    }
+}
+
 /// A rule expansion at or below this many mils (-1000 mm) gives no paste:
 /// both forms of the no-paste value read so far (-99999 mil and -1000 mm)
 /// are at or below it, and no real expansion is that negative.
@@ -262,9 +270,7 @@ pub(crate) fn apply_paste_percent(
             // so a pad that lists no other opening does not open paste.
             None => {
                 pad.layers.retain(|l| !l.ends_with("Paste"));
-                pad.mask.paste = Some(MaskValue::Length {
-                    mm: mm(NO_PASTE_MILS),
-                });
+                pad.mask.paste = Some(no_paste_value());
                 report_no_paste_by_rule(src, report);
             }
         }

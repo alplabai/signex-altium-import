@@ -437,7 +437,8 @@ missing reads 50, clamped to 0..100), and `XOFFSET`, `YOFFSET` (absent
 reads 0); slots are read for n = 0, 1, … while `LAYER` names one of the
 four. A slot replaces the pad's opening on its layer: a paste or solder
 mask region linked to the pad on that layer (its `PADINDEX`, the pad's
-place in the pad list from 0) is the opening; with none, the source opens
+record from 1 as for copper regions, 0 no link) is the opening; with
+none, the source opens
 nothing there. The slot's own shape is not drawn: a reference toolkit can
 draw it, but the source's outputs do not.
 
@@ -445,16 +446,15 @@ draw it, but the source's outputs do not.
   the other text streams are, is assumed; no sample holds it. If it is
   framed otherwise, it does not read and is reported
   (`pcb.mask_shapes_unread`), and the pads keep their openings.
-- **Open:** a board region's `PADINDEX` as the pad's place in the board's
-  pad list, from 0, is not proven by a capture (a library region's counts
-  its footprint's records from 1, `Region::pad_record`). The pad must lie
-  under the region to be linked; a wrong reading leaves a region unlinked
-  (reported) or, where another pad happens to lie under it, links the
-  wrong pad, whose paste opening it then replaces. A `PADINDEX` of 0 that
-  means "no pad" would link the board's first pad where it lies under the
-  region. On one board a copper region's `PADINDEX` was measured to count
-  pad records from 1 ("Copper regions linked to a pad"); if opening regions
-  count the same way, this reading names the pad after the right one.
+- **Open:** a paste or solder mask region's `PADINDEX` is read the way a
+  copper region's is: the pad's record in the board's pad stream, from 1,
+  with 0 no link (`Pad::record`, `Region::pad_record`). That reading was
+  measured on one board's copper regions ("Copper regions linked to a
+  pad") and is assumed for opening regions, not proven by a capture of
+  one. The pad must lie under the region to be linked; a wrong
+  reading leaves a region unlinked (reported) or, where another pad
+  happens to lie under it, links the wrong pad, whose paste opening it
+  then replaces.
 
 ### Copper regions linked to a pad
 

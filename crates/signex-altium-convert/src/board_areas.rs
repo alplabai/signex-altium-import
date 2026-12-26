@@ -91,20 +91,21 @@ pub(crate) fn is_opening_layer(l: Layer) -> bool {
     )
 }
 
+/// A pad's `what` layer (`"Paste"` or `"SolderMask"`) on its bottom face
+/// when `bottom`, else its top.
+pub(crate) fn face_layer(bottom: bool, what: &str) -> String {
+    format!("{}{what}", if bottom { "Bottom" } else { "Top" })
+}
+
 /// The layers of a surface pad with copper on `copper`: its paste and mask
 /// layers where it keeps those openings.
 pub(crate) fn surface_layers(copper: String, bottom: bool, open: Openings) -> Vec<String> {
-    let (paste, mask) = if bottom {
-        ("BottomPaste", "BottomSolderMask")
-    } else {
-        ("TopPaste", "TopSolderMask")
-    };
     let mut layers = vec![copper];
     if open.paste {
-        layers.push(paste.into());
+        layers.push(face_layer(bottom, "Paste"));
     }
     if open.mask {
-        layers.push(mask.into());
+        layers.push(face_layer(bottom, "SolderMask"));
     }
     layers
 }
@@ -174,8 +175,7 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         }
         // Tenting and the netlist follow the openings the pad lists in the
         // end (drawn openings, #45, included).
-        let side = if bottom { "Bottom" } else { "Top" };
-        let lists = |what: &str| fp.pads[k].layers.contains(&format!("{side}{what}"));
+        let lists = |what: &str| fp.pads[k].layers.contains(&face_layer(bottom, what));
         let (paste, mask) = (lists("Paste"), lists("SolderMask"));
         if mask && !paste && surface_tented(src) {
             let face = if bottom { "bottom" } else { "top" };
@@ -278,10 +278,10 @@ fn unconfirmed(r: &apcb::Region) -> Option<&'static str> {
     }
 }
 
-/// Whether region `r`'s `PADINDEX` names a pad past the end of `doc`'s pad
-/// list (#45).
+/// Whether region `r`'s `PADINDEX` names a record no pad of `doc` has
+/// (#45); 0 is no link, not a missing pad.
 fn names_no_pad(r: &apcb::Region, doc: &PcbDoc) -> bool {
-    matches!(r.pad_index(), Ok(Some(i)) if i >= doc.primitives.pads.len())
+    matches!(r.pad_record(), Ok(Some(_))) && record_pad(r, &doc.primitives.pads).is_none()
 }
 
 /// Where the board's region loop (`pcb::convert`) sends a region.
@@ -457,8 +457,9 @@ fn dropped(layer: String, reason: &str, report: &mut Report) {
 }
 
 /// The board pad whose record (its place in the pad stream, from 1) region
-/// `r`'s `PADINDEX` names (#48).
-fn record_pad(r: &apcb::Region, pads: &[apcb::Pad]) -> Option<usize> {
+/// `r`'s `PADINDEX` names: copper regions (#48) and paste or solder mask
+/// regions (#45) alike.
+pub(crate) fn record_pad(r: &apcb::Region, pads: &[apcb::Pad]) -> Option<usize> {
     let Ok(Some(n)) = r.pad_record() else {
         return None;
     };

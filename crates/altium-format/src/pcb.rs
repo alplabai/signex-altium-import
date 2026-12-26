@@ -337,10 +337,10 @@ impl Region {
     /// The pad this region is part of, as [`Pad::record`]: `PADINDEX`
     /// counts every record of a library footprint's primitive stream from
     /// 1, or on a board the records of its pad stream from 1 (measured on
-    /// one board's copper regions, `docs/FORMAT_NOTES.md`). In the files
-    /// checked so far it always names a pad the region touches. `Ok(None)`
-    /// with no link (absent, or 0); `Err` with the text of a negative or
-    /// unreadable one.
+    /// one board's copper regions and assumed for its paste and solder mask
+    /// regions, `docs/FORMAT_NOTES.md`). In the files checked so far it
+    /// always names a pad the region touches. `Ok(None)` with no link
+    /// (absent, or 0); `Err` with the text of a negative or unreadable one.
     pub fn pad_record(&self) -> std::result::Result<Option<usize>, String> {
         let Some(raw) = self.params.get("PADINDEX") else {
             return Ok(None);
@@ -350,22 +350,6 @@ impl Region {
             Ok(i) if i > 0 => usize::try_from(i).map(Some).map_err(|_| raw.to_string()),
             _ => Err(raw.to_string()),
         }
-    }
-
-    /// A board paste or solder mask region's pad, as its place in the
-    /// board's pad list from 0 (#45): `PADINDEX` as stored, 0 included.
-    /// `Ok(None)` with none; `Err` with the text of a negative or
-    /// unreadable one. Not proven by a capture; the caller checks the pad
-    /// lies under the region (`docs/FORMAT_NOTES.md`, "Custom mask
-    /// shapes").
-    pub fn pad_index(&self) -> std::result::Result<Option<usize>, String> {
-        let Some(raw) = self.params.get("PADINDEX") else {
-            return Ok(None);
-        };
-        raw.trim()
-            .parse::<usize>()
-            .map(Some)
-            .map_err(|_| raw.to_string())
     }
 
     /// The kind as the file states it (`KIND=`); `None` when it states none
@@ -1538,10 +1522,11 @@ mod tests {
         assert!(with("|PADINDEX=-1|").pad_record().is_err());
         assert!(with("|PADINDEX=x|").pad_record().is_err());
         assert_eq!(with("|PADINDEX=7|").stated_kind(), None);
-        // #45: an opening region's index counts from 0, 0 included.
-        assert_eq!(with("|KIND=0|").pad_index(), Ok(None));
-        assert_eq!(with("|PADINDEX=0|").pad_index(), Ok(Some(0)));
-        assert_eq!(with("|PADINDEX=7|").pad_index(), Ok(Some(7)));
-        assert!(with("|PADINDEX=-1|").pad_index().is_err());
+        // #45: a paste or solder mask region's link reads the same way: a
+        // record from 1, 0 no link.
+        assert_eq!(with("|KIND=0|PADINDEX=0|").pad_record(), Ok(None));
+        assert_eq!(with("|KIND=0|PADINDEX=1|").pad_record(), Ok(Some(1)));
+        assert_eq!(with("|KIND=0|PADINDEX=7|").pad_record(), Ok(Some(7)));
+        assert!(with("|KIND=0|PADINDEX=-1|").pad_record().is_err());
     }
 }
