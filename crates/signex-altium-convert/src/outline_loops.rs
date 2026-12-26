@@ -161,12 +161,19 @@ enum Meeting {
 fn crossing(a: Xy, b: Xy, c: Xy, d: Xy) -> Meeting {
     let (r, s) = (sub(b, a), sub(d, c));
     let (lr, ls) = (length(r), length(s));
-    let den = cross(r, s);
-    if den.abs() <= 1e-12 * lr * ls {
+    // Both ends of one on the other's line: they lie along each other.
+    if off_line(c, a, b) < TOUCH_NM && off_line(d, a, b) < TOUCH_NM {
         let (tc, td) = (dot(sub(c, a), r) / lr, dot(sub(d, a), r) / lr);
         let overlap = lr.min(tc.max(td)) - 0.0_f64.max(tc.min(td));
-        let along = off_line(c, a, b) < TOUCH_NM && overlap > TOUCH_NM;
-        return if along { Meeting::Along } else { Meeting::None };
+        return if overlap > TOUCH_NM {
+            Meeting::Along
+        } else {
+            Meeting::None
+        };
+    }
+    let den = cross(r, s);
+    if den == 0.0 {
+        return Meeting::None;
     }
     let (t, u) = (cross(sub(c, a), s) / den, cross(sub(c, a), r) / den);
     let middle = |v: f64, len: f64| v * len > TOUCH_NM && (1.0 - v) * len > TOUCH_NM;
@@ -249,13 +256,6 @@ fn split(nodes: &[Node]) -> Result<Vec<Vec<Node>>, &'static str> {
     let mut passes = ring(nodes)?;
     let outline: Vec<Xy> = nodes.iter().map(|n| n.at).collect();
     let twice = |id: usize| passes.iter().filter(|p| p.1 == id).count() > 1;
-    let shared: Vec<Xy> = (passes.iter())
-        .filter(|p| twice(p.1))
-        .map(|p| p.0.at)
-        .collect();
-    if shared.iter().any(|&x| wound_twice_around(x, &outline)) {
-        return Err(OVERLAPS);
-    }
     // Walk from a point passed once, so no loop is cut at the walk's start.
     let start = (0..passes.len())
         .find(|&i| !twice(passes[i].1))
@@ -274,11 +274,8 @@ fn split(nodes: &[Node]) -> Result<Vec<Vec<Node>>, &'static str> {
         }
     }
     loops.push(stack.into_iter().map(|s| s.0).collect());
-    if loops_are_copper(&loops, &outline) {
-        Ok(loops)
-    } else {
-        Err(NOT_SIMPLE)
-    }
+    loops_are_copper(&loops, &outline)?;
+    Ok(loops)
 }
 
 /// How many times `ring` winds around `p`.
@@ -297,43 +294,37 @@ fn winding(p: Xy, ring: &[Xy]) -> i32 {
     w
 }
 
-/// Whether the outline winds twice or more around a point next to `x`.
-fn wound_twice_around(x: Xy, outline: &[Xy]) -> bool {
-    (0..8).any(|k| {
-        let angle = 0.3 + f64::from(k) * std::f64::consts::FRAC_PI_4;
-        let p = (x.0 + PROBE_NM * angle.cos(), x.1 + PROBE_NM * angle.sin());
-        winding(p, outline).abs() > 1
-    })
-}
-
-/// A point just inside `l`, by the middle of its longest edge.
-fn probe(l: &[Node]) -> Xy {
+/// How the outline winds just inside and just outside loop `l` by the
+/// middle of each of its edges.
+fn edge_sides(l: &[Node], outline: &[Xy]) -> Vec<(i32, i32)> {
     let n = l.len();
     let edges = (0..n).map(|i| (l[i].at, l[(i + 1) % n].at));
     let twice_area: f64 = edges.clone().map(|(a, b)| cross(a, b)).sum();
-    let (a, b) = edges
-        .max_by(|p, q| length(sub(p.1, p.0)).total_cmp(&length(sub(q.1, q.0))))
-        .unwrap_or_default();
-    let (r, len) = (sub(b, a), length(sub(b, a)).max(f64::MIN_POSITIVE));
-    let side = twice_area.signum() * PROBE_NM / len;
-    (
-        (a.0 + b.0) / 2.0 - r.1 * side,
-        (a.1 + b.1) / 2.0 + r.0 * side,
-    )
+    let side = |(a, b): (Xy, Xy)| {
+        let r = sub(b, a);
+        let step = twice_area.signum() * PROBE_NM / length(r).max(f64::MIN_POSITIVE);
+        let (mx, my) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let (dx, dy) = (-r.1 * step, r.0 * step);
+        let inside = winding((mx + dx, my + dy), outline);
+        (inside, winding((mx - dx, my - dy), outline))
+    };
+    edges.map(side).collect()
 }
 
-/// Whether `loops` are the outline's copper as they are: each simple and
-/// wound once inside, none inside another.
-fn loops_are_copper(loops: &[Vec<Node>], outline: &[Xy]) -> bool {
-    let probes: Vec<Xy> = loops.iter().map(|l| probe(l)).collect();
-    let rings: Vec<Vec<Xy>> = (loops.iter())
-        .map(|l| l.iter().map(|n| n.at).collect())
-        .collect();
-    let each = (loops.iter().zip(&probes))
-        .all(|(l, &p)| l.len() >= 3 && simple(l) && winding(p, outline).abs() == 1);
-    let nested = (0..loops.len())
-        .any(|i| (0..loops.len()).any(|j| i != j && winding(probes[i], &rings[j]) != 0));
-    each && !nested
+/// Whether `loops` are the outline's copper as they are. Every contact is
+/// a node, so each loop edge lies wholly in or out of every other loop:
+/// by the middle of every edge the outline must wind once just inside the
+/// loop and not at all just outside. A side wound twice is `OVERLAPS`; any
+/// other miss, or a loop that is not simple, `NOT_SIMPLE`.
+fn loops_are_copper(loops: &[Vec<Node>], outline: &[Xy]) -> Result<(), &'static str> {
+    let sides: Vec<Vec<(i32, i32)>> = loops.iter().map(|l| edge_sides(l, outline)).collect();
+    let all = sides.iter().flatten();
+    if all.clone().any(|&(i, o)| i.abs() > 1 || o.abs() > 1) {
+        return Err(OVERLAPS);
+    }
+    let each = (loops.iter().zip(&sides))
+        .all(|(l, s)| l.len() >= 3 && simple(l) && s.iter().all(|&(i, o)| i.abs() == 1 && o == 0));
+    if each { Ok(()) } else { Err(NOT_SIMPLE) }
 }
 
 #[cfg(test)]
@@ -479,6 +470,54 @@ mod tests {
             (0.0, 40.0),
         ];
         assert_eq!(loops(&curl).map(|r| r.0.len()), Err(OVERLAPS));
+    }
+
+    /// A curl whose inner loop meets the crossing at about 20 degrees is
+    /// wound twice inside it, however sharp the corner.
+    #[test]
+    fn a_sharp_curl_over_itself_is_not_kept() {
+        let curl = [
+            (0.0, 0.0),
+            (60.0, 0.0),
+            (60.0, 30.0),
+            (10.0, 30.0),
+            (10.0, 22.0),
+            (20.0, 25.0),
+            (47.5, 35.0),
+            (47.5, 50.0),
+            (0.0, 50.0),
+        ];
+        assert_eq!(loops(&curl).map(|r| r.0.len()), Err(OVERLAPS));
+    }
+
+    /// A stroke crossing itself three times in the order 1 2 3 1 2 3, a
+    /// lobe turned outside: every face winds -1, 0 or 1, but the walk's two
+    /// loops (the top and the bottom, each with the left lens) both hold
+    /// the left lens, which winds 0. Neither fill rule fills it, so the
+    /// loops are not the copper: not kept.
+    #[test]
+    fn loops_that_both_hold_an_unwound_face_are_not_kept() {
+        let stroke = [
+            (0.0, 0.0),
+            (-10.0, 10.0),
+            (-10.0, 40.0),
+            (90.0, 40.0),
+            (90.0, 10.0),
+            (80.0, 0.0),
+            (70.0, -10.0),
+            (40.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 0.0),
+            (-10.0, -10.0),
+            (-10.0, -40.0),
+            (90.0, -40.0),
+            (90.0, -10.0),
+            (80.0, 0.0),
+            (70.0, 10.0),
+            (40.0, 0.0),
+            (10.0, -10.0),
+        ];
+        assert_eq!(loops(&stroke).map(|r| r.0.len()), Err(NOT_SIMPLE));
     }
 
     /// A five-pointed star drawn in one stroke winds its middle twice.
