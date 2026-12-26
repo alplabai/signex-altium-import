@@ -118,12 +118,14 @@ fn a_wire_to_a_pin_gets_a_stub_for_its_flag() {
     assert!(nets.joined((0, l.position), (0, entry(&out, "A"))));
 }
 
-/// A 100 mil pin: the stub away from the connector would run along it and
-/// end on the body's edge, so it is not taken either.
+/// A hidden 100 mil pin, so no pin line: the stub away from the connector
+/// would end on the body's edge, so it is not taken.
 #[test]
 fn a_stub_does_not_end_on_a_body_edge() {
     let mut d = doc(&[PORT, TO_PIN_A], &with_connector(&[]));
-    d.components.push(part("R1", Pt::new(400.0, 4950.0), 100.0));
+    let mut r1 = part("R1", Pt::new(400.0, 4950.0), 100.0);
+    r1.pins[0].hidden = true;
+    d.components.push(r1);
     let (out, report) = run(&d, &flat());
     assert_eq!(
         flag(&out, "P.A").position.um_key(),
@@ -213,8 +215,9 @@ fn two_signals_get_stubs_of_their_own() {
 
 /// Stubs that compete: A's stub goes down to (400, 4850). B's wire ends on
 /// an upright pin at (500, 4850), so B's first choice, left, would end on
-/// A's flag and A's stub; B's others run along its pin or its wire, or end
-/// on A's wire. B falls back to its entry.
+/// A's flag (a flagged point, refused before the clearance is asked); B's
+/// others run along its pin or its wire, or end on A's wire. B falls back
+/// to its entry.
 #[test]
 fn a_stub_keeps_clear_of_a_stub_placed_before_it() {
     let to_b = "|RECORD=27|LocationCount=2|X1=50|Y1=485|X2=100|Y2=485|";
@@ -232,4 +235,26 @@ fn a_stub_keeps_clear_of_a_stub_placed_before_it() {
     );
     assert_eq!(stubs(&report), 1);
     assert_eq!(count(&report, "sch.harness_label_on_wire"), 1);
+}
+
+/// A stub does not cross one placed before it. A's stub runs down from
+/// (400, 4950) to (400, 4850). B's wire runs slanted from entry B to an
+/// upright pin at (450, 4900); a no-ERC mark keeps the entry's own stub
+/// out. B's first choice, left to (350, 4900), crosses A's stub at
+/// (400, 4900), touching no flagged point, so only the clearance holding
+/// A's stub refuses it.
+#[test]
+fn a_stub_does_not_cross_a_stub_placed_before_it() {
+    let to_b = "|RECORD=27|LocationCount=2|X1=45|Y1=490|X2=100|Y2=485|";
+    let mut d = with_parts(&[PORT, TO_PIN_A, to_b], &[("R1", Pt::new(400.0, 4950.0))]);
+    let body = rectangle(Pt::new(410.0, 4500.0), Pt::new(490.0, 4700.0));
+    let pin = (Pt::new(450.0, 4700.0), 1, 200.0);
+    d.components
+        .push(boxed("R2", Pt::new(450.0, 4600.0), body, pin));
+    d.no_ercs.push(Pt::new(950.0, 4850.0));
+    let (out, _) = run(&d, &flat());
+    let a = flag(&out, "P.A").position.um_key();
+    assert_eq!(a, at(400.0, 4850.0).um_key());
+    let b = flag(&out, "P.B").position.um_key();
+    assert_ne!(b, at(350.0, 4900.0).um_key());
 }

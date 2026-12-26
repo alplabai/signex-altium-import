@@ -186,26 +186,28 @@ impl SegmentIndex {
 
     fn touching(&self, p: Pt) -> Vec<&Span> {
         let mut out = Vec::new();
-        let mut search = |list: &'_ [Span], v: f64| {
-            let end = list.partition_point(|s| s.from <= v + self.reach);
-            for s in list[..end].iter().rev() {
-                if s.furthest < v - self.reach {
-                    break;
-                }
-                if touches(p, s.segment, self.reach) {
-                    out.push(s);
-                }
-            }
-        };
         for (lists, across, along) in [(&self.level, p.y, p.x), (&self.upright, p.x, p.y)] {
             for key in cell(across - self.reach)..=cell(across + self.reach) {
                 if let Some(list) = lists.get(&key) {
-                    search(list, along);
+                    search(list, along, p, self.reach, &mut out);
                 }
             }
         }
-        search(&self.slanted, p.x);
+        search(&self.slanted, p.x, p, self.reach, &mut out);
         out
+    }
+}
+
+/// The spans of `list`, sorted along the axis `v` is on, that `p` touches.
+fn search<'s>(list: &'s [Span], v: f64, p: Pt, reach: f64, out: &mut Vec<&'s Span>) {
+    let end = list.partition_point(|s| s.from <= v + reach);
+    for s in list[..end].iter().rev() {
+        if s.furthest < v - reach {
+            break;
+        }
+        if touches(p, s.segment, reach) {
+            out.push(s);
+        }
     }
 }
 

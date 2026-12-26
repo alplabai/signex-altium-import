@@ -302,6 +302,20 @@ mod tests {
         assert_eq!(c.end_of(&port(500.0, 0)), (Pt::new(1000.0, 2000.3), 0));
     }
 
+    /// A far end 0.3 mil off a wire's end keeps that end, though its own
+    /// wire, running back past it, has a nearer point: the end match comes
+    /// before any projection.
+    #[test]
+    fn a_far_end_off_a_wire_end_keeps_the_end() {
+        let end = Pt::new(1500.3, 2000.0);
+        let doc = SchDoc {
+            wires: vec![vec![end, Pt::new(1400.0, 1900.0)]],
+            ..Default::default()
+        };
+        let c = Contacts::new(&doc);
+        assert_eq!(c.end_of(&port(500.0, 0)), (end, 2));
+    }
+
     /// A far end in the box of a wire end that also lies by another wire's
     /// middle keeps the wire end: the end is matched before any middle.
     #[test]
