@@ -85,6 +85,15 @@ pub struct Item {
 }
 
 impl Item {
+    /// The number of source items this line stands for: its detail
+    /// `items` (a merged line, #91), else 1.
+    pub fn stands_for(&self) -> usize {
+        (self.detail.get("items"))
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(1)
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "kind": self.kind.as_str(),
@@ -181,12 +190,67 @@ impl Report {
         self.grouped(|i| i.severity > Severity::Info)
     }
 
+    /// Messages with the number of source items each stands for: an item's
+    /// detail `items` (one line for many pads, #91), else 1.
     fn grouped(&self, keep: impl Fn(&Item) -> bool) -> Vec<(&str, usize)> {
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for i in self.items.iter().filter(|i| keep(i)) {
-            *counts.entry(i.message.as_str()).or_default() += 1;
+            *counts.entry(i.message.as_str()).or_default() += i.stands_for();
         }
         counts.into_iter().collect()
+    }
+
+    /// Merge the items after the first `from` whose code is `code` and for
+    /// which `key` gives a key into one item per key (#91), at the place of
+    /// each group's first item; an item `key` gives `None` stays as it is.
+    /// The merged item keeps the first's code, severity, source and id;
+    /// `line` gives its message and detail from the group, and its detail's
+    /// `items` is the number of source items the group stands for.
+    pub fn collapse(
+        &mut self,
+        from: usize,
+        code: &str,
+        key: impl Fn(&Item) -> Option<String>,
+        line: impl Fn(&[Item]) -> (String, Value),
+    ) {
+        let from = from.min(self.items.len());
+        let tail: Vec<Item> = self.items.drain(from..).collect();
+        let mut groups: Vec<(String, Vec<Item>)> = Vec::new();
+        // Each kept item, or the group whose merged item goes there.
+        let mut order: Vec<Result<Item, usize>> = Vec::new();
+        for item in tail {
+            let k = if item.code == code { key(&item) } else { None };
+            let Some(k) = k else {
+                order.push(Ok(item));
+                continue;
+            };
+            match groups.iter().position(|(g, _)| *g == k) {
+                Some(at) => groups[at].1.push(item),
+                None => {
+                    order.push(Err(groups.len()));
+                    groups.push((k, vec![item]));
+                }
+            }
+        }
+        for slot in order {
+            match slot {
+                Ok(item) => self.items.push(item),
+                Err(at) => {
+                    let group = &groups[at].1;
+                    let (message, mut detail) = line(group);
+                    let n: usize = group.iter().map(Item::stands_for).sum();
+                    if !detail.is_object() {
+                        detail = serde_json::json!({});
+                    }
+                    detail["items"] = n.into();
+                    self.items.push(Item {
+                        message,
+                        detail,
+                        ..group[0].clone()
+                    });
+                }
+            }
+        }
     }
 
     /// The worst severity present, `None` for an empty report.
@@ -223,6 +287,43 @@ mod tests {
             vec![("arc", 2), ("hatch", 1)]
         );
         assert_eq!(format!("{r}"), "  - arc (x2)\n  - hatch\n");
+    }
+
+    /// #91: three pads merged into one line still count three in the
+    /// summary; items of another code, and before `from`, stay as they
+    /// were.
+    #[test]
+    fn a_merged_line_counts_the_items_it_stands_for() {
+        let mut r = Report::default();
+        r.warn("pcb.pour_hatch_solid", "before");
+        let from = r.items().len();
+        for pad in ["1", "2", "3"] {
+            r.warn_detail(
+                "pcb.pad_paste_removed",
+                format!("pad {pad}"),
+                json!({ "pad": pad }),
+            );
+        }
+        r.warn("pcb.pour_hatch_solid", "between");
+        r.collapse(
+            from,
+            "pcb.pad_paste_removed",
+            |_| Some(String::new()),
+            |g| (format!("{} pads", g.len()), json!({ "pads": g.len() })),
+        );
+        let codes: Vec<&str> = r.items().iter().map(|i| i.code).collect();
+        assert_eq!(
+            codes,
+            [
+                "pcb.pour_hatch_solid",
+                "pcb.pad_paste_removed",
+                "pcb.pour_hatch_solid"
+            ]
+        );
+        assert_eq!(r.items()[1].detail["items"], 3);
+        let entries: Vec<_> = r.entries().collect();
+        assert_eq!(entries, [("3 pads", 3), ("before", 1), ("between", 1)]);
+        assert_eq!(format!("{r}").lines().next(), Some("  - 3 pads (x3)"));
     }
 
     #[test]

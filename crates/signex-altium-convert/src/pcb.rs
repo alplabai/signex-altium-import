@@ -72,6 +72,14 @@ pub enum ConvertError {
 }
 
 pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertError> {
+    let mark = report.items().len();
+    let board = convert_board(doc, report)?;
+    // One line per board for its pads' repeated lines (#91).
+    crate::pad_lines::merge_pad_lines(report, mark, None);
+    Ok(board)
+}
+
+fn convert_board(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertError> {
     let frame = Frame::for_doc(doc);
     let names = LayerNames::for_doc(doc)?;
     let copper = names.copper_tokens();
@@ -1217,7 +1225,8 @@ pub(crate) mod tests {
             .filter(|i| i.code == "pcb.pad_paste_removed")
             .collect();
         assert_eq!(removed.len(), 1);
-        assert_eq!(removed[0].detail["pad"], "F");
+        // The board's one line for its pads (#91) names the pad.
+        assert_eq!(removed[0].detail["pads"], serde_json::json!(["F"]));
     }
 
     /// A region outline (mils) around `centre`: an L whose upright holds
