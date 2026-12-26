@@ -1074,17 +1074,17 @@ fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     }
     let mid_shapes = r.take(29, "mid shapes")?.to_vec();
     r.skip(1, "reserved")?;
+    // Held until the block reads whole: a block cut short leaves the pad
+    // as its main block has it (#39).
     let code = r.u8("hole shape")?;
-    pad.hole_shape = match code {
+    let hole_shape = match code {
         1 => HoleShape::Square,
         2 => HoleShape::Slot,
         _ => HoleShape::Round,
     };
-    // Read as round, and said: no file read so far shows another code.
-    pad.hole_shape_unknown = (code > 2).then_some(code);
-    pad.slot_length = coord(&mut r, "slot length")?;
+    let slot_length = coord(&mut r, "slot length")?;
     // Kept as read, a value that is not finite included: the caller judges.
-    pad.hole_rotation = r.f64("hole rotation")?;
+    let hole_rotation = r.f64("hole rotation")?;
     let mut offsets = Vec::with_capacity(64);
     for _ in 0..64 {
         offsets.push(coord(&mut r, "offset")?);
@@ -1092,6 +1092,11 @@ fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     let has_alt = r.u8("alt shapes present")? != 0;
     let alt: Vec<u8> = r.take(32, "alt shapes")?.to_vec();
     let radius: Vec<u8> = r.take(32, "corner radius")?.to_vec();
+    pad.hole_shape = hole_shape;
+    // Read as round, and said: no file read so far shows another code.
+    pad.hole_shape_unknown = (code > 2).then_some(code);
+    pad.slot_length = slot_length;
+    pad.hole_rotation = hole_rotation;
     if has_alt && alt[0] == 9 {
         pad.shape_top = PadShape::RoundedRect;
         pad.corner_radius_pct = radius[0];
@@ -1448,6 +1453,15 @@ mod tests {
         assert_eq!(pad.hole_shape_unknown, Some(5));
         // A block cut short does not read.
         assert!(apply_size_and_shape(&b[..400], &mut Pad::default()).is_err());
+        // #39: cut just after the hole shape byte (a slot, code 2), it
+        // leaves the pad's hole as the main block has it.
+        b[262] = 2;
+        let mut pad = Pad::default();
+        assert!(apply_size_and_shape(&b[..264], &mut pad).is_err());
+        assert_eq!(pad.hole_shape, HoleShape::Round);
+        assert_eq!(pad.hole_shape_unknown, None);
+        assert_eq!((pad.slot_length, pad.hole_rotation), (0.0, 0.0));
+        assert!(pad.layers.is_none());
         // The y half of the offsets runs from 403 (32 x values, then 32 y
         // values); with "shapes present" 0, the per-layer shapes are not
         // taken, whatever they hold.

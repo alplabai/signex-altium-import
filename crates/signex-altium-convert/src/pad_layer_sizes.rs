@@ -71,17 +71,16 @@ pub(crate) fn pad_layer_sizes(
 /// cannot carry: its per-layer shapes and corner radii (a rounded-rectangle
 /// corner, a bottom shape) on every pad; on a drilled pad also the hole
 /// shape, slot length and hole rotation, and the copper offsets from the
-/// hole; and on a board with inner copper (`inner`) the inner sizes and
-/// shapes. Layout: `docs/FORMAT_NOTES.md`, "The pad size-and-shape block".
-pub(crate) fn report_block_unread(pad: &apcb::Pad, inner: bool, report: &mut Report) {
+/// hole. The inner sizes and shapes it holds, on a board with inner
+/// copper, are `pcb.pad_layer_size_dropped`'s (`report_inner_unknown`),
+/// not said twice. Layout: `docs/FORMAT_NOTES.md`, "The pad
+/// size-and-shape block".
+pub(crate) fn report_block_unread(pad: &apcb::Pad, report: &mut Report) {
     if !pad.size_and_shape_unread {
         return;
     }
     let drilled = pad.hole > 0.0;
     let mut holds = Vec::new();
-    if drilled && inner {
-        holds.push("inner sizes and shapes");
-    }
     if drilled {
         holds.push("hole shape, slot length and hole rotation");
         holds.push("copper offsets from the hole");
@@ -408,9 +407,9 @@ mod tests {
     }
 
     /// #39: an unread per-layer block is reported on a 2-layer board too,
-    /// with what it holds; inner sizes and shapes are named only where the
-    /// board has inner copper, and a surface pad names its layer shapes
-    /// alone.
+    /// with what it holds; the inner sizes are left to
+    /// `pcb.pad_layer_size_dropped` on a board with inner copper, and a
+    /// surface pad names its layer shapes alone.
     #[test]
     fn an_unread_per_layer_block_is_reported_on_any_board() {
         let holds = |inner: u8, drilled: bool| {
@@ -437,12 +436,9 @@ mod tests {
         let hole = "hole shape, slot length and hole rotation".to_string();
         let offsets = "copper offsets from the hole".to_string();
         let shapes = "per-layer shapes and corner radii".to_string();
-        let inner = "inner sizes and shapes".to_string();
-        assert_eq!(
-            holds(0, true),
-            [vec![hole.clone(), offsets.clone(), shapes.clone()]]
-        );
-        assert_eq!(holds(2, true), [vec![inner, hole, offsets, shapes.clone()]]);
+        let drilled = [vec![hole, offsets, shapes.clone()]];
+        assert_eq!(holds(0, true), drilled);
+        assert_eq!(holds(2, true), drilled);
         assert_eq!(holds(0, false), [vec![shapes]]);
     }
 
