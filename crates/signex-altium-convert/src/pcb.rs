@@ -29,7 +29,9 @@ use crate::board_mask::{
 use crate::board_paste::apply_paste_percent;
 use crate::board_regions::{place_copper, place_free};
 use crate::board_tenting::surface_openings;
-use crate::keepouts::{keepout_area, keepout_line, plane_void};
+use crate::keepouts::{
+    keepout_arc, keepout_area, keepout_line, report_odd_flag, report_unread_mask,
+};
 use crate::multilayer;
 use crate::octagon::{board_shape, report_board_octagons};
 use crate::pad_layer_sizes::{pad_layer_sizes, report_block_unread};
@@ -47,12 +49,12 @@ mod zones;
 use footprints::rotate;
 use footprints::{convert_pad, footprint, free_pad_holder};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
+pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
-pub(crate) use geometry::{arc_polyline, is_full, rect_corners};
 pub(crate) use layers::LayerNames;
-use planes::plane_pours;
-use zones::pour;
+use planes::{cut_planes, plane_pours};
 pub(crate) use zones::zone;
+use zones::{pour, report_island_measure};
 
 /// The footprint id of the holder a free pad (one in no component) gets.
 const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
@@ -186,6 +188,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     // Planes with split lines, whose other nets' areas are lost.
     let mut split_planes: BTreeSet<u8> = BTreeSet::new();
     for t in &p.tracks {
+        report_odd_flag(ODD_FLAG, "track", &t.common, report);
         if is_keepout(&t.common) {
             let line = [frame.world(t.a), frame.world(t.b)];
             board.zones.extend(keepout_line(
@@ -246,20 +249,11 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     }
 
     for a in &p.arcs {
+        report_odd_flag(ODD_FLAG, "arc", &a.common, report);
         if is_keepout(&a.common) {
-            let line: Vec<Point> = arc_polyline(a.center, a.radius, a.start, a.end)
-                .into_iter()
-                .map(|p| frame.world(p))
-                .collect();
-            board.zones.extend(keepout_line(
-                doc,
-                &a.common,
-                &line,
-                mm(a.width),
-                &names,
-                &copper,
-                report,
-            ));
+            let to_board = |p: Pt| frame.world(p);
+            let zones = keepout_arc(doc, a, &to_board, &names, &copper, report);
+            board.zones.extend(zones);
             continue;
         }
         if let Some(n) = a.common.layer.plane() {
@@ -390,9 +384,11 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
     }
 
-    // Footprint copper, decided once regions have shaped their pads (#61).
-    let mut pending = Vec::new();
+    // Footprint copper, decided once regions have shaped their pads (#61);
+    // plane voids, once every cutout is known (#3).
+    let (mut pending, mut voids) = (Vec::new(), Vec::new());
     for f in &p.fills {
+        report_odd_flag(ODD_FLAG, "fill", &f.common, report);
         let pts: Vec<Point> = rect_corners(f.a, f.b, f.rotation)
             .into_iter()
             .map(|p| frame.world(p))
@@ -402,8 +398,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 .zones
                 .extend(keepout_area(doc, &f.common, &pts, &names, &copper, report));
         } else if f.common.layer.plane().is_some() {
-            report.warn("pcb.plane_void_keepout", PLANE_VOID);
-            board.zones.push(plane_void(names.of(f.common.layer), pts));
+            voids.push((names.of(f.common.layer), pts));
         } else {
             place_fill(f, pts, &placed, &mut board, &names, &mut pending, report);
         }
@@ -431,10 +426,16 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 "hatched polygon pour imported as a solid pour",
             );
         }
-        board
-            .zones
-            .push(pour(doc, poly, last_pour, names.of(poly.layer), pts));
+        board.zones.push(pour(
+            doc,
+            poly,
+            last_pour,
+            names.of(poly.layer),
+            pts,
+            report,
+        ));
     }
+    report_island_measure(&board.zones, report);
     board.zones.extend(plane_pours(
         doc,
         &names,
@@ -444,6 +445,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     ));
 
     for r in &p.regions {
+        report_odd_flag(ODD_FLAG, "region", &r.common, report);
+        report_unread_mask("pcb.keepout_mask_unread", r, report);
         // The route is shared with `board_drawn` (`draws_opening`).
         let route = region_route(r, doc);
         // Poured copper belongs to its polygon, imported above.
@@ -472,8 +475,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
         if solid && r.common.layer.plane().is_some() {
-            report.warn("pcb.plane_void_keepout", PLANE_VOID);
-            board.zones.push(plane_void(names.of(r.common.layer), pts));
+            voids.push((names.of(r.common.layer), pts));
         } else if solid && r.common.layer.is_copper() {
             board
                 .zones
@@ -485,6 +487,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     for owed in pending {
         place_copper(owed, &placed, &mut board, report);
     }
+    cut_planes(doc, &names, voids, &mut board, report);
     // Openings regions and custom mask shapes draw replace the computed
     // ones (#45), before any opening is reported.
     apply_drawn(&placed, &mut board, report);
@@ -517,10 +520,13 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
 
 const SPLIT_LINE_DROPPED: &str = "plane split line not imported: the plane is one pour on its net";
 
+/// The board's code for a keepout flag byte that is not the keepout value.
+const ODD_FLAG: &str = "pcb.keepout_flag_unexpected";
+
 const PLANE_VOID: &str =
     "fill or region on an internal plane imported as a void (keepout) in the plane's pour";
 
-/// A footprint text's own turn: Altium's turns are counter-clockwise with
+/// A footprint text's or pad's own turn: Altium's turns are counter-clockwise with
 /// Y up, Signex's run the other way on its Y-down board, and on a
 /// bottom-side footprint (mirrored) the own turn counts the other way again.
 fn text_own_turn(fp: &Footprint, comp_rotation: f64, text_rotation: f64) -> f64 {
@@ -1048,9 +1054,33 @@ pub(crate) mod tests {
             .filter(|z| z.layer == "Inner1Copper")
             .map(|z| z.fill_type.as_str())
             .collect();
-        assert_eq!(on_plane, [KEEPOUT_FILL, POUR_FILL, KEEPOUT_FILL]);
+        // Both lie strictly inside the plane: holes in its pour (#3).
+        assert_eq!(on_plane, [POUR_FILL]);
+        let pour = board.zones.iter().find(|z| z.layer == "Inner1Copper");
+        assert_eq!(pour.map(|z| z.holes.len()), Some(2));
+        // The fill's corners, then the region's, on the board (Y down from
+        // the 1000 mil top).
+        let at = |x: f64, y: f64| Point::new(x * 0.0254, (1000.0 - y) * 0.0254);
+        let fill = [
+            (100.0, 100.0),
+            (200.0, 100.0),
+            (200.0, 200.0),
+            (100.0, 200.0),
+        ];
+        let region = [(300.0, 300.0), (400.0, 300.0), (400.0, 400.0)];
+        let holes = &pour.expect("the pour").holes;
+        for (hole, want) in holes.iter().zip([&fill[..], &region[..]]) {
+            assert_eq!(hole.len(), want.len());
+            for (p, &(x, y)) in hole.iter().zip(want) {
+                let q = at(x, y);
+                assert!(
+                    (p.x - q.x).abs() < 1e-9 && (p.y - q.y).abs() < 1e-9,
+                    "{p:?}"
+                );
+            }
+        }
         assert!(board.zones.iter().all(|z| z.fill_type != "solid"));
-        assert!(report.entries().any(|(m, n)| m == PLANE_VOID && n == 2));
+        assert!(report.entries().all(|(m, _)| m != PLANE_VOID));
     }
 
     #[test]
@@ -2094,6 +2124,43 @@ pub(crate) mod tests {
         }
     }
 
+    /// #3: a pad turned 30 degrees against its part keeps the turn, not
+    /// flattened: a corner of its copper lands where the source has it.
+    #[test]
+    fn a_pad_turned_off_a_quarter_turn_keeps_its_turn() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives.pads[0].rotation = 30.0;
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let fp = &board.footprints[0];
+        let pad = &fp.pads[0];
+        assert_eq!(pad.rotation, 330.0);
+        assert!((pad.size.x - 0.508).abs() < 1e-9 && (pad.size.y - 1.016).abs() < 1e-9);
+        // The source's corner (+10, +20) mil (Y up) is (+hx, -hy) in the
+        // Y-down pad frame; turned by the pad, placed by the part.
+        let (s, c) = pad.rotation.to_radians().sin_cos();
+        let (hx, hy) = (pad.size.x / 2.0, -pad.size.y / 2.0);
+        let local = Point::new(
+            pad.position.x + hx * c - hy * s,
+            pad.position.y + hx * s + hy * c,
+        );
+        let got = crate::check::signex_world(fp, local);
+        // In the source: 30 degrees counter-clockwise, Y up, about the pad
+        // at (1100, 2050) mil; the board frame starts at x 1000, y 2050.
+        let (ss, sc) = 30.0_f64.to_radians().sin_cos();
+        let (x, y) = (
+            1100.0 + 10.0 * sc - 20.0 * ss,
+            2050.0 + 10.0 * ss + 20.0 * sc,
+        );
+        let want = Point::new((x - 1000.0) * 0.0254, (2050.0 - y) * 0.0254);
+        assert!(
+            (got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9,
+            "{got:?}"
+        );
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        assert!(!codes.iter().any(|c| c.contains("rotation")), "{codes:?}");
+    }
+
     /// An asymmetric pad turned a quarter turn against its bottom-side part
     /// keeps its board position and the direction of its long side.
     #[test]
@@ -2103,12 +2170,20 @@ pub(crate) mod tests {
         let board = convert(&doc, &mut Report::default()).expect("converts");
         let fp = &board.footprints[0];
         let pad = &fp.pads[0];
-        // 20 x 40 mil turned a quarter turn against the part: written swapped.
-        assert!((pad.size.x - 1.016).abs() < 1e-9 && (pad.size.y - 0.508).abs() < 1e-9);
-        // The long side runs along the pad's x axis, at the bottom part's
-        // turn: Signex 330 degrees, the same line as the source's 210
-        // degrees (Y up) seen Y down, 150 degrees.
-        let long_side = deg(fp.rotation) % 180.0;
+        // 20 x 40 mil turned a quarter turn against the part: its own turn
+        // (#3), on a bottom part counted the source's way, sizes as they are.
+        assert!((pad.size.x - 0.508).abs() < 1e-9 && (pad.size.y - 1.016).abs() < 1e-9);
+        assert_eq!(pad.rotation, 90.0);
+        // The long side, the pad's y axis, turned by the pad and placed by
+        // the part, runs on the board along the same line as the source's
+        // 210 degrees (Y up) seen Y down: 150 degrees.
+        let (s, c) = pad.rotation.to_radians().sin_cos();
+        let tip = Point::new(pad.position.x - s, pad.position.y + c);
+        let (a, b) = (
+            crate::check::signex_world(fp, pad.position),
+            crate::check::signex_world(fp, tip),
+        );
+        let long_side = deg((b.y - a.y).atan2(b.x - a.x).to_degrees()) % 180.0;
         assert!((long_side - 150.0).abs() < 1e-9, "{long_side}");
         let world = crate::check::signex_world(fp, pad.position);
         assert!((world.x - fp.position.x - 2.54).abs() < 1e-6);

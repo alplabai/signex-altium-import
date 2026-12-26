@@ -51,14 +51,28 @@ fn converted_board_round_trips_and_matches_the_object_list() {
     assert_eq!(board.segments.len(), 3);
     assert!(board.segments.iter().all(|s| s.net == 4));
     // The Net1 pour, plus the fiducial's keepout ring on the top layer: a
-    // keepout arc keeps copper clear along its line only, one thin keepout
-    // per 10 degree chord of the full circle, plus the pour cutout of a
-    // polygon cutout inside a placed footprint, the fiducial's (#58).
-    assert_eq!(board.zones.len(), 38);
+    // keepout arc keeps copper clear along its line only, the full circle
+    // two overlapping half rings (#3: a keepout zone has no holes), plus
+    // the pour cutout of a polygon cutout inside a placed footprint, the
+    // fiducial's (#58).
+    assert_eq!(board.zones.len(), 4);
     assert_eq!(
         board.zones.iter().filter(|z| z.fill_type == "pour").count(),
         1
     );
+    // Its island removal round-trips (#3): the sample's pours set
+    // REMOVEDEAD=FALSE, and the Net1 pour removes islands under
+    // 279010000000.000384 internal units², the 1.8001 mm² simple.csv gives.
+    let pour = board.zones.iter().find(|z| z.fill_type == "pour").unwrap();
+    assert!(!pour.remove_dead_islands);
+    // Parsed as the reader parses it: the literal is not an f64 exactly.
+    let want = "279010000000.000384".parse::<f64>().unwrap() * 6.4516e-12;
+    assert!(
+        (pour.min_island_area - want).abs() < 1e-9,
+        "{}",
+        pour.min_island_area
+    );
+    assert!((pour.min_island_area - 1.8001).abs() < 1e-4);
     let cutout = |z: &&signex_types::pcb::Zone| z.is_pour_cutout() && z.layer == "TopCopper";
     assert_eq!(board.zones.iter().filter(cutout).count(), 1);
     assert_eq!(
@@ -67,7 +81,7 @@ fn converted_board_round_trips_and_matches_the_object_list() {
             .iter()
             .filter(|z| z.fill_type == "keepout" && z.layer == "TopCopper")
             .count(),
-        36
+        2
     );
 
     // Outline: 60 x 40 mm with its top-left at the origin.
@@ -109,7 +123,9 @@ fn converted_board_round_trips_and_matches_the_object_list() {
     );
 
     // The capacitor's pads are turned 90 degrees in a 0 degree footprint:
-    // 0.84 x 0.75 becomes 0.75 x 0.84.
+    // 0.84 x 0.75 in the pad's frame, the turn its own rotation (#3: 270
+    // on the Y-down board), so the long side runs along the board's y as
+    // in the source.
     let cap = board
         .footprints
         .iter()
@@ -122,7 +138,17 @@ fn converted_board_round_trips_and_matches_the_object_list() {
             close(pad_world(cap, p.position), csv_to_signex(x, 21.0)),
             "pad {num}"
         );
-        assert_eq!((p.size.x, p.size.y), (0.75, 0.84));
+        assert_eq!((p.size.x, p.size.y), (0.84, 0.75));
+        assert_eq!(p.rotation, 270.0, "pad {num}");
+        // The pad's x axis (its 0.84 side), turned by the pad and placed by
+        // the part, is upright on the board.
+        let (s, c) = p.rotation.to_radians().sin_cos();
+        let tip = signex_types::pcb::Point::new(p.position.x + c, p.position.y + s);
+        let (a, b) = (pad_world(cap, p.position), pad_world(cap, tip));
+        assert!(
+            (b.x - a.x).abs() < 1e-9 && (b.y - a.y).abs() > 0.99,
+            "pad {num}"
+        );
         assert!(p.mask.is_rule(), "pad {num}");
         assert_eq!(
             board.pad_mask_value(p, MaskKind::Solder),

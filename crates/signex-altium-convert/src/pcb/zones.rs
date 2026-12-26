@@ -5,6 +5,7 @@ use signex_types::pcb::{Point, Zone};
 use uuid::Uuid;
 
 use super::pad_net;
+use crate::report::Report;
 
 /// The `fill_type` of a polygon pour, whose copper Signex computes.
 pub(super) const POUR_FILL: &str = "pour";
@@ -22,13 +23,72 @@ pub(super) fn pour(
     last_pour: i64,
     layer: String,
     outline: Vec<Point>,
+    report: &mut Report,
 ) -> Zone {
     let mut z = zone(doc, poly.net, layer, outline);
     z.fill_type = POUR_FILL.into();
+    report_unread_threshold(poly, report);
     let index = poly.params.i64("POURINDEX").unwrap_or(0).max(0);
     z.priority = u32::try_from((last_pour - index).max(0)).unwrap_or(u32::MAX);
     z.clearance = 0.0;
+    (z.remove_dead_islands, z.min_island_area) = islands(poly);
     z
+}
+
+/// mm² per internal unit squared (1/10000 mil = 2.54 nm, so 6.4516 nm²).
+const AREA_UNIT_MM2: f64 = 6.4516e-12;
+
+/// The source's island area limit when it sets none: 2500 mil².
+const DEFAULT_AREA_THRESHOLD: f64 = 250_000_000_000.0;
+
+/// A pour's island removal (#3): whether it drops islands touching no
+/// copper of its net (`REMOVEDEAD`, on unless set off; never for a pour
+/// with no net, which would drop every island), and the area, mm², under
+/// which it drops an island (`AREATHRESHOLD` in internal units squared,
+/// when `REMOVEISLANDSBYAREA` is on, as it is unless set off; 0 when off
+/// or the threshold is not above 0).
+fn islands(poly: &apcb::Polygon) -> (bool, f64) {
+    let p = &poly.params;
+    let on = |key: &str| p.get(key).is_none() || p.bool(key);
+    let dead = on("REMOVEDEAD") && poly.net.is_some();
+    let threshold = p.f64_or("AREATHRESHOLD", DEFAULT_AREA_THRESHOLD);
+    let area = if on("REMOVEISLANDSBYAREA") && threshold > 0.0 {
+        threshold * AREA_UNIT_MM2
+    } else {
+        0.0
+    };
+    (dead, area)
+}
+
+pub(super) const ISLAND_AREA_MEASURE: &str = "pour island area limit kept as the source sets it, \
+     but Signex measures an island with its holes subtracted and the source by its outer contour: \
+     an island with holes may be removed that the source keeps";
+
+/// Report once per board, when any of its polygon pours removes islands
+/// by area, that Signex measures that area differently (#3; signex #4322).
+pub(super) fn report_island_measure(zones: &[Zone], report: &mut Report) {
+    let by_area = |z: &&Zone| z.fill_type == POUR_FILL && z.min_island_area > 0.0;
+    let pours = zones.iter().filter(by_area).count();
+    if pours > 0 {
+        let detail = serde_json::json!({ "pours": pours });
+        report.warn_detail("pcb.pour_island_area_measure", ISLAND_AREA_MEASURE, detail);
+    }
+}
+
+/// Report a pour whose `AREATHRESHOLD` is there but no number: its island
+/// limit is then the source's default (#3).
+fn report_unread_threshold(poly: &apcb::Polygon, report: &mut Report) {
+    let p = &poly.params;
+    if let Some(value) = p
+        .get("AREATHRESHOLD")
+        .filter(|_| p.f64("AREATHRESHOLD").is_none())
+    {
+        report.warn_detail(
+            "pcb.pour_island_area_unread",
+            "pour island area limit is no number: the default 2500 mil² is used",
+            serde_json::json!({ "value": value }),
+        );
+    }
 }
 
 /// Solid copper exactly `outline` (a fill or a copper region).
@@ -62,5 +122,113 @@ pub(crate) fn zone(doc: &PcbDoc, net: Option<u16>, layer: String, outline: Vec<P
         blanket: None,
         locked: false,
         unknown: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pour_with(params: &str, net: Option<u16>) -> apcb::Polygon {
+        apcb::Polygon {
+            net,
+            params: altium_format::Params::parse(params.as_bytes()),
+            ..Default::default()
+        }
+    }
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-12
+    }
+
+    /// #3: with nothing set a pour drops dead islands and islands under
+    /// 2500 mil² (1.6129 mm²), as the source does.
+    #[test]
+    fn a_pour_removes_islands_by_default() {
+        let (dead, area) = islands(&pour_with("|KIND=0|", Some(0)));
+        assert!(dead);
+        assert!(near(area, 1.6129), "{area}");
+    }
+
+    /// #3: each setting turns its removal off, the threshold is read in
+    /// internal units squared (exponent form too), and a threshold at or
+    /// below 0 removes nothing.
+    #[test]
+    fn island_settings_are_read() {
+        let (dead, _) = islands(&pour_with("|REMOVEDEAD=FALSE|", Some(0)));
+        assert!(!dead);
+        let (_, area) = islands(&pour_with("|REMOVEISLANDSBYAREA=FALSE|", Some(0)));
+        assert_eq!(area, 0.0);
+        let (_, area) = islands(&pour_with("|AREATHRESHOLD=1.0E10|", Some(0)));
+        assert!(near(area, 0.064516), "{area}");
+        let (_, area) = islands(&pour_with("|AREATHRESHOLD=0.000000|", Some(0)));
+        assert_eq!(area, 0.0);
+    }
+
+    /// #3: a negative threshold removes nothing; one that is no number
+    /// takes the default and is reported with its value.
+    #[test]
+    fn odd_island_thresholds() {
+        let (_, area) = islands(&pour_with("|AREATHRESHOLD=-5|", Some(0)));
+        assert_eq!(area, 0.0);
+        let bad = pour_with("|AREATHRESHOLD=big|", Some(0));
+        let (_, area) = islands(&bad);
+        assert!(near(area, 1.6129));
+        let mut report = Report::default();
+        report_unread_threshold(&bad, &mut report);
+        let items = report.items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].code, "pcb.pour_island_area_unread");
+        assert_eq!(items[0].detail["value"], "big");
+        let mut quiet = Report::default();
+        report_unread_threshold(&pour_with("|AREATHRESHOLD=1.0E10|", None), &mut quiet);
+        assert!(quiet.items().is_empty());
+    }
+
+    /// A board of `params` polygon pours, each a 100 mil square on top.
+    fn pours_board(params: &[&str]) -> PcbDoc {
+        let mut doc = crate::pcb::tests::one_pad_board(apcb::Layer::TOP, 0.0);
+        let corners = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        let vertex = |&(x, y): &(f64, f64)| apcb::Vertex {
+            at: altium_format::sch::Pt::new(x, y),
+            ..Default::default()
+        };
+        for p in params {
+            doc.polygons.push(apcb::Polygon {
+                layer: apcb::Layer::TOP,
+                vertices: corners.iter().map(vertex).collect(),
+                params: altium_format::Params::parse(p.as_bytes()),
+                ..Default::default()
+            });
+        }
+        doc
+    }
+
+    fn measure_reports(doc: &PcbDoc) -> Vec<serde_json::Value> {
+        let mut report = Report::default();
+        crate::pcb::convert(doc, &mut report).expect("converts");
+        let items = report.items().iter();
+        let found = items.filter(|i| i.code == "pcb.pour_island_area_measure");
+        found.map(|i| i.detail.clone()).collect()
+    }
+
+    /// #3: a board with pours that remove islands by area is told once
+    /// that Signex measures an island's area otherwise; with no such pour,
+    /// nothing is said.
+    #[test]
+    fn the_island_area_measure_is_said_once_per_board() {
+        let two = pours_board(&["|KIND=0|", "|AREATHRESHOLD=1.0E10|"]);
+        assert_eq!(measure_reports(&two), [serde_json::json!({ "pours": 2 })]);
+        let off = ["|REMOVEISLANDSBYAREA=FALSE|", "|AREATHRESHOLD=0|"];
+        assert!(measure_reports(&pours_board(&off)).is_empty());
+    }
+
+    /// A pour with no net has no copper of its net to keep islands by: no
+    /// dead-island removal.
+    #[test]
+    fn a_pour_with_no_net_keeps_its_islands_connected_or_not() {
+        let (dead, area) = islands(&pour_with("|REMOVEDEAD=TRUE|", None));
+        assert!(!dead);
+        assert!(near(area, 1.6129));
     }
 }

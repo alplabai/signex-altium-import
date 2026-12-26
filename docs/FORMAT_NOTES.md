@@ -226,11 +226,22 @@ The common header of every main block:
 |---|---|---|
 | 0 | 1 | layer |
 | 1 | 1 | flags (bit 2 = *unlocked*; on a pad, bits 5 and 6 = tented top, bottom) |
-| 2 | 1 | flags (bit 1 = keepout) |
+| 2 | 1 | flags: on a track, arc, fill or region the value exactly 2 = keepout; on a via bit 1 (0x02) = keepout, bit 0 another flag |
 | 3 | 2 | net index into `Nets6`, `0xFFFF` = none |
 | 5 | 2 | polygon index, `0xFFFF` = none |
 | 7 | 2 | component index into `Components6`, `0xFFFF` = free |
 | 9 | 4 | reserved |
+
+**Keepout restrictions (#3).** What a keepout blocks is a bit mask: 0x01
+vias, 0x02 tracks, 0x04 copper (pours, regions, fills), 0x08 SMD pads,
+0x10 through-hole pads; 0x1F is everything, and higher bits are unknown
+(kept as read). A track stores it as 32 bits at offset 45 of its main
+block, an arc at 56, a fill at 46, in the full-length block (49, 60 and
+50 bytes); shorter, older blocks have no field. A region holds it in its
+`KEEPOUTRESTRICTIONS` property (some writers use `KEEPOUTRESTRIC`, read
+only when the full key is absent). With no field or property a keepout
+blocks everything and anything else nothing. On a keepout the meaning of
+0 is not known. Vias and pads carry no mask.
 
 **Pad flags.** On a pad, `0x20` of the first flag byte (offset 1) is its
 top face tented (covered by solder mask), `0x40` its bottom face (#41).

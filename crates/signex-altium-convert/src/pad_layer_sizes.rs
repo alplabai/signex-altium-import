@@ -13,26 +13,19 @@ use crate::units::mm;
 
 const DROPPED: &str = "pcb.pad_layer_size_dropped";
 
-/// The copper sizes by layer of drilled pad `pad`, in the Signex pad's
-/// frame (`swap` turns them a quarter, as it turns the pad's size), or
-/// `None` when every copper layer of the board takes the top size. `inner`
+/// The copper sizes by layer of drilled pad `pad`, in the pad's own frame
+/// (the Signex pad keeps the source's turn, #3), or `None` when every
+/// copper layer of the board takes the top size. `inner`
 /// says whether the board has inner copper: without it the mid sizes and
 /// shapes make no copper and are not read. A size that cannot be carried,
 /// and a layer shape other than the top one, are reported.
 pub(crate) fn pad_layer_sizes(
     pad: &apcb::Pad,
-    swap: bool,
     inner: bool,
     report: &mut Report,
 ) -> Option<LayerSizes<Point>> {
     report_shapes(pad, inner, report);
-    let point = |s: Pt| {
-        if swap {
-            Point::new(mm(s.y), mm(s.x))
-        } else {
-            Point::new(mm(s.x), mm(s.y))
-        }
-    };
+    let point = |s: Pt| Point::new(mm(s.x), mm(s.y));
     let top = point(pad.size_top);
     let middle = if inner {
         let mid = point(pad.size_mid);
@@ -302,7 +295,8 @@ mod tests {
     }
 
     /// On a board with inner copper the main block's mid size is the
-    /// middle size; a quarter turn against the part swaps every size.
+    /// middle size; a quarter turn against the part is the pad's own turn
+    /// (#3), its sizes kept in its frame.
     #[test]
     fn a_drilled_pad_keeps_its_mid_size_turned_with_the_pad() {
         let mut doc = drilled_pad_board(2);
@@ -316,13 +310,15 @@ mod tests {
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
         let out = &board.footprints[0].pads[0];
-        assert_eq!(out.size, mm_pt(40.0, 20.0));
+        assert_eq!(out.size, mm_pt(20.0, 40.0));
+        // 90 degrees counter-clockwise, Y up: 270 on the Y-down board.
+        assert_eq!(out.rotation, 270.0);
         assert_eq!(
             out.layer_sizes,
             Some(LayerSizes::TopMiddleBottom {
-                top: mm_pt(40.0, 20.0),
-                middle: mm_pt(50.0, 30.0),
-                bottom: mm_pt(40.0, 20.0),
+                top: mm_pt(20.0, 40.0),
+                middle: mm_pt(30.0, 50.0),
+                bottom: mm_pt(20.0, 40.0),
             })
         );
         assert!(layer_size_drops(&report).is_empty());

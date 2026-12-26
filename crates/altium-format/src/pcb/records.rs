@@ -120,9 +120,42 @@ fn body(b: &[u8], s: &str) -> Result<Body> {
     })
 }
 
-fn track(b: &[u8], s: &str) -> Result<Track> {
+/// A region's keepout restriction mask (#3), from its properties: the
+/// `KEEPOUTRESTRICTIONS` key when present, else the truncated
+/// `KEEPOUTRESTRIC` some writers use. `None` when neither is present;
+/// `Err` with the text when the one present is no 32-bit mask (the reader
+/// then takes the mask of a region without one).
+pub fn region_restrictions(params: &Params) -> Option<std::result::Result<u32, String>> {
+    let keys = ["KEEPOUTRESTRICTIONS", "KEEPOUTRESTRIC"];
+    let raw = keys.iter().find_map(|k| params.get(k))?;
+    Some(raw.trim().parse::<u32>().map_err(|_| raw.to_string()))
+}
+
+/// Whether a track, arc, fill or region is a keepout (#3): its second flag
+/// byte is exactly 2 (a via's is a bit of it, read in [`common`]).
+fn is_keepout(b: &[u8]) -> bool {
+    b.get(2) == Some(&2)
+}
+
+/// What a keepout without a stored mask blocks: everything when it is
+/// one, nothing else.
+fn unstored_mask(keepout: bool) -> u32 {
+    if keepout { ALL_RESTRICTIONS } else { 0 }
+}
+
+/// The keepout flag and restriction mask (#3) of a track, arc or fill
+/// whose main subrecord `b` stores the mask as 32 bits at `at`, when it is
+/// long enough; an older, shorter subrecord has none.
+fn keepout_of(common: &mut Common, b: &[u8], at: usize) {
+    common.keepout = is_keepout(b);
+    let stored = b.get(at..at + 4).and_then(|m| <[u8; 4]>::try_from(m).ok());
+    common.restrictions = stored.map_or(unstored_mask(common.keepout), u32::from_le_bytes);
+}
+
+pub(super) fn track(b: &[u8], s: &str) -> Result<Track> {
     let mut r = Reader::new(b, s);
-    let common = common(&mut r)?;
+    let mut common = common(&mut r)?;
+    keepout_of(&mut common, b, 45);
     Ok(Track {
         common,
         a: pt(&mut r, "track start")?,
@@ -131,9 +164,10 @@ fn track(b: &[u8], s: &str) -> Result<Track> {
     })
 }
 
-fn arc(b: &[u8], s: &str) -> Result<Arc> {
+pub(super) fn arc(b: &[u8], s: &str) -> Result<Arc> {
     let mut r = Reader::new(b, s);
-    let common = common(&mut r)?;
+    let mut common = common(&mut r)?;
+    keepout_of(&mut common, b, 56);
     Ok(Arc {
         common,
         center: pt(&mut r, "arc center")?,
@@ -162,9 +196,10 @@ fn via(b: &[u8], s: &str) -> Result<Via> {
     })
 }
 
-fn fill(b: &[u8], s: &str) -> Result<Fill> {
+pub(super) fn fill(b: &[u8], s: &str) -> Result<Fill> {
     let mut r = Reader::new(b, s);
-    let common = common(&mut r)?;
+    let mut common = common(&mut r)?;
+    keepout_of(&mut common, b, 46);
     Ok(Fill {
         common,
         a: pt(&mut r, "fill a")?,
@@ -389,9 +424,14 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
 
 pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
     let mut r = Reader::new(b, s);
-    let common = common(&mut r)?;
+    let mut common = common(&mut r)?;
     r.skip(5, "region reserved")?;
     let params = Params::parse(r.block("region params")?);
+    common.keepout = is_keepout(b);
+    common.restrictions = match region_restrictions(&params) {
+        Some(Ok(mask)) => mask,
+        _ => unstored_mask(common.keepout),
+    };
     let n = r.u32("region vertex count")? as usize;
     let mut outline = Vec::with_capacity(n.min(1 << 16));
     let mut outline_lossy = false;

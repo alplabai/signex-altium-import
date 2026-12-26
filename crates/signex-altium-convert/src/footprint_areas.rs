@@ -14,6 +14,7 @@ use signex_types::pcb::Point;
 use signex_types::pcb_pad_shape::outline_fault;
 
 use crate::area_geom::{EDGE_MILS, covers, fill_outline, meet, pad_outline, shapes_pad};
+use crate::keepouts::report_odd_flag;
 use crate::library::fxy;
 use crate::pad_joins::JoinProof;
 use crate::pcb::LayerNames;
@@ -57,6 +58,14 @@ pub(crate) fn add_areas(
 ) -> (Vec<(Layer, FpGraphic)>, Vec<Vec<Pt>>) {
     let mut areas: Vec<Area<'_>> = Vec::new();
     for (i, r) in f.primitives.regions.iter().enumerate() {
+        report_odd_flag(
+            "footprint.keepout_flag_unexpected",
+            "region",
+            &r.common,
+            report,
+        );
+        // No mask report here: a keepout refuses a library footprint, and
+        // a refused footprint's reports give way to its refusal.
         let name = format!("region {} on {}", i + 1, names.of(r.common.layer));
         match confirmed(r) {
             Ok(link) => areas.push(Area {
@@ -70,6 +79,12 @@ pub(crate) fn add_areas(
         }
     }
     for (i, x) in f.primitives.fills.iter().enumerate() {
+        report_odd_flag(
+            "footprint.keepout_flag_unexpected",
+            "fill",
+            &x.common,
+            report,
+        );
         areas.push(Area {
             common: &x.common,
             name: format!("fill {} on {}", i + 1, names.of(x.common.layer)),

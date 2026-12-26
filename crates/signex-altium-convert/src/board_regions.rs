@@ -91,11 +91,13 @@ fn signex_copper(
     if !shaped || crate::octagon::is_board_octagon(pad) {
         return copper_outline(p, layer);
     }
-    // `pad.rotation` is not applied: `convert_pad` writes every board pad
-    // at 0, turning with its footprint, which `signex_world` applies.
+    // The outline turns with the pad (its own turn, #3), then with its
+    // footprint (`signex_world`), as Signex places it.
     let middle = signex_world(fp, pad.position);
+    let (s, co) = pad.rotation.to_radians().sin_cos();
     let corner = |c: &Point| {
-        let w = signex_world(fp, Point::new(pad.position.x + c.x, pad.position.y + c.y));
+        let (x, y) = (c.x * co - c.y * s, c.x * s + c.y * co);
+        let w = signex_world(fp, Point::new(pad.position.x + x, pad.position.y + y));
         // The sheet's y runs down, the source's up.
         let (dx, dy) = ((w.x - middle.x) / MM_PER_MIL, (middle.y - w.y) / MM_PER_MIL);
         Pt::new(p.position.x + dx, p.position.y + dy)
