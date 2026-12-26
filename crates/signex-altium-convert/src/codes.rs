@@ -104,6 +104,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.source_id_fallback", I),
     ("pcb.part_link_by_leaf", I),
     ("pcb.part_link_by_designator", I),
+    ("pcb.part_link_path_broken", D),
     ("pcb.part_link_ambiguous", D),
     ("pcb.part_link_channel", D),
     ("pcb.part_link_missing", D),

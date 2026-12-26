@@ -113,13 +113,30 @@ fn footprints_link_to_their_parts_in_a_project() {
     let stdout = String::from_utf8(o.stdout).unwrap();
     assert_eq!(o.status.code(), Some(0), "{stdout}");
     let summary: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    // The JSON summary carries message and count only (no code or detail),
+    // so the part-link lines are told by their wording; each names the
+    // third footprint (its footprint name: the sample has no designators).
     let messages: Vec<&str> = (summary["warnings"].as_array().unwrap().iter())
         .filter_map(|w| w["message"].as_str())
-        .filter(|m| m.contains("schematic part"))
+        .filter(|m| m.contains("schematic part") || m.contains("saved part path"))
         .collect();
-    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(messages.len(), 2, "{messages:?}");
     assert!(
-        messages[0].starts_with("1 footprint(s) linked to their schematic part by its own id only")
+        messages
+            .iter()
+            .any(|m| m
+                .starts_with("1 footprint(s) linked to their schematic part by its own id only")),
+        "{messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.starts_with("1 footprint(s) have a saved part path that names no part")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().all(|m| m.ends_with("(CAPC1608X09L)")),
+        "{messages:?}"
     );
 
     let sheet = std::fs::read_to_string(out.join("Main.snxsch")).unwrap();

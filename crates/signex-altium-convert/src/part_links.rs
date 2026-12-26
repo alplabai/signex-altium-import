@@ -1,17 +1,18 @@
 //! A board footprint's link to its schematic part (#94), from the board
 //! component's saved part path (`SOURCEUNIQUEID`: the sheet-symbol ids
 //! from the top sheet down, then the part's own id) and, failing that, its
-//! saved designator. The schematic side is indexed from the project's
-//! sheets with the same derived ids the sheets are written with
-//! (`crate::sch::symbol_ids`, `crate::sch::child_sheet_ids`), so a link
-//! names the symbols and the sheet occurrence as written.
+//! saved designator (`SOURCEDESIGNATOR`). The schematic side is indexed
+//! from the project's sheets with the same derived ids the sheets are
+//! written with (`crate::sch::symbol_ids`, `crate::sch::child_sheet_ids`),
+//! so a link names the symbols and the sheet occurrence as written.
 //!
 //! Matching, in three passes over the board: the whole path (case
-//! ignored), then the part's own id alone when one part has it and no
-//! footprint took it yet, then the designator likewise. A path naming
-//! more than one part is not bound. A path through a repeated channel
-//! (a segment with the channel number before the sheet-symbol id) is not
-//! bound: Signex has no repeated sheets.
+//! ignored), then the part's own id alone, then the saved designator. In
+//! each pass a part claimed by two footprints, or one bound in an earlier
+//! pass, binds none of them; a key naming several parts binds none. A
+//! path through a repeated channel is not bound: Signex has no repeated
+//! sheets. Rules and report lines: `docs/CONVERSION.md`, "Link to the
+//! schematic part".
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,6 +28,9 @@ use crate::report::Report;
 /// The deepest sheet nesting indexed.
 const MAX_DEPTH: usize = 32;
 
+/// The most sheet occurrences indexed; past it the index is incomplete.
+pub const MAX_OCCURRENCES: usize = 100_000;
+
 /// Footprint names a report line lists before "and N more".
 const NAMED: usize = 8;
 
@@ -39,11 +43,15 @@ pub struct SheetSource<'a> {
     pub doc: &'a SchDoc,
 }
 
-/// One placed part: a sheet occurrence and the symbols of its units.
+/// One placed part: a sheet occurrence and the symbols of its units. A
+/// part on an occurrence with no whole path (through a sheet symbol with
+/// no id, or a repeat) is indexed so its own id and designator count, but
+/// is never bound.
 #[derive(Debug, Clone, PartialEq)]
 struct Part {
     sheet: InstancePath,
     units: Vec<Uuid>,
+    bindable: bool,
 }
 
 /// The project's placed parts, by saved path, own id and designator.
@@ -53,50 +61,112 @@ pub struct PartIndex {
     by_path: HashMap<String, Vec<usize>>,
     by_leaf: HashMap<String, Vec<usize>>,
     by_designator: HashMap<String, Vec<usize>>,
+    occurrences: usize,
+    /// Occurrences were left out (the cap, the depth limit, a cycle): an
+    /// own id or designator may not be unique, so only whole paths bind.
+    incomplete: bool,
+}
+
+/// The walk over the sheets, with each sheet's ids made once.
+struct Walk<'s, 'a> {
+    sheets: &'s [SheetSource<'a>],
+    by_file: HashMap<String, usize>,
+    /// Per sheet: its symbol ids and its child-sheet ids, by index.
+    ids: Vec<(Vec<Uuid>, Vec<Uuid>)>,
+    index: PartIndex,
 }
 
 impl PartIndex {
     /// Index every part on every occurrence of `sheets`, walking down from
-    /// each sheet no sheet symbol names.
+    /// each sheet no sheet symbol names. Sheets are told apart by lower-case
+    /// file name, a later one of a name winning, as the sheets' own child
+    /// links are; a sheet whose name a symbol names is never a root.
     pub fn build(sheets: &[SheetSource]) -> Self {
+        let lower = |s: &str| s.to_ascii_lowercase();
         let by_file: HashMap<String, usize> = (sheets.iter().enumerate())
-            .map(|(i, s)| (s.file_name.to_ascii_lowercase(), i))
+            .map(|(i, s)| (lower(&s.file_name), i))
             .collect();
-        let children: HashSet<usize> = (sheets.iter())
+        let children: HashSet<String> = (sheets.iter())
             .flat_map(|s| &s.doc.sheet_symbols)
-            .filter_map(|s| by_file.get(&crate::sch::base_name(&s.file_name).to_ascii_lowercase()))
-            .copied()
+            .map(|s| lower(crate::sch::base_name(&s.file_name)))
             .collect();
-        let mut index = Self::default();
-        for root in (0..sheets.len()).filter(|i| !children.contains(i)) {
-            let mut on_stack = vec![root];
-            index.walk(
-                sheets,
-                &by_file,
-                root,
-                "",
-                InstancePath::root(),
-                &mut on_stack,
-            );
+        let ids = (sheets.iter())
+            .map(|s| {
+                let symbols = crate::sch::symbol_ids(s.doc, &s.document).0;
+                (symbols, crate::sch::child_sheet_ids(s.doc, &s.document).0)
+            })
+            .collect();
+        let mut walk = Walk {
+            sheets,
+            by_file,
+            ids,
+            index: Self::default(),
+        };
+        for (root, sheet) in sheets.iter().enumerate() {
+            if !children.contains(&lower(&sheet.file_name)) {
+                walk.walk(root, Some(""), InstancePath::root(), &mut vec![root]);
+            }
         }
-        index
+        walk.index
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+}
+
+impl Walk<'_, '_> {
+    /// Index the occurrence of sheet `at` at `sheet`, then its children.
+    /// `prefix` is its saved path, `None` where it has no whole one.
     fn walk(
         &mut self,
-        sheets: &[SheetSource],
-        by_file: &HashMap<String, usize>,
         at: usize,
-        prefix: &str,
+        prefix: Option<&str>,
         sheet: InstancePath,
-        on_stack: &mut Vec<usize>,
+        stack: &mut Vec<usize>,
     ) {
-        let source = &sheets[at];
-        let doc = source.doc;
-        let (symbols, _) = crate::sch::symbol_ids(doc, &source.document);
+        if self.index.occurrences >= MAX_OCCURRENCES {
+            self.index.incomplete = true;
+            return;
+        }
+        self.index.occurrences += 1;
+        let doc = self.sheets[at].doc;
+        let symbols = self.ids[at].0.clone();
+        self.index.add_parts(doc, &symbols, prefix, &sheet);
+        let children = self.ids[at].1.clone();
+        for (s, child) in doc.sheet_symbols.iter().zip(children) {
+            let file = crate::sch::base_name(&s.file_name).to_ascii_lowercase();
+            let Some(&next) = self.by_file.get(&file) else {
+                continue;
+            };
+            if stack.contains(&next) || stack.len() >= MAX_DEPTH {
+                self.index.incomplete = true;
+                continue;
+            }
+            let own = s.unique_id.trim().to_ascii_lowercase();
+            let repeat = s.name.trim().to_ascii_lowercase().starts_with("repeat(");
+            let next_prefix = match prefix {
+                Some(p) if !own.is_empty() && !repeat => Some(format!("{p}\\{own}")),
+                _ => None,
+            };
+            stack.push(next);
+            self.walk(next, next_prefix.as_deref(), sheet.child(child), stack);
+            stack.pop();
+        }
+    }
+}
+
+impl PartIndex {
+    fn add_parts(
+        &mut self,
+        doc: &SchDoc,
+        symbols: &[Uuid],
+        prefix: Option<&str>,
+        sheet: &InstancePath,
+    ) {
         // Units of one multi-unit part share a designator and library part.
         let mut multi: HashMap<(String, String), usize> = HashMap::new();
-        for (c, uuid) in doc.components.iter().zip(symbols) {
+        for (c, &uuid) in doc.components.iter().zip(symbols) {
             let designator = c.designator.as_ref().map(|d| d.text.trim().to_string());
             let designator = designator.filter(|d| !d.is_empty() && !d.contains('?'));
             let key = (designator.clone())
@@ -111,6 +181,7 @@ impl PartIndex {
                     self.parts.push(Part {
                         sheet: sheet.clone(),
                         units: vec![uuid],
+                        bindable: prefix.is_some(),
                     });
                     let slot = self.parts.len() - 1;
                     if let Some(k) = key {
@@ -123,41 +194,41 @@ impl PartIndex {
                 }
             };
             let own = c.unique_id.trim().to_ascii_lowercase();
-            if !own.is_empty() {
-                add(&mut self.by_path, format!("{prefix}\\{own}"), slot);
-                add(&mut self.by_leaf, own, slot);
-            }
-        }
-        if on_stack.len() >= MAX_DEPTH {
-            return;
-        }
-        let (children, _) = crate::sch::child_sheet_ids(doc, &source.document);
-        for (s, child) in doc.sheet_symbols.iter().zip(children) {
-            let file = crate::sch::base_name(&s.file_name).to_ascii_lowercase();
-            let Some(&next) = by_file.get(&file) else {
-                continue;
-            };
-            let own = s.unique_id.trim().to_ascii_lowercase();
-            if own.is_empty() || on_stack.contains(&next) {
+            if own.is_empty() {
                 continue;
             }
-            on_stack.push(next);
-            let prefix = format!("{prefix}\\{own}");
-            self.walk(sheets, by_file, next, &prefix, sheet.child(child), on_stack);
-            on_stack.pop();
+            if let Some(p) = prefix {
+                add(&mut self.by_path, format!("{p}\\{own}"), slot);
+            }
+            add(&mut self.by_leaf, own, slot);
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.parts.is_empty()
+    /// What `key` names in `map`.
+    fn claim(&self, map: &HashMap<String, Vec<usize>>, key: &str) -> Claim {
+        match map.get(key).map(Vec::as_slice) {
+            None | Some([]) => Claim::Nothing,
+            Some([one]) if self.parts[*one].bindable => Claim::Part(*one),
+            Some(_) => Claim::Several,
+        }
     }
 }
 
+/// Add `slot` under `key`. The units of one part come one after another,
+/// so a repeat is always the last entry.
 fn add(map: &mut HashMap<String, Vec<usize>>, key: String, slot: usize) {
     let list = map.entry(key).or_default();
-    if !list.contains(&slot) {
+    if list.last() != Some(&slot) {
         list.push(slot);
     }
+}
+
+/// What a key names: one part that may be bound, several (or one that may
+/// not), or none.
+enum Claim {
+    Part(usize),
+    Several,
+    Nothing,
 }
 
 /// A board component's saved part path, normalised: `None` when it was
@@ -174,14 +245,17 @@ fn saved_path(raw: &str) -> Option<Vec<String>> {
     (!segments.is_empty()).then_some(segments)
 }
 
-/// How each footprint came out, for the report.
+/// How the footprints came out, by index, for the report.
 #[derive(Default)]
 struct Outcome {
-    by_leaf: Vec<String>,
-    by_designator: Vec<String>,
-    ambiguous: Vec<String>,
-    channel: Vec<String>,
-    missing: Vec<String>,
+    by_leaf: Vec<usize>,
+    by_designator: Vec<usize>,
+    broken: Vec<usize>,
+    ambiguous: Vec<usize>,
+    channel: Vec<usize>,
+    never_synced: Vec<usize>,
+    unmatched: Vec<usize>,
+    incomplete: Vec<usize>,
 }
 
 /// Set each footprint's `schematic_link` from `index` (#94). Slot `i` of
@@ -198,78 +272,112 @@ pub fn link_parts(doc: &PcbDoc, board: &mut PcbBoard, index: &PartIndex, report:
     }
 }
 
+/// Bind the claims of one pass: a part claimed once, and not bound
+/// before, is bound; every claimant of a part claimed twice or bound
+/// before is ambiguous. The footprints bound come back.
+fn settle(
+    claims: Vec<(usize, usize)>,
+    bound: &mut [Option<usize>],
+    taken: &mut HashSet<usize>,
+    ambiguous: &mut Vec<usize>,
+) -> Vec<usize> {
+    let mut count: HashMap<usize, usize> = HashMap::new();
+    for (_, slot) in &claims {
+        *count.entry(*slot).or_default() += 1;
+    }
+    let mut won = Vec::new();
+    for (i, slot) in claims {
+        if count[&slot] > 1 || taken.contains(&slot) {
+            ambiguous.push(i);
+        } else {
+            bound[i] = Some(slot);
+            won.push(i);
+        }
+    }
+    taken.extend(won.iter().filter_map(|&i| bound[i]));
+    won
+}
+
 /// The link of each component of `doc`, by index, and the report lines.
 fn links(doc: &PcbDoc, index: &PartIndex, report: &mut Report) -> Vec<Option<SymbolLink>> {
     let n = doc.components.len();
-    let designators = crate::component_names::designators(doc);
-    let label = |i: usize| {
-        let d = designators[i].trim();
-        if d.is_empty() {
-            doc.components[i].pattern.clone()
-        } else {
-            d.to_string()
-        }
-    };
     let mut bound: Vec<Option<usize>> = vec![None; n];
     let mut taken: HashSet<usize> = HashSet::new();
     let mut out = Outcome::default();
-    let paths: Vec<Option<Vec<String>>> = (0..n)
-        .map(|i| saved_path(&doc.components[i].params.string("SOURCEUNIQUEID")))
+    let paths: Vec<Option<Vec<String>>> = (doc.components.iter())
+        .map(|c| saved_path(&c.params.string("SOURCEUNIQUEID")))
         .collect();
-    let mut open: Vec<usize> = Vec::new();
     // 1. The whole path.
-    for i in 0..n {
-        let Some(segments) = &paths[i] else {
+    let (mut claims, mut open) = (Vec::new(), Vec::new());
+    for (i, path) in paths.iter().enumerate() {
+        let Some(segments) = path else {
             open.push(i);
             continue;
         };
         let through_channel = (segments[..segments.len() - 1].iter())
             .any(|s| s.starts_with(|c: char| c.is_ascii_digit()));
         if through_channel {
-            out.channel.push(label(i));
+            out.channel.push(i);
             continue;
         }
-        let key = format!("\\{}", segments.join("\\"));
-        match index.by_path.get(&key).map(Vec::as_slice) {
-            Some([one]) if !taken.contains(one) => {
-                bound[i] = Some(*one);
-                taken.insert(*one);
+        match index.claim(&index.by_path, &format!("\\{}", segments.join("\\"))) {
+            Claim::Part(slot) => claims.push((i, slot)),
+            Claim::Several => out.ambiguous.push(i),
+            Claim::Nothing => {
+                out.broken.push(i);
+                open.push(i);
             }
-            Some([_]) | Some([_, _, ..]) => out.ambiguous.push(label(i)),
-            _ => open.push(i),
         }
     }
-    // 2. The part's own id, then 3. the designator: one part, not taken.
-    let mut by_leaf = Vec::new();
-    let mut rest = Vec::new();
-    for i in open {
-        let leaf = paths[i].as_ref().and_then(|s| s.last());
-        match leaf.and_then(|l| sole(&index.by_leaf, l, &taken)) {
-            Some(slot) => {
-                bound[i] = Some(slot);
-                taken.insert(slot);
-                by_leaf.push(i);
+    settle(claims, &mut bound, &mut taken, &mut out.ambiguous);
+    // Past the index's limits an own id or designator may not be unique.
+    if index.incomplete {
+        for i in open {
+            let sd = doc.components[i].params.string("SOURCEDESIGNATOR");
+            if paths[i].is_none() && sd.trim().is_empty() {
+                out.never_synced.push(i);
+            } else {
+                out.incomplete.push(i);
             }
-            None => rest.push(i),
         }
-    }
-    for i in rest {
-        let d = designators[i].trim().to_ascii_lowercase();
-        let usable = !d.is_empty() && !d.contains('?');
-        match usable
-            .then(|| sole(&index.by_designator, &d, &taken))
-            .flatten()
-        {
-            Some(slot) => {
-                bound[i] = Some(slot);
-                taken.insert(slot);
-                out.by_designator.push(label(i));
+    } else {
+        // 2. The part's own id.
+        let (mut claims, mut rest) = (Vec::new(), Vec::new());
+        for i in open {
+            let leaf = paths[i].as_ref().and_then(|s| s.last());
+            match leaf.map_or(Claim::Nothing, |l| index.claim(&index.by_leaf, l)) {
+                Claim::Part(slot) => claims.push((i, slot)),
+                Claim::Several => out.ambiguous.push(i),
+                Claim::Nothing => rest.push(i),
             }
-            None => out.missing.push(label(i)),
         }
+        out.by_leaf = settle(claims, &mut bound, &mut taken, &mut out.ambiguous);
+        // 3. The saved designator only: the board's own text is no key.
+        let mut claims = Vec::new();
+        for i in rest {
+            let sd = doc.components[i].params.string("SOURCEDESIGNATOR");
+            let sd = sd.trim().to_ascii_lowercase();
+            if sd.is_empty() {
+                match paths[i] {
+                    None => out.never_synced.push(i),
+                    Some(_) => out.unmatched.push(i),
+                }
+                continue;
+            }
+            let claim = if sd.contains('?') {
+                Claim::Nothing
+            } else {
+                index.claim(&index.by_designator, &sd)
+            };
+            match claim {
+                Claim::Part(slot) => claims.push((i, slot)),
+                Claim::Several => out.ambiguous.push(i),
+                Claim::Nothing => out.unmatched.push(i),
+            }
+        }
+        out.by_designator = settle(claims, &mut bound, &mut taken, &mut out.ambiguous);
     }
-    out.by_leaf = by_leaf.into_iter().map(label).collect();
-    out.report(report);
+    out.report(doc, report);
     (bound.into_iter())
         .map(|slot| {
             let part = &index.parts[slot?];
@@ -281,17 +389,19 @@ fn links(doc: &PcbDoc, index: &PartIndex, report: &mut Report) -> Vec<Option<Sym
         .collect()
 }
 
-/// The one part `key` names that no footprint took yet.
-fn sole(map: &HashMap<String, Vec<usize>>, key: &str, taken: &HashSet<usize>) -> Option<usize> {
-    match map.get(key).map(Vec::as_slice) {
-        Some([one]) if !taken.contains(one) => Some(*one),
-        _ => None,
-    }
-}
-
 impl Outcome {
-    fn report(self, report: &mut Report) {
-        let lines: [(&'static str, Vec<String>, &str); 5] = [
+    fn report(self, doc: &PcbDoc, report: &mut Report) {
+        let designators = crate::component_names::designators(doc);
+        // Named by designator, else footprint name; only to say which.
+        let label = |i: usize| {
+            let d = designators[i].trim();
+            if d.is_empty() {
+                doc.components[i].pattern.clone()
+            } else {
+                d.to_string()
+            }
+        };
+        let lines: [(&'static str, Vec<usize>, &str); 8] = [
             (
                 "pcb.part_link_by_leaf",
                 self.by_leaf,
@@ -300,12 +410,17 @@ impl Outcome {
             (
                 "pcb.part_link_by_designator",
                 self.by_designator,
-                "linked to their schematic part by designator only",
+                "linked to their schematic part by their saved designator only",
+            ),
+            (
+                "pcb.part_link_path_broken",
+                self.broken,
+                "have a saved part path that names no part on the project's sheets: the part was deleted or moved, or the sheets are not those the board was synced with",
             ),
             (
                 "pcb.part_link_ambiguous",
                 self.ambiguous,
-                "not linked to a schematic part: their saved part path names more than one part, or one another footprint has",
+                "not linked to a schematic part: their saved path, own id or designator names more than one part, or a part another footprint claims",
             ),
             (
                 "pcb.part_link_channel",
@@ -314,14 +429,25 @@ impl Outcome {
             ),
             (
                 "pcb.part_link_missing",
-                self.missing,
+                self.never_synced,
+                "not linked to a schematic part: they were never synced (no saved part path or designator)",
+            ),
+            (
+                "pcb.part_link_missing",
+                self.unmatched,
                 "not linked to a schematic part: no part has their saved path, own id or designator",
             ),
+            (
+                "pcb.part_link_missing",
+                self.incomplete,
+                "not linked to a schematic part: the project's sheets place too many sheet occurrences, or nest too deep, to match by own id or designator",
+            ),
         ];
-        for (code, names, what) in lines {
-            if names.is_empty() {
+        for (code, slots, what) in lines {
+            if slots.is_empty() {
                 continue;
             }
+            let names: Vec<String> = slots.into_iter().map(label).collect();
             let shown = names[..names.len().min(NAMED)].join(", ");
             let more = names.len().saturating_sub(NAMED);
             let more = if more > 0 {
