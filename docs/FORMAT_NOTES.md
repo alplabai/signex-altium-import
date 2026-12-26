@@ -260,8 +260,8 @@ are not read.
   whenever the rules do not read and a pad follows the rule; on a board
   with narrower rules only when some mask rule saved tenting, the
   board-wide rule's would change a pad, or a following pad's bit is set,
-  so a narrower rule that tents nothing and covers only untented pads
-  passes unreported (it changes no pad). If a pad's bits are not its
+  so a board where no mask rule saves tenting and no following pad's
+  bit is set passes unreported (it changes no pad). If a pad's bits are not its
   rule's result, it is tented or open against the source: an opening
   lost, or kept where the source covers it. Evaluating rule scopes, or a
   board whose bits are shown to hold the rule's result, would settle it.
