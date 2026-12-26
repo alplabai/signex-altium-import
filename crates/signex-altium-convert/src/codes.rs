@@ -100,6 +100,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.split_plane_nets_lost", D),
     ("pcb.plane_no_net", A),
     ("pcb.pullback_not_applied", A),
+    ("pcb.pullback_corner_beveled", A),
     ("pcb.layer_unmapped", A),
     ("pcb.pad_rotation_dropped", A),
     ("pcb.pad_octagon_custom", A),

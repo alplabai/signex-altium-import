@@ -29,7 +29,7 @@ use crate::board_mask::{
 use crate::board_paste::apply_paste_percent;
 use crate::board_regions::{place_copper, place_free};
 use crate::board_tenting::surface_openings;
-use crate::keepouts::{keepout_area, keepout_line, plane_void};
+use crate::keepouts::{keepout_area, keepout_line};
 use crate::multilayer;
 use crate::octagon::{board_shape, report_board_octagons};
 use crate::pad_layer_sizes::{pad_layer_sizes, report_block_unread};
@@ -50,7 +50,7 @@ pub(crate) use footprints::{fp_graphic_defaults, fp_local};
 use geometry::{arc_points, outline};
 pub(crate) use geometry::{arc_polyline, is_full, rect_corners};
 pub(crate) use layers::LayerNames;
-use planes::plane_pours;
+use planes::{cut_planes, plane_pours};
 use zones::pour;
 pub(crate) use zones::zone;
 
@@ -390,8 +390,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
     }
 
-    // Footprint copper, decided once regions have shaped their pads (#61).
-    let mut pending = Vec::new();
+    // Footprint copper, decided once regions have shaped their pads (#61);
+    // plane voids, once every cutout is known (#3).
+    let (mut pending, mut voids) = (Vec::new(), Vec::new());
     for f in &p.fills {
         let pts: Vec<Point> = rect_corners(f.a, f.b, f.rotation)
             .into_iter()
@@ -402,8 +403,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 .zones
                 .extend(keepout_area(doc, &f.common, &pts, &names, &copper, report));
         } else if f.common.layer.plane().is_some() {
-            report.warn("pcb.plane_void_keepout", PLANE_VOID);
-            board.zones.push(plane_void(names.of(f.common.layer), pts));
+            voids.push((names.of(f.common.layer), pts));
         } else {
             place_fill(f, pts, &placed, &mut board, &names, &mut pending, report);
         }
@@ -472,8 +472,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
         if solid && r.common.layer.plane().is_some() {
-            report.warn("pcb.plane_void_keepout", PLANE_VOID);
-            board.zones.push(plane_void(names.of(r.common.layer), pts));
+            voids.push((names.of(r.common.layer), pts));
         } else if solid && r.common.layer.is_copper() {
             board
                 .zones
@@ -485,6 +484,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     for owed in pending {
         place_copper(owed, &placed, &mut board, report);
     }
+    cut_planes(doc, &names, voids, &mut board, report);
     // Openings regions and custom mask shapes draw replace the computed
     // ones (#45), before any opening is reported.
     apply_drawn(&placed, &mut board, report);
@@ -1048,9 +1048,12 @@ pub(crate) mod tests {
             .filter(|z| z.layer == "Inner1Copper")
             .map(|z| z.fill_type.as_str())
             .collect();
-        assert_eq!(on_plane, [KEEPOUT_FILL, POUR_FILL, KEEPOUT_FILL]);
+        // Both lie strictly inside the plane: holes in its pour (#3).
+        assert_eq!(on_plane, [POUR_FILL]);
+        let pour = board.zones.iter().find(|z| z.layer == "Inner1Copper");
+        assert_eq!(pour.map(|z| z.holes.len()), Some(2));
         assert!(board.zones.iter().all(|z| z.fill_type != "solid"));
-        assert!(report.entries().any(|(m, n)| m == PLANE_VOID && n == 2));
+        assert!(report.entries().all(|(m, _)| m != PLANE_VOID));
     }
 
     #[test]

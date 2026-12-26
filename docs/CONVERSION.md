@@ -424,8 +424,8 @@ They have no form a board places today:
 | Polygon cutout (kind 1, not a board cutout) | On a copper layer that is not a plane: a pour cutout on that layer (`[[pour_cutouts]]`, no net; the pours there leave it empty); on the multi-layer, one on each copper layer of the stack that is not a plane. One in a placed footprint is a board pour cutout that does not move with the part (`pcb.footprint_pour_cutout_board`). On a plane: reported, not imported. On a layer that is not copper the source draws nothing: not imported (`pcb.region_not_drawn`, info). **Open** (the conversion's choices, #58): one on a plane is reported as a footprint region (`pcb.footprint_region_dropped`) when a placed footprint owns it, else `pcb.region_cutout_dropped`; what the source does on a plane is not known. A free one whose outline was not read whole is not imported (it would cut more than the source does). |
 | Named outline (kind 2), cavity (kind 4) | Not imported. A named outline is never drawn by the source (`pcb.region_not_drawn`, info); a cavity has no place in Signex (reported, dropped) |
 | Copper layers | The board's stack top to bottom: `TopCopper`, `Inner1Copper` .. in stack order (mid layers and internal planes alike), `BottomCopper`; planes are typed `plane`. A board of more than 32 copper layers is refused. A mid or plane layer outside the stack is `Unmapped<n>` (reported); only a library, which has no stack, names a mid layer `Inner<n>Copper` by its number. |
-| Internal plane | A pour (`fill_type = "pour"`) over the board outline, pulled back from the edge by `PLANEnPULLBACK`, on the plane's net (`PLANEnNETNAME`); a plane with no net is written without one (reported). Split lines on a plane are reported, not imported: a split plane is one pour on its plane net, and the plane areas of its other nets are lost (reported). |
-| Fill or free region on an internal plane | A void in the plane's pour: a keepout zone on that plane (reported) |
+| Internal plane | A pour (`fill_type = "pour"`) over the board outline, pulled back from the edge by `PLANEnPULLBACK`, on the plane's net (`PLANEnNETNAME`). The pullback holds at the outline's inner corners too, rounded there (#3; where that cut cannot be made the corner stays beveled, a little closer, reported `pcb.pullback_corner_beveled`), and around every footprint's through cutout: the cutout, grown by the pullback with round corners, is a hole in the pour, or a keepout on the plane where it cannot be one (as a void, below); a plane with no net is written without one (reported). Split lines on a plane are reported, not imported: a split plane is one pour on its plane net, and the plane areas of its other nets are lost (reported). |
+| Fill or free region on an internal plane | A void in the plane's pour: a hole in it (`holes`) when it lies strictly inside the pour, apart from its other holes, as Signex holds holes (#3). One that reaches the pour's edge or meets another hole is a keepout zone on that plane instead (reported, `pcb.plane_void_keepout`, detail `kind` `void`). |
 | Fill on the multi-layer, free or of a placed footprint (not a keepout) | Not imported, reported (`pcb.multilayer_fill_dropped`, detail `in_footprint`), as a plain region there: written on the multi-layer's token it would be top copper alone (#60). **Open:** which copper layers such a fill means is not known. |
 | Track, arc, text or polygon pour on the multi-layer, free or of a placed footprint (not a keepout; not a placed footprint's designator or comment string, nor an empty text) | Not imported, reported (`pcb.multilayer_item_dropped`, detail `kind`: `track`, `arc`, `text` or `pour`, and `in_footprint`; a pour is always free, so `false`), as fills there are (#68): written on the multi-layer's token it would be top copper alone. A keepout there keeps its own path: a keepout of every copper layer (#73, keepout rows); an empty text there draws nothing and is dropped without a report. **Open:** which copper layers such an item means is not known. |
 | Track on copper | `Segment`. Tracks on other layers (not the multi-layer, row above) become board or footprint graphics. |
@@ -621,6 +621,14 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Plane voids and pullback (#3).** A fill or region on an internal
+  plane was a keepout zone on it, which DRC and the router read as more
+  than the source's void; one strictly inside the plane is now a hole in
+  its pour, and only one at the edge or meeting another stays a keepout
+  (reported). The pullback, which came closer than set at the outline's
+  inner corners and was not applied around cutouts, now holds at both:
+  inner corners are rounded, and each through cutout, grown by the
+  pullback, is a hole in the plane.
 - **Keepouts on the multi-layer (#73).** A keepout area, line or arc on
   the multi-layer was not imported, as on a non-copper layer
   (`pcb.keepout_non_copper`). The source keeps it clear on all copper, so
@@ -1067,7 +1075,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.free_pad_holder` | approximated | Free pad imported into its own footprint |
 | `pcb.plane_split_line_dropped` | dropped | Plane split line not imported |
 | `pcb.copper_arc_flattened` | approximated | Copper arc imported as straight track segments |
-| `pcb.plane_void_keepout` | approximated | Fill or region on an internal plane becomes a keepout void |
+| `pcb.plane_void_keepout` | approximated | A plane void (fill or region on an internal plane) or a footprint cutout grown by the plane's pullback could not be a hole in the plane's pour, and is a keepout zone on the plane (detail `layer`, `kind`: `void` or `cutout`) |
 | `pcb.pour_hatch_solid` | approximated | Hatched polygon pour imported as a solid pour |
 | `pcb.region_too_few_points` | dropped | Region with fewer than 3 points not imported |
 | `pcb.footprint_region_split` | info | A footprint copper region whose outline crosses itself or folds back imported as simple polygons, the same copper, each decided on its own (#63; detail `layer`, `pieces`, `corners_dropped`) |
@@ -1135,6 +1143,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.split_plane_nets_lost` | dropped | Split plane written as one pour; other nets' areas lost |
 | `pcb.plane_no_net` | approximated | Plane with no net written as a pour without a net |
 | `pcb.pullback_not_applied` | approximated | Plane pullback could not be applied; the pour covers the outline |
+| `pcb.pullback_corner_beveled` | approximated | Plane pullback beveled at an inner corner of the board outline, where rounding it could not be cut: the plane comes a little closer to that corner |
 | `pcb.layer_unmapped` | approximated | Source layer with no Signex layer; its items are on `Unmapped<n>` (detail `layer`) |
 | `pcb.pad_rotation_dropped` | approximated | Pad turned off a quarter turn from its footprint imported unrotated |
 | `pcb.pad_octagon_custom` | approximated | Octagonal board pad written as a custom outline, each corner cut by a quarter of its shorter side (the cut is not read from the file) (detail `pad`) |
