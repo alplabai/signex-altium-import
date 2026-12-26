@@ -428,7 +428,9 @@ mod tests {
             doc.primitives.pads[0].common.tent_bottom = true;
             converted(&doc).1
         };
-        let lost = |report: &Report| faces(report, "pcb.pad_tenting_lost");
+        fn lost(report: &Report) -> Vec<&str> {
+            faces(report, "pcb.pad_tenting_lost")
+        }
         let quiet = |report: &Report| {
             of(report, "pcb.pad_mask_bottom_lost").is_empty() && unheld(report).is_empty()
         };
