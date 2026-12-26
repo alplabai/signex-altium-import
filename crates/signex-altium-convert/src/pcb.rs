@@ -66,6 +66,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     let frame = Frame::for_doc(doc);
     let names = LayerNames::for_doc(doc)?;
     let copper = names.copper_tokens();
+    crate::overline::report_board(doc, report);
     let mut board = PcbBoard {
         free: Default::default(),
         options: Default::default(),
@@ -107,7 +108,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             .enumerate()
             .map(|(i, n)| NetDef {
                 number: i as u32 + 1,
-                name: n.clone(),
+                name: crate::overline::name(n),
             })
             .collect(),
         footprints: Vec::new(),
@@ -609,7 +610,7 @@ pub(crate) fn pad_net(doc: &PcbDoc, n: Option<u16>) -> Option<PadNet> {
     let name = doc.nets.get(usize::from(i))?;
     Some(PadNet {
         number: u32::from(i) + 1,
-        name: name.clone(),
+        name: crate::overline::name(name),
     })
 }
 

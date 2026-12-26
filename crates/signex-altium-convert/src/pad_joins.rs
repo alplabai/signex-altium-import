@@ -25,24 +25,26 @@ pub struct PinEnd {
 }
 
 impl PinEnd {
-    /// The pins of a schematic component.
+    /// The pins of a schematic component. A grouped designator (`1,10`,
+    /// #30) gives one entry per pad it names, all at the pin's end, as the
+    /// pins are written.
     pub fn of(c: &Component) -> Vec<PinEnd> {
-        c.pins
-            .iter()
-            .map(|p| {
-                let end = p.hot_end();
-                PinEnd {
-                    number: p.designator.trim().to_string(),
-                    name: p.name.clone(),
-                    unit: p.owner_part_id,
-                    mode: p.display_mode,
-                    end: (
-                        (end.x * 100.0).round() as i64,
-                        (end.y * 100.0).round() as i64,
-                    ),
-                }
-            })
-            .collect()
+        let mut out = Vec::new();
+        for p in &c.pins {
+            let end = p.hot_end();
+            let numbers = crate::pin_numbers::pads(p.designator.trim());
+            out.extend(numbers.into_iter().map(|number| PinEnd {
+                number,
+                name: p.name.clone(),
+                unit: p.owner_part_id,
+                mode: p.display_mode,
+                end: (
+                    (end.x * 100.0).round() as i64,
+                    (end.y * 100.0).round() as i64,
+                ),
+            }));
+        }
+        out
     }
 }
 
@@ -188,5 +190,28 @@ mod tests {
         assert_eq!(joins.prove("L", "Other", &pads(&["1", "2"])), None);
         joins.add_use(("L", "U"), None);
         assert_eq!(joins.prove("L", "U", &pads(&["1", "2"])), None);
+    }
+
+    /// #30: a `1,10` pin lands on pads 1 and 10 at one end, so copper that
+    /// joins them is proven.
+    #[test]
+    fn a_grouped_pin_proves_its_pads_one_net() {
+        let c = Component {
+            pins: vec![altium_format::sch::Pin {
+                designator: "1, 10".into(),
+                name: "GND".into(),
+                length: 100.0,
+                owner_part_id: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let ends = PinEnd::of(&c);
+        let numbers: Vec<&str> = ends.iter().map(|p| p.number.as_str()).collect();
+        assert_eq!(numbers, ["1", "10"]);
+        let mut joins = PadJoins::default();
+        joins.add_use(("L", "J"), Some(ends));
+        let proof = joins.prove("L", "J", &pads(&["1", "10"])).unwrap();
+        assert_eq!(proof.pin, "GND");
     }
 }

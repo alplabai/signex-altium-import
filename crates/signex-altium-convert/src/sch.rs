@@ -17,8 +17,10 @@ use signex_types::schematic::{
 };
 use uuid::Uuid;
 
+use crate::overline;
 use crate::part_value::{PartValue, keep_source_value, report_undrawn};
 pub use crate::part_value::{PartValues, part_values};
+use crate::pin_numbers;
 use crate::port_end::Contacts;
 use crate::refs::{Params, resolve_shape};
 use crate::report::Report;
@@ -116,6 +118,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     for j in &doc.junctions {
         sheet.junctions.push(junction(frame.world(*j)));
     }
+    let added = crate::wire_joins::add(doc, &frame, &mut sheet, report);
     for nl in &doc.net_labels {
         sheet
             .labels
@@ -127,7 +130,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
             font_family: None,
             locked: false,
             uuid: Uuid::new_v4(),
-            text: pp.text.clone(),
+            text: overline::name(&pp.text),
             position: frame.world(pp.location),
             rotation,
             label_type: LabelType::Global,
@@ -145,6 +148,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
         port_labels.push(label.uuid);
         sheet.labels.push(label);
     }
+    overline::report(doc, report);
     for p in &doc.no_ercs {
         sheet
             .no_erc_directives
@@ -153,7 +157,8 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     for s in &doc.sheet_symbols {
         sheet.child_sheets.push(child_sheet(s, &frame, opts));
     }
-    let on_harness = crate::harness::convert(doc, opts, &frame, &port_labels, &mut sheet, report);
+    let on_harness =
+        crate::harness::convert(doc, opts, &frame, &port_labels, &added, &mut sheet, report);
     crate::contacts::bridge(&mut sheet, &on_harness);
     for shape in &doc.shapes {
         sheet_shape(shape, &frame, &doc.setup, &params, &mut sheet, report);
@@ -359,16 +364,12 @@ fn component(
             });
         }
     }
-    let pins: Vec<LibPin> = comp
-        .pins
-        .iter()
-        .filter(|p| in_mode(p.display_mode))
-        .map(|p| LibPin {
-            unit: unit_of(p.owner_part_id),
-            body_style: 1,
-            pin: lib_pin(p, &place),
-        })
-        .collect();
+    let write = |p: &APin| LibPin {
+        unit: unit_of(p.owner_part_id),
+        body_style: 1,
+        pin: lib_pin(p, &place),
+    };
+    let pins = pin_numbers::sheet_pins(comp, write, report);
 
     let designator = comp
         .designator
@@ -491,7 +492,7 @@ fn lib_pin(p: &APin, place: &Placement) -> Pin {
         position: lib_pt(hot),
         rotation: f64::from((turns + 2) & 3) * 90.0,
         length: mm(p.length),
-        name: p.name.clone(),
+        name: overline::name(&p.name),
         number: p.designator.clone(),
         visible: !p.hidden,
         name_visible: p.show_name,
@@ -770,7 +771,7 @@ fn power_port(pp: &PowerPort, frame: &Frame, libs: &mut LibTable) -> Symbol {
         uuid: Uuid::new_v4(),
         lib_id: lib_id.into(),
         reference: "#PWR?".into(),
-        value: pp.text.clone(),
+        value: overline::name(&pp.text),
         position,
         rotation,
         is_power: true,
@@ -805,7 +806,7 @@ fn port_label(port: &Port, scope: PortScope, contacts: &Contacts, frame: &Frame)
         font_family: None,
         locked: false,
         uuid: Uuid::new_v4(),
-        text: port.name.clone(),
+        text: overline::name(&port.name),
         position: frame.world(position),
         rotation,
         label_type: match scope {
@@ -832,7 +833,7 @@ fn label(
         font_family: None,
         locked: false,
         uuid: Uuid::new_v4(),
-        text: t.text.clone(),
+        text: overline::name(&t.text),
         position: frame.world(t.location),
         rotation,
         label_type,
@@ -865,7 +866,7 @@ fn child_sheet(s: &SheetSymbol, frame: &Frame, opts: &SchOptions) -> ChildSheet 
             };
             SheetPin {
                 uuid: Uuid::new_v4(),
-                name: e.name.clone(),
+                name: overline::name(&e.name),
                 direction: io_direction(e.io_type).into(),
                 position,
                 rotation,
