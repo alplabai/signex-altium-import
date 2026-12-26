@@ -108,16 +108,14 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
     // Display modes become body styles: mode 0 is the normal body, mode 1
     // the alternate (De Morgan) body, an item for no particular mode (-1)
     // belongs to both. Further modes have no Signex body.
-    for p in &c.pins {
-        match body_style(p.display_mode) {
-            Some(style) => {
-                let mut sp = pin(p, report);
-                sp.body_style = style;
-                s.pins.push(sp);
-            }
-            None => dropped_mode(p.display_mode, "pin", report),
+    let write = |p: &APin, report: &mut Report| {
+        let style = body_style(p.display_mode);
+        if style.is_none() {
+            dropped_mode(p.display_mode, "pin", report);
         }
-    }
+        style.map(|style| pin(p, style, report))
+    };
+    s.pins = crate::pin_numbers::library_pins(c, write, report);
     for (part, mode, shape) in &c.shapes {
         match body_style(*mode) {
             Some(style) => {
@@ -163,8 +161,9 @@ fn xy(p: Pt) -> [f64; 2] {
     [mm(p.x), mm(p.y)]
 }
 
-fn pin(p: &APin, report: &mut Report) -> SymbolPin {
-    let mut pin = SymbolPin::new(p.designator.clone(), p.name.clone());
+fn pin(p: &APin, body_style: u8, report: &mut Report) -> SymbolPin {
+    let mut pin = SymbolPin::new(p.designator.clone(), crate::overline::name(&p.name));
+    pin.body_style = body_style;
     pin.electrical = match p.electrical {
         Electrical::Input => PinDirection::Input,
         Electrical::InputOutput => PinDirection::Bidirectional,
