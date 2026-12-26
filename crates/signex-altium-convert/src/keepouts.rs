@@ -7,7 +7,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use altium_format::pcb::{Arc, Common, Layer, PcbDoc};
+use altium_format::pcb::{ALL_RESTRICTIONS, Arc, Common, Layer, PcbDoc};
 use altium_format::sch::Pt;
 use signex_types::pcb::{Point, Zone};
 use signex_types::pcb_pad_shape::outline_fault;
@@ -205,7 +205,20 @@ fn keepout_layers(
     if component_slot(doc, c.component).is_some() {
         report.warn("pcb.footprint_keepout_moved", FOOTPRINT_KEEPOUT);
     }
-    report.warn("pcb.keepout_restrictions_merged", KEEPOUT_RESTRICTIONS);
+    // A Signex keepout keeps all copper clear: say so only where the
+    // source keeps less, or bits no one reads (#3).
+    let (known, unknown) = (
+        c.restrictions & ALL_RESTRICTIONS,
+        c.restrictions & !ALL_RESTRICTIONS,
+    );
+    if known != ALL_RESTRICTIONS || unknown != 0 {
+        let detail = serde_json::json!({ "restrictions": c.restrictions, "unknown_bits": unknown });
+        report.warn_detail(
+            "pcb.keepout_restrictions_merged",
+            KEEPOUT_RESTRICTIONS,
+            detail,
+        );
+    }
     Some(layers)
 }
 
@@ -569,6 +582,43 @@ mod tests {
         let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
         assert!(messages.contains(&FOOTPRINT_KEEPOUT));
         assert!(messages.contains(&KEEPOUT_RESTRICTIONS));
+    }
+
+    /// #3: the restrictions report is said only where the source's mask
+    /// keeps less than everything clear, or carries bits no one reads.
+    #[test]
+    fn restrictions_are_reported_only_when_the_mask_is_not_everything() {
+        for (mask, reported) in [
+            (ALL_RESTRICTIONS, false),
+            (0x03, true),
+            (ALL_RESTRICTIONS | 0x20, true),
+        ] {
+            let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
+            doc.primitives.regions.push(apcb::Region {
+                common: apcb::Common {
+                    layer: Layer::KEEP_OUT,
+                    restrictions: mask,
+                    ..Default::default()
+                },
+                outline: vec![
+                    Pt::new(0.0, 0.0),
+                    Pt::new(100.0, 0.0),
+                    Pt::new(100.0, 100.0),
+                ],
+                ..Default::default()
+            });
+            let mut report = Report::default();
+            convert(&doc, &mut report).expect("converts");
+            let items = report.items().iter();
+            let found: Vec<_> = items
+                .filter(|i| i.code == "pcb.keepout_restrictions_merged")
+                .collect();
+            assert_eq!(found.len(), usize::from(reported), "{mask:#x}");
+            if let Some(i) = found.first() {
+                assert_eq!(i.detail["restrictions"], mask, "{mask:#x}");
+                assert_eq!(i.detail["unknown_bits"], mask & !ALL_RESTRICTIONS);
+            }
+        }
     }
 
     /// A keepout whose component index is past the board's list is no

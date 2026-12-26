@@ -18,8 +18,8 @@ mod records;
 #[cfg(test)]
 use records::{
     MASK_MODE_AT, MASK_VALUE_AT, MODE_RULE, PASTE_MODE_AT, PASTE_VALUE_AT, apply_size_and_shape,
-    expansion_in_mode, manual_bottom_mask_expansion, manual_mask_expansion, manual_mask_from_hole,
-    manual_paste_expansion, region,
+    arc, expansion_in_mode, fill, manual_bottom_mask_expansion, manual_mask_expansion,
+    manual_mask_from_hole, manual_paste_expansion, region, track,
 };
 use records::{board, component, polygon, wide_strings};
 pub use records::{parse_primitives, text_records};
@@ -111,7 +111,16 @@ pub struct Common {
     pub net: Option<u16>,
     pub polygon: Option<u16>,
     pub component: Option<u16>,
+    /// What a keepout blocks (#3): bits of [`ALL_RESTRICTIONS`], higher
+    /// bits kept as read. Read on tracks, arcs, fills and regions; 0 on
+    /// every other primitive.
+    pub restrictions: u32,
 }
+
+/// Every keepout restriction: vias (0x01), tracks (0x02), copper such as
+/// pours, regions and fills (0x04), SMD pads (0x08), through-hole pads
+/// (0x10).
+pub const ALL_RESTRICTIONS: u32 = 0x1F;
 
 fn index(raw: u16) -> Option<u16> {
     (raw != u16::MAX).then_some(raw)
@@ -135,6 +144,7 @@ fn common(r: &mut Reader) -> Result<Common> {
         net,
         polygon,
         component,
+        restrictions: 0,
     })
 }
 
@@ -950,6 +960,73 @@ mod tests {
                 .unwrap()
                 .outline_lossy
         );
+    }
+
+    /// A main subrecord of `len` zero bytes, its second flag byte `flag`,
+    /// with the 32-bit `mask` at `at` when it fits.
+    fn subrecord(len: usize, flag: u8, at: usize, mask: u32) -> Vec<u8> {
+        let mut b = vec![0u8; len];
+        b[2] = flag;
+        if let Some(m) = b.get_mut(at..at + 4) {
+            m.copy_from_slice(&mask.to_le_bytes());
+        }
+        b
+    }
+
+    /// #3: a track's, arc's and fill's keepout restriction mask is the
+    /// 32-bit field at 45, 56 and 46 of a full-length main subrecord, its
+    /// unknown bits kept; a shorter, older subrecord has none, and then a
+    /// keepout blocks everything and anything else nothing. A keepout is
+    /// exactly flag value 2.
+    #[test]
+    fn keepout_restrictions_are_read_where_the_record_has_them() {
+        let read = |kind: &str, b: &[u8]| -> Common {
+            match kind {
+                "track" => track(b, "t").unwrap().common,
+                "arc" => arc(b, "t").unwrap().common,
+                _ => fill(b, "t").unwrap().common,
+            }
+        };
+        for (kind, full, older, at) in [
+            ("track", 49, 45, 45),
+            ("arc", 60, 56, 56),
+            ("fill", 50, 46, 46),
+        ] {
+            let c = read(kind, &subrecord(full, 2, at, 0x23));
+            assert!(c.keepout, "{kind}");
+            assert_eq!(c.restrictions, 0x23, "{kind}");
+            let c = read(kind, &subrecord(older, 2, at, 0x03));
+            assert_eq!(
+                (c.keepout, c.restrictions),
+                (true, ALL_RESTRICTIONS),
+                "{kind}"
+            );
+            let c = read(kind, &subrecord(older, 0, at, 0));
+            assert_eq!((c.keepout, c.restrictions), (false, 0), "{kind}");
+            // Another bit beside 0x02 makes no keepout of these.
+            assert!(!read(kind, &subrecord(full, 3, at, 0)).keepout, "{kind}");
+        }
+    }
+
+    /// #3: a region's mask is its `KEEPOUTRESTRICTIONS` property, or the
+    /// truncated `KEEPOUTRESTRIC` when that is the only one; with neither a
+    /// keepout region blocks everything.
+    #[test]
+    fn a_regions_keepout_restrictions_are_a_property() {
+        let block = |params: &[u8]| {
+            let mut b = vec![0u8; 13 + 5];
+            b[2] = 2;
+            b.extend_from_slice(&(params.len() as u32).to_le_bytes());
+            b.extend_from_slice(params);
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b
+        };
+        let mask = |params: &[u8]| region(&block(params), "t").unwrap().common.restrictions;
+        assert_eq!(mask(b"|KIND=0|KEEPOUTRESTRICTIONS=6|"), 6);
+        assert_eq!(mask(b"|KIND=0|KEEPOUTRESTRIC=5|"), 5);
+        let both = b"|KIND=0|KEEPOUTRESTRIC=5|KEEPOUTRESTRICTIONS=6|";
+        assert_eq!(mask(both), 6);
+        assert_eq!(mask(b"|KIND=0|"), ALL_RESTRICTIONS);
     }
 
     /// The per-layer block byte by byte, at the offsets FORMAT_NOTES gives:

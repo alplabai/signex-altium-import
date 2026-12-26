@@ -434,7 +434,7 @@ They have no form a board places today:
 | Polygon pour (not on the multi-layer, row above) | A pour (`fill_type = "pour"`) with the polygon's outline and net; Signex refills it. Altium pours the lowest `POURINDEX` first, Signex fills the highest priority first, so priority = the board's last pour index − `POURINDEX`. The clearance defers to the board's rule. |
 | Fill on copper, free copper region | Solid copper (`fill_type = "solid"`) |
 | Fill on another layer, outside a footprint | A `poly` board drawing, an outline only: the format has no filled board drawing (reported) |
-| Keepout fill or region (flagged keepout, or on the keep-out layer, also inside a footprint) | Keepout zones (`fill_type = "keepout"`): one per copper layer for the keep-out layer and for the multi-layer, which the source keeps clear on all copper (#73), else on the item's own copper layer; on any other layer not imported (`pcb.keepout_non_copper`). Per-object restrictions (tracks, vias, pads) become a keepout of all copper, and a footprint's keepout becomes a board keepout that does not move with the footprint; both are reported. |
+| Keepout fill or region (flagged keepout, or on the keep-out layer, also inside a footprint) | Keepout zones (`fill_type = "keepout"`): one per copper layer for the keep-out layer and for the multi-layer, which the source keeps clear on all copper (#73), else on the item's own copper layer; on any other layer not imported (`pcb.keepout_non_copper`). Per-object restrictions (tracks, vias, pads) become a keepout of all copper, reported only when the item's restriction mask (#3: a track's, arc's or fill's binary field, a region's `KEEPOUTRESTRICTIONS` property; all five when the record has none) is not all of them, and a footprint's keepout becomes a board keepout that does not move with the footprint; both are reported. |
 | Keepout lines and arcs | A keepout line keeps copper clear along the line only: each track becomes a thin keepout zone at the line's width with round ends, on the layers a keepout region would use, and each arc one zone per layer, the band at its width about the arc with round ends, its edges drawn just outside the true arcs so the whole width is kept clear (#3); a full circle is two overlapping half rings, as a Signex keepout zone has no holes, or a disk when the width reaches the centre; an item where the two halves overlap (one 10° step at each seam) meets two keepouts, one per half, and can be flagged twice. An arc wider than its radius, or whose ends would meet, is one thin keepout per 10° chord instead. A closed loop of keepout lines keeps its inside free. A line with no width is reported, not imported. |
 | Free plain region on a layer that is not copper | As a fill there: a `poly` board drawing, an outline only (reported). One whose outline was not read whole is reported, not imported. |
 | Region with fewer than 3 points, a free board cutout (the import writes no board sketch yet), a footprint region on a plane or the multi-layer, any other region not imported | Reported, not imported, with the reason (`reason`). **Open** (the conversion's choice, #58): a plain region on the multi-layer, free or owned, stays dropped. |
@@ -619,6 +619,13 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Keepout restrictions (#3).** Every keepout was reported as having its
+  per-object restrictions merged into an all-copper keepout. The mask is
+  now read, and only a keepout that keeps less than everything clear (or
+  has unknown bits) is reported; on the sample board, whose keepout ring
+  blocks everything, the line is gone. A track, arc, fill or region is a
+  keepout only when its keepout flag byte is exactly 2, as the format
+  stores it.
 - **Turned pads (#3).** A pad turned against its footprint kept quarter
   turns only, as a width/height swap, and any other turn was dropped
   (`pcb.pad_rotation_dropped`). Its turn is now written as the pad's own
@@ -1076,7 +1083,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.keepout_line_no_width` | dropped | Keepout line or arc with no width not imported |
 | `pcb.keepout_non_copper` | dropped | Keepout on a non-copper layer (not the keep-out layer or the multi-layer) not imported |
 | `pcb.footprint_keepout_moved` | approximated | Footprint keepout becomes a board keepout that does not move with the footprint |
-| `pcb.keepout_restrictions_merged` | approximated | Per-object keepout restrictions become a keepout of all copper |
+| `pcb.keepout_restrictions_merged` | approximated | A keepout whose source restriction mask keeps less than everything clear (not all of vias, tracks, copper, SMD and through-hole pads), or carries unknown bits, becomes a keepout of all copper (#3; detail `restrictions`: the mask as read, `unknown_bits`) |
 | `pcb.component_uid_dropped` | dropped | Source-tool component unique id dropped |
 | `pcb.free_pad_holder` | approximated | Free pad imported into its own footprint |
 | `pcb.plane_split_line_dropped` | dropped | Plane split line not imported |
