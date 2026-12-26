@@ -321,6 +321,11 @@ fn convert_project(
         ports,
         sheets.iter().any(|(_, d)| !d.sheet_symbols.is_empty()),
     );
+    // Global names two sheets write alike (#65).
+    let stems: Vec<String> = sheets.iter().map(|(p, _)| stem(p)).collect();
+    let docs = sheets.iter().map(|(_, d)| d);
+    let named = stems.iter().map(String::as_str).zip(docs);
+    signex_altium_convert::report_project_joins(named, scope == PortScope::Global, report);
     let mut opts = SchOptions {
         port_scope: scope,
         harness_net_names: if scope == PortScope::Global {
