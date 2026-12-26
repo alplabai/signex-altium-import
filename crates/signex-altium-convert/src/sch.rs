@@ -143,6 +143,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     let mut port_labels = Vec::new();
     for port in &doc.ports {
         let label = port_label(port, opts.port_scope, &contacts, &frame);
+        crate::port_end::report_miss(port, &contacts, &frame, report);
         port_labels.push(label.uuid);
         sheet.labels.push(label);
     }

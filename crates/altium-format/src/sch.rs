@@ -481,6 +481,8 @@ pub struct SheetSetup {
     pub style: i64,
     pub custom: Option<Pt>,
     pub fonts: HashMap<i64, f64>,
+    /// The sheet shows metric units (`Display_Unit` odd); missing is imperial.
+    pub metric: bool,
 }
 
 impl SheetSetup {
@@ -952,6 +954,7 @@ fn sheet_setup(p: &Params) -> SheetSetup {
         style: p.i64("SheetStyle").unwrap_or(0),
         custom,
         fonts,
+        metric: p.i64("Display_Unit").is_some_and(|u| u % 2 != 0),
     }
 }
 
@@ -1079,5 +1082,20 @@ mod tests {
         assert_eq!(Justification(0).vertical(), -1);
         assert_eq!(Justification(4).horizontal(), 0);
         assert_eq!(Justification(8).vertical(), 1);
+    }
+
+    /// #31: odd display units are metric; none or 0 is imperial.
+    #[test]
+    fn display_unit_says_metric_when_odd() {
+        for (record, metric) in [
+            ("|RECORD=31|", false),
+            ("|RECORD=31|Display_Unit=0|", false),
+            ("|RECORD=31|Display_Unit=1|", true),
+            ("|RECORD=31|Display_Unit=3|", true),
+            ("|RECORD=31|Display_Unit=4|", false),
+        ] {
+            let setup = sheet_setup(&Params::parse(record.as_bytes()));
+            assert_eq!(setup.metric, metric, "{record}");
+        }
     }
 }

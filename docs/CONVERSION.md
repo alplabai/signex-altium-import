@@ -41,7 +41,7 @@ Each approximation is also counted in the run's report.
 | Net label | `Label` (net) |
 | Power port | Power `Symbol` with `lib_id` `power:<style>` and the net name as value. |
 | Off-sheet connector | global `Label` |
-| Port | `Label`, hierarchical when the design has sheet symbols, otherwise global. Override with `--ports`. Placed at whichever end of the port something touches, its body over the port's. |
+| Port | `Label`, hierarchical when the design has sheet symbols, otherwise global. Override with `--ports`. Placed at whichever end of the port something touches, its body over the port's. An end touches a wire end, pin end or harness point within 0.5 mil on each axis, or within 2 mil on a sheet in metric units (`Display_Unit` odd), the source's own match; the label is placed on the point it touched, not the port's computed end, which can carry a fraction (#31). A port that touches nothing, with an end within 10 mil of such a point, is reported (`sch.port_end_unmatched`). **Open:** a port with wires at both ends is one short wire in the source; its label joins one end only. |
 | Sheet symbol and entries | `ChildSheet` and `SheetPin`, file name rewritten to the converted `.snxsch` |
 | Harness connector, its entries and its type | `HarnessConnector` with `HarnessEntry` rows ("Signal harnesses" below) |
 | Signal harness line | `HarnessWire` |
@@ -602,6 +602,10 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Port ends (#31).** On a sheet in metric units a port end touches what
+  lies within 2 mil of it, as in the source (0.5 mil, as before, in
+  imperial units), and the label is placed on the point the end touched.
+  A near miss is reported (`sch.port_end_unmatched`).
 - **Joins on the middle of a wire (#28).** A wire end or bend point, a shown
   pin's end or a power port on the middle of a wire with no junction was
   written as it is, so Signex split the net there or left the pin or port
@@ -935,6 +939,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
 | `sch.junction_added` | info | A junction added where a wire end, bend point, pin end or power port lies on the middle of a wire, which the source joins there (detail `x`, `y` in mm, `objects`, `wires`: the directions through the point, `crossing`: two or more, so all are one net) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
+| `sch.port_end_unmatched` | approximated | A port touches nothing, but an end is within 10 mil of a wire end, pin end or harness point (detail `port`, `distance_mil`: the nearest, `x`, `y` in mm) |
 | `sch.comment_value_unset` | info | A placed part's `Comment` refers to `Value` and nothing answers it, the source's "no value yet"; the Comment counts as blank (detail `owner`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
