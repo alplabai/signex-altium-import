@@ -31,6 +31,7 @@ fn boxed(name: &str, location: Pt, body: Shape, pin: (Pt, u8, f64)) -> Component
         lib_reference: "R".into(),
         part_count: 1,
         current_part_id: 1,
+        unique_id: name.into(),
         location,
         designator: Some(Text {
             text: name.into(),

@@ -4,8 +4,8 @@ use signex_altium_convert::sch::SchOptions;
 
 use crate::support::*;
 
-const SYMBOL_1: &str = "|RECORD=15|Location.X=170|Location.Y=500|XSize=50|YSize=50|";
-const SYMBOL_2: &str = "|RECORD=15|Location.X=300|Location.Y=500|XSize=50|YSize=50|";
+const SYMBOL_1: &str = "|RECORD=15|UniqueID=SH1|Location.X=170|Location.Y=500|XSize=50|YSize=50|";
+const SYMBOL_2: &str = "|RECORD=15|UniqueID=SH2|Location.X=300|Location.Y=500|XSize=50|YSize=50|";
 /// On the left side of symbol 1 at (1700, 4900), of symbol 2 at (3000, 4900).
 const ENTRY_1: &str = "|RECORD=16|OwnerIndex=1|Name=P|DistanceFromTop=1|HarnessType=BUS|";
 const ENTRY_2: &str = "|RECORD=16|OwnerIndex=2|Name=Q|DistanceFromTop=1|HarnessType=BUS|";
@@ -33,7 +33,7 @@ fn two_sheet_entries_without_a_connector() {
 
 #[test]
 fn two_sheet_entries_that_touch() {
-    let beside = "|RECORD=15|Location.X=120|Location.Y=500|XSize=50|YSize=50|";
+    let beside = "|RECORD=15|UniqueID=SH3|Location.X=120|Location.Y=500|XSize=50|YSize=50|";
     let right = "|RECORD=16|OwnerIndex=2|Name=Q|Side=1|DistanceFromTop=1|HarnessType=BUS|";
     assert_eq!(reported(&[SYMBOL_1, beside, ENTRY_1, right], &[]).len(), 1);
 }
@@ -52,7 +52,7 @@ fn a_connector_entry_straight_to_a_sheet_entry() {
         "|RECORD=216|OwnerIndexAdditionalList=T|DistanceFromTop=1|Name=X|",
         "|RECORD=217|OwnerIndexAdditionalList=T|Text=UP|",
     ];
-    let symbol = "|RECORD=15|Location.X=120|Location.Y=500|XSize=50|YSize=50|";
+    let symbol = "|RECORD=15|UniqueID=SH4|Location.X=120|Location.Y=500|XSize=50|YSize=50|";
     let entry = "|RECORD=16|OwnerIndex=1|Name=P|Side=1|DistanceFromTop=1|HarnessType=BUS|";
     assert_eq!(reported(&[symbol, entry], &outer).len(), 1);
 }

@@ -428,7 +428,10 @@ fn a_pad_with_no_paste_of_its_own_lists_no_paste_and_places() {
         .iter()
         .find(|i| i.code == "footprint.pad_paste_removed")
         .expect("the lost paste opening is reported");
-    assert_eq!(item.detail["pad"], "Pin1");
+    // One line for the footprint (#91), naming the pad in its detail.
+    assert_eq!(item.detail["pads"], serde_json::json!(["Pin1"]));
+    assert_eq!(item.detail["footprint"], "Four pads");
+    assert_eq!(item.stands_for(), 1);
     assert!(item.message.contains("Pin1"), "{}", item.message);
     assert_eq!(layers(&fp.pads[0]), ["Top Layer", "Top Solder"]);
     assert_eq!(layers(&fp.pads[1]), WITH_PASTE);

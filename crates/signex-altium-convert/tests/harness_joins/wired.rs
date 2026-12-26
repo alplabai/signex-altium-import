@@ -4,7 +4,7 @@ use crate::support::*;
 
 #[test]
 fn a_contact_without_a_wire_is_a_net() {
-    let symbol = "|RECORD=15|Location.X=50|Location.Y=500|XSize=50|YSize=50|";
+    let symbol = "|RECORD=15|UniqueID=SH1|Location.X=50|Location.Y=500|XSize=50|YSize=50|";
     let on_a = [
         vec!["|RECORD=25|Location.X=100|Location.Y=495|Text=N|"],
         vec!["|RECORD=18|Name=N|Location.X=100|Location.Y=495|Width=50|"],

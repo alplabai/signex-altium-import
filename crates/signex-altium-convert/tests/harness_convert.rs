@@ -186,7 +186,7 @@ fn a_port_dropped_on_the_tip_gets_a_wire_to_lie_on() {
 
 #[test]
 fn sheet_entries_keep_or_take_the_harness_type() {
-    let symbol = "|RECORD=15|Location.X=170|Location.Y=500|XSize=50|YSize=50|";
+    let symbol = "|RECORD=15|UniqueID=SH1|Location.X=170|Location.Y=500|XSize=50|YSize=50|";
     for entry in [
         "|RECORD=16|OwnerIndex=1|Name=P|DistanceFromTop=1|HarnessType=BUS|",
         "|RECORD=16|OwnerIndex=1|Name=P|DistanceFromTop=1|",
@@ -362,7 +362,7 @@ fn a_label_stays_off_wires_and_parts_at_the_far_end() {
             PORT,
             SIGNAL_A,
             SIGNAL_B,
-            "|RECORD=17|Text=VCC|Location.X=80|Location.Y=495|",
+            "|RECORD=17|UniqueID=PW1|Text=VCC|Location.X=80|Location.Y=495|",
             "|RECORD=18|Name=X|Location.X=30|Location.Y=485|Width=50|",
             "|RECORD=27|LocationCount=4|X1=85|Y1=500|X2=75|Y2=500|X3=75|Y3=480|X4=85|Y4=480|",
         ],
@@ -394,7 +394,7 @@ fn at_the_far_end_a_takes_a_stub_and_b_falls_back() {
             PORT,
             SIGNAL_A,
             SIGNAL_B,
-            "|RECORD=17|Text=VCC|Location.X=80|Location.Y=495|",
+            "|RECORD=17|UniqueID=PW1|Text=VCC|Location.X=80|Location.Y=495|",
             "|RECORD=18|Name=X|Location.X=30|Location.Y=485|Width=50|",
         ],
         &[&RIGHT[..], &[WIRE]].concat(),

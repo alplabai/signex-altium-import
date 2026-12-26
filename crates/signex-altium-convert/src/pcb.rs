@@ -44,6 +44,8 @@ mod footprints;
 mod geometry;
 mod layers;
 mod planes;
+mod stackup;
+mod vias;
 mod zones;
 
 use copper_arcs::add_copper_arc;
@@ -59,7 +61,7 @@ pub(crate) use zones::zone;
 use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
 
 /// The footprint id of the holder a free pad (one in no component) gets.
-const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
+pub(crate) const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
 
 /// The most copper layers a Signex board holds: top, bottom and 30 inner.
 pub const MAX_COPPER_LAYERS: usize = 32;
@@ -71,21 +73,65 @@ pub enum ConvertError {
     TooManyCopperLayers { count: usize, max: usize },
 }
 
+/// [`convert_document`] for a board with no document key: its ids are
+/// derived from its source ids alone.
 pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertError> {
+    convert_document(doc, "", report)
+}
+
+/// The board of `doc`, whose document key (its path in the project, or
+/// its file name) is `document`: footprint ids derive from it and each
+/// component's source id (`crate::source_ids`).
+pub fn convert_document(
+    doc: &PcbDoc,
+    document: &str,
+    report: &mut Report,
+) -> Result<PcbBoard, ConvertError> {
+    let mark = report.items().len();
+    let board = convert_board(doc, document, report)?;
+    // One line per placed footprint for its pads' repeated lines (#91).
+    crate::pad_lines::merge_pad_lines(report, mark, None);
+    Ok(board)
+}
+
+fn convert_board(
+    doc: &PcbDoc,
+    document: &str,
+    report: &mut Report,
+) -> Result<PcbBoard, ConvertError> {
     let frame = Frame::for_doc(doc);
     let names = LayerNames::for_doc(doc)?;
     let copper = names.copper_tokens();
     crate::overline::report_board(doc, report);
+    // The source's physical stack, where its rows give thickness (#86).
+    let board_copper: Vec<Layer> = doc.board.copper_stack.iter().map(|(l, _)| *l).collect();
+    let stackup = match stackup::stackup(&doc.board.stack, &board_copper, &copper) {
+        Ok((s, notes)) => {
+            for note in notes {
+                report.warn("pcb.stack_note", note);
+            }
+            Some(s)
+        }
+        Err(why) => {
+            if let Some(why) = why {
+                report.warn("pcb.stack_note", why);
+            }
+            None
+        }
+    };
+    let thickness = (stackup.as_ref().map(|s| s.total_thickness_mm()))
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .unwrap_or(signex_types::pcb::PCB_DEFAULT_THICKNESS_MM);
     let mut board = PcbBoard {
         free: Default::default(),
         options: Default::default(),
         rooms: Vec::new(),
         sketch: None,
-        stackup: None,
+        stackup,
         uuid: Uuid::new_v4(),
         version: 1,
         generator: crate::GENERATOR.into(),
-        thickness: signex_types::pcb::PCB_DEFAULT_THICKNESS_MM,
+        thickness,
         outline: outline(&doc.board.outline)
             .into_iter()
             .map(|p| frame.world(p))
@@ -138,15 +184,16 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
 
     // Footprints first, so owned primitives can find their parent. Slot i
     // of `board.footprints` is Altium component i.
+    // Each footprint's id derives from its component's source id, so a
+    // re-import keeps it.
+    let mut ids = crate::source_ids::SourceIds::new(document, "footprint");
     for (i, c) in doc.components.iter().enumerate() {
-        if !c.unique_id.is_empty() {
-            report.warn(
-                "pcb.component_uid_dropped",
-                "source-tool component unique id dropped",
-            );
-        }
-        board.footprints.push(footprint(i as u16, c, doc, &frame));
+        let mut fp = footprint(i as u16, c, doc, &frame);
+        fp.uuid = ids.id(&c.unique_id, "", i);
+        board.footprints.push(fp);
     }
+    ids.report("pcb.source_id_fallback", "footprint", report);
+    let free_ids = crate::source_ids::SourceIds::new(document, "free pad");
     let owner = |c: Option<u16>| c.map(usize::from).filter(|&i| i < doc.components.len());
     let comp_rotation = |slot: usize| doc.components[slot].rotation;
 
@@ -173,6 +220,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                     "free pad (not in a component) imported into its own footprint",
                 );
                 let mut fp = free_pad_holder(pad, &frame);
+                // By its pad's place in the file, so a re-import keeps it.
+                fp.uuid = free_ids.indexed(i);
                 let pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
                 placed.at[i] = Some((board.footprints.len(), 0));
                 fp.pads.push(pad);
@@ -188,7 +237,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     }
 
     // Planes with split lines, whose other nets' areas are lost.
-    let mut split_planes: BTreeSet<u8> = BTreeSet::new();
+    let mut split_planes: BTreeSet<u16> = BTreeSet::new();
     for t in &p.tracks {
         report_odd_flag(ODD_FLAG, "track", &t.common, report);
         if is_keepout(&t.common) {
@@ -206,8 +255,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
         if t.common.layer.is_plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
-            // A plane past the byte is in no stack: no pour to split.
-            split_planes.extend(t.common.layer.plane());
+            split_planes.extend(t.common.layer.plane_number());
             continue;
         }
         if multilayer::dropped(doc, t.common.layer, t.common.component, "track", report) {
@@ -261,7 +309,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
         if a.common.layer.is_plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
-            split_planes.extend(a.common.layer.plane());
+            split_planes.extend(a.common.layer.plane_number());
             continue;
         }
         if multilayer::dropped(doc, a.common.layer, a.common.component, "arc", report) {
@@ -314,8 +362,12 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
     }
 
+    let mut via_spans = vias::ViaSpans::default();
     for v in &p.vias {
-        let through = v.start_layer == Layer::TOP && v.end_layer == Layer::BOTTOM;
+        // A via stores bytes only: an end on a placeholder (31, 54) is
+        // resolved against the drill pairs (#86).
+        let (start, end) = via_spans.resolve(v, &doc.board.stack.drill_pairs, &board_copper);
+        let through = start == Layer::TOP && end == Layer::BOTTOM;
         board.vias.push(Via {
             attributes: Default::default(),
             layer_sizes: None,
@@ -324,7 +376,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             position: frame.world(v.position),
             diameter: mm(v.diameter),
             drill: mm(v.hole),
-            layers: vec![names.of(v.start_layer), names.of(v.end_layer)],
+            layers: vec![names.of(start), names.of(end)],
             net: net_number(v.common.net),
             via_type: if through {
                 ViaType::Through
@@ -334,6 +386,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             unknown_columns: Default::default(),
         });
     }
+    via_spans.report(report);
 
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
@@ -504,6 +557,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             );
         }
     }
+    stackup::report_stack(&doc.board.stack, report);
     names.report_unmapped(report);
     report_layer_ids(&doc.primitives, report);
     report_pairs(&doc.board.mechanical_pairs, "the board", report);
@@ -513,7 +567,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     Ok(board)
 }
 
-const SPLIT_LINE_DROPPED: &str = "plane split line not imported: the plane is one pour on its net";
+const SPLIT_LINE_DROPPED: &str = "plane split line not imported: a plane is one pour on its net, or none for a plane outside the stack";
 
 /// The board's code for a keepout flag byte that is not the keepout value.
 const ODD_FLAG: &str = "pcb.keepout_flag_unexpected";
@@ -731,6 +785,8 @@ pub(crate) mod tests {
                 .iter()
                 .all(|p| !p.key.to_ascii_lowercase().contains("unique"))
         );
+        // Taken before the board moves into the writer.
+        let footprint_id = board.footprints[0].uuid;
         let text = signex_types::format::SnxPcb::new(board)
             .write_string()
             .expect("writes");
@@ -739,7 +795,11 @@ pub(crate) mod tests {
         assert!(
             messages.contains(&"source layer 80 has no Signex layer; its items are on Unmapped80")
         );
-        assert!(messages.contains(&"source-tool component unique id dropped"));
+        // The component's unique id is no longer dropped: the footprint's
+        // id derives from it.
+        assert!(!messages.iter().any(|m| m.contains("unique id dropped")));
+        let want = crate::source_ids::SourceIds::new("", "footprint").id("ABCDEFGH", "", 0);
+        assert_eq!(footprint_id, want);
     }
 
     #[test]
@@ -1217,7 +1277,16 @@ pub(crate) mod tests {
             .filter(|i| i.code == "pcb.pad_paste_removed")
             .collect();
         assert_eq!(removed.len(), 1);
-        assert_eq!(removed[0].detail["pad"], "F");
+        // The board's one line for its pads (#91) names the pad.
+        assert_eq!(removed[0].detail["pads"], serde_json::json!(["F"]));
+        // Its holder's importer id is not shown, nor the board slot.
+        assert!(
+            removed[0].message.starts_with("pad F has no paste opening"),
+            "{}",
+            removed[0].message
+        );
+        assert!(removed[0].detail.get("footprint").is_none());
+        assert!(removed[0].detail.get("footprint_slot").is_none());
     }
 
     /// A region outline (mils) around `centre`: an L whose upright holds

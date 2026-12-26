@@ -12,6 +12,8 @@ cfb = { workspace = true }
 thiserror = { workspace = true }
 encoding_rs = { workspace = true }
 flate2 = { workspace = true }
+# The embedded stack description (`V9_STACKCUSTOMDATA`) is base64 (#86).
+base64 = { workspace = true }
 
 [lints]
 workspace = true

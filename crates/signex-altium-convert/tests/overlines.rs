@@ -64,6 +64,7 @@ fn a_sheet_entry_keeps_matching_its_childs_port() {
             location: Pt::new(1000.0, 3000.0),
             size: Pt::new(1000.0, 1000.0),
             file_name: "child.SchDoc".into(),
+            unique_id: "S1".into(),
             entries: vec![SheetEntry {
                 name: "C\\S\\".into(),
                 distance: 1.0,
@@ -92,6 +93,7 @@ fn power_ports_and_off_sheet_connectors_take_the_overbar() {
     let power = |cross_sheet: bool| PowerPort {
         text: "V\\D\\D\\".into(),
         cross_sheet,
+        unique_id: if cross_sheet { "OFF1" } else { "PWR1" }.into(),
         ..Default::default()
     };
     let (out, _) = sheet(&SchDoc {
@@ -125,6 +127,7 @@ fn pin_part() -> Component {
         lib_reference: "U".into(),
         part_count: 1,
         current_part_id: 1,
+        unique_id: "U1".into(),
         designator: Some(Text {
             text: "U1".into(),
             ..Default::default()

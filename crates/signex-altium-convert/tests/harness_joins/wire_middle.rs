@@ -36,6 +36,8 @@ fn part(hot: Pt, two_units: bool) -> Component {
         lib_reference: "R".into(),
         part_count: if two_units { 2 } else { 1 },
         current_part_id: 1,
+        // One source id per placed part: by where it is (#89).
+        unique_id: format!("R1@{},{}", hot.x, hot.y),
         location: Pt::new(hot.x, hot.y - 300.0),
         designator: Some(Text {
             text: "R1".into(),
@@ -143,7 +145,7 @@ fn a_pin_on_a_middle_is_joined() {
 
 #[test]
 fn power_ports_on_a_middle_are_joined() {
-    let power = "|RECORD=17|Text=VCC|Location.X=160|Location.Y=500|";
+    let power = "|RECORD=17|UniqueID=PW1|Text=VCC|Location.X=160|Location.Y=500|";
     let off_sheet = "|RECORD=17|Text=S|Location.X=170|Location.Y=500|IsCrossSheetConnector=T|";
     let (out, report) = convert(&doc(&[A, power, off_sheet], &[]));
     let want = [at(1600.0, 5000.0), at(1700.0, 5000.0)].map(|p| p.um_key());
