@@ -261,11 +261,7 @@ fn row_lengths_that_lie_are_refused() {
         assert_eq!(note(&images[0]), StoredError::CutShort.to_string());
     }
     // A name length past the row.
-    let raw = [
-        (0x0100_0003u32).to_le_bytes().to_vec(),
-        vec![0xD0, 200, b'a'],
-    ]
-    .concat();
+    let raw = [0x0100_0003u32.to_le_bytes().to_vec(), vec![0xD0, 200, b'a']].concat();
     let index = storage_rows(&stream("1", &[raw]));
     assert!(index.damaged && index.rows.is_empty());
 }
@@ -309,11 +305,12 @@ fn a_payload_past_the_cap_is_not_read() {
 /// budget are not read.
 #[test]
 fn one_row_is_inflated_once_and_the_document_has_a_budget() {
-    let png = [PNG, &vec![0u8; 1 << 20][..]].concat();
+    let mut png = PNG.to_vec();
+    png.resize(PNG.len() + (1 << 20), 0);
     let mut many: Vec<SchImage> = (0..1000)
         .map(|_| image("|EmbedImage=T|FileName=p.png|"))
         .collect();
-    attach(&mut many, Some(&storage(&[("p.png", png.clone())])));
+    attach(&mut many, Some(&storage(&[("p.png", png)])));
     // 1000 inflations of 1 MiB would pass the 64 MiB budget: every image
     // having the picture shows the row was inflated once.
     assert!(
@@ -324,9 +321,10 @@ fn one_row_is_inflated_once_and_the_document_has_a_budget() {
             .map(|i| &i.picture_note)
     );
     // 5 rows of 15 MiB: the fifth passes 64 MiB.
-    let big = [PNG, &vec![0u8; 15 << 20][..]].concat();
-    let rows: Vec<(String, Vec<u8>)> = (0..5).map(|i| (format!("{i}.png"), big.clone())).collect();
-    let named: Vec<(&str, Vec<u8>)> = rows.iter().map(|(n, p)| (n.as_str(), p.clone())).collect();
+    let mut big = PNG.to_vec();
+    big.resize(PNG.len() + (15 << 20), 0);
+    let names: Vec<String> = (0..5).map(|i| format!("{i}.png")).collect();
+    let named: Vec<(&str, Vec<u8>)> = (names.iter()).map(|n| (n.as_str(), big.clone())).collect();
     let mut images: Vec<SchImage> = (0..5)
         .map(|i| image(&format!("|EmbedImage=T|FileName={i}.png|")))
         .collect();
