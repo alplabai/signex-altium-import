@@ -191,6 +191,53 @@ pub(crate) fn unowned_parameter(
     (!identity).then_some(kind)
 }
 
+/// The records of a library symbol stream read so far, by frame index (the
+/// component is 0; a binary frame is a pin), for what the symbol takes of
+/// them (#78).
+#[derive(Default)]
+pub(crate) struct SymbolRecords {
+    kinds: Vec<i64>,
+    /// Frames of notes, parameter sets and blankets, which are not lifted.
+    unlifted: Vec<usize>,
+}
+
+impl SymbolRecords {
+    pub(crate) fn push(&mut self, rec: i64) {
+        self.kinds.push(rec);
+    }
+
+    /// Whether the symbol reads the last pushed record, of kind `rec`. A
+    /// note, parameter set or blanket is counted in `skipped` instead. A
+    /// parameter that names an owner (its own name none, or 0) is that
+    /// owner's: dropped with a record counted already, not counted for a
+    /// pin's `PinUniqueId` (as [`unowned_parameter`]), else counted.
+    pub(crate) fn symbol_reads(
+        &mut self,
+        rec: i64,
+        p: &Params,
+        skipped: &mut std::collections::HashMap<i64, usize>,
+    ) -> bool {
+        let index = self.kinds.len().saturating_sub(1);
+        if matches!(rec, kind::PARAMETER_SET | kind::NOTE | kind::BLANKET) {
+            self.unlifted.push(index);
+            *skipped.entry(rec).or_default() += 1;
+            return false;
+        }
+        let owner = p.i64("OwnerIndex").filter(|o| *o > 0);
+        if rec != kind::PARAMETER || owner.is_none() {
+            return true;
+        }
+        let owner = owner.and_then(|o| usize::try_from(o).ok());
+        let counted = owner.is_some_and(|o| self.unlifted.contains(&o));
+        let pin_id = owner.and_then(|o| self.kinds.get(o)) == Some(&kind::PIN)
+            && p.str("Name").eq_ignore_ascii_case("PinUniqueId");
+        if !counted && !pin_id {
+            *skipped.entry(rec).or_default() += 1;
+        }
+        false
+    }
+}
+
 /// The blankets of both lists (each without its header frame).
 pub(crate) fn blankets(main: &[Frame], additional: &[Frame]) -> Vec<Blanket> {
     let text = |f: &Frame| match f {

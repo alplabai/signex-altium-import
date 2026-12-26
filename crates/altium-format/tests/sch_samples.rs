@@ -100,6 +100,25 @@ fn a_symbols_notes_sets_and_blankets_are_counted_and_keep_off_its_parameters() {
     assert!(!c.skipped.contains_key(&41), "{:?}", c.skipped);
 }
 
+/// #78 review: a pin's `PinUniqueId` in a library symbol is the pin's
+/// identity, not counted; another parameter of the pin is counted, and
+/// neither becomes the symbol's.
+#[test]
+fn a_symbols_pin_ids_are_not_counted() {
+    let mut s = Vec::new();
+    for rec in [
+        "|RECORD=1|LibReference=X|PartCount=2|",
+        "|RECORD=2|Name=A|Designator=1|",
+        "|RECORD=41|OwnerIndex=1|Name=PinUniqueId|Text=ABCDEFGH|",
+        "|RECORD=41|OwnerIndex=1|Name=Other|Text=Y|",
+    ] {
+        s.extend(frame(rec));
+    }
+    let c = altium_format::sch::parse_symbol_stream(&s).unwrap();
+    assert!(c.parameters.is_empty(), "{:?}", c.parameters);
+    assert_eq!(c.skipped.get(&41), Some(&1), "{:?}", c.skipped);
+}
+
 fn symbol_with_map(extra: &[&str]) -> Vec<altium_format::sch::Implementation> {
     let mut s = Vec::new();
     for rec in [

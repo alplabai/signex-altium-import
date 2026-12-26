@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::Frame;
 use super::blankets::on_outline;
 use super::directives::child_text;
+use crate::geom::{SegmentIndex, Sets, segments};
 use crate::report::Report;
 
 const PAIR_MERGED: &str = "differential pair set on the other half of a pair merged into the \
@@ -30,12 +31,15 @@ pub(super) fn pair_directives(
     frame: &Frame,
     report: &mut Report,
 ) -> Vec<(usize, SchDirective)> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
     let sets = &doc.parameter_sets;
     let nets = NetNames::of(doc);
     // (set, the pair's name, whether it is the positive half).
     let halves: Vec<(usize, Option<(String, bool)>)> = (pairs.iter())
         .map(|&i| {
-            let net = nets.at(doc, sets[i].location);
+            let net = nets.at(sets[i].location);
             let half = net.and_then(|n| {
                 let h = diff_pair_halves(&n, true)?;
                 Some((h.name, h.positive == n))
@@ -101,7 +105,10 @@ pub(super) fn xy(p: Point) -> [f64; 2] {
 
 /// Net names by wire run: runs that meet (a vertex of one on the other, or
 /// a junction on both) are one net, named by a net label on any of them.
+/// The meeting is the wire joins' own (`geom::SegmentIndex`, `NEAR`).
 struct NetNames {
+    /// The runs' segments, each numbered by its run.
+    index: SegmentIndex,
     /// The net of each run of `doc.wires`.
     net: Vec<usize>,
     /// The name of each net, when a label names it.
@@ -111,52 +118,37 @@ struct NetNames {
 impl NetNames {
     fn of(doc: &SchDoc) -> Self {
         let runs = &doc.wires;
-        let mut parent: Vec<usize> = (0..runs.len()).collect();
-        for a in 0..runs.len() {
-            for b in 0..runs.len() {
-                if a != b && runs[a].iter().any(|&p| on_run(&runs[b], p)) {
-                    join(a, b, &mut parent);
+        let index = SegmentIndex::new(segments(runs));
+        let mut sets = Sets::new(runs.len());
+        for (r, run) in runs.iter().enumerate() {
+            for &p in run {
+                for other in index.at(p) {
+                    sets.join(r, other);
                 }
             }
         }
         for &j in &doc.junctions {
-            let on: Vec<usize> = (0..runs.len()).filter(|&r| on_run(&runs[r], j)).collect();
-            for pair in on.windows(2) {
-                join(pair[0], pair[1], &mut parent);
-            }
+            sets.join_all(&index.at(j));
         }
-        let net: Vec<usize> = (0..runs.len()).map(|r| root(&mut parent, r)).collect();
+        let net = sets.finish();
         let mut names: Vec<Option<String>> = vec![None; runs.len()];
         for label in &doc.net_labels {
             let text = label.text.trim();
-            let Some(r) = (0..runs.len()).find(|&r| on_run(&runs[r], label.location)) else {
+            let Some(&r) = index.at(label.location).first() else {
                 continue;
             };
             if !text.is_empty() && names[net[r]].is_none() {
                 names[net[r]] = Some(text.to_string());
             }
         }
-        Self { net, names }
+        Self { index, net, names }
     }
 
     /// The name of the net whose wire `p` lies on.
-    fn at(&self, doc: &SchDoc, p: Pt) -> Option<String> {
-        let r = (0..doc.wires.len()).find(|&r| on_run(&doc.wires[r], p))?;
+    fn at(&self, p: Pt) -> Option<String> {
+        let r = *self.index.at(p).first()?;
         self.names[self.net[r]].clone()
     }
-}
-
-fn root(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
-}
-
-fn join(a: usize, b: usize, parent: &mut [usize]) {
-    let (ra, rb) = (root(parent, a), root(parent, b));
-    parent[ra] = rb;
 }
 
 /// Whether `p` lies on one of the run's segments (a two-point outline is
