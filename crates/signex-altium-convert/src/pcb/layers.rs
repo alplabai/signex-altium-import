@@ -354,8 +354,9 @@ pub(crate) fn report_layer_ids(primitives: &Primitives, report: &mut Report) {
 
 /// Report the header's mechanical layer pairs (#84): Signex has none yet
 /// (signex #4331), so once per board or library that it defines N pairs
-/// that are not carried, and each pair that could not be read. `what` is
-/// "board" or "library". No pairs: no report.
+/// that are not carried, and each pair that could not be read. `what`
+/// names it: "the board", "the library", or "library <name>" in a library
+/// set. No pairs: no report.
 pub(crate) fn report_pairs(pairs: &MechPairs, what: &str, report: &mut Report) {
     if !pairs.pairs.is_empty() {
         let n = pairs.pairs.len();
@@ -365,17 +366,17 @@ pub(crate) fn report_pairs(pairs: &MechPairs, what: &str, report: &mut Report) {
         report.warn_detail(
             "layer.mechanical_pairs_not_carried",
             format!(
-                "the {what} defines {n} mechanical layer pair(s) ({}); Signex has no layer pairs yet, so they are not carried",
+                "{what} defines {n} mechanical layer pair(s) ({}); Signex has no layer pairs yet, so they are not carried",
                 list.join(", ")
             ),
-            serde_json::json!({ "pairs": pairs.pairs, "count": n }),
+            serde_json::json!({ "pairs": pairs.pairs, "count": n, "of": what }),
         );
     }
     for (k, why) in &pairs.unread {
         report.warn_detail(
             "layer.mechanical_pair_unread",
-            format!("mechanical layer pair {k} of the {what} not read: {why}"),
-            serde_json::json!({ "pair": k }),
+            format!("mechanical layer pair {k} of {what} not read: {why}"),
+            serde_json::json!({ "pair": k, "of": what }),
         );
     }
 }

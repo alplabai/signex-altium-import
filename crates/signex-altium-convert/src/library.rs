@@ -70,7 +70,7 @@ pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> Option<F
         .collect::<Vec<_>>()
         .into_iter();
     names.report_mechanical(true, report);
-    report_pairs(&lib.mechanical_pairs, "library", report);
+    report_pairs(&lib.mechanical_pairs, "the library", report);
     let first = match fps.next() {
         Some(fp) => fp,
         None if lib.footprints.is_empty() => Footprint::empty(name.to_string()),
@@ -110,7 +110,13 @@ pub fn footprints_scoped(
         .collect();
     report.set_scope("");
     names.report_mechanical(true, report);
-    report_pairs(&lib.mechanical_pairs, "library", report);
+    // Named, as a library set holds many; none when nothing of the
+    // library is kept (a database selection that takes none of it).
+    if !lib.footprints.is_empty() {
+        report.set_scope(library);
+        report_pairs(&lib.mechanical_pairs, &format!("library {library}"), report);
+        report.set_scope("");
+    }
     out
 }
 

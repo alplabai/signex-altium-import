@@ -39,15 +39,23 @@ pub fn mechanical_pairs(p: &Params) -> MechPairs {
             (_, Some(k)) => (k, 1),
             _ => continue,
         };
+        // Digits only, no sign and no leading zero, so that `01` and `1`
+        // are not one pair.
+        let digits = !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit());
+        if !digits || (index.len() > 1 && index.starts_with('0')) {
+            continue;
+        }
         let Ok(k) = index.parse::<u32>() else {
             continue;
         };
+        // A repeated key keeps its first value, as `Params::get` does.
         let entry = sides.entry(k).or_default();
-        if side == 0 {
-            entry.0 = Some(value);
+        let slot = if side == 0 {
+            &mut entry.0
         } else {
-            entry.1 = Some(value);
-        }
+            &mut entry.1
+        };
+        slot.get_or_insert(value);
     }
     let mut out = MechPairs::default();
     let number = |token: &str| Layer::from_name(token).and_then(Layer::mechanical);
@@ -57,19 +65,43 @@ pub fn mechanical_pairs(p: &Params) -> MechPairs {
                 .push((k, "one of its two layers is missing".into()));
             continue;
         };
-        match (number(l1), number(l2)) {
-            (Some(a), Some(b)) => out.pairs.push((a, b)),
-            _ => out.unread.push((
+        let (Some(a), Some(b)) = (number(l1), number(l2)) else {
+            out.unread.push((
                 k,
                 format!(
                     "\"{}\" / \"{}\" is not two mechanical layers",
                     l1.trim(),
                     l2.trim()
                 ),
-            )),
+            ));
+            continue;
+        };
+        if let Some(why) = conflict(&out.pairs, a, b) {
+            out.unread.push((k, why));
+            continue;
         }
+        out.pairs.push((a, b));
     }
     out
+}
+
+/// Why pair `a`-`b` can not join `pairs` (read so far, by ascending k):
+/// a layer paired with itself, a repeat of a pair (either way round), or
+/// a layer already in another pair. The first pair by k wins, so each
+/// layer is in at most one pair.
+fn conflict(pairs: &[(u16, u16)], a: u16, b: u16) -> Option<String> {
+    if a == b {
+        return Some(format!("Mechanical {a} is paired with itself"));
+    }
+    if pairs.iter().any(|&p| p == (a, b) || p == (b, a)) {
+        return Some(format!(
+            "it repeats the pair Mechanical {a} - Mechanical {b}"
+        ));
+    }
+    let taken = [a, b]
+        .into_iter()
+        .find(|n| pairs.iter().any(|&(x, y)| x == *n || y == *n))?;
+    Some(format!("Mechanical {taken} is already in another pair"))
 }
 
 #[cfg(test)]

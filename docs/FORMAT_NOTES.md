@@ -833,9 +833,13 @@ differs.
 mechanical layers that swap when a footprint flips to the bottom as
 `MECHPAIR<k>L1` / `MECHPAIR<k>L2`, each a text layer token
 (`MECHANICAL<n>`, any n). Pairs mix ranges freely (Mechanical 20 with 4,
-24 with 25). The importer reads every `k` present, in ascending order; an
-entry with a side missing or a token that names no mechanical layer is
-skipped and reported.
+24 with 25). The importer reads every `k` present (digits only, no sign
+or leading zero), in ascending order, keeping the first value of a
+repeated key; an entry with a side missing or a token that names no
+mechanical layer is skipped and reported. So that each layer is in one
+pair at most, a layer paired with itself, a repeat of a pair (either way
+round) and a pair whose layer is already paired are skipped and reported
+too: the first pair by `k` wins.
 
 **Library footprints.** Each footprint is a storage whose `Data` stream
 starts with `[u32 len][length-prefixed name]` and is followed by

@@ -43,3 +43,55 @@ fn no_pairs_is_empty() {
     let got = pairs("|LAYER57NAME=Mechanical 1|MECHPAIRS=x|");
     assert!(got.is_empty());
 }
+
+fn unread_ks(got: &MechPairs) -> Vec<u32> {
+    got.unread.iter().map(|(k, _)| *k).collect()
+}
+
+#[test]
+fn a_layer_paired_with_itself_is_unread() {
+    let got = pairs("|MECHPAIR0L1=MECHANICAL4|MECHPAIR0L2=MECHANICAL4|");
+    assert!(got.pairs.is_empty());
+    assert_eq!(unread_ks(&got), [0]);
+    assert!(got.unread[0].1.contains("itself"), "{:?}", got.unread);
+}
+
+/// Each layer is in one pair at most: the first pair by k wins.
+#[test]
+fn a_layer_already_paired_is_unread() {
+    let got = pairs(
+        "|MECHPAIR0L1=MECHANICAL1|MECHPAIR0L2=MECHANICAL2|\
+         MECHPAIR1L1=MECHANICAL1|MECHPAIR1L2=MECHANICAL3|",
+    );
+    assert_eq!(got.pairs, [(1, 2)]);
+    assert_eq!(unread_ks(&got), [1]);
+    assert!(
+        got.unread[0].1.contains("Mechanical 1 is already"),
+        "{:?}",
+        got.unread
+    );
+}
+
+#[test]
+fn a_repeated_pair_is_dropped_and_unread() {
+    let got = pairs(
+        "|MECHPAIR0L1=MECHANICAL1|MECHPAIR0L2=MECHANICAL2|\
+         MECHPAIR1L1=MECHANICAL2|MECHPAIR1L2=MECHANICAL1|",
+    );
+    assert_eq!(got.pairs, [(1, 2)]);
+    assert_eq!(unread_ks(&got), [1]);
+    assert!(got.unread[0].1.contains("repeats"), "{:?}", got.unread);
+}
+
+/// An index with a sign or a leading zero is no pair index (`01` would
+/// meet `1`); a repeated key keeps its first value.
+#[test]
+fn indexes_are_digits_only_and_the_first_value_wins() {
+    let got = pairs(
+        "|MECHPAIR1L1=MECHANICAL5|MECHPAIR1L2=MECHANICAL6|\
+         MECHPAIR01L1=MECHANICAL7|MECHPAIR+2L1=MECHANICAL8|\
+         MECHPAIR1L2=MECHANICAL9|",
+    );
+    assert_eq!(got.pairs, [(5, 6)]);
+    assert!(got.unread.is_empty(), "{:?}", got.unread);
+}

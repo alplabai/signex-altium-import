@@ -505,7 +505,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     }
     names.report_unmapped(report);
     report_layer_ids(&doc.primitives, report);
-    report_pairs(&doc.board.mechanical_pairs, "board", report);
+    report_pairs(&doc.board.mechanical_pairs, "the board", report);
     // Its mechanical layers, after the copper (signex #3133).
     let mechanical = names.mechanical_rows(&board);
     board.layers.extend(mechanical);
