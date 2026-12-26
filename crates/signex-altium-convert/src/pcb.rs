@@ -1116,7 +1116,6 @@ fn convert_pad(
     // Only a drilled pad has copper on more than one layer.
     let inner = names.stack.len() > 2;
     report_block_unread(pad, report);
-    crate::pad_arc::report_arc(pad, "pcb", report);
     let layer_sizes = if drilled {
         pad_layer_sizes(pad, swap, inner, report)
     } else {

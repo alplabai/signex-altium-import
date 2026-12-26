@@ -773,7 +773,8 @@ fn footprint(
 /// Pad settings the library pad cannot hold, each a reason not to write the
 /// footprint: a square hole (written round), copper offset from the hole,
 /// a per-layer block that does not read, and, on a through-hole pad,
-/// bottom or inner-layer copper of another size or shape than the top.
+/// bottom or inner-layer copper of another size, shape or corner than the
+/// top.
 fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
     let mut fault = |why: &str| refusals.push(format!("pad {}: {why}", p.name));
     let drilled = matches!(kind, PadKind::Tht | PadKind::NptHole);
@@ -793,6 +794,10 @@ fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
     if tht && (!same(p.size_bottom, p.size_top) || p.shape_codes[2] != p.shape_codes[0]) {
         fault("bottom copper of another size or shape than the top");
     }
+    // Each face's own corner (#54), also where no per-layer shape says so.
+    if tht && p.corners_differ() {
+        fault("a bottom corner other than the top one");
+    }
     let Some(l) = &p.layers else {
         if tht && (!same(p.size_mid, p.size_top) || p.shape_codes[1] != p.shape_codes[0]) {
             fault("inner-layer copper of another size or shape than the top");
@@ -810,7 +815,6 @@ fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
     }
     if let Some(shapes) = &l.shapes {
         let differs = |i: usize| shapes[i] != shapes[0] || l.corner_radii[i] != l.corner_radii[0];
-        // A surface pad on the bottom keeps its bottom corner (#54).
         if tht && (1..32).any(differs) {
             fault("a per-layer shape or corner of another kind than the top");
         }
@@ -1058,7 +1062,7 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     let p: &apcb::Pad = &own;
     let drilled = p.hole > 0.0;
     let bottom = p.common.layer == Layer::BOTTOM;
-    crate::pad_arc::report_arc(p, "footprint", report);
+    crate::pad_arc::report_arc(p, "footprint.pad_shape_arc", report);
     let kind = match (drilled, p.plated) {
         (true, true) => PadKind::Tht,
         (true, false) => PadKind::NptHole,

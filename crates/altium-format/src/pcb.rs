@@ -215,9 +215,9 @@ pub struct Pad {
     /// The slot's axis, degrees counter-clockwise from the pad's own x
     /// axis (the pad's rotation turns it further).
     pub hole_rotation: f64,
-    /// Top-layer corner radius, percent of the shorter side's half; the
-    /// bottom face's beside it (`pcb_pad_corners`, #54).
+    /// Top-layer corner radius, percent of the shorter side's half.
     pub corner_radius_pct: u8,
+    /// Bottom-layer corner radius, likewise (`pcb_pad_corners`, #54).
     pub corner_radius_pct_bottom: u8,
     /// The pad's place among all records of its primitive stream, from 1
     /// (0 when not read from a stream): in a library footprint's stream,

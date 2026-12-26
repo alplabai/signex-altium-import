@@ -1,7 +1,7 @@
 //! A pad's shape and corner percentage on each face (#54): the per-layer
 //! block keeps a corner percentage for every copper layer (index 0 the top,
-//! 31 the bottom); a face is a rounded rectangle when its per-layer shape
-//! is 9, or its main shape code is 4 and it has a percentage. Layout:
+//! 31 the bottom); a face is a rounded rectangle when its main or per-layer
+//! shape is 9, or its main shape code is 4 and it has a percentage. Layout:
 //! `docs/FORMAT_NOTES.md`, "Pad shapes and corners".
 
 use crate::pcb::{Pad, PadShape};
@@ -22,7 +22,8 @@ const BOTTOM: usize = 31;
 
 /// Give pad `p` the shape and corner percentage of each face from its
 /// per-layer block: per-layer shapes `alt`, when the block has them, and
-/// corner percentages `radius`.
+/// corner percentages `radius`. A face that is a rounded rectangle takes
+/// its own percentage, also when only its main shape code (9) says so.
 pub(crate) fn apply_corners(p: &mut Pad, alt: Option<&[u8]>, radius: &[u8]) {
     let faces = [
         (false, 0, p.shape_codes[0]),
@@ -31,13 +32,16 @@ pub(crate) fn apply_corners(p: &mut Pad, alt: Option<&[u8]>, radius: &[u8]) {
     for (bottom, i, code) in faces {
         let pct = radius.get(i).copied().unwrap_or(0);
         let alt_rounded = alt.is_some_and(|a| a.get(i) == Some(&ALT_ROUNDED));
-        if !(alt_rounded || (code == SHAPE_CODE_ROUNDED && pct > 0)) {
-            continue;
-        }
-        if bottom {
-            (p.shape_bottom, p.corner_radius_pct_bottom) = (PadShape::RoundedRect, pct);
+        let (shape, corner) = if bottom {
+            (&mut p.shape_bottom, &mut p.corner_radius_pct_bottom)
         } else {
-            (p.shape_top, p.corner_radius_pct) = (PadShape::RoundedRect, pct);
+            (&mut p.shape_top, &mut p.corner_radius_pct)
+        };
+        if alt_rounded || (code == SHAPE_CODE_ROUNDED && pct > 0) {
+            *shape = PadShape::RoundedRect;
+        }
+        if *shape == PadShape::RoundedRect {
+            *corner = pct;
         }
     }
 }
@@ -60,6 +64,13 @@ impl Pad {
         } else {
             self.corner_radius_pct
         }
+    }
+
+    /// Whether a face is a rounded rectangle and the two faces' corner
+    /// percentages differ: a Signex pad keeps one corner.
+    pub fn corners_differ(&self) -> bool {
+        let rounded = [false, true].map(|b| self.face_shape(b) == PadShape::RoundedRect);
+        rounded.contains(&true) && self.corner_pct(false) != self.corner_pct(true)
     }
 
     /// The face (bottom when `true`) whose main shape code is an arc.
@@ -108,6 +119,26 @@ mod tests {
         let alt = vec![ALT_ROUNDED; 32];
         apply_corners(&mut p, Some(&alt), &radii(50, 20));
         assert_eq!((p.corner_pct(false), p.corner_pct(true)), (50, 20));
+        assert!(p.corners_differ());
+        let mut same = pad([1, 1, 1]);
+        apply_corners(&mut same, Some(&alt), &radii(50, 50));
+        assert!(!same.corners_differ());
+    }
+
+    /// A face whose main code is 9 keeps its own percentage although its
+    /// per-layer shape is not 9.
+    #[test]
+    fn a_code_9_face_takes_its_percentage_without_a_per_layer_9() {
+        let mut p = pad([9, 9, 9]);
+        apply_corners(&mut p, Some(&[1; 32]), &radii(40, 25));
+        assert_eq!(
+            (p.shape_top, p.corner_pct(false)),
+            (PadShape::RoundedRect, 40)
+        );
+        assert_eq!(
+            (p.shape_bottom, p.corner_pct(true)),
+            (PadShape::RoundedRect, 25)
+        );
     }
 
     /// Code 4 is a rounded rectangle with its face's percentage, round
