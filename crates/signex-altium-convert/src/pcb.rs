@@ -31,6 +31,7 @@ use crate::board_paste::apply_paste_percent;
 use crate::board_regions::{place_copper, place_free};
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
+use crate::multilayer;
 use crate::octagon::{board_shape, report_board_octagons};
 use crate::pad_layer_sizes::{pad_layer_sizes, report_block_unread};
 use crate::pad_openings::decide;
@@ -199,6 +200,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             split_planes.insert(n);
             continue;
         }
+        if multilayer::dropped(doc, t.common.layer, t.common.component, "track", report) {
+            continue;
+        }
         let layer = names.of(t.common.layer);
         if t.common.layer.is_copper() {
             board
@@ -257,6 +261,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         if let Some(n) = a.common.layer.plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
             split_planes.insert(n);
+            continue;
+        }
+        if multilayer::dropped(doc, a.common.layer, a.common.component, "arc", report) {
             continue;
         }
         let layer = names.of(a.common.layer);
@@ -342,6 +349,10 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     }
 
     for t in &p.texts {
+        let named = t.is_designator || t.is_comment;
+        if !named && multilayer::dropped(doc, t.common.layer, t.common.component, "text", report) {
+            continue;
+        }
         match owner(t.common.component) {
             // The designator and comment strings are the footprint's own
             // reference and value.
@@ -407,7 +418,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             .into_iter()
             .map(|p| frame.world(p))
             .collect();
-        if pts.len() < 3 {
+        if pts.len() < 3 || multilayer::dropped(doc, poly.layer, None, "pour", report) {
             continue;
         }
         let hatch = poly.params.str("HATCHSTYLE");

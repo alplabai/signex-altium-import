@@ -427,6 +427,7 @@ They have no form a board places today:
 | Internal plane | A pour (`fill_type = "pour"`) over the board outline, pulled back from the edge by `PLANEnPULLBACK`, on the plane's net (`PLANEnNETNAME`); a plane with no net is written without one (reported). Split lines on a plane are reported, not imported: a split plane is one pour on its plane net, and the plane areas of its other nets are lost (reported). |
 | Fill or free region on an internal plane | A void in the plane's pour: a keepout zone on that plane (reported) |
 | Fill on the multi-layer, free or of a placed footprint (not a keepout) | Not imported, reported (`pcb.multilayer_fill_dropped`, detail `in_footprint`), as a plain region there: written on the multi-layer's token it would be top copper alone (#60). **Open:** which copper layers such a fill means is not known. |
+| Track, arc, text or polygon pour on the multi-layer, free or of a placed footprint (not a keepout; not a footprint's designator or comment string) | Not imported, reported (`pcb.multilayer_item_dropped`, detail `kind`: `track`, `arc`, `text` or `pour`, and `in_footprint`), as fills there are (#68): written on the multi-layer's token it would be top copper alone. A keepout there keeps its own path (`pcb.keepout_non_copper`). **Open:** which copper layers such an item means is not known. |
 | Track on copper | `Segment`. Tracks on other layers become board or footprint graphics. |
 | Arc on copper | Straight segments, 10° per chord (reported). Other arcs become graphics. |
 | Via | `Via`. Blind or buried when it does not span top to bottom. |
@@ -620,6 +621,10 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Tracks, arcs, texts and pours on the multi-layer (#68).** They were
+  written on top copper alone, with no report: copper the source does not
+  have on that side. They are now not imported and reported
+  (`pcb.multilayer_item_dropped`), as fills there are.
 - **Self-crossing copper in a footprint (#63).** A footprint copper region
   whose outline crosses itself or folds back was dropped. It is now cut
   into simple polygons, each the footprint's copper or board copper by the
@@ -1113,6 +1118,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.board_fill_outline` | dropped | A fill on another non-copper layer outside a footprint is drawn as an outline (detail `layer`) |
 | `pcb.overline_names_joined` | approximated | Two board net names written as one overlined name (`N\`, `N\\`), so Signex joins nets the source keeps apart (#30; detail `written`, `names`) |
 | `pcb.multilayer_fill_dropped` | dropped | A fill on the multi-layer not imported, rather than written as top copper alone (detail `in_footprint`) |
+| `pcb.multilayer_item_dropped` | dropped | A track, arc, text or polygon pour on the multi-layer not imported, rather than written as top copper alone (#68; detail `kind`, `in_footprint`) |
 | `pcb.region_cutout_dropped` | dropped | A free region not imported: a board cutout, a cavity, a polygon cutout on a plane or not read whole, a plain region off copper not read whole, a plain region on the multi-layer, a region flagged a board cutout on another kind than 0 or 1, or a kind not known (detail `layer`, `reason`) |
 | `pcb.body_dropped` | dropped | 3D component body not imported |
 | `pcb.primitive_dropped` | dropped | Other PCB primitive type not imported (detail `primitive`) |

@@ -31,6 +31,7 @@ pub mod harness;
 mod keepouts;
 pub mod library;
 pub mod libset;
+mod multilayer;
 mod octagon;
 mod outline_loops;
 mod overline;
