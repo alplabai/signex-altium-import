@@ -317,6 +317,37 @@ pad).
   has inner sizes that differ by layer, so a board pad's per-layer mid
   sizes are not placed one by one (`pcb.pad_layer_size_dropped`).
 
+**Pad shapes and corners.** Each face keeps its own corner (#54): the top
+face is a rounded rectangle when its main shape code or its per-layer
+shape (index 0) is 9, with corner radius index 0; the bottom face
+likewise from its own main code and index 31. Shape code
+4 is a rounded rectangle with its face's corner radius when that is above
+0, else round; shape code 5 is an arc, a thermal shape no Signex pad has,
+read as round. Any other code but 2, 3 and 9 reads as round.
+
+- **Open:** the indices (0 top, 31 bottom) and the meanings of codes 4
+  and 5 are read from the format's description, not yet from a file that
+  holds them. If they are wrong, a pad gets another face's corner, or a
+  code 4 or 5 pad the wrong shape.
+- **Checked, in Signex's fabrication output:** a rounded rectangle's
+  opening does not grow its corner radius by the expansion. `pad_marks`
+  (`signex-output`, `fab/collect.rs`) grows the pad's size by its
+  expansion on each side (`MaskValue::opening`), then `pad_aperture`
+  flashes that grown size with the radius `round_radius` gives: the pad's
+  `roundrect_ratio` times the grown size's shorter side, at most half of
+  it. For a shorter side `s`, ratio `k` and expansion `e`, Signex opens
+  with radius `k(s + 2e)`, the source with `ks + e`: equal only when
+  `e` is 0 or the corner is fully round (`k` 0.5). Nor does a shrinking
+  expansion sharpen the corner: `k(s + 2e)` stays above 0 while the
+  opening has a size, so the opening is a plain rectangle only where that
+  radius rounds to 0 nm, not wherever the source's `ks + e` is at or
+  below 0.
+- **Open:** so the mask or paste opening of a rounded pad with an
+  expansion differs at its corners (a smaller radius when grown, below a
+  fully round corner; a rounded corner where the source's is sharp when
+  shrunk). The import does not report it pad by pad; matching the source
+  is a change to Signex's fabrication output, not to the import.
+
 **Pad shapes.** Shape code 3 is an octagon. The file stores no cut: the
 conversion cuts each corner at 45 degrees, both legs a quarter of the
 shorter side (`min(w, h) / 4`), the same in library footprints and on
@@ -523,6 +554,108 @@ and `SOLDERMASKFROMHOLE` are not.
   rule's value is its `EXPANSION`; the tenting of each face is carried to
   the pads that follow the rule (#41). The paste rule's `PERCENT` and
   `USEPASTE` are read too (below).
+
+**Scope expressions.** A rule's `SCOPE1EXPRESSION` is a small expression
+language, read by the conversion for the solder mask and paste rules
+(#50; `docs/CONVERSION.md`, "Solder mask and paste expansion rules").
+Text that, trimmed and case-folded, is `all` covers everything without
+being parsed; anything else is parsed with no other normalisation (a
+leading `=` or a quoted `'All'` does not read).
+
+- Whitespace is any Unicode whitespace; `{…}`, `(*…*)` and `//` to the
+  end of the line are comments (an unclosed one does not read). Names
+  start with an ASCII letter or `_`, then letters, digits or `_`, case
+  ignored; `true` and `false` not followed by `(` are constants. Reserved,
+  any case: and, or, xor, not, div, mod, shl, shr, like, between, nil,
+  in, is (`in` and `is` never read). Symbols: `( ) , = < > + - * / ] & | ;`
+  and `<= >= <> && ||`; a single `&` or `|` is the double one; `[`, `"`
+  and any other character do not read. Strings take single quotes only,
+  `''` for a quote, no backslash escapes; a control character other than
+  tab ends the text badly; `#nnn` is a character code, and touching parts
+  join (`'a'#13'b'`). Numbers: integers, reals, `$FF` hex.
+- Precedence, lowest first, all left-associative: `&&` `||`; one
+  comparison (`= <> < <= > >=`, not chained); `+ - or xor`;
+  `* / div mod and like shl shr` and `x between a and b`; then unary
+  `not - +`, parentheses, literals, `nil`, names and calls. So
+  `IsPad and Net = 'GND'` is `(IsPad and Net) = 'GND'`, which is not read.
+  `InNet`, `OnLayer` and `HasFootprint` take one argument, `InComponent`
+  one or more; another count does not read. A trailing `;` is allowed.
+  Limits, each past which the text does not read: 8192 characters, 2048
+  tokens, 512 nodes, nesting 64.
+- The supported subset: `and`/`&&`, `or`/`||`, `xor`, `not`, the
+  constants, and the predicates `All`, `IsPad`, `IsVia`, `InNet(x)`,
+  `InAnyNet`, `InComponent(x, …)`, `InAnyComponent`, `IsFree`,
+  `HasFootprint(x)`, `IsSMTPin`, `IsThruPin`, `OnLayer(x)`, `OnTop`/
+  `OnTopLayer`, `OnBottom`/`OnBottomLayer`, `OnMultiLayer`, `OnCopper`.
+  An argument is a quoted name (compared ASCII case-folded, else as an
+  anchored `*`/`?` pattern; not trimmed; `''` and codes-only strings are
+  refused) or, except for `OnLayer`, an unquoted name that is not a
+  predicate or a property (compared case-folded). Anything else (a
+  comparison, arithmetic, `nil`, `between`, another name or call, a bare
+  predicate that needs an argument, arguments on one that takes none)
+  puts the rule outside the subset.
+- Evaluation is two-valued and short-circuit (AND stops on false, OR on
+  true, XOR reads both): a fact a pad cannot answer skips the rule only
+  where the evaluation reaches it. A pad answers its net's name (a blank
+  one is unknown), its component's designator and footprint name (a free
+  pad has none; a blank designator never matches, a blank footprint name
+  is unknown), its layer's copper class and position, and the classes
+  that hold its net, component and pad (#55, "Classes" below).
+  `OnLayer`, `IsTestpoint`, `IsFabTestpoint` and `IsAssyTestpoint` are in
+  the subset but no pad fact answers them yet: they skip where reached.
+  `InRegion`, `InRegionAbsolute` and `WithinRoom` are outside the subset.
+
+**Classes.** `Classes6/Data` holds the board's object classes (#55), as
+`[u32 len][params]` records (its `Header` holds their count). Keys
+compare case-insensitively and a repeated key keeps its first value.
+`NAME` is the class name, not trimmed; `KIND` the kind (0 net, the value
+when missing or not a number; 1 component; 3 pad; other codes are kept
+by number and not read); `M0`, `M1`, … the members in order, up to the
+first missing index (`MEMBERCOUNT` is not read): net names, designators,
+or `<designator>-<pad>` (`U1-1`). `SUPERCLASS`, trimmed, `TRUE` (any
+case) marks a built-in class (All Nets, All Components, All Pads, …),
+recognised by that flag, not by its name, which holds every object of
+its kind and has no members. `ENABLED` is not read: a disabled class
+counts. Members are object names, never other classes. A net, component
+or pad class with a blank name is left out (`pcb.class_unnamed`); a
+stream that does not read
+leaves every class fact unknown (`pcb.classes_unread`). The signal and
+net-group class families live in other streams and are not read.
+
+`InNetClass(x)`, `InComponentClass(x)` and `InPadClass(x)` take one
+quoted name, compared ASCII-folded and exact (no wildcards); a class
+the board does not have gives false. A net class holds a pad whose
+net is a member (a pad with no net, or a blank net name: false); a
+component class holds its component's designator (a free pad: false;
+a blank designator: unknown); a pad class holds `<designator>-<pad>`
+(a free pad or a blank designator: unknown; a via: false). A pad that
+names a net or component the board does not list leaves all class facts
+unknown (net, component and pad).
+
+- **Open:** a component class with no members that is not built-in is
+  read as one whose members the original tool computes (the top-side,
+  bottom-side, inside- and outside-board classes); no marker key for
+  them was found. Its members are unknown: a rule it scopes is skipped.
+- **Open:** `InComponentClass` is evaluated by designator, our choice.
+- **Open:** how a free pad is named for a pad class was not found.
+- **Open:** the names of kind codes 5, 8 and 9.
+- **Open:** whether a disabled class should count (it does), and whether
+  names should be trimmed (they are not).
+
+- **Open:** which layer names a pad has for `OnLayer`; until known, every
+  `OnLayer` skips.
+- **Open:** that the testpoint predicates take no argument is the
+  conversion's choice, not read from a sample.
+- **Open:** no file yet shows how `X and Net = 'GND'` is meant; it is read
+  by the precedence above, so the rule is skipped.
+- **Open:** the paste default where no rule matches (0) is not confirmed.
+- **Open:** field keys are compared case-folded but not trimmed (the
+  record reader keeps them as stored): a key written with spaces, as
+  ` PRIORITY`, does not read, and the rule is skipped where it may apply.
+- **Open:** a pad whose net or component index names none the board
+  lists is unknown for that fact: a scope that reaches it skips.
+- **Open:** no older scope field was found; a rule with none has an empty
+  first scope, which does not read.
 
 The paste rule's fields are `EXPANSION`, `PERCENT` and `USEPASTE` (#43).
 `USEPASTE` false gives the pads it covers no paste; so does an

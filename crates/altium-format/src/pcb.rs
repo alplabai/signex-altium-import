@@ -175,7 +175,7 @@ pub enum PadShape {
 }
 
 impl PadShape {
-    fn from_code(code: u8) -> Self {
+    pub(crate) fn from_code(code: u8) -> Self {
         match code {
             2 => Self::Rect,
             3 => Self::Octagonal,
@@ -217,6 +217,8 @@ pub struct Pad {
     pub hole_rotation: f64,
     /// Top-layer corner radius, percent of the shorter side's half.
     pub corner_radius_pct: u8,
+    /// Bottom-layer corner radius, likewise (`pcb_pad_corners`, #54).
+    pub corner_radius_pct_bottom: u8,
     /// The pad's place among all records of its primitive stream, from 1
     /// (0 when not read from a stream): in a library footprint's stream,
     /// or in a board's pad stream. A region's `PADINDEX` names its pad by
@@ -526,6 +528,8 @@ pub struct PcbDoc {
     pub rules: crate::pcb_rules::Rules,
     /// The pads' custom mask shapes (`CustomMaskShapes/Data`, #45).
     pub mask_shapes: crate::pcb_mask_shapes::MaskShapes,
+    /// The object classes (`Classes6/Data`, #55).
+    pub classes: crate::pcb_classes::Classes,
 }
 
 impl PcbDoc {
@@ -575,6 +579,7 @@ impl PcbDoc {
             layer_kinds,
             rules,
             mask_shapes,
+            classes: crate::pcb_classes::classes_read(c.stream_opt("Classes6/Data")),
         })
     }
 
@@ -1101,13 +1106,7 @@ fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     pad.hole_shape_unknown = (code > 2).then_some(code);
     pad.slot_length = slot_length;
     pad.hole_rotation = hole_rotation;
-    if has_alt && alt[0] == 9 {
-        pad.shape_top = PadShape::RoundedRect;
-        pad.corner_radius_pct = radius[0];
-    }
-    if has_alt && alt[31] == 9 {
-        pad.shape_bottom = PadShape::RoundedRect;
-    }
+    crate::pcb_pad_corners::apply_corners(pad, has_alt.then_some(alt.as_slice()), &radius);
     pad.layers = Some(PadLayers {
         mid_sizes: mids,
         mid_shapes,

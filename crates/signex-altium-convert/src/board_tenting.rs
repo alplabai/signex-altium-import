@@ -38,6 +38,22 @@ pub(crate) fn take_rule_tenting(doc: &mut Cow<'_, PcbDoc>, rule: [Option<bool>; 
     }
 }
 
+/// Give each pad of `doc` the tenting `rules[i]` of the rule that covers it
+/// (#50), as [`take_rule_tenting`] gives the board-wide one; the pads are
+/// copied only when one changes.
+pub(crate) fn take_pad_tenting(doc: &mut Cow<'_, PcbDoc>, rules: &[[Option<bool>; 2]]) {
+    let none = [None, None];
+    let rule = |i: usize| rules.get(i).copied().unwrap_or(none);
+    let changes = (doc.primitives.pads.iter().enumerate())
+        .any(|(i, p)| pad_tenting(p, rule(i)) != [p.common.tent_top, p.common.tent_bottom]);
+    if !changes {
+        return;
+    }
+    for (i, p) in doc.to_mut().primitives.pads.iter_mut().enumerate() {
+        [p.common.tent_top, p.common.tent_bottom] = pad_tenting(p, rule(i));
+    }
+}
+
 /// Report once that the board-wide solder mask rule's tenting is not used:
 /// narrower mask rules apply (`why` is `scoped`) or the rules do not read
 /// (`unread`), so the rule that covers a pad is not known. Each pad of
@@ -48,15 +64,18 @@ pub(crate) fn take_rule_tenting(doc: &mut Cow<'_, PcbDoc>, rule: [Option<bool>; 
 /// rule of `doc` saved tenting on either face (or has a tenting field that
 /// does not read, so it may have), the board-wide rule's
 /// tenting `board` would change a following pad, or a following pad has a
-/// tent bit set.
+/// tent bit set. Only the pads `only` names are counted: with narrower
+/// rules, those whose rule is not known (#50).
 pub(crate) fn report_rule_tenting_unused(
     doc: &PcbDoc,
     board: [Option<bool>; 2],
     why: &str,
+    only: &dyn Fn(usize) -> bool,
     report: &mut Report,
 ) {
-    let following: Vec<&apcb::Pad> = (doc.primitives.pads.iter())
-        .filter(|p| takes_rule(p.mask_mode))
+    let following: Vec<&apcb::Pad> = (doc.primitives.pads.iter().enumerate())
+        .filter(|(i, p)| only(*i) && takes_rule(p.mask_mode))
+        .map(|(_, p)| p)
         .collect();
     let saved = (doc.rules.rules.iter()).any(|r| {
         r.is_kind(SOLDER_MASK_EXPANSION)
@@ -272,7 +291,8 @@ mod tests {
             tent_board(Layer::TOP, 1, [false, false], ""),
             &[
                 "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil|ISTENTINGTOP=TRUE",
-                "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=FALSE",
+                // No pad fact answers it (#50): the pad's rule is not known.
+                "|SCOPE1EXPRESSION=IsTestpoint|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=FALSE",
             ],
             false,
         );
@@ -295,7 +315,7 @@ mod tests {
             tent_board(Layer::TOP, 1, [true, false], ""),
             &[
                 "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil",
-                "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=FALSE",
+                "|SCOPE1EXPRESSION=IsTestpoint|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=FALSE",
             ],
             false,
         );
@@ -346,12 +366,38 @@ mod tests {
             tent_board(Layer::TOP, 1, [false, false], ""),
             &[
                 "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil",
-                "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=maybe",
+                "|SCOPE1EXPRESSION=IsTestpoint|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=maybe",
             ],
             false,
         );
         let (_, report) = converted(&doc);
         assert!(codes(&report).contains(&"pcb.rule_tenting_unused"));
+    }
+
+    /// #50: a pad whose narrower rule is known takes that rule's tenting:
+    /// the IsPad rule untents the top the All rule tents, and tents it in
+    /// the other case; a tenting field of the chosen rule that does not
+    /// read is said, and leaves the pad its bits.
+    #[test]
+    fn a_pad_takes_the_tenting_of_the_rule_that_covers_it() {
+        let scoped = |all: &str, pad: &str| {
+            let all = format!("|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil{all}");
+            let pad = format!("|NAME=Pads|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil{pad}");
+            let board = tent_board(Layer::TOP, 1, [false, false], "");
+            let doc = with_rules(board, &[all.as_str(), pad.as_str()], false);
+            converted(&doc)
+        };
+        let (board, report) = scoped("|ISTENTINGTOP=TRUE", "|ISTENTINGTOP=FALSE");
+        assert_eq!(layers(&board), ["TopCopper", "TopPaste", "TopSolderMask"]);
+        assert!(!codes(&report).contains(&"pcb.rule_tenting_unused"));
+        let (board, _) = scoped("", "|ISTENTINGTOP=TRUE");
+        assert_eq!(layers(&board), ["TopCopper", "TopPaste"]);
+        let (board, report) = scoped("", "|ISTENTINGTOP=maybe");
+        assert_eq!(layers(&board), ["TopCopper", "TopPaste", "TopSolderMask"]);
+        let unread = (report.items().iter())
+            .find(|i| i.code == "pcb.mask_rule_tenting_unread")
+            .expect("said");
+        assert_eq!(unread.detail["scoped_rule"], "Pads");
     }
 
     /// An empty tenting field saves none: the pad's own bits stand.

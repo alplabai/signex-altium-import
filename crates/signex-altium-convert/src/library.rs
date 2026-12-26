@@ -774,7 +774,8 @@ fn footprint(
 /// Pad settings the library pad cannot hold, each a reason not to write the
 /// footprint: a square hole (written round), copper offset from the hole,
 /// a per-layer block that does not read, and, on a through-hole pad,
-/// bottom or inner-layer copper of another size or shape than the top.
+/// bottom or inner-layer copper of another size, shape or corner than the
+/// top.
 fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
     let mut fault = |why: &str| refusals.push(format!("pad {}: {why}", p.name));
     let drilled = matches!(kind, PadKind::Tht | PadKind::NptHole);
@@ -793,6 +794,10 @@ fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
     let tht = kind == PadKind::Tht;
     if tht && (!same(p.size_bottom, p.size_top) || p.shape_codes[2] != p.shape_codes[0]) {
         fault("bottom copper of another size or shape than the top");
+    }
+    // Each face's own corner (#54), also where no per-layer shape says so.
+    if tht && p.corners_differ() {
+        fault("a bottom corner other than the top one");
     }
     let Some(l) = &p.layers else {
         if tht && (!same(p.size_mid, p.size_top) || p.shape_codes[1] != p.shape_codes[0]) {
@@ -813,10 +818,6 @@ fn land_faults(p: &apcb::Pad, kind: PadKind, refusals: &mut Vec<String>) {
         let differs = |i: usize| shapes[i] != shapes[0] || l.corner_radii[i] != l.corner_radii[0];
         if tht && (1..32).any(differs) {
             fault("a per-layer shape or corner of another kind than the top");
-        }
-        if kind == PadKind::Smd && p.common.layer == Layer::BOTTOM && shapes[31] == 9 && differs(31)
-        {
-            fault("a bottom corner radius other than the top one, which is the one read");
         }
     }
 }
@@ -1062,6 +1063,7 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     let p: &apcb::Pad = &own;
     let drilled = p.hole > 0.0;
     let bottom = p.common.layer == Layer::BOTTOM;
+    crate::pad_arc::report_arc(p, "footprint.pad_shape_arc", report);
     let kind = match (drilled, p.plated) {
         (true, true) => PadKind::Tht,
         (true, false) => PadKind::NptHole,
@@ -1077,7 +1079,7 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
         APadShape::Round => PadShape::Oval,
         APadShape::Rect => PadShape::Rect,
         APadShape::RoundedRect => PadShape::RoundRect {
-            radius_ratio: f64::from(p.corner_radius_pct.min(100)) / 200.0,
+            radius_ratio: f64::from(p.corner_pct(bottom).min(100)) / 200.0,
         },
         // An octagon as a custom outline (the board refuses chamfered
         // pads), cut as every octagon is (`octagon`). The cut is not read
@@ -1206,8 +1208,8 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
         layers: layers.into_iter().map(LayerId::new).collect(),
         drill,
         hole_rotation_deg,
-        corner_radius_pct: (p.shape_top == APadShape::RoundedRect)
-            .then(|| f64::from(p.corner_radius_pct)),
+        corner_radius_pct: (p.face_shape(bottom) == APadShape::RoundedRect)
+            .then(|| f64::from(p.corner_pct(bottom))),
         paste_margin,
         solder_mask_margin,
         // The paste flags keep their default (on): the layers above say
