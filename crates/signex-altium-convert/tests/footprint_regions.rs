@@ -1791,7 +1791,11 @@ fn a_line_on_mechanical_24_keeps_its_layer() {
         });
     });
     let (fp, _) = written(got);
-    let on = |name: &str| fp.layer_graphics.iter().filter(|g| g.layer == name).count();
+    let on = |name: &str| {
+        (fp.layer_graphics.iter())
+            .filter(|g| g.layer.as_str() == name)
+            .count()
+    };
     assert_eq!(on("Mechanical24"), 1, "{:?}", fp.layer_graphics);
     assert_eq!(on("Mechanical16"), 0);
 }

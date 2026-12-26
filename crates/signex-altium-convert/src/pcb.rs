@@ -792,8 +792,8 @@ pub(crate) mod tests {
     #[test]
     fn a_stack_past_the_signex_limit_is_refused() {
         let mut stack = vec![Layer::TOP];
-        stack.extend((2..=31u8).map(Layer));
-        stack.extend((39..=41u8).map(Layer));
+        stack.extend((2..=31u32).map(Layer));
+        stack.extend((39..=41u32).map(Layer));
         stack.push(Layer::BOTTOM);
         assert_eq!(stack.len(), 35);
         let err = convert(&stacked(&stack), &mut Report::default()).unwrap_err();
@@ -802,7 +802,7 @@ pub(crate) mod tests {
             ConvertError::TooManyCopperLayers { count: 35, max: 32 }
         ));
         let mut fits = vec![Layer::TOP];
-        fits.extend((2..=31u8).map(Layer));
+        fits.extend((2..=31u32).map(Layer));
         fits.push(Layer::BOTTOM);
         let board = convert(&stacked(&fits), &mut Report::default()).expect("32 layers fit");
         assert_eq!(board.layers[30].name, "Inner30Copper");
