@@ -18,6 +18,7 @@ use crate::board_tenting::{
     NO_PASTE_KEEPS_OPEN, report_tenting_lost, surface_openings, surface_tented,
 };
 use crate::footprint_areas::{open_ring, pad_frame_outline};
+use crate::octagon::is_board_octagon;
 use crate::pad_openings::{BOARD_CODES, Openings, decide, report_removed};
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, zone};
 use crate::report::Report;
@@ -354,7 +355,8 @@ fn shape_pad(
     let reference = fp.reference.clone();
     let pad = &mut board.footprints[slot].pads[k];
     let detail = serde_json::json!({ "pad": pad.number, "footprint": reference });
-    if pad.shape == PadShape::Custom {
+    // An octagon's outline is the conversion's own; a region replaces it.
+    if pad.shape == PadShape::Custom && !is_board_octagon(pad) {
         report.warn_detail("pcb.region_pad_not_shaped", REGION_PAD_TAKEN, detail);
         return;
     }

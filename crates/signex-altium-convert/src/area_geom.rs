@@ -6,6 +6,7 @@ use std::f64::consts::PI;
 use altium_format::pcb::{self as apcb, Layer, PadShape};
 use altium_format::sch::Pt;
 
+use crate::octagon::octagon_corners;
 use crate::pcb::rect_corners;
 
 /// How far (mils) two outlines may be apart and still count as touching,
@@ -35,21 +36,8 @@ pub(crate) fn pad_outline(pad: &apcb::Pad, layer: Layer, grow: f64) -> Vec<Pt> {
             let r = short * f64::from(pad.corner_radius_pct.min(100)) / 100.0;
             rounded(hw + grow, hh + grow, r + grow)
         }
-        PadShape::Octagonal => {
-            // The regular cut the library writes for an octagonal pad.
-            let (w, h) = (hw + grow, hh + grow);
-            let c = 0.292_893 * 2.0 * w.min(h);
-            vec![
-                (-w + c, -h),
-                (w - c, -h),
-                (w, -h + c),
-                (w, h - c),
-                (w - c, h),
-                (-w + c, h),
-                (-w, h - c),
-                (-w, -h + c),
-            ]
-        }
+        // Cut again from the grown box, as every octagon is written.
+        PadShape::Octagonal => octagon_corners(hw + grow, hh + grow).to_vec(),
     };
     let (s, c) = pad.rotation.to_radians().sin_cos();
     local

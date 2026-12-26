@@ -24,6 +24,7 @@ pub mod harness;
 mod keepouts;
 pub mod library;
 pub mod libset;
+mod octagon;
 pub mod pad_joins;
 mod pad_layer_sizes;
 mod pad_openings;

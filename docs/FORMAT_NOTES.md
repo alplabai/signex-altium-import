@@ -317,6 +317,24 @@ pad).
   has inner sizes that differ by layer, so a board pad's per-layer mid
   sizes are not placed one by one (`pcb.pad_layer_size_dropped`).
 
+**Pad shapes.** Shape code 3 is an octagon. The file stores no cut: the
+conversion cuts each corner at 45 degrees, both legs a quarter of the
+shorter side (`min(w, h) / 4`), and an opening grown by an expansion `e`
+is cut again from the grown box (`min(w + 2e, h + 2e) / 4`), the same in
+library footprints and on boards (#42). Such an octagon's area is
+`short * long - short^2 / 8`.
+
+- **Open:** the quarter-of-shorter cut is taken from the issue's
+  description, not measured from a file or its fab outputs. If the source
+  cuts otherwise (a regular octagon cuts about 0.293 of the shorter side),
+  octagon copper and mask are off by up to (0.293 - 0.25) times the
+  shorter side on each corner leg: the corners too full or too cut.
+- **Open:** which octagon each layer of a pad with per-layer sizes has is
+  not found. The conversion keeps each layer's size (`layer_sizes`, as
+  for any pad) and the top size's octagon as the one outline; if the
+  source cuts each layer by its own size, the bottom and inner copper of
+  such a pad is the wrong octagon (reported, `pcb.pad_octagon_layer_shape`).
+
 **Pad mask and paste expansion.** After the plated byte, the pad main
 block holds the paste expansion (`i32` coordinate at offset 86), the
 solder mask expansion (`i32` at 90), and two mode bytes at 101 and 102,

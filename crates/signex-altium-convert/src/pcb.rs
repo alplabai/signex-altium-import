@@ -25,6 +25,7 @@ use crate::board_areas::{
 use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
+use crate::octagon::{board_outline, report_board_octagons};
 use crate::pad_layer_sizes::pad_layer_sizes;
 use crate::pad_openings::decide;
 use crate::report::Report;
@@ -448,6 +449,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     // Once regions have given pads their shapes: the openings each pad's
     // own expansion took away.
     report_pad_openings(&placed, &board, report);
+    report_board_octagons(&placed, &board, report);
 
     for (ty, n) in &p.skipped {
         let (code, what) = match ty {
@@ -1069,12 +1071,14 @@ fn convert_pad(
         APadShape::Round => PadShape::Oval,
         APadShape::Rect => PadShape::Rect,
         APadShape::RoundedRect => PadShape::RoundRect,
+        // Cut as every octagon is (`octagon`); what the board cannot hold
+        // of it is reported once regions are placed (`report_board_octagons`).
         APadShape::Octagonal => {
             report.warn(
-                "pcb.pad_octagon_rect",
-                "octagonal pad imported as a rectangle",
+                "pcb.pad_octagon_custom",
+                "octagonal pad written as a custom outline with each corner cut by a quarter of its shorter side",
             );
-            PadShape::Rect
+            PadShape::Custom
         }
     };
     let layers: Vec<String> = match pad_type {
@@ -1106,8 +1110,12 @@ fn convert_pad(
     } else {
         None
     };
+    let custom_outline = match shape {
+        PadShape::Custom => board_outline(Point::new(mm(sx), mm(sy))),
+        _ => Vec::new(),
+    };
     Pad {
-        custom_outline: Vec::new(),
+        custom_outline,
         layer_sizes,
         net_locked: false,
         rotation: 0.0,
