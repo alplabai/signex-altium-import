@@ -5,7 +5,7 @@
 //! imported and is reported, as fills (#60) and plain regions (#58) there
 //! are. Keepouts on it keep their own path (`keepouts`).
 
-use altium_format::pcb::{Layer, PcbDoc};
+use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 
 use crate::report::Report;
 
@@ -29,6 +29,18 @@ pub(crate) fn dropped(
     let detail = serde_json::json!({ "kind": kind, "in_footprint": in_footprint });
     report.warn_detail("pcb.multilayer_item_dropped", MULTILAYER_ITEM, detail);
     true
+}
+
+/// As [`dropped`], for text `t`. A placed footprint's designator or comment
+/// string is its reference or value whatever its layer, and an empty text
+/// draws nothing, so neither is dropped or reported; a designator or
+/// comment string of no placed footprint is a text like any other.
+pub(crate) fn text_dropped(doc: &PcbDoc, t: &apcb::Text, report: &mut Report) -> bool {
+    let owned = crate::board_areas::component_slot(doc, t.common.component).is_some();
+    if t.text.is_empty() || (owned && (t.is_designator || t.is_comment)) {
+        return false;
+    }
+    dropped(doc, t.common.layer, t.common.component, "text", report)
 }
 
 #[cfg(test)]
@@ -121,19 +133,94 @@ mod tests {
         assert_eq!(dropped(&report), [("pour".to_string(), false)]);
     }
 
-    /// The designator and comment strings of a footprint are its reference
-    /// and value whatever their layer: not reported.
+    /// A text on the multi-layer: `designator` or `comment` string, owned by
+    /// `component`.
+    fn special(text: &str, designator: bool, component: Option<u16>) -> apcb::Text {
+        apcb::Text {
+            common: apcb::Common {
+                layer: apcb::Layer::MULTI_LAYER,
+                component,
+                ..Default::default()
+            },
+            text: text.into(),
+            is_designator: designator,
+            is_comment: !designator,
+            ..Default::default()
+        }
+    }
+
+    /// The designator and comment strings of a placed footprint are its
+    /// reference and value whatever their layer: not reported.
     #[test]
-    fn a_designator_on_the_multi_layer_is_not_reported() {
+    fn a_footprints_designator_and_comment_on_the_multi_layer_are_kept() {
+        let mut doc = one_pad_board(apcb::Layer::TOP, 0.0);
+        doc.primitives.texts.push(special("U1", true, Some(0)));
+        doc.primitives.texts.push(special("10k", false, Some(0)));
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert!(dropped(&report).is_empty());
+        assert_eq!(board.footprints[0].reference, "U1");
+        assert_eq!(board.footprints[0].value, "10k");
+    }
+
+    /// A designator or comment string of no placed footprint (none, or a
+    /// component the board does not have) is a free text: on the
+    /// multi-layer it is dropped like any other, not put on top copper.
+    #[test]
+    fn a_free_designator_on_the_multi_layer_is_dropped() {
+        for component in [None, Some(7)] {
+            let mut doc = one_pad_board(apcb::Layer::TOP, 0.0);
+            doc.primitives.texts.push(special("U9", true, component));
+            doc.primitives.texts.push(special("1u", false, component));
+            let mut report = Report::default();
+            let board = convert(&doc, &mut report).expect("converts");
+            assert!(board.texts.is_empty(), "{component:?}");
+            let text = ("text".to_string(), false);
+            assert_eq!(dropped(&report), [text.clone(), text], "{component:?}");
+        }
+    }
+
+    /// An empty text draws nothing: no report.
+    #[test]
+    fn an_empty_text_on_the_multi_layer_is_not_reported() {
         let mut doc = one_pad_board(apcb::Layer::TOP, 0.0);
         doc.primitives.texts.push(apcb::Text {
-            common: on_multi(true),
-            text: "U1".into(),
-            is_designator: true,
+            common: on_multi(false),
             ..Default::default()
         });
         let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert!(board.texts.is_empty());
+        assert!(dropped(&report).is_empty());
+    }
+
+    /// A keepout on the multi-layer keeps its own path, checked first.
+    #[test]
+    fn a_keepout_on_the_multi_layer_is_not_reported_as_dropped_here() {
+        let mut doc = one_pad_board(apcb::Layer::TOP, 0.0);
+        let keepout = apcb::Common {
+            keepout: true,
+            ..on_multi(false)
+        };
+        doc.primitives.tracks.push(apcb::Track {
+            common: keepout,
+            a: Pt::new(500.0, 500.0),
+            b: Pt::new(600.0, 500.0),
+            width: 10.0,
+        });
+        doc.primitives.arcs.push(apcb::Arc {
+            common: keepout,
+            center: Pt::new(500.0, 600.0),
+            radius: 20.0,
+            start: 0.0,
+            end: 90.0,
+            width: 10.0,
+        });
+        let mut report = Report::default();
         convert(&doc, &mut report).expect("converts");
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        let non_copper = codes.iter().filter(|c| **c == "pcb.keepout_non_copper");
+        assert_eq!(non_copper.count(), 2);
         assert!(dropped(&report).is_empty());
     }
 }

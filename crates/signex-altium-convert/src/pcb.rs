@@ -349,8 +349,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     }
 
     for t in &p.texts {
-        let named = t.is_designator || t.is_comment;
-        if !named && multilayer::dropped(doc, t.common.layer, t.common.component, "text", report) {
+        if multilayer::text_dropped(doc, t, report) {
             continue;
         }
         match owner(t.common.component) {
