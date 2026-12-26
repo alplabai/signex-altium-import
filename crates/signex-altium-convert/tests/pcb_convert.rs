@@ -52,9 +52,10 @@ fn converted_board_round_trips_and_matches_the_object_list() {
     assert!(board.segments.iter().all(|s| s.net == 4));
     // The Net1 pour, plus the fiducial's keepout ring on the top layer: a
     // keepout arc keeps copper clear along its line only, the full circle
-    // one ring zone (#3), plus the pour cutout of a polygon cutout inside a
-    // placed footprint, the fiducial's (#58).
-    assert_eq!(board.zones.len(), 3);
+    // two overlapping half rings (#3: a keepout zone has no holes), plus
+    // the pour cutout of a polygon cutout inside a placed footprint, the
+    // fiducial's (#58).
+    assert_eq!(board.zones.len(), 4);
     assert_eq!(
         board.zones.iter().filter(|z| z.fill_type == "pour").count(),
         1
@@ -67,7 +68,7 @@ fn converted_board_round_trips_and_matches_the_object_list() {
             .iter()
             .filter(|z| z.fill_type == "keepout" && z.layer == "TopCopper")
             .count(),
-        1
+        2
     );
 
     // Outline: 60 x 40 mm with its top-left at the origin.

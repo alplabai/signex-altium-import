@@ -75,10 +75,12 @@ pub(crate) fn keepout_line(
 }
 
 /// A keepout arc as one keepout per layer (#3): the band `width` wide about
-/// the arc with round ends, or for a full circle a ring (the inner circle a
-/// hole) or a disk. `to_board` places a source point on the board. An arc
-/// whose band would not be one simple outline (its inner edge collapsed,
-/// or its ends meeting) is kept as one thin keepout per 10 degree chord.
+/// the arc with round ends; a full circle two overlapping half rings, as a
+/// keepout zone has no holes, or a disk when the width reaches the centre.
+/// The edges are drawn outside the true arcs, so the band covers at least
+/// the width. `to_board` places a source point on the board. An arc whose
+/// band would not be simple outlines (its inner edge collapsed, or its
+/// ends meeting) is kept as one thin keepout per 10 degree chord.
 pub(crate) fn keepout_arc(
     doc: &PcbDoc,
     a: &Arc,
@@ -94,62 +96,88 @@ pub(crate) fn keepout_arc(
             .collect();
         keepout_line(doc, &a.common, &line, mm(a.width), names, copper, report)
     };
-    let Some((outline, hole)) = band(a, to_board) else {
+    let Some(outlines) = band(a, to_board) else {
         return chords(report);
     };
     let Some(layers) = keepout_layers(doc, &a.common, names, copper, report) else {
         return Vec::new();
     };
-    let mut zones = zones_on(&layers, &outline);
-    for z in &mut zones {
-        z.holes.extend(hole.clone());
-    }
-    zones
+    outlines.iter().flat_map(|o| zones_on(&layers, o)).collect()
 }
 
-/// The board outline of arc `a`'s keepout band and, for a full circle, the
-/// hole inside it; `None` when it is no simple outline.
-fn band(a: &Arc, to_board: &dyn Fn(Pt) -> Point) -> Option<(Vec<Point>, Option<Vec<Point>>)> {
-    let half = a.width / 2.0;
-    if !half.is_finite() || half <= 0.0 || !a.radius.is_finite() {
-        return None;
-    }
-    let (outer, inner) = (a.radius + half, a.radius - half);
-    let placed = |pts: Vec<Pt>| -> Vec<Point> { pts.into_iter().map(to_board).collect() };
-    if is_full(a.start, a.end) {
-        let circle = |r: f64| {
-            let mut pts = arc_polyline(a.center, r, 0.0, 360.0);
-            pts.pop();
-            placed(pts)
-        };
-        let hole = (inner > 0.0).then(|| circle(inner));
-        return Some((circle(outer), hole));
-    }
-    if inner <= 0.0 {
-        return None;
-    }
-    let on = |angle: f64| {
-        let t = angle.to_radians();
-        Pt::new(
-            a.center.x + a.radius * t.cos(),
-            a.center.y + a.radius * t.sin(),
-        )
+/// Degrees per chord at most, as an arc is flattened.
+const ARC_STEP_DEG: f64 = 10.0;
+
+/// `sweep` degrees in chords of at most [`ARC_STEP_DEG`]: their count,
+/// and by how much a radius grows so the chords lie outside its circle.
+fn steps(sweep: f64) -> (usize, f64) {
+    let n = (sweep / ARC_STEP_DEG).ceil().max(1.0);
+    (n as usize, 1.0 / (sweep / n / 2.0).to_radians().cos())
+}
+
+/// Corners at radius `r` about `c`, from `from` through `sweep` degrees
+/// counter-clockwise in `n` equal steps, both ends included.
+fn arc_at(c: Pt, r: f64, from: f64, sweep: f64, n: usize) -> Vec<Pt> {
+    let at = |k: usize| {
+        let t = (from + sweep * k as f64 / n as f64).to_radians();
+        Pt::new(c.x + r * t.cos(), c.y + r * t.sin())
     };
-    let end = a.start + (a.end - a.start).rem_euclid(360.0);
-    let mut pts = arc_polyline(a.center, outer, a.start, end);
-    pts.extend(
-        arc_polyline(on(end), half, end, end + 180.0)
-            .into_iter()
-            .skip(1),
-    );
-    let mut back = arc_polyline(a.center, inner, a.start, end);
-    back.reverse();
-    pts.extend(back.into_iter().skip(1));
-    let start_cap = arc_polyline(on(a.start), half, a.start + 180.0, a.start + 360.0);
-    pts.extend(start_cap.into_iter().skip(1));
-    pts.pop();
-    let outline = placed(pts);
-    outline_fault(&outline).is_none().then_some((outline, None))
+    (0..=n).map(at).collect()
+}
+
+/// The board outlines of arc `a`'s keepout band, hole-free and each
+/// simple; `None` when they cannot be.
+fn band(a: &Arc, to_board: &dyn Fn(Pt) -> Point) -> Option<Vec<Vec<Point>>> {
+    let (half, r, c) = (a.width / 2.0, a.radius, a.center);
+    if !half.is_finite() || half <= 0.0 || !r.is_finite() {
+        return None;
+    }
+    let full = is_full(a.start, a.end);
+    let sweep = if full {
+        360.0
+    } else {
+        (a.end - a.start).rem_euclid(360.0)
+    };
+    let (n, grow) = steps(sweep);
+    let (outer, inner) = ((r + half) * grow, r - half * grow);
+    let mut rings: Vec<Vec<Pt>> = Vec::new();
+    if full && inner <= 0.0 {
+        let mut disk = arc_at(c, outer, 0.0, 360.0, n);
+        disk.pop();
+        rings.push(disk);
+    } else if full {
+        // Two half rings, each a step past its half so they overlap.
+        let step = 360.0 / n as f64;
+        let half_n = n.div_ceil(2) + 1;
+        let span = step * half_n as f64;
+        for from in [-step, 180.0 - step] {
+            let mut pts = arc_at(c, outer, from, span, half_n);
+            pts.extend(arc_at(c, inner, from, span, half_n).into_iter().rev());
+            rings.push(pts);
+        }
+    } else if inner > 0.0 {
+        let on = |angle: f64| arc_at(c, r, angle, 0.0, 1)[0];
+        let (cap_n, cap_grow) = steps(180.0);
+        let cap = half * cap_grow;
+        let end = a.start + sweep;
+        let mut pts = arc_at(c, outer, a.start, sweep, n);
+        pts.extend(arc_at(on(end), cap, end, 180.0, cap_n));
+        pts.extend(arc_at(c, inner, a.start, sweep, n).into_iter().rev());
+        pts.extend(arc_at(on(a.start), cap, a.start + 180.0, 180.0, cap_n));
+        rings.push(pts);
+    } else {
+        return None;
+    }
+    let mut out = Vec::new();
+    for mut ring in rings {
+        ring.dedup_by(|p, q| (p.x - q.x).hypot(p.y - q.y) < 1e-9);
+        let outline: Vec<Point> = ring.into_iter().map(to_board).collect();
+        if outline_fault(&outline).is_some() {
+            return None;
+        }
+        out.push(outline);
+    }
+    Some(out)
 }
 
 /// A void in an internal plane's pour: a keepout on that plane only.
@@ -393,13 +421,6 @@ mod tests {
         )
     }
 
-    fn in_hole(z: &Zone, p: Point) -> bool {
-        let ring = |h: &Vec<Point>| h.iter().map(|q| Point2::new(q.x, q.y)).collect::<Vec<_>>();
-        z.holes
-            .iter()
-            .any(|h| point_in_polygon(Point2::new(p.x, p.y), &ring(h)))
-    }
-
     /// #3: a keepout arc is one band per layer, not a zone per chord: it
     /// covers the arc across its width, and not its centre or past it.
     #[test]
@@ -413,21 +434,82 @@ mod tests {
         assert!(!covers(band, about(0.0, 0.0)));
         // Its round end reaches past the arc's last point.
         assert!(covers(band, about(50.0, 93.0)));
+        // The whole width, between the band's corners too (chords at 5,
+        // 15 .. degrees lie outside the true arcs).
+        for deg in [5.0, 35.0, 85.0] {
+            assert!(covers(band, about(54.999, deg)), "{deg}");
+            assert!(covers(band, about(45.001, deg)), "{deg}");
+        }
     }
 
-    /// #3: a full keepout circle is one ring: the band, its middle a hole.
+    /// Whether any of `zones`, read as Signex reads a keepout
+    /// (`Zone::as_keepout`: the outline only), covers `p`.
+    fn keeps(zones: &[Zone], p: Point) -> bool {
+        zones.iter().filter_map(Zone::as_keepout).any(|k| {
+            let ring: Vec<Point2> = k.boundary.iter().map(|q| Point2::new(q.x, q.y)).collect();
+            point_in_polygon(Point2::new(p.x, p.y), &ring)
+        })
+    }
+
+    /// #3: a full keepout circle is two overlapping half rings, hole-free
+    /// as a keepout zone is: the circle is kept clear, its middle is not.
     #[test]
-    fn a_keepout_circle_is_one_ring() {
+    fn a_keepout_circle_is_two_half_rings() {
         let zones = keepout_arcs((50.0, 0.0, 360.0, 10.0));
-        assert_eq!(zones.len(), 1);
-        let ring = &zones[0];
-        assert_eq!(ring.holes.len(), 1);
-        assert!(covers(ring, about(50.0, 200.0)) && !in_hole(ring, about(50.0, 200.0)));
-        assert!(in_hole(ring, about(0.0, 0.0)));
+        assert_eq!(zones.len(), 2);
+        assert!(zones.iter().all(|z| z.holes.is_empty()));
+        for deg in [0.0, 90.0, 175.0, 180.0, 185.0, 270.0, 355.0] {
+            assert!(keeps(&zones, about(50.0, deg)), "{deg}");
+            assert!(keeps(&zones, about(54.999, deg + 5.0)), "{deg}");
+        }
+        assert!(!keeps(&zones, about(0.0, 0.0)));
+        assert!(!keeps(&zones, about(30.0, 120.0)));
         // A circle wider than it is round is a disk.
         let disk = keepout_arcs((5.0, 0.0, 360.0, 20.0));
         assert_eq!(disk.len(), 1);
-        assert!(disk[0].holes.is_empty() && covers(&disk[0], about(0.0, 0.0)));
+        assert!(keeps(&disk, about(0.0, 0.0)));
+    }
+
+    /// #3: an arc over half a turn, and one across 0 degrees, are one band.
+    #[test]
+    fn wide_and_wrapping_keepout_arcs_are_one_band() {
+        let wide = keepout_arcs((50.0, 0.0, 270.0, 10.0));
+        assert_eq!(wide.len(), 1);
+        assert!(keeps(&wide, about(50.0, 135.0)) && keeps(&wide, about(50.0, 260.0)));
+        assert!(!keeps(&wide, about(50.0, 315.0)) && !keeps(&wide, about(0.0, 0.0)));
+        let wrap = keepout_arcs((50.0, 350.0, 20.0, 10.0));
+        assert_eq!(wrap.len(), 1);
+        assert!(keeps(&wrap, about(50.0, 5.0)) && keeps(&wrap, about(50.0, 355.0)));
+        assert!(!keeps(&wrap, about(50.0, 180.0)));
+    }
+
+    /// An arc whose round ends would meet is no simple band: its chords.
+    #[test]
+    fn a_keepout_arc_whose_ends_meet_keeps_its_chords() {
+        assert_eq!(keepout_arcs((50.0, 0.0, 355.0, 20.0)).len(), 36);
+    }
+
+    /// #3: a keepout arc of a bottom-side part is one band on the board.
+    #[test]
+    fn a_bottom_parts_keepout_arc_is_one_band() {
+        let mut doc = crate::pcb::tests::one_pad_board(Layer::BOTTOM, 0.0);
+        doc.primitives.arcs.push(apcb::Arc {
+            common: apcb::Common {
+                layer: Layer::KEEP_OUT,
+                component: Some(0),
+                ..Default::default()
+            },
+            center: Pt::new(1000.0, 2000.0),
+            radius: 50.0,
+            start: 0.0,
+            end: 90.0,
+            width: 10.0,
+        });
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        let top = board.zones.iter().filter(|z| z.layer == "TopCopper");
+        let top: Vec<Zone> = top.cloned().collect();
+        assert_eq!(top.len(), 1);
+        assert!(top[0].as_keepout().is_some());
     }
 
     /// An arc wider than its radius has no inner edge: one thin keepout

@@ -150,7 +150,9 @@ fn grown_by(ring: &[Point], by: f64) -> Option<Vec<Point>> {
     let round = CornerStyle::Round {
         arc_segments: ARC_SEGMENTS,
     };
-    // A corner's arc turns at most 180 degrees in ARC_SEGMENTS chords.
+    // A corner's arc turns at most 180 degrees in ARC_SEGMENTS chords. The
+    // straight edges move out by the same factor, about 0.5% past the
+    // pullback: on the safe side.
     let half_step = std::f64::consts::PI / f64::from(2 * ARC_SEGMENTS);
     let out = offset_polygon(&ring, by / half_step.cos(), round);
     (out.len() >= 3).then(|| out.into_iter().map(|p| Point::new(p.x, p.y)).collect())
@@ -408,9 +410,26 @@ mod tests {
         let beveled: Vec<_> = items
             .filter(|i| i.code == "pcb.pullback_corner_beveled")
             .collect();
-        assert!(!beveled.is_empty());
+        // Both corners of the notch, where they are on the board.
+        assert_eq!(beveled.len(), 2);
         assert!(beveled.iter().all(|i| i.detail["layer"] == "Inner1Copper"));
-        assert!(pour(&board).outline.len() >= 3);
+        let at = |i: &&crate::report::Item| {
+            let v = |k: &str| i.detail[k].as_f64().unwrap_or(f64::NAN);
+            (v("x"), v("y"))
+        };
+        let mut corners: Vec<(f64, f64)> = beveled.iter().map(at).collect();
+        corners.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for ((x, y), want) in corners.into_iter().zip([900.0, 1100.0]) {
+            assert!((x - want * MM).abs() < 1e-9, "{x}");
+            assert!((y - (2000.0 - 400.1) * MM).abs() < 1e-9, "{y}");
+        }
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        assert!(!codes.contains(&"pcb.pullback_not_applied"));
+        // Still pulled back: 100 mil in from the bottom edge is no plane.
+        let outline = &pour(&board).outline;
+        let ring: Vec<Point2> = outline.iter().map(|p| Point2::new(p.x, p.y)).collect();
+        let near_edge = Point2::new(500.0 * MM, (2000.0 - 100.0) * MM);
+        assert!(!point_in_polygon(near_edge, &ring));
     }
 
     /// A footprint board cutout (60 mil square at (1000, 2000) mil).
