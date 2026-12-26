@@ -32,7 +32,9 @@ use clap::{Parser, ValueEnum};
 use signex_altium_convert::Report;
 use signex_altium_convert::check::{EndCheck, track_ends};
 use signex_altium_convert::harness;
-use signex_altium_convert::sch::{PortScope, SchOptions, base_name, part_values, snx_sheet_name};
+use signex_altium_convert::sch::{
+    ImageAsset, PortScope, SchOptions, base_name, part_values, snx_sheet_name,
+};
 use signex_types::format::{SnxPcb, SnxSchematic};
 use signex_types::project::{ProjectData, SchematicDesignSettings, SheetEntry};
 
@@ -151,8 +153,12 @@ fn run(cli: &Cli) -> Result<Summary> {
             };
             let name = snx_sheet_name(&file_name(&input));
             out.check_free(std::slice::from_ref(&name))?;
-            let sheet = signex_altium_convert::sch::convert(&doc, &opts, &mut summary.report);
-            out.write(&name, &SnxSchematic::new(sheet).write_string()?)?;
+            let (sheet, assets) =
+                signex_altium_convert::sch::convert_with_images(&doc, &opts, &mut summary.report);
+            out.check_assets(&assets)?;
+            let text = SnxSchematic::new(sheet).write_string()?;
+            out.write_assets(&assets)?;
+            out.write(&name, &text)?;
         }
         "pcbdoc" => {
             let doc = PcbDoc::open(&input)?;
@@ -208,6 +214,12 @@ fn write_footprints(
     out.write(name, &file.to_toml_string()?)
 }
 
+/// `path` is a file holding exactly `bytes` (its size is checked first).
+fn same_file(path: &Path, bytes: &[u8]) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+        && std::fs::read(path).is_ok_and(|b| b == bytes)
+}
+
 fn port_scope(ports: Ports, has_sheet_symbols: bool) -> PortScope {
     match ports {
         Ports::Hierarchical => PortScope::Hierarchical,
@@ -232,6 +244,43 @@ impl Output {
         }
         if let Some(p) = names.iter().map(|n| self.dir.join(n)).find(|p| p.exists()) {
             bail!("{} already exists; pass --force to replace it", p.display());
+        }
+        Ok(())
+    }
+
+    /// Fail before anything is written if an image file the sheets refer to
+    /// (#92) is already there with other bytes, unless `--force`.
+    fn check_assets(&self, assets: &[ImageAsset]) -> Result<()> {
+        if self.force {
+            return Ok(());
+        }
+        for a in assets {
+            let path = self.dir.join(&a.path);
+            if path.exists() && !same_file(&path, &a.bytes) {
+                bail!(
+                    "{} already exists; pass --force to replace it",
+                    path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Write each image file once; one already there with the same bytes
+    /// is kept (its name carries its content hash).
+    fn write_assets(&mut self, assets: &[ImageAsset]) -> Result<()> {
+        for a in assets {
+            let path = self.dir.join(&a.path);
+            if same_file(&path, &a.bytes) || self.written.contains(&path) {
+                continue;
+            }
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)
+                    .with_context(|| format!("creating {}", dir.display()))?;
+            }
+            signex_types::atomic_io::atomic_write(&path, &a.bytes)
+                .with_context(|| format!("writing {}", path.display()))?;
+            self.written.push(path);
         }
         Ok(())
     }
@@ -365,9 +414,11 @@ fn convert_project(
     let mut entries = Vec::new();
     let mut root = None;
     let mut texts: Vec<(&String, String)> = Vec::new();
+    let mut assets = Vec::new();
     for ((path, doc), name) in sheets.iter().zip(&sheet_names) {
         opts.sheet_name = stem(path);
-        let sheet = signex_altium_convert::sch::convert(doc, &opts, report);
+        let (sheet, images) = signex_altium_convert::sch::convert_with_images(doc, &opts, report);
+        assets.extend(images);
         entries.push(SheetEntry {
             name: stem(path),
             filename: name.clone(),
@@ -392,6 +443,8 @@ fn convert_project(
             .with_context(|| format!("converting {}", path.display()))?;
         texts.push((name, SnxPcb::new(board).write_string()?));
     }
+    out.check_assets(&assets)?;
+    out.write_assets(&assets)?;
     for (name, text) in &texts {
         out.write(name, text)?;
     }

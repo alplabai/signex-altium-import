@@ -549,6 +549,8 @@ pub struct SchDoc {
     pub notes: Vec<Note>,
     pub parameter_sets: Vec<ParameterSet>,
     pub blankets: Vec<Blanket>,
+    /// Image records (#92), with their pictures once `Storage` is read.
+    pub images: Vec<crate::sch_image::SchImage>,
     pub harness: Harnesses,
     /// Why the `Additional` stream (harnesses) could not be read.
     pub additional_unreadable: Option<String>,
@@ -563,13 +565,17 @@ impl SchDoc {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
         let mut c = Container::open(path)?;
         let stream = c.stream("FileHeader")?;
-        match c.stream_opt("Additional") {
-            Ok(additional) => Self::from_streams(&stream, additional.as_deref()),
-            Err(e) => Ok(SchDoc {
+        let mut doc = match c.stream_opt("Additional") {
+            Ok(additional) => Self::from_streams(&stream, additional.as_deref())?,
+            Err(e) => SchDoc {
                 additional_unreadable: Some(e.to_string()),
                 ..Self::from_stream(&stream)?
-            }),
-        }
+            },
+        };
+        // Embedded images' bytes (#92); a damaged stream costs pictures only.
+        let storage = c.stream_opt("Storage").ok().flatten();
+        crate::sch_image::attach(&mut doc.images, storage.as_deref());
+        Ok(doc)
     }
 
     pub fn from_stream(stream: &[u8]) -> Result<Self> {
@@ -708,6 +714,7 @@ impl SchDoc {
                 kind::JUNCTION => doc.junctions.push(loc(p, "Location")),
                 kind::NET_LABEL => doc.net_labels.push(Text::from_params(p)),
                 kind::NO_ERC => doc.no_ercs.push(loc(p, "Location")),
+                kind::IMAGE => doc.images.push(crate::sch_image::SchImage::read(p)),
                 kind::POWER_PORT => doc.power_ports.push(PowerPort {
                     text: p.string("Text"),
                     location: loc(p, "Location"),

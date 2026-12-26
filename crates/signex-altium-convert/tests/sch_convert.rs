@@ -25,6 +25,46 @@ fn the_sample_sheet_needs_no_added_junction() {
     assert_eq!(added.count(), 0);
 }
 
+/// The sample's logo (#92): one embedded PNG, placed with its own file and
+/// nothing reported.
+#[test]
+fn the_sample_logo_is_placed_with_its_file() {
+    let doc = SchDoc::open(sample("simple.SchDoc")).unwrap();
+    let mut report = Report::default();
+    let (sheet, assets) =
+        signex_altium_convert::sch::convert_with_images(&doc, &SchOptions::default(), &mut report);
+    let image_codes: Vec<&str> = (report.items().iter())
+        .map(|i| i.code)
+        .filter(|c| c.contains("image"))
+        .collect();
+    assert!(image_codes.is_empty(), "{image_codes:?}");
+    assert_eq!(assets.len(), 1);
+    let hash = "56afb2229688b7d60b6ee19624e8d3690e2fa26b2d18fbb6f47c052ab4d3b8a4";
+    assert_eq!(
+        assets[0].path,
+        "assets/images/ICS-logo-2019_FINAL-VERSION_05032019-Full-56afb2229688.png"
+    );
+    assert_eq!(assets[0].bytes.len(), 66_372);
+    let images: Vec<_> = (sheet.drawings.iter())
+        .filter_map(|d| match d {
+            signex_types::schematic::SchDrawing::Image(i) => Some(i),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].hash, hash);
+    assert_eq!(images[0].file, assets[0].path);
+    assert_eq!(images[0].source_px, Some([2055, 596]));
+    // The sheet also survives the writer with its image.
+    let text = SnxSchematic::new(sheet).write_string().unwrap();
+    let back = SnxSchematic::parse(&text).unwrap().sheet;
+    assert!(
+        back.drawings
+            .iter()
+            .any(|d| matches!(d, signex_types::schematic::SchDrawing::Image(i) if i.hash == hash))
+    );
+}
+
 #[test]
 fn converted_sheet_round_trips_and_keeps_connectivity() {
     let doc = SchDoc::open(sample("simple.SchDoc")).unwrap();

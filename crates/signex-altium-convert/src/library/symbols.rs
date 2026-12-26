@@ -74,7 +74,12 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
     for (kind, n) in &c.skipped {
         let detail = serde_json::json!({ "record": kind });
         for _ in 0..*n {
-            let message = format!("symbol record type {kind} not imported");
+            let message = if *kind == altium_format::sch::kind::IMAGE {
+                // #92: a Signex library symbol holds no images.
+                "image in a library symbol not imported: a Signex symbol holds no images".into()
+            } else {
+                format!("symbol record type {kind} not imported")
+            };
             report.warn_detail("symbol.record_dropped", message, detail.clone());
         }
     }

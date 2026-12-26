@@ -31,10 +31,12 @@ mod blankets;
 mod diff_pairs;
 mod directives;
 mod graphics;
+mod images;
 mod notes;
 mod sheets;
 
 use graphics::lib_graphic;
+pub use images::ImageAsset;
 pub use sheets::{base_name, snx_sheet_name};
 use sheets::{child_sheet, sheet_shape};
 
@@ -69,7 +71,19 @@ pub struct SchOptions {
     pub sheet_name: String,
 }
 
+/// The sheet of `doc`, without the files its images refer to: for a
+/// caller that writes no image files (see [`convert_with_images`]).
 pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> SchematicSheet {
+    convert_with_images(doc, opts, report).0
+}
+
+/// The sheet of `doc` and the image files it refers to (#92), each to be
+/// written at its `path` under the project root.
+pub fn convert_with_images(
+    doc: &SchDoc,
+    opts: &SchOptions,
+    report: &mut Report,
+) -> (SchematicSheet, Vec<ImageAsset>) {
     let size = doc.setup.size();
     let frame = Frame { height: size.y };
     let mut sheet = SchematicSheet {
@@ -178,15 +192,13 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     // Notes, blankets and parameter sets (#78).
     notes::add_notes(&doc.notes, &doc.setup, &frame, &mut sheet, report);
     directives::add_directives(doc, &frame, &mut sheet.directives, report);
+    // Images and the files they refer to (#92).
+    let assets = images::add_images(&doc.images, &frame, &mut sheet, report);
     for (kind, n) in &doc.skipped {
-        let (code, what) = match *kind {
-            altium_format::sch::kind::IMAGE => ("sch.image_dropped", "embedded image".to_string()),
-            k => ("sch.record_dropped", format!("schematic record type {k}")),
-        };
         for _ in 0..*n {
             report.warn_detail(
-                code,
-                format!("{what} not imported"),
+                "sch.record_dropped",
+                format!("schematic record type {kind} not imported"),
                 serde_json::json!({ "record": kind }),
             );
         }
@@ -199,7 +211,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
             report.warn_detail("sch.record_dropped", message.clone(), detail.clone());
         }
     }
-    sheet
+    (sheet, assets)
 }
 
 pub(crate) fn junction(position: Point) -> Junction {

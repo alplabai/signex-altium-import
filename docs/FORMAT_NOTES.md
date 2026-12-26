@@ -159,6 +159,35 @@ parameter records (41) by `OwnerIndex`, counted as for a component's.
   dashed, 2 dotted, 3 dash-dot (H).
 - A blanket with no vertices is degenerate (M).
 
+### Schematic images
+
+From the clean-side spec of #92 (`crates/altium-format/src/sch_image.rs`).
+
+**Image (30).** A sheet object.
+
+- `Location` and `Corner`: two opposite corners of the box, in any order.
+- `KeepAspect`, `EmbedImage`, `IsSolid` (a border): `T`/`F`, absent false.
+- `FileName`: the original path; the image's name in reports.
+- `Orientation`: quarter turns, 0 to 3; `RotationAngle`: free degrees.
+- `EmbedImage=F` is a linked image: the file the path names is not read.
+
+**`Storage` stream.** A length word (low 24 bits) and a parameter block
+whose `Weight` is the row count (capped at 4096), then the rows. Each row
+is a length word, then tag `0xD0`, a name length byte and the name, an
+`i32` compressed length and zlib bytes. A row of 16 MiB or more stores its
+length in the whole word; the reader takes the whole word only when the
+row's own lengths add up to it. A payload is inflated to at most 16 MiB.
+
+- A row is found by the image's key: `FileName`, plus
+  `|Orientation=<90 n> Degrees` (90, 180 or 270) for a turned image, case ignored, the first
+  of a name winning. A turned image with no unturned image of its name
+  falls back to the bare file name.
+- A payload is either a bare image (taken by its magic: PNG, JPEG, GIF,
+  BMP, EMF, WMF, WebP, SVG) or a wrapper: a BMP preview, a class-name
+  length byte and name, then the native bytes. A known class whose native
+  bytes are of its kind gives the native picture; an unknown class, bytes
+  of another kind, or a metafile (`TMetafile`) gives the preview.
+
 ### Integrated library (`.IntLib`)
 
 Observed in a private corpus file (two integrated libraries; no sample is
