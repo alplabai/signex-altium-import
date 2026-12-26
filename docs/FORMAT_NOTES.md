@@ -581,6 +581,11 @@ leading `=` or a quoted `'All'` does not read).
 - **Open:** no file yet shows how `X and Net = 'GND'` is meant; it is read
   by the precedence above, so the rule is skipped.
 - **Open:** the paste default where no rule matches (0) is not confirmed.
+- **Open:** field keys are compared case-folded but not trimmed (the
+  record reader keeps them as stored): a key written with spaces, as
+  ` PRIORITY`, does not read, and the rule is skipped where it may apply.
+- **Open:** a pad whose net or component index names none the board
+  lists is unknown for that fact: a scope that reaches it skips.
 - **Open:** no older scope field was found; a rule with none has an empty
   first scope, which does not read.
 

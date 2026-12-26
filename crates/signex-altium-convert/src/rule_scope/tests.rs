@@ -15,7 +15,7 @@ fn gnd_pad() -> PadFacts {
     PadFacts {
         via: false,
         net: Some(Some("GND".into())),
-        owner: Some((Some("U1".into()), Some("SOT23".into()))),
+        owner: Owner::Placed(Some("U1".into()), Some("SOT23".into())),
         class: Some(LayerClass::Signal),
         position: Position::Top,
     }
@@ -23,7 +23,7 @@ fn gnd_pad() -> PadFacts {
 
 fn choice(rules: &[Rule], f: &PadFacts) -> (Choice, Report) {
     let mut report = Report::default();
-    let mut c = RuleChoice::new(rules, KIND, "solder_mask", &mut report);
+    let mut c = RuleChoice::new(rules, KIND, "solder_mask");
     let chosen = c.choose(f);
     c.report_skips(&mut report);
     (chosen, report)
@@ -67,9 +67,16 @@ fn disabled_and_unreadable_rules_are_left_out() {
         rule("NAME=Zero|ENABLED=T|PRIORITY=0|SCOPE1EXPRESSION=All"),
         rule("NAME=Last|ENABLED=1|PRIORITY=9|SCOPE1EXPRESSION=IsVia"),
     ];
+    // A rule whose ENABLED or PRIORITY does not read may apply (first,
+    // when its priority is not known): a skip, so nothing matching after
+    // it leaves the pad undecided, not the default.
     let (chosen, report) = choice(&rules, &gnd_pad());
-    assert_eq!(chosen, Choice::Default);
-    assert_eq!(reasons(&report), ["Odd:field", "NoPri:field", "Zero:field"]);
+    assert_eq!(chosen, Choice::Undecided);
+    assert_eq!(reasons(&report), ["NoPri:field", "Zero:field", "Odd:field"]);
+    // A match before such a rule stands.
+    let first = rule("NAME=First|ENABLED=TRUE|PRIORITY=1|SCOPE1EXPRESSION=All");
+    let odd = rule("NAME=Odd|ENABLED=maybe|PRIORITY=2|SCOPE1EXPRESSION=All");
+    assert_eq!(choice(&[first, odd], &gnd_pad()).0, Choice::Rule(0));
 }
 
 /// A skip before a match leaves the pad undecided; so does nothing
@@ -102,7 +109,7 @@ fn bad_scopes_are_skipped_once_per_rule() {
         rule("NAME=Quoted|ENABLED=TRUE|PRIORITY=5|SCOPE1EXPRESSION='All'"),
     ];
     let mut report = Report::default();
-    let mut c = RuleChoice::new(&rules, KIND, "solder_mask", &mut report);
+    let mut c = RuleChoice::new(&rules, KIND, "solder_mask");
     for _ in 0..3 {
         assert_eq!(c.choose(&gnd_pad()), Choice::Rule(0));
     }

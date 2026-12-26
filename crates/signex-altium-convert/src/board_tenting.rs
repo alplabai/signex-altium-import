@@ -381,14 +381,10 @@ mod tests {
     #[test]
     fn a_pad_takes_the_tenting_of_the_rule_that_covers_it() {
         let scoped = |all: &str, pad: &str| {
-            let doc = with_rules(
-                tent_board(Layer::TOP, 1, [false, false], ""),
-                &[
-                    &format!("|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil{all}"),
-                    &format!("|NAME=Pads|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil{pad}"),
-                ],
-                false,
-            );
+            let all = format!("|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil{all}");
+            let pad = format!("|NAME=Pads|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil{pad}");
+            let board = tent_board(Layer::TOP, 1, [false, false], "");
+            let doc = with_rules(board, &[all.as_str(), pad.as_str()], false);
             converted(&doc)
         };
         let (board, report) = scoped("|ISTENTINGTOP=TRUE", "|ISTENTINGTOP=FALSE");

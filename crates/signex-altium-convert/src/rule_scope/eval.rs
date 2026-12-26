@@ -9,14 +9,25 @@ pub(crate) struct PadFacts {
     /// A via, not a pad.
     pub(crate) via: bool,
     /// The net: `None` with no net; `Some(None)` with one whose name is
-    /// blank (not known).
+    /// not known (blank, or a net the board does not list).
     pub(crate) net: Option<Option<String>>,
-    /// The component's designator and footprint name, each `None` when
-    /// blank: `None` for a free pad.
-    pub(crate) owner: Option<(Option<String>, Option<String>)>,
+    pub(crate) owner: Owner,
     /// The copper class of the pad's layer; `None` when it cannot be classed.
     pub(crate) class: Option<LayerClass>,
     pub(crate) position: Position,
+}
+
+/// The component a pad is in.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) enum Owner {
+    /// A free pad.
+    #[default]
+    Free,
+    /// A component the board does not list: not known.
+    Unknown,
+    /// The component's designator and footprint name, each `None` when
+    /// blank.
+    Placed(Option<String>, Option<String>),
 }
 
 /// The copper class of a layer.
@@ -156,7 +167,7 @@ fn name(n: &str) -> Result<Scope, Unsupported> {
         return Ok(Scope::Bare(b));
     }
     if let Some(u) = UNRESOLVED_BARE.iter().find(|u| **u == folded) {
-        return Ok(Scope::Unresolved(*u));
+        return Ok(Scope::Unresolved(u));
     }
     Err(format!("the name {n}"))
 }
@@ -172,20 +183,20 @@ fn call(n: &str, args: &[Expr]) -> Result<Scope, Unsupported> {
                 if args.len() != 1 {
                     return Err(format!("{n} with {} argument(s)", args.len()));
                 }
-                // OnLayer takes a quoted name only.
-                let unquoted = folded == "onlayer" && !matches!(args[0], Expr::Str { .. });
-                if unquoted {
-                    return Err("an unquoted OnLayer argument".into());
+                // Only InNet, InComponent and HasFootprint take an unquoted
+                // name; these take a quoted one.
+                if !matches!(args[0], Expr::Str { .. }) {
+                    return Err(format!("an unquoted argument of {n}"));
                 }
                 argument(n, &args[0])?;
-                return Ok(Scope::Unresolved(*u));
+                return Ok(Scope::Unresolved(u));
             }
             return Err(format!("the call {n}"));
         }
     };
-    let args = (args.iter())
+    let args: Vec<Arg> = (args.iter())
         .map(|a| argument(n, a))
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<Arg>, Unsupported>>()?;
     Ok(Scope::Of(of, args))
 }
 
@@ -199,8 +210,11 @@ fn argument(n: &str, a: &Expr) -> Result<Arg, Unsupported> {
         }
         Expr::Name(id) => {
             let f = id.to_ascii_lowercase();
+            let calls = ["innet", "incomponent", "hasfootprint"];
             let reserved = bare(&f).is_some()
                 || UNRESOLVED_BARE.contains(&f.as_str())
+                || UNRESOLVED_CALLS.contains(&f.as_str())
+                || calls.contains(&f.as_str())
                 || PROPERTIES.contains(&f.as_str());
             if reserved {
                 return Err(format!("{id} as an argument of {n}"));
@@ -238,8 +252,16 @@ fn bare_holds(b: Bare, f: &PadFacts) -> Truth {
         Bare::IsPad => !f.via,
         Bare::IsVia => f.via,
         Bare::InAnyNet => f.net.is_some(),
-        Bare::InAnyComponent => f.owner.is_some(),
-        Bare::IsFree => f.net.is_none() && f.owner.is_none(),
+        Bare::InAnyComponent => match f.owner {
+            Owner::Unknown => return Err("the pad's component"),
+            ref o => *o != Owner::Free,
+        },
+        // Either present: false; else either not known: a skip.
+        Bare::IsFree => match (&f.net, &f.owner) {
+            (Some(_), _) | (_, Owner::Placed(..)) => false,
+            (_, Owner::Unknown) => return Err("the pad's component"),
+            (None, Owner::Free) => true,
+        },
         Bare::IsSmtPin => !f.via && f.position != Position::MultiLayer,
         Bare::IsThruPin => !f.via && f.position == Position::MultiLayer,
         Bare::OnTop => f.position == Position::Top,
@@ -262,13 +284,14 @@ fn of_holds(of: Of, args: &[Arg], f: &PadFacts) -> Truth {
         },
         // A blank designator never matches.
         Of::Component => match &f.owner {
-            Some((Some(d), _)) => d,
+            Owner::Unknown => return Err("the pad's component"),
+            Owner::Placed(Some(d), _) => d,
             _ => return Ok(false),
         },
         Of::Footprint => match &f.owner {
-            None => return Ok(false),
-            Some((_, None)) => return Err("the footprint's name"),
-            Some((_, Some(n))) => n,
+            Owner::Free => return Ok(false),
+            Owner::Unknown | Owner::Placed(_, None) => return Err("the footprint's name"),
+            Owner::Placed(_, Some(n)) => n,
         },
     };
     Ok(args.iter().any(|a| matches(a, value)))
@@ -283,23 +306,24 @@ fn matches(a: &Arg, value: &str) -> bool {
         Arg::Name(n) => *n == value,
         Arg::Quoted(q) => {
             let q = q.to_ascii_lowercase();
-            q == value || wildcard(q.as_bytes(), value.as_bytes())
+            let (q, value): (Vec<char>, Vec<char>) = (q.chars().collect(), value.chars().collect());
+            q == value || wildcard(&q, &value)
         }
     }
 }
 
 /// An anchored match of `pattern` (`*` any run, `?` one character) over
-/// `text`, by bytes after folding: iterative, so no input recurses.
-fn wildcard(pattern: &[u8], text: &[u8]) -> bool {
+/// `text`, by characters after folding: iterative, so no input recurses.
+fn wildcard(pattern: &[char], text: &[char]) -> bool {
     let (mut p, mut t) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while t < text.len() {
         match pattern.get(p) {
-            Some(b'*') => {
+            Some('*') => {
                 star = Some((p, t));
                 p += 1;
             }
-            Some(&c) if c == b'?' || c == text[t] => {
+            Some(&c) if c == '?' || c == text[t] => {
                 p += 1;
                 t += 1;
             }
@@ -313,7 +337,7 @@ fn wildcard(pattern: &[u8], text: &[u8]) -> bool {
             },
         }
     }
-    pattern[p..].iter().all(|&c| c == b'*')
+    pattern[p..].iter().all(|&c| c == '*')
 }
 
 #[cfg(test)]
@@ -329,7 +353,7 @@ mod tests {
         PadFacts {
             via: false,
             net: Some(Some("GND".into())),
-            owner: Some((Some("U1".into()), Some("SOT23".into()))),
+            owner: Owner::Placed(Some("U1".into()), Some("SOT23".into())),
             class: Some(LayerClass::Signal),
             position: Position::Top,
         }
@@ -373,7 +397,7 @@ mod tests {
         assert_eq!(holds("OnTop or OnBottom or IsSMTPin", &through), Ok(false));
         let free = PadFacts {
             net: None,
-            owner: None,
+            owner: Owner::Free,
             ..pad()
         };
         assert_eq!(holds("IsFree", &free), Ok(true));
@@ -411,11 +435,21 @@ mod tests {
         assert_eq!(holds("IsPad or InNetClass('X')", &pad()), Ok(true));
         assert!(holds("IsPad xor InNetClass('X')", &pad()).is_err());
         let no_designator = PadFacts {
-            owner: Some((None, None)),
+            owner: Owner::Placed(None, None),
             ..pad()
         };
         assert_eq!(holds("InComponent('U1')", &no_designator), Ok(false));
         assert!(holds("HasFootprint('X')", &no_designator).is_err());
+        // A component the board does not list: not known.
+        let dangling = PadFacts {
+            net: None,
+            owner: Owner::Unknown,
+            ..pad()
+        };
+        let reached = ["InComponent('U1')", "InAnyComponent", "IsFree"];
+        for text in reached.into_iter().chain(["HasFootprint('X')"]) {
+            assert!(holds(text, &dangling).is_err(), "{text}");
+        }
     }
 
     #[test]
@@ -440,6 +474,12 @@ mod tests {
             "WithinRoom('R')",
             "InNetClass('A', 'B')",
             "IsPad + IsVia",
+            // Only InNet, InComponent and HasFootprint take unquoted names,
+            // and a call's name is not one.
+            "InNetClass(Power)",
+            "InPadClass(Wide)",
+            "InNet(InNet)",
+            "InComponent(HasFootprint)",
         ] {
             let parsed = parse(text).expect(text);
             assert!(compile(&parsed).is_err(), "{text}");
@@ -448,13 +488,18 @@ mod tests {
 
     #[test]
     fn the_wildcard_is_anchored_and_iterative() {
-        assert!(wildcard(b"a*b*c", b"axxbyyc"));
-        assert!(!wildcard(b"a*b", b"ab_"));
-        assert!(wildcard(b"*", b""));
-        assert!(!wildcard(b"?", b""));
-        let long = vec![b'a'; 4000];
-        let mut stars = vec![b'*'; 50];
-        stars.push(b'b');
-        assert!(!wildcard(&stars, &long));
+        let w = |p: &str, t: &str| {
+            let (p, t): (Vec<char>, Vec<char>) = (p.chars().collect(), t.chars().collect());
+            wildcard(&p, &t)
+        };
+        assert!(w("a*b*c", "axxbyyc"));
+        assert!(!w("a*b", "ab_"));
+        assert!(w("*", ""));
+        assert!(!w("?", ""));
+        // `?` is one character, not one byte.
+        assert!(w("v?", "vä"));
+        let long = "a".repeat(4000);
+        let stars = format!("{}b", "*".repeat(50));
+        assert!(!w(&stars, &long));
     }
 }

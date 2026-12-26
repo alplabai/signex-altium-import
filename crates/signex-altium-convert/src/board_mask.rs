@@ -23,13 +23,13 @@ use crate::board_paste::{
     PasteSizing, closes_any, report_paste_cache_differs, report_paste_rule_unused, take_no_paste,
 };
 use crate::board_scoped_rules::{
-    chosen_tenting, report_chosen_tenting_unread, take_paste_sizing, take_scoped, tenting_unknown,
+    chosen_tenting, report_chosen_fields, take_paste_sizing, take_scoped, tenting_unknown,
 };
 use crate::board_tenting::{DRILLED_KEEPS_OPEN, report_tenting_lost, tented_on};
 use crate::board_tenting::{report_rule_tenting_unused, take_pad_tenting, take_rule_tenting};
 use crate::pad_openings::{BOARD_CODES, Openings, Saved, decide, report_removed};
 use crate::report::Report;
-use crate::rule_scope::Choice;
+use crate::rule_scope::{Choice, board_facts};
 use crate::units::{MM_PER_MIL, mm};
 
 const RULES_UNREAD: &str = "the board's design rules do not read whole (the stream does not read, or ends in a record that does not); the rules not read are not imported";
@@ -165,7 +165,9 @@ pub(crate) fn report_netlist_open(p: &apcb::Pad, face: &str, report: &mut Report
 pub(crate) struct KindRule {
     /// The board's value: its whole-board rule's.
     pub(crate) value: MaskValue,
-    /// Narrower rules, which are not evaluated, cover some objects.
+    /// Narrower rules, or rules whose ENABLED or PRIORITY does not read,
+    /// may rank above the board-wide one: each pad's rule is chosen by
+    /// scope (`board_scoped_rules`, #50).
     pub(crate) scoped: bool,
     /// The rules do not read: the rules stream does not read whole, or the
     /// board-wide rule's value does not read.
@@ -256,17 +258,24 @@ pub(crate) fn kind_name(kind: MaskKind) -> &'static str {
 /// are reported.
 fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Report) -> KindRule {
     let of_kind: Vec<&Rule> = rules.iter().filter(|r| r.is_kind(kind)).collect();
-    let enabled: Vec<&Rule> = of_kind.iter().copied().filter(|r| r.enabled()).collect();
-    let winner = enabled
-        .iter()
-        .filter(|r| r.is_board_wide())
+    // Read as the per-pad choice reads them (`Rule::enabled_value`,
+    // `Rule::priority_value`); a disabled rule is left out.
+    let live: Vec<&Rule> = (of_kind.iter().copied())
+        .filter(|r| r.enabled_value() != Some(false))
+        .collect();
+    let winner = (live.iter())
+        .filter(|r| r.enabled() && r.priority_value().is_some() && r.is_board_wide())
         .min_by_key(|r| r.priority());
-    // Narrower rules above the board-wide one are chosen pad by pad (#50,
-    // `board_scoped_rules`); other objects take the board's value.
-    let scoped = enabled
-        .iter()
-        .filter(|r| !r.is_board_wide() && winner.is_none_or(|w| r.priority() < w.priority()))
-        .count();
+    // Narrower rules above the board-wide one, and rules whose ENABLED or
+    // PRIORITY does not read (they may rank first), are chosen pad by pad
+    // (#50, `board_scoped_rules`); other objects take the board's value.
+    fn may_rank_first(r: &Rule, top: Option<i64>) -> bool {
+        let uncertain = r.enabled_value().is_none() || r.priority_value().is_none();
+        let above = top.is_none_or(|w| r.priority_value().is_none_or(|p| p < w));
+        (uncertain || !r.is_board_wide()) && above
+    }
+    let top = winner.map(|w| w.priority());
+    let scoped = (live.iter()).filter(|r| may_rank_first(r, top)).count();
     if scoped > 0 {
         let what = name.replace('_', " ");
         report.warn_detail(
@@ -450,18 +459,28 @@ pub(crate) fn with_rule_cache<'a>(
         chosen: [Vec::new(), Vec::new()],
         paste_sizing: Vec::new(),
     };
+    // What each pad is, as the narrower rules' scopes ask it (#50).
+    let scoped = |r: &KindRule| r.cache_reason() == Some("scoped");
+    let facts = if scoped(&rules.solder) || scoped(&rules.paste) {
+        board_facts(doc)
+    } else {
+        Vec::new()
+    };
     for (kind, rule) in [
         (MaskKind::Solder, rules.solder),
         (MaskKind::Paste, rules.paste),
     ] {
         match rule.cache_reason() {
             // Narrower rules: each pad takes the rule that covers it (#50).
-            Some("scoped") => take_scoped(&mut out, kind, rule.value, report),
+            Some("scoped") => take_scoped(&mut out, kind, rule.value, &facts, report),
             Some(why) => take_rule_cache(&mut out, kind, rule.value, why, &|_| true, report),
             // A rule that sizes otherwise than by its expansion gives no
             // value to compare a saved one with (#43).
             None if rule.sizing != PasteSizing::Expansion => {}
-            None => report_cache_differs(&doc.primitives.pads, kind, rule.value, report),
+            None => {
+                let pads = &doc.primitives.pads;
+                report_cache_differs(pads, kind, &|_| Some(rule.value), false, report);
+            }
         }
     }
     // The board-wide paste rule's no-paste sizing, where that rule is the
@@ -484,6 +503,8 @@ pub(crate) fn with_rule_cache<'a>(
         Some(why) => report_paste_rule_unused(doc, why, &|_| true, report),
     }
     take_tenting(&mut out, rules, report);
+    // What of the narrower rules that cover pads they cannot take (#50).
+    report_chosen_fields(&out, report);
     // A mask measured from the hole edge, held as an own value (#47).
     let count = out.doc.primitives.pads.len();
     for (i, values) in crate::board_hole_mask::take_hole_masks(&mut out.doc, report) {
@@ -512,7 +533,6 @@ fn take_tenting(out: &mut CachedPads<'_>, rules: &BoardRules, report: &mut Repor
         let read: &CachedPads<'_> = out;
         let unknown = |i: usize| tenting_unknown(read, i);
         report_rule_tenting_unused(&read.doc, board, "scoped", &unknown, report);
-        report_chosen_tenting_unread(read, report);
         let tenting: Vec<[Option<bool>; 2]> = (0..read.doc.primitives.pads.len())
             .map(|i| chosen_tenting(read, i))
             .collect();
@@ -599,26 +619,38 @@ fn report_rule_cache(kind: MaskKind, why: &str, used: usize, missing: usize, rep
 
 /// Report once the pads whose saved value of `kind` differs from the
 /// board's `value`, which they keep.
-fn report_cache_differs(pads: &[apcb::Pad], kind: MaskKind, value: MaskValue, report: &mut Report) {
-    let differ: Vec<&str> = pads
-        .iter()
-        .filter(|p| {
-            rule_cache(p, kind)
-                .and_then(length)
-                .is_some_and(|v| !same(v, value))
+/// Report once the pads whose saved value of `kind` differs from the value
+/// `expected` gives them (none: not judged), which they keep: the board's
+/// value, or with narrower rules (`of_rule`) the covering rule's (#50).
+pub(crate) fn report_cache_differs(
+    pads: &[apcb::Pad],
+    kind: MaskKind,
+    expected: &dyn Fn(usize) -> Option<MaskValue>,
+    of_rule: bool,
+    report: &mut Report,
+) {
+    let differ: Vec<&str> = (pads.iter().enumerate())
+        .filter(|(i, p)| {
+            let saved = rule_cache(p, kind).and_then(length);
+            saved.zip(expected(*i)).is_some_and(|(s, e)| !same(s, e))
         })
-        .map(|p| p.name.as_str())
+        .map(|(_, p)| p.name.as_str())
         .collect();
     if differ.is_empty() {
         return;
     }
     let name = kind_name(kind);
     let what = name.replace('_', " ");
+    let (against, used) = if of_rule {
+        ("the value of the rule that covers them", "the rule's value")
+    } else {
+        ("the board's value", "the board's value")
+    };
     let first = &differ[..differ.len().min(FIRST_PADS)];
     report.warn_detail(
         "pcb.rule_cache_differs",
         format!(
-            "{} pad(s) saved a {what} expansion from the board's rules that differs from the board's value (first: {}); the board's value is used",
+            "{} pad(s) saved a {what} expansion from the board's rules that differs from {against} (first: {}); {used} is used",
             differ.len(),
             first.join(", ")
         ),

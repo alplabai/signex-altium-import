@@ -16,7 +16,7 @@ use altium_format::pcb_rules::Rule;
 
 use crate::report::Report;
 
-pub(crate) use eval::{LayerClass, PadFacts, Position};
+pub(crate) use eval::{LayerClass, Owner, PadFacts, Position};
 
 /// Why a rule's scope gives no answer for a pad.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,9 @@ pub(crate) enum Skip {
     Unsupported(String),
     /// The evaluation reached a fact the pad cannot answer.
     Unresolved(&'static str),
+    /// The rule's `ENABLED` or `PRIORITY` (named) does not read: it may
+    /// apply, so it is a skip for every pad that reaches it.
+    Field(&'static str),
 }
 
 impl Skip {
@@ -35,13 +38,14 @@ impl Skip {
             Skip::Syntax(_) => "syntax",
             Skip::Unsupported(_) => "unsupported",
             Skip::Unresolved(_) => "unresolved",
+            Skip::Field(_) => "field",
         }
     }
 
     fn what(&self) -> &str {
         match self {
             Skip::Syntax(s) | Skip::Unsupported(s) => s.as_str(),
-            Skip::Unresolved(s) => *s,
+            Skip::Unresolved(s) | Skip::Field(s) => s,
         }
     }
 }
@@ -89,24 +93,6 @@ pub(crate) enum Choice {
     Undecided,
 }
 
-/// A rule's `ENABLED`: `None` when missing or not a boolean.
-fn enabled(rule: &Rule) -> Option<bool> {
-    let text = rule.params.get("ENABLED")?.trim().to_ascii_uppercase();
-    match text.as_str() {
-        "TRUE" | "T" | "1" | "YES" => Some(true),
-        "FALSE" | "F" | "0" | "NO" => Some(false),
-        _ => None,
-    }
-}
-
-/// A rule's `PRIORITY`: the integer part of the number in its text; `None`
-/// when missing, not a number, or below 1.
-fn priority(rule: &Rule) -> Option<i64> {
-    let value: f64 = rule.params.get("PRIORITY")?.trim().parse().ok()?;
-    let whole = value.trunc();
-    (whole.is_finite() && whole >= 1.0 && whole <= i64::MAX as f64).then_some(whole as i64)
-}
-
 /// The rules of one kind and how each pad's rule is chosen.
 pub(crate) struct RuleChoice {
     candidates: Vec<Candidate>,
@@ -117,37 +103,27 @@ pub(crate) struct RuleChoice {
 }
 
 impl RuleChoice {
-    /// The enabled rules of `kind` (compared trimmed, case-folded) in
-    /// `rules`, in ascending priority, ties in saved order. A rule whose
-    /// `ENABLED` or `PRIORITY` does not read is left out, reported; a
-    /// disabled one quietly.
-    pub(crate) fn new(rules: &[Rule], kind: &str, name: &'static str, report: &mut Report) -> Self {
+    /// The rules of `kind` (compared trimmed, case-folded) in `rules` that
+    /// are not disabled, in ascending priority, ties in saved order. A rule
+    /// whose `ENABLED` or `PRIORITY` does not read is a skip: at its
+    /// priority, or first when that is not known ([`Skip::Field`]). A
+    /// disabled one is dropped quietly.
+    pub(crate) fn new(rules: &[Rule], kind: &str, name: &'static str) -> Self {
         let mut candidates: Vec<(i64, Candidate)> = Vec::new();
         for (index, rule) in rules.iter().enumerate() {
-            let rule_kind = rule.params.str("RULEKIND").trim();
-            if !rule_kind.eq_ignore_ascii_case(kind) {
+            if !rule.is_kind(kind) {
                 continue;
             }
-            let rule_name = rule.params.string("NAME");
-            let field = match (enabled(rule), priority(rule)) {
+            let name = rule.params.string("NAME");
+            // A rule whose ENABLED or PRIORITY does not read may apply, and
+            // first when its priority is not known: it is a skip there.
+            let (at, scope) = match (rule.enabled_value(), rule.priority_value()) {
                 (Some(false), _) => continue,
-                (None, _) => "ENABLED",
-                (Some(true), None) => "PRIORITY",
-                (Some(true), Some(p)) => {
-                    let scope = compiled(rule.params.str("SCOPE1EXPRESSION"));
-                    let name = rule_name;
-                    candidates.push((p, Candidate { index, name, scope }));
-                    continue;
-                }
+                (None, p) => (p.unwrap_or(0), Compiled::Never(Skip::Field("ENABLED"))),
+                (Some(true), None) => (0, Compiled::Never(Skip::Field("PRIORITY"))),
+                (Some(true), Some(p)) => (p, compiled(rule.params.str("SCOPE1EXPRESSION"))),
             };
-            report.warn_detail(
-                "pcb.rule_scope_skipped",
-                format!(
-                    "the {} rule {rule_name:?} is not used: its {field} does not read",
-                    name.replace('_', " ")
-                ),
-                serde_json::json!({ "rule": rule_name, "kind": name, "reason": "field", "field": field }),
-            );
+            candidates.push((at, Candidate { index, name, scope }));
         }
         candidates.sort_by_key(|(p, _)| *p);
         let candidates: Vec<Candidate> = candidates.into_iter().map(|(_, c)| c).collect();
@@ -217,21 +193,35 @@ impl RuleChoice {
     }
 }
 
-/// What pad `p` of `doc` is, as a scope asks it.
-pub(crate) fn pad_facts(doc: &PcbDoc, p: &apcb::Pad) -> PadFacts {
+/// What each pad of `doc` is, as a scope asks it, by pad index; each
+/// component's designator and footprint name are read once.
+pub(crate) fn board_facts(doc: &PcbDoc) -> Vec<PadFacts> {
     fn named(s: &str) -> Option<String> {
         (!s.trim().is_empty()).then(|| s.to_string())
     }
-    let net = (p.common.net)
-        .and_then(|n| doc.nets.get(usize::from(n)))
-        .map(|n| named(n.as_str()));
-    let owner = (p.common.component)
-        .filter(|&c| usize::from(c) < doc.components.len())
-        .map(|c| {
-            let designator = crate::component_names::designator(doc, c);
-            let footprint = &doc.components[usize::from(c)].pattern;
-            (named(&designator), named(footprint))
-        });
+    let designators = crate::component_names::designators(doc);
+    let owners: Vec<Owner> = (doc.components.iter().zip(&designators))
+        .map(|(c, d)| Owner::Placed(named(d), named(&c.pattern)))
+        .collect();
+    (doc.primitives.pads.iter())
+        .map(|p| pad_facts(doc, p, &owners))
+        .collect()
+}
+
+/// What pad `p` of `doc` is, with `owners` the components' facts: a net
+/// or a component the board does not list is not known.
+fn pad_facts(doc: &PcbDoc, p: &apcb::Pad, owners: &[Owner]) -> PadFacts {
+    let net = (p.common.net).map(|n| {
+        let name = doc.nets.get(usize::from(n));
+        name.filter(|s| !s.trim().is_empty()).cloned()
+    });
+    let owner = match p.common.component {
+        None => Owner::Free,
+        Some(c) => {
+            let known = owners.get(usize::from(c)).cloned();
+            known.unwrap_or(Owner::Unknown)
+        }
+    };
     let (class, position) = layer_facts(p.common.layer);
     PadFacts {
         via: false,
