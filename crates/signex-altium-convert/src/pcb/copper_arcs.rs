@@ -7,7 +7,7 @@
 
 use altium_format::pcb as apcb;
 use signex_types::format::parse_pcb_layer;
-use signex_types::pcb::{PcbBoard, Point};
+use signex_types::pcb::PcbBoard;
 use signex_types::pcb_arc::TrackArc;
 use uuid::Uuid;
 
@@ -42,7 +42,8 @@ pub(super) fn add_copper_arc(
 }
 
 /// The board arcs for `a`, or why it has none: `zero_radius`,
-/// `unmapped_layer` or `zero_sweep` (its points meet in the board file).
+/// `unmapped_layer` or `zero_sweep` (two of its points are one once
+/// rounded to the importer's 10 nm, or the three are on a line).
 fn track_arcs(frame: &Frame, a: &apcb::Arc, layer: &str) -> Result<Vec<TrackArc>, &'static str> {
     let has_radius = a.radius.is_finite() && a.radius > 0.0;
     if !has_radius {
@@ -51,37 +52,36 @@ fn track_arcs(frame: &Frame, a: &apcb::Arc, layer: &str) -> Result<Vec<TrackArc>
     if parse_pcb_layer(layer).is_none() {
         return Err("unmapped_layer");
     }
-    // A full circle: two halves, from the start round to the far side and
-    // back. Otherwise one arc along the source's sweep.
-    let turns: Vec<(f64, f64)> = if is_full(a.start, a.end) {
-        vec![
-            (a.start, a.start + 180.0),
-            (a.start + 180.0, a.start + 360.0),
-        ]
+    let full = is_full(a.start, a.end);
+    let sweep = if full {
+        360.0
     } else {
-        let sweep = (a.end - a.start).rem_euclid(360.0);
-        vec![(a.start, a.start + sweep)]
+        (a.end - a.start).rem_euclid(360.0)
     };
     let at = |angle: f64| frame.world(on_arc(a.center, a.radius, angle));
-    let arcs: Vec<TrackArc> = turns
-        .iter()
-        .map(|&(from, to)| TrackArc {
-            uuid: Uuid::new_v4(),
-            start: at(from),
-            mid: at((from + to) / 2.0),
-            end: at(to),
-            width: mm(a.width),
-            layer: layer.to_string(),
-            net: net_number(a.common.net),
-            locked: false,
-            end_cap: Default::default(),
-        })
-        .collect();
-    // The board file keeps whole nanometres: points closer than one would
-    // meet there, and the arc would have no circle.
-    let meet = |p: Point, q: Point| (p.x - q.x).hypot(p.y - q.y) < 1e-6;
-    let flat = |t: &TrackArc| meet(t.start, t.mid) || meet(t.mid, t.end) || meet(t.start, t.end);
-    if arcs.iter().any(|arc| flat(arc) || arc.sweep().is_none()) {
+    let track = |from: f64, to: f64| TrackArc {
+        uuid: Uuid::new_v4(),
+        start: at(from),
+        mid: at((from + to) / 2.0),
+        end: at(to),
+        width: mm(a.width),
+        layer: layer.to_string(),
+        net: net_number(a.common.net),
+        locked: false,
+        end_cap: Default::default(),
+    };
+    let one = track(a.start, a.start + sweep);
+    // A full circle, or a nearly full arc whose ends are one point once
+    // rounded to 10 nm while its middle is not: two halves of its sweep.
+    let closes = one.start == one.end && one.mid != one.start;
+    let arcs = if full || closes {
+        let half = a.start + sweep / 2.0;
+        vec![track(a.start, half), track(half, a.start + sweep)]
+    } else {
+        vec![one]
+    };
+    let flat = |t: &TrackArc| t.start == t.mid || t.mid == t.end || t.start == t.end;
+    if arcs.iter().any(|t| flat(t) || t.sweep().is_none()) {
         return Err("zero_sweep");
     }
     Ok(arcs)
@@ -142,6 +142,23 @@ mod tests {
         (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6
     }
 
+    /// A sweep or radius recomputed from points rounded to 10 nm on a
+    /// 2.54 mm radius is off by up to about 4e-6.
+    const ROUNDED: f64 = 1e-5;
+
+    /// The one board arc of `doc`'s one copper arc (centre (500, 500),
+    /// radius 100 mil), with no report, and its middle at `mid` degrees.
+    fn one_arc_with_mid(doc: &PcbDoc, mid: f64) -> signex_types::pcb_arc::TrackArc {
+        let (board, report) = converted(doc);
+        assert!(flattened(&report).is_empty());
+        let [a] = board.free.arcs.as_slice() else {
+            panic!("{:?}", board.free.arcs)
+        };
+        let want = world_of(doc, on_arc(Pt::new(500.0, 500.0), 100.0, mid));
+        assert!(near(a.mid, want), "{:?} vs {want:?}", a.mid);
+        a.clone()
+    }
+
     /// #76: a quarter arc on top copper is one board arc of its net and
     /// width through the source arc's start, middle and end, and no
     /// segments; it survives a write and a read.
@@ -161,8 +178,8 @@ mod tests {
         assert_eq!((a.layer.as_str(), a.net), ("TopCopper", 1));
         assert!((a.width - 0.254).abs() < 1e-9);
         let sweep = a.sweep().expect("a circle");
-        assert!((sweep.sweep.abs() - PI / 2.0).abs() < 1e-9);
-        assert!((sweep.radius - 2.54).abs() < 1e-9);
+        assert!((sweep.sweep.abs() - PI / 2.0).abs() < ROUNDED);
+        assert!((sweep.radius - 2.54).abs() < ROUNDED);
 
         let text = SnxPcb::new(board).write_string().unwrap();
         let back = SnxPcb::parse(&text).unwrap().board;
@@ -170,8 +187,47 @@ mod tests {
             panic!("{:?}", back.free.arcs)
         };
         let sweep = b.sweep().expect("a circle");
-        assert!((sweep.sweep.abs() - PI / 2.0).abs() < 1e-6);
+        assert!((sweep.sweep.abs() - PI / 2.0).abs() < ROUNDED);
         assert_eq!((b.layer.as_str(), b.net), ("TopCopper", 1));
+    }
+
+    /// Review of #76: arcs past a half turn and across 0° keep their
+    /// middle; 0→359.9° is still one arc.
+    #[test]
+    fn long_and_wrapping_arcs_keep_their_middle() {
+        for (start, end, mid, sweep) in [
+            (0.0, 270.0, 135.0, 1.5 * PI),
+            (300.0, 60.0, 0.0, 2.0 * PI / 3.0),
+            (0.0, 359.9, 179.95, 359.9_f64.to_radians()),
+        ] {
+            let mut doc = two_layer();
+            doc.primitives.arcs.push(arc(Layer::TOP, 100.0, start, end));
+            let a = one_arc_with_mid(&doc, mid);
+            let turn = a.sweep().expect("a circle").sweep.abs();
+            assert!((turn - sweep).abs() < 1e-4, "{start}→{end}: {turn}");
+        }
+    }
+
+    /// Review of #76: a nearly full arc whose ends are one point once
+    /// rounded to 10 nm (0→359.999° of a 10 mil radius: 4.4 nm apart) is
+    /// two halves of its sweep, not flattened.
+    #[test]
+    fn a_nearly_full_arc_whose_ends_round_together_is_two_halves() {
+        let mut doc = two_layer();
+        doc.primitives
+            .arcs
+            .push(arc(Layer::TOP, 10.0, 0.0, 359.999));
+        let (board, report) = converted(&doc);
+        assert!(flattened(&report).is_empty());
+        assert!(board.segments.is_empty());
+        let [a, b] = board.free.arcs.as_slice() else {
+            panic!("{:?}", board.free.arcs)
+        };
+        assert_eq!(a.start, b.end);
+        assert!(near(a.end, b.start));
+        let at = |deg: f64| world_of(&doc, on_arc(Pt::new(500.0, 500.0), 10.0, deg));
+        let quarter = 359.999 / 4.0;
+        assert!(near(a.mid, at(quarter)) && near(b.mid, at(3.0 * quarter)));
     }
 
     /// A full circle is two half arcs, each turning half way round, the
@@ -188,7 +244,7 @@ mod tests {
         };
         for half in [a, b] {
             let sweep = half.sweep().expect("a circle");
-            assert!((sweep.sweep.abs() - PI).abs() < 1e-9);
+            assert!((sweep.sweep.abs() - PI).abs() < ROUNDED);
         }
         assert!(near(a.end, b.start) && near(b.end, a.start));
         let at = |deg: f64| world_of(&doc, on_arc(Pt::new(500.0, 500.0), 100.0, deg));
@@ -213,12 +269,13 @@ mod tests {
         assert_eq!(a.layer, "BottomCopper");
         let at = |deg: f64| world_of(&doc, on_arc(Pt::new(1000.0, 2000.0), 50.0, deg));
         assert!(near(a.start, at(0.0)) && near(a.end, at(90.0)));
+        assert!(near(a.mid, at(45.0)));
     }
 
     /// Where no board arc can be written, the arc is cut into segments as
     /// before and the report names why: a layer Signex does not have, no
-    /// radius, or a sweep so small that its points meet in whole
-    /// nanometres (1e-5° of a 100 mil radius is under 1 nm).
+    /// radius, or a sweep so small that its points are one once rounded to
+    /// 10 nm (1e-5° of a 100 mil radius is under 5 nm end to end).
     #[test]
     fn arcs_with_no_board_arc_are_segments_with_the_reason() {
         let mut doc = PcbDoc::default();

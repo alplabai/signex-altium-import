@@ -42,9 +42,9 @@ keep their meaning.
 
 `track_ends` is a self-check of a single converted board (`.PcbDoc`
 input), `null` otherwise: `{ "total", "on_own_net_pad",
-"on_other_net_pad" }`, counting the ends of tracks and copper arcs that
-land on a netted pad with copper on their layer. Ends on another net's pad should be about
-zero; many mean pads were placed wrong.
+"on_other_net_pad" }`, counting the ends of tracks and copper arcs
+that land on a netted pad with copper on their layer. Ends on another
+net's pad should be about zero; many mean pads were placed wrong.
 
 ## Library converter contract
 

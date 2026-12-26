@@ -56,7 +56,7 @@ use geometry::{arc_points, outline};
 pub(crate) use layers::LayerNames;
 use planes::{cut_planes, plane_pours};
 pub(crate) use zones::zone;
-use zones::{pour, report_island_measure};
+use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
 
 /// The footprint id of the holder a free pad (one in no component) gets.
 const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
@@ -399,6 +399,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         .max()
         .unwrap_or(0)
         .max(0);
+    let mut necks = 0;
     for poly in &doc.polygons {
         let pts: Vec<Point> = outline(&poly.vertices)
             .into_iter()
@@ -414,6 +415,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 "hatched polygon pour imported as a solid pour",
             );
         }
+        necks += usize::from(removes_necks(poly));
         board.zones.push(pour(
             doc,
             poly,
@@ -424,13 +426,12 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         ));
     }
     report_island_measure(&board.zones, report);
-    board.zones.extend(plane_pours(
-        doc,
-        &names,
-        &board.outline,
-        &split_planes,
-        report,
-    ));
+    report_neck_removal(necks, report);
+    let planes = plane_pours(doc, &names, &board.outline, &split_planes, report);
+    // The plane pours themselves, for their voids: a polygon pour on a
+    // plane layer comes first in the zones but is not the plane.
+    let plane_ids: Vec<Uuid> = planes.iter().map(|z| z.uuid).collect();
+    board.zones.extend(planes);
 
     for r in &p.regions {
         report_odd_flag(ODD_FLAG, "region", &r.common, report);
@@ -475,7 +476,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     for owed in pending {
         place_copper(owed, &placed, &mut board, report);
     }
-    cut_planes(doc, &names, voids, &mut board, report);
+    cut_planes(doc, &names, voids, &plane_ids, &mut board, report);
     // Openings regions and custom mask shapes draw replace the computed
     // ones (#45), before any opening is reported.
     apply_drawn(&placed, &mut board, report);
