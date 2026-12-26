@@ -459,6 +459,158 @@ fn a_pad_mask_expansion_of_its_own_is_kept_and_reported() {
     assert!(codes(&report).contains(&"footprint.pad_mask_margin_board_rule"));
 }
 
+/// #44: a plated library pad whose bottom copper differs from its top is
+/// refused (a footprint pad has one size), so its bottom value is never
+/// judged on a size the footprint does not keep.
+#[test]
+fn a_plated_pad_whose_bottom_copper_differs_is_refused() {
+    let (fp, report) = convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[1];
+        pad.common.layer = Layer::MULTI_LAYER;
+        (pad.hole, pad.plated) = (10.0, true);
+        (pad.size_top, pad.size_bottom) = (Pt::new(40.0, 60.0), Pt::new(20.0, 40.0));
+        pad.mask_expansion = Some(-12.0);
+        pad.mask_expansion_bottom = Some(1.0);
+    });
+    assert!(fp.is_none());
+    let refused = (report.items().iter())
+        .find(|i| i.code == "footprint.not_written" && i.detail["footprint"] == "Four pads")
+        .expect("refused");
+    assert!(
+        refused.message.contains("bottom copper of another size"),
+        "{}",
+        refused.message
+    );
+}
+
+/// #44: an unplated hole may keep smaller copper on its bottom than on its
+/// top (it is written: copper no larger than the hole). The source's
+/// bottom is judged on its own bottom copper, the footprint pad on the top
+/// size it keeps. Hole 50 mil, top 40 mil at -12 (16 mil open), bottom
+/// 20 mil at +1 (22 mil open): both open, grown by other values. Judged on
+/// the bottom copper alone, the footprint pad's -12 would close 20 mil, and
+/// the bottom would read as lost.
+#[test]
+fn an_unplated_pad_bottom_value_is_judged_on_each_side_own_copper() {
+    let unplated = |top: f64, bottom: f64| {
+        written(convert_with("Four pads", |f| {
+            let pad = &mut f.primitives.pads[1];
+            pad.common.layer = Layer::MULTI_LAYER;
+            (pad.hole, pad.plated) = (50.0, false);
+            (pad.size_top, pad.size_bottom) = (Pt::new(40.0, 40.0), Pt::new(20.0, 20.0));
+            pad.mask_expansion = Some(top);
+            pad.mask_expansion_bottom = Some(bottom);
+        }))
+    };
+    let (fp, report) = unplated(-12.0, 1.0);
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(-0.3048));
+    assert!(codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
+    assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_lost"));
+    // The other side: the source's -12 mil closes its 20 mil bottom, which
+    // the footprint pad's +1 opens. Judged on the top size, the source's
+    // -12 would leave 16 mil open, and the bottom would read as grown.
+    let (_, report) = unplated(1.0, -12.0);
+    let lost = (report.items().iter())
+        .find(|i| i.code == "footprint.pad_mask_bottom_lost")
+        .expect("lost");
+    assert_eq!(lost.detail["outcome"], "opened");
+    assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
+}
+
+/// #47: a round drilled library pad whose mask is measured from its hole
+/// (30 mil, +2 mil) on 60 mil copper takes the margin that grows it to the
+/// 34 mil disk, -13 mil; a rectangle keeps its own value, reported.
+#[test]
+fn a_library_pad_mask_from_the_hole_is_held_on_a_circle() {
+    let from_hole = |shape: apcb::PadShape| {
+        convert_with("Four pads", |f| {
+            let pad = &mut f.primitives.pads[1];
+            pad.common.layer = Layer::MULTI_LAYER;
+            (pad.hole, pad.plated) = (30.0, true);
+            (pad.shape_top, pad.shape_bottom) = (shape, shape);
+            let size = Pt::new(60.0, 60.0);
+            (pad.size_top, pad.size_mid, pad.size_bottom) = (size, size, size);
+            // One size and shape on every layer, as a library pad must be
+            // (shape code 1 round, 2 rectangle).
+            pad.layers = None;
+            let code = if shape == apcb::PadShape::Round { 1 } else { 2 };
+            pad.shape_codes = [code; 3];
+            pad.mask_mode = Some(2);
+            pad.mask_expansion = Some(2.0);
+            pad.mask_from_hole = true;
+        })
+    };
+    let (fp, report) = written(from_hole(apcb::PadShape::Round));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(-0.3302));
+    assert!(!codes(&report).contains(&"footprint.pad_mask_from_hole"));
+    let (fp, report) = written(from_hole(apcb::PadShape::Rect));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(0.0508));
+    assert!(codes(&report).contains(&"footprint.pad_mask_from_hole"));
+}
+
+/// #47: a held library pad is judged on the one size it keeps, the top.
+/// An unplated 70 mil hole with 60 mil top and 50 mil bottom copper, +2
+/// mil: the disk is 74 mil on both faces, and the footprint pad's margin,
+/// +7 mil on its 60 mil, opens 74 mil on both: nothing to say.
+#[test]
+fn a_held_library_pad_is_judged_on_the_size_it_keeps() {
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[1];
+        pad.common.layer = Layer::MULTI_LAYER;
+        (pad.hole, pad.plated) = (70.0, false);
+        (pad.shape_top, pad.shape_bottom) = (apcb::PadShape::Round, apcb::PadShape::Round);
+        (pad.size_top, pad.size_bottom) = (Pt::new(60.0, 60.0), Pt::new(50.0, 50.0));
+        pad.mask_mode = Some(2);
+        pad.mask_expansion = Some(2.0);
+        pad.mask_from_hole = true;
+    }));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(0.1778));
+    let said = |c: &&str| c.starts_with("footprint.pad_mask_from_hole");
+    assert!(!codes(&report).iter().any(said));
+}
+
+/// #44: a footprint pad has one solder mask margin, the top one; a
+/// separate bottom value that differs is reported, an equal one is not.
+#[test]
+fn a_pad_separate_bottom_mask_value_is_reported_not_carried() {
+    // Pad 1 drilled, top +2 mil kept, a separate bottom value.
+    let drilled = |bottom: f64| {
+        written(convert_with("Four pads", |f| {
+            let pad = &mut f.primitives.pads[1];
+            pad.common.layer = Layer::MULTI_LAYER;
+            (pad.hole, pad.plated) = (10.0, true);
+            pad.mask_expansion = Some(2.0);
+            pad.mask_expansion_bottom = Some(bottom);
+        }))
+    };
+    // Both open, grown by different values.
+    let (fp, report) = drilled(-3.0);
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(0.0508));
+    assert!(codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
+    assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_lost"));
+    // The bottom value closes it; the footprint pad opens it.
+    let (_, report) = drilled(-1000.0);
+    assert!(codes(&report).contains(&"footprint.pad_mask_bottom_lost"));
+    assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
+    let bottom_said = |report: &Report| {
+        codes(report)
+            .iter()
+            .any(|c| c.starts_with("footprint.pad_mask_bottom"))
+    };
+    // Equal values say nothing.
+    let (_, report) = drilled(2.0);
+    assert!(!bottom_said(&report));
+    // A surface pad on the bottom takes its bottom value as its margin.
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[1];
+        (pad.common.layer, pad.hole) = (Layer::BOTTOM, 0.0);
+        pad.mask_expansion = Some(2.0);
+        pad.mask_expansion_bottom = Some(-3.0);
+    }));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(-0.0762));
+    assert!(!bottom_said(&report));
+}
+
 #[test]
 fn a_pad_whose_own_mask_expansion_removes_its_mask_lists_no_mask() {
     let (fp, report) = written(convert_with("Four pads", |f| {

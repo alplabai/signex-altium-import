@@ -387,6 +387,103 @@ Pads under paste regions carry mode 2 and a value far below minus half the
 pad (-99999 mil, -1000 mm), which removes their own paste. Older blocks
 too short to hold offset 102 read as following the rule.
 
+A pad on its own mask settings (mode 2) may measure its solder mask from
+its hole edge (#47): bit 0x01 of the byte at offset 125. Its opening is
+then a disk of the hole's diameter plus twice its expansion, whatever its
+copper; under the rule the bit is ignored, and a block too short to hold
+the byte reads as clear.
+
+- **Open:** the offset, the bit and its meaning come from one read, not
+  yet from a capture with its fab outputs. If they mean something else, a
+  manual round drilled pad with the bit set gets its mask opening sized to
+  a disk the source does not open (or other pads are reported for
+  nothing), and a pad that does measure from its hole keeps its copper's
+  opening.
+- **Open:** a slot or a square hole measured from its edge is taken to open
+  the hole's own shape grown by the expansion, not a disk; no read shows
+  it. Such a pad is not held, and is reported.
+- **Open:** a separate bottom value (#44) on such a pad is taken to grow
+  the bottom face's disk, as the top value grows the top one; no read
+  shows it.
+
+A pad on its own mask settings (mode 2) may keep a separate bottom solder
+mask expansion (#44): a flag byte at offset 120 (nonzero = set) and the
+bottom value, an `i32` coordinate, at 121. With the flag set, the bottom
+face uses that value in place of the one at 90; with it clear, under the
+rule, or in a block too short to hold both, the bottom takes the top
+value.
+
+- **Open:** the two offsets and the flag's meaning come from the issue's
+  description, not from a sample: no pad read so far sets the flag. If
+  they mean something else, a pad whose byte at 120 is nonzero has its
+  bottom opening sized by four unrelated bytes, or a real bottom value is
+  missed and the bottom is sized from the top value.
+- **Open:** a solder mask rule's own separate bottom value is assumed to
+  be its `EXPANSIONBOTTOM` when `USESEPARATEEXPANSIONS` is set (the
+  fields that choose the bottom tenting, "Design rules"). It is read only
+  to report that it differs from the top value
+  (`pcb.mask_rule_bottom_unheld`); it is not applied, so a pad that
+  follows such a rule has its bottom opening sized from the rule's top
+  value.
+
+**Custom mask shapes.** `CustomMaskShapes/Data` holds one record per pad
+whose paste or solder mask opening a shape of its own replaces (#45).
+`PRIMITIVEINDEX` is the pad's place in the board's pad list, from 0.
+Each slot `SPM<n>.` (or, when no `SPM0.` key exists, the older `S<n>.`)
+has `LAYER` (`TOPPASTE`, `BOTTOMPASTE`, `TOPSOLDER`, `BOTTOMSOLDER`),
+`SHAPE` (`ROUND`, `RECTANGLE`, `OCTAGONAL`, `ROUNDEDRECTANGLE`,
+`CUSTOM`), `XSIZE` and `YSIZE` (1/10000 mil), `CRPCT` (corner percent,
+missing reads 50, clamped to 0..100), and `XOFFSET`, `YOFFSET` (absent
+reads 0); slots are read for n = 0, 1, … while `LAYER` names one of the
+four. A slot replaces the pad's opening on its layer: a paste or solder
+mask region linked to the pad on that layer (its `PADINDEX`, the pad's
+record from 1 as for copper regions, 0 no link) is the opening; with
+none, the source opens
+nothing there. The slot's own shape is not drawn: a reference toolkit can
+draw it, but the source's outputs do not.
+
+- **Open:** that the stream is a run of `[u32 len][params]` records, as
+  the other text streams are, is assumed; no sample holds it. If it is
+  framed otherwise, it does not read and is reported
+  (`pcb.mask_shapes_unread`), and the pads keep their openings.
+- **Open:** a paste or solder mask region's `PADINDEX` is read the way a
+  copper region's is: the pad's record in the board's pad stream, from 1,
+  with 0 no link (`Pad::record`, `Region::pad_record`). That reading was
+  measured on one board's copper regions ("Copper regions linked to a
+  pad") and is assumed for opening regions, not proven by a capture of
+  one. The pad must lie under the region to be linked; a wrong
+  reading leaves a region unlinked (reported) or, where another pad
+  happens to lie under it, links the wrong pad, whose paste opening it
+  then replaces.
+
+### Copper regions linked to a pad
+
+On a board, a copper region's `PADINDEX` names its pad by record: the
+pad's place among the records of the board's pad stream (`Pads6`), from
+1 (`Pad::record`, `Region::pad_record`). Measured on one board: all 66 of
+its custom pads are top-layer kind-0 regions in no component, with no
+holes and nothing after their corners, and each region's `PADINDEX`
+names, by record, a placeholder pad whose centre lies in the region
+(66/66). The conversion gives that pad the region as its outline (#48),
+in a placed footprint before searching by place.
+
+- **Open:** measured on one board only, whose pads are all in one pad
+  stream in one order. A board that stores pads otherwise (another stream,
+  or records the reader skips) would make the record name another pad; the
+  pad must still be a surface pad on the region's layer that the region
+  covers, else the region stays copper, reported.
+- With a custom mask shape on its face, a linked solder mask region is
+  the opening, as a paste one is: the pad lists no mask layer there.
+- **Open:** what a solder mask region linked to a pad does to the opening
+  when no custom mask shape names that face is not known; the mask is left
+  as computed. If the source opens the region in place of the computed
+  mask, the board opens both: the region as a drawing and the computed
+  opening.
+- A region whose `PADINDEX` names a pad the board does not have is drawn
+  nowhere by the source, and is not imported.
+- **Open:** the units of a `CUSTOM` slot's sizes; the slot is not drawn,
+  so only whether a region is drawn there is read.
+
 **Design rules.** `Rules6/Data` holds one record per rule: a `u16`, a
 `u32` length, then that many bytes of `|KEY=VALUE` text ending in a NUL.
 `RULEKIND` names the kind (`SolderMaskExpansion`, `PasteMaskExpansion`,
@@ -421,10 +518,49 @@ and `SOLDERMASKFROMHOLE` are not.
 - **Open:** what the `u16` counts. It differs by kind in the sample (13 for
   the mask rule, 14 for paste, 62 for the first rule); the kind is read
   from `RULEKIND`, not from it.
-- **Open:** how a rule with separate top and bottom mask values, a
-  percentage paste value or `ISTENTINGBOTTOM` is stored; none is in the
-  sample. Only `EXPANSION` is read as the value; the tenting of each face
-  is carried to the pads that follow the rule (#41).
+- **Open:** how a rule with separate top and bottom mask values or
+  `ISTENTINGBOTTOM` is stored; none is in the sample. A solder mask
+  rule's value is its `EXPANSION`; the tenting of each face is carried to
+  the pads that follow the rule (#41). The paste rule's `PERCENT` and
+  `USEPASTE` are read too (below).
+
+The paste rule's fields are `EXPANSION`, `PERCENT` and `USEPASTE` (#43).
+`USEPASTE` false gives the pads it covers no paste; so does an
+`EXPANSION` at or below -1000 mm (-39370.0787 mil, within 1e-3 mil, as a
+value set in mm is saved in whole 1/10000 mil and -1000 mm reads back
+about 4e-5 mil above it),
+which both no-paste values pads under paste regions carry (-99999 mil and
+-1000 mm, "Pad mask and paste expansion") reach and no real expansion
+does. A no-paste rule's own value never becomes the board's: the board's
+paste value is then no expansion, and each following pad is closed on its
+own. A `PERCENT` that reads (a number, `%` allowed) sizes each opening to
+`1 + p / 100` times its copper's area, and -100 or less closes it. An
+empty field is not set; one that does not read is reported and read as
+not set. The sample's paste rule has none of `PERCENT` or `USEPASTE`.
+
+- **Open:** the field names, and that `PERCENT` holds the percent itself
+  (rather than switching `EXPANSION` to a percent), come from the issue's
+  description, not from a sample. If `PERCENT` is a switch, a rule's
+  percent is read as its number (`PERCENT=TRUE` does not read and is
+  reported) and its expansion is taken as a length: pads get the wrong
+  paste opening.
+- **Open:** a rule expansion at or below -1000 mm as "no paste" is
+  assumed from the two no-paste values pads carry. If the source reads
+  such a rule as a plain (very negative) expansion, the result is the
+  same (no paste). If a third no-paste form exists above -1000 mm, a rule
+  using it is read as a large shrink: its pads keep a paste layer sized
+  by that value, which may or may not close them.
+- **Open:** the growth is rounded per side to the file's unit (1/10000
+  mil, ties to even), from copper sizes already rounded to 10 nm, and the
+  value is then written rounded to 10 nm, so the step that shows is
+  10 nm. If the source rounds otherwise (the growth on each axis before
+  halving, or to another unit), each opening is off by up to one such
+  step per side.
+- **Open:** a pad of its own outline (a region shaped it) cannot take the
+  percent: Signex keeps such a pad's opening as its outline, so its paste
+  stays the copper outline, the whole percent lost (reported pad by pad,
+  `pcb.paste_percent_not_carried`). A Signex opening that follows a
+  custom pad's grown outline would carry it.
 - **Open:** that the bottom face's tenting follows the same copy rule as
   its value (the top's, unless the rule keeps a separate bottom value) is
   assumed from the issue's description, not proven from a sample. If it

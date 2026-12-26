@@ -218,8 +218,9 @@ pub struct Pad {
     /// Top-layer corner radius, percent of the shorter side's half.
     pub corner_radius_pct: u8,
     /// The pad's place among all records of its primitive stream, from 1
-    /// (0 when not read from a stream). A library region's `PADINDEX`
-    /// names its pad by this number ([`Region::pad_record`]).
+    /// (0 when not read from a stream): in a library footprint's stream,
+    /// or in a board's pad stream. A region's `PADINDEX` names its pad by
+    /// this number ([`Region::pad_record`]).
     pub record: usize,
     /// The pad's own paste expansion in mils (negative shrinks the
     /// opening); `None` when it follows the design rule.
@@ -239,6 +240,15 @@ pub struct Pad {
     /// trusted value is stored.
     pub paste_rule_cache: Option<f64>,
     pub mask_rule_cache: Option<f64>,
+    /// The pad's own bottom solder mask expansion in mils, when it is on
+    /// its own mask settings and keeps a separate bottom value (flag at
+    /// offset 120, value at 121, #44); `None` otherwise, when the bottom
+    /// takes [`Pad::mask_expansion`].
+    pub mask_expansion_bottom: Option<f64>,
+    /// The pad's solder mask is measured from its hole edge (#47): on its
+    /// own mask settings, bit 0x01 of the byte at offset 125. The opening
+    /// is then a disk of the hole's diameter plus twice the expansion.
+    pub mask_from_hole: bool,
     /// The shape codes of the main block as stored: top, mid, bottom.
     pub shape_codes: [u8; 3],
     /// The per-layer block, when the pad has one that reads whole.
@@ -325,10 +335,12 @@ pub struct Region {
 
 impl Region {
     /// The pad this region is part of, as [`Pad::record`]: `PADINDEX`
-    /// counts every record of the footprint's primitive stream from 1. In
-    /// the libraries checked so far it always names a pad the region
-    /// touches. `Ok(None)` with no link (absent, or 0); `Err` with the text
-    /// of a negative or unreadable one.
+    /// counts every record of a library footprint's primitive stream from
+    /// 1, or on a board the records of its pad stream from 1 (measured on
+    /// one board's copper regions and assumed for its paste and solder mask
+    /// regions, `docs/FORMAT_NOTES.md`). In the files checked so far it
+    /// always names a pad the region touches. `Ok(None)` with no link
+    /// (absent, or 0); `Err` with the text of a negative or unreadable one.
     pub fn pad_record(&self) -> std::result::Result<Option<usize>, String> {
         let Some(raw) = self.params.get("PADINDEX") else {
             return Ok(None);
@@ -512,6 +524,8 @@ pub struct PcbDoc {
     pub primitives: Primitives,
     pub layer_kinds: HashMap<u8, LayerKind>,
     pub rules: crate::pcb_rules::Rules,
+    /// The pads' custom mask shapes (`CustomMaskShapes/Data`, #45).
+    pub mask_shapes: crate::pcb_mask_shapes::MaskShapes,
 }
 
 impl PcbDoc {
@@ -549,6 +563,9 @@ impl PcbDoc {
         let layer_kinds = layer_kinds(c.stream_opt("LayerKindMapping/Data")?.as_deref());
         // Optional: a fault here marks the rules unread, not the board.
         let rules = crate::pcb_rules::rules_read(c.stream_opt("Rules6/Data"));
+        // Optional too: a fault is counted, the pads left as they are.
+        let mask_shapes =
+            crate::pcb_mask_shapes::mask_shapes_read(c.stream_opt("CustomMaskShapes/Data"));
         Ok(Self {
             board,
             nets,
@@ -557,6 +574,7 @@ impl PcbDoc {
             primitives: prims,
             layer_kinds,
             rules,
+            mask_shapes,
         })
     }
 
@@ -965,6 +983,8 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         mask_mode: main.get(MASK_MODE_AT).copied(),
         paste_rule_cache: expansion_in_mode(main, PASTE_MODE_AT, PASTE_VALUE_AT, MODE_RULE),
         mask_rule_cache: expansion_in_mode(main, MASK_MODE_AT, MASK_VALUE_AT, MODE_RULE),
+        mask_expansion_bottom: manual_bottom_mask_expansion(main),
+        mask_from_hole: manual_mask_from_hole(main),
         shape_codes,
         ..Default::default()
     };
@@ -1002,6 +1022,37 @@ fn manual_mask_expansion(main: &[u8]) -> Option<f64> {
     expansion_in_mode(main, MASK_MODE_AT, MASK_VALUE_AT, MODE_MANUAL)
 }
 
+/// Offsets in the pad main block of the "separate bottom mask" flag byte
+/// and the bottom solder mask expansion it switches on (#44). Layout:
+/// `docs/FORMAT_NOTES.md`, "Pad mask and paste expansion".
+const MASK_BOTTOM_FLAG_AT: usize = 120;
+const MASK_BOTTOM_VALUE_AT: usize = 121;
+
+/// The pad's own bottom solder mask expansion in mils: a pad on its own
+/// mask settings (mode 2 at 102) whose flag at 120 is set (nonzero), the
+/// value an `i32` coordinate at 121. `None` otherwise, under the rule, or
+/// in a block too short to hold either.
+fn manual_bottom_mask_expansion(main: &[u8]) -> Option<f64> {
+    if *main.get(MASK_MODE_AT)? != MODE_MANUAL || *main.get(MASK_BOTTOM_FLAG_AT)? == 0 {
+        return None;
+    }
+    let at = MASK_BOTTOM_VALUE_AT;
+    let raw: [u8; 4] = main.get(at..at + 4)?.try_into().ok()?;
+    Some(f64::from(i32::from_le_bytes(raw)) / 10_000.0)
+}
+
+/// Offset in the pad main block of the byte whose bit 0x01 says the solder
+/// mask is measured from the hole edge (#47).
+const MASK_FROM_HOLE_AT: usize = 125;
+
+/// Whether a pad on its own mask settings (mode 2 at 102) measures its
+/// solder mask from its hole edge; false under the rule or in a block too
+/// short to hold the byte.
+fn manual_mask_from_hole(main: &[u8]) -> bool {
+    main.get(MASK_MODE_AT) == Some(&MODE_MANUAL)
+        && main.get(MASK_FROM_HOLE_AT).is_some_and(|b| b & 0x01 != 0)
+}
+
 /// The expansion at `value_at` in mils when the mode byte at `mode_at` is
 /// `mode`; `None` otherwise or in a block too short to hold either.
 fn expansion_in_mode(main: &[u8], mode_at: usize, value_at: usize, mode: u8) -> Option<f64> {
@@ -1027,17 +1078,17 @@ fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     }
     let mid_shapes = r.take(29, "mid shapes")?.to_vec();
     r.skip(1, "reserved")?;
+    // Held until the block reads whole: a block cut short leaves the pad
+    // as its main block has it (#39).
     let code = r.u8("hole shape")?;
-    pad.hole_shape = match code {
+    let hole_shape = match code {
         1 => HoleShape::Square,
         2 => HoleShape::Slot,
         _ => HoleShape::Round,
     };
-    // Read as round, and said: no file read so far shows another code.
-    pad.hole_shape_unknown = (code > 2).then_some(code);
-    pad.slot_length = coord(&mut r, "slot length")?;
+    let slot_length = coord(&mut r, "slot length")?;
     // Kept as read, a value that is not finite included: the caller judges.
-    pad.hole_rotation = r.f64("hole rotation")?;
+    let hole_rotation = r.f64("hole rotation")?;
     let mut offsets = Vec::with_capacity(64);
     for _ in 0..64 {
         offsets.push(coord(&mut r, "offset")?);
@@ -1045,6 +1096,11 @@ fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
     let has_alt = r.u8("alt shapes present")? != 0;
     let alt: Vec<u8> = r.take(32, "alt shapes")?.to_vec();
     let radius: Vec<u8> = r.take(32, "corner radius")?.to_vec();
+    pad.hole_shape = hole_shape;
+    // Read as round, and said: no file read so far shows another code.
+    pad.hole_shape_unknown = (code > 2).then_some(code);
+    pad.slot_length = slot_length;
+    pad.hole_rotation = hole_rotation;
     if has_alt && alt[0] == 9 {
         pad.shape_top = PadShape::RoundedRect;
         pad.corner_radius_pct = radius[0];
@@ -1279,6 +1335,46 @@ mod tests {
         assert!(!pad.paste_removed(Pt::new(20.0, 40.0)));
     }
 
+    /// #47: bit 0x01 at 125 measures a manual pad's mask from its hole; the
+    /// rule's mode, a clear bit, other bits alone, or a short block do not.
+    #[test]
+    fn a_manual_pad_measures_its_mask_from_the_hole_by_a_bit() {
+        let mut main = vec![0u8; 126];
+        main[102] = 2;
+        assert!(!manual_mask_from_hole(&main), "clear");
+        main[125] = 0x01;
+        assert!(manual_mask_from_hole(&main));
+        main[125] = 0xFE;
+        assert!(!manual_mask_from_hole(&main), "other bits");
+        main[125] = 0x03;
+        assert!(manual_mask_from_hole(&main));
+        main[102] = 1;
+        assert!(!manual_mask_from_hole(&main), "rule mode");
+        main[102] = 2;
+        assert!(!manual_mask_from_hole(&main[..125]), "short");
+    }
+
+    /// #44: a manual pad's flag at 120 switches on the bottom expansion at
+    /// 121; a clear flag, the rule's mode, or a block too short for either
+    /// gives none.
+    #[test]
+    fn a_manual_pad_keeps_a_separate_bottom_mask_expansion() {
+        let mut main = vec![0u8; 125];
+        main[102] = 2;
+        main[121..125].copy_from_slice(&(-120_000i32).to_le_bytes());
+        assert_eq!(manual_bottom_mask_expansion(&main), None, "flag clear");
+        main[120] = 1;
+        assert_eq!(manual_bottom_mask_expansion(&main), Some(-12.0));
+        main[120] = 0xFF;
+        assert_eq!(manual_bottom_mask_expansion(&main), Some(-12.0), "nonzero");
+        main[102] = 1;
+        assert_eq!(manual_bottom_mask_expansion(&main), None, "rule mode");
+        main[102] = 2;
+        let (short_value, short_flag) = (&main[..124], &main[..120]);
+        assert_eq!(manual_bottom_mask_expansion(short_value), None);
+        assert_eq!(manual_bottom_mask_expansion(short_flag), None);
+    }
+
     /// Mode byte 1 marks the stored expansions as the rule's value at the
     /// last save; 0 (no trusted saved value) and 2 (the pad's own) do not.
     #[test]
@@ -1380,6 +1476,22 @@ mod tests {
         assert_eq!(pad.hole_shape_unknown, Some(5));
         // A block cut short does not read.
         assert!(apply_size_and_shape(&b[..400], &mut Pad::default()).is_err());
+        // #39: cut just after the hole shape byte (a slot, code 2), it
+        // leaves the pad's hole as the main block has it.
+        b[262] = 2;
+        let mut pad = Pad::default();
+        assert!(apply_size_and_shape(&b[..264], &mut pad).is_err());
+        assert_eq!(pad.hole_shape, HoleShape::Round);
+        assert_eq!(pad.hole_shape_unknown, None);
+        assert_eq!((pad.slot_length, pad.hole_rotation), (0.0, 0.0));
+        assert!(pad.layers.is_none());
+        // Cut inside the offsets, after the slot length (60) and the hole
+        // rotation (90) are read: neither is written either.
+        let mut pad = Pad::default();
+        assert!(apply_size_and_shape(&b[..300], &mut pad).is_err());
+        assert_eq!(pad.hole_shape, HoleShape::Round);
+        assert_eq!((pad.slot_length, pad.hole_rotation), (0.0, 0.0));
+        assert!(pad.layers.is_none());
         // The y half of the offsets runs from 403 (32 x values, then 32 y
         // values); with "shapes present" 0, the per-layer shapes are not
         // taken, whatever they hold.
@@ -1410,5 +1522,11 @@ mod tests {
         assert!(with("|PADINDEX=-1|").pad_record().is_err());
         assert!(with("|PADINDEX=x|").pad_record().is_err());
         assert_eq!(with("|PADINDEX=7|").stated_kind(), None);
+        // #45: a paste or solder mask region's link reads the same way: a
+        // record from 1, 0 no link.
+        assert_eq!(with("|KIND=0|PADINDEX=0|").pad_record(), Ok(None));
+        assert_eq!(with("|KIND=0|PADINDEX=1|").pad_record(), Ok(Some(1)));
+        assert_eq!(with("|KIND=0|PADINDEX=7|").pad_record(), Ok(Some(7)));
+        assert!(with("|KIND=0|PADINDEX=-1|").pad_record().is_err());
     }
 }

@@ -74,6 +74,47 @@ impl Rule {
         keys
     }
 
+    /// Whether a paste rule saved that its pads take paste (`USEPASTE`,
+    /// #43): `Some(false)` gives them none; `None` when empty or not a
+    /// boolean ([`Rule::paste_unread`]).
+    pub fn uses_paste(&self) -> Option<bool> {
+        saved_bool(self.params.str("USEPASTE").trim())
+    }
+
+    /// The percent a paste rule sizes its openings by (`PERCENT`, #43):
+    /// the opening's area is the copper's times `1 + p / 100`. A number,
+    /// with or without a trailing `%`; `None` when empty or unreadable
+    /// ([`Rule::paste_unread`]), and the rule then sizes by `EXPANSION`.
+    pub fn percent(&self) -> Option<f64> {
+        let value = self.params.str("PERCENT").trim();
+        let number = value.strip_suffix('%').unwrap_or(value).trim();
+        number.parse::<f64>().ok().filter(|p| p.is_finite())
+    }
+
+    /// The paste fields [`Rule::uses_paste`] and [`Rule::percent`] read
+    /// whose value is neither empty nor readable.
+    pub fn paste_unread(&self) -> Vec<&'static str> {
+        let mut keys = Vec::new();
+        let set = |key: &str| !self.params.str(key).trim().is_empty();
+        if set("USEPASTE") && self.uses_paste().is_none() {
+            keys.push("USEPASTE");
+        }
+        if set("PERCENT") && self.percent().is_none() {
+            keys.push("PERCENT");
+        }
+        keys
+    }
+
+    /// A solder mask rule's separate bottom value in mils (#44): its
+    /// `EXPANSIONBOTTOM` when it keeps separate values; `None` when it does
+    /// not or the value does not read.
+    pub fn bottom_expansion_mils(&self) -> Option<f64> {
+        self.separate_bottom()
+            .then(|| self.params.pcb_mils("EXPANSIONBOTTOM"))
+            .flatten()
+            .filter(|v| v.is_finite())
+    }
+
     /// Whether the rule keeps a separate bottom value: the bottom face
     /// copies the top otherwise.
     fn separate_bottom(&self) -> bool {
@@ -181,6 +222,47 @@ mod tests {
         b.extend_from_slice(&(body.len() as u32).to_le_bytes());
         b.extend_from_slice(&body);
         b
+    }
+
+    /// #44: a solder mask rule's separate bottom value, only when it keeps
+    /// separate values.
+    #[test]
+    fn a_mask_rule_reads_its_separate_bottom_value() {
+        let rule = |text: &str| Rule {
+            number: 13,
+            params: Params::parse(text.as_bytes()),
+        };
+        let separate = rule("|EXPANSION=4mil|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=2mil");
+        assert_eq!(separate.bottom_expansion_mils(), Some(2.0));
+        let off = rule("|EXPANSION=4mil|USESEPARATEEXPANSIONS=FALSE|EXPANSIONBOTTOM=2mil");
+        assert_eq!(off.bottom_expansion_mils(), None);
+        let empty = rule("|EXPANSION=4mil|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=");
+        assert_eq!(empty.bottom_expansion_mils(), None);
+    }
+
+    /// #43: a paste rule's USEPASTE and PERCENT; empty is none, a value
+    /// that does not read is none and named.
+    #[test]
+    fn a_paste_rule_reads_its_paste_switch_and_percent() {
+        let rule = |text: &str| Rule {
+            number: 14,
+            params: Params::parse(text.as_bytes()),
+        };
+        let plain = rule("|EXPANSION=0mil");
+        assert_eq!((plain.uses_paste(), plain.percent()), (None, None));
+        assert!(plain.paste_unread().is_empty());
+        let off = rule("|USEPASTE=FALSE|PERCENT=-20");
+        assert_eq!(
+            (off.uses_paste(), off.percent()),
+            (Some(false), Some(-20.0))
+        );
+        assert_eq!(rule("|PERCENT=15%").percent(), Some(15.0));
+        let empty = rule("|USEPASTE=|PERCENT=");
+        assert_eq!((empty.uses_paste(), empty.percent()), (None, None));
+        assert!(empty.paste_unread().is_empty());
+        let odd = rule("|USEPASTE=maybe|PERCENT=lots");
+        assert_eq!((odd.uses_paste(), odd.percent()), (None, None));
+        assert_eq!(odd.paste_unread(), ["USEPASTE", "PERCENT"]);
     }
 
     /// #41: a mask rule's tenting per face; the bottom copies the top

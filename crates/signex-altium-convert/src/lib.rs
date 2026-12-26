@@ -12,7 +12,11 @@
 
 mod area_geom;
 mod board_areas;
+mod board_bottom_mask;
+mod board_drawn;
+mod board_hole_mask;
 mod board_mask;
+mod board_paste;
 mod board_tenting;
 pub mod check;
 pub mod codes;
@@ -29,6 +33,7 @@ pub mod pad_joins;
 mod pad_layer_sizes;
 mod pad_openings;
 mod part_value;
+mod paste_percent;
 pub mod paths;
 pub mod pcb;
 mod port_end;

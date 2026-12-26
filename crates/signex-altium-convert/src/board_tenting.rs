@@ -9,11 +9,8 @@ use std::borrow::Cow;
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 use altium_format::pcb_rules::SOLDER_MASK_EXPANSION;
 
-use crate::pad_openings::Openings;
+use crate::pad_openings::{Openings, takes_rule};
 use crate::report::Report;
-
-/// The mask mode byte of a pad on its own mask settings (`Manual`).
-const MODE_OWN: u8 = 2;
 
 /// The tenting of pad `p` for its top and bottom face: its own bits on its
 /// own mask settings (mode 2); otherwise the board-wide rule's `rule`
@@ -22,7 +19,7 @@ const MODE_OWN: u8 = 2;
 /// rule, as for the expansion (`board_mask`).
 pub(crate) fn pad_tenting(p: &apcb::Pad, rule: [Option<bool>; 2]) -> [bool; 2] {
     let own = [p.common.tent_top, p.common.tent_bottom];
-    if p.mask_mode == Some(MODE_OWN) {
+    if !takes_rule(p.mask_mode) {
         return own;
     }
     [rule[0].unwrap_or(own[0]), rule[1].unwrap_or(own[1])]
@@ -59,7 +56,7 @@ pub(crate) fn report_rule_tenting_unused(
     report: &mut Report,
 ) {
     let following: Vec<&apcb::Pad> = (doc.primitives.pads.iter())
-        .filter(|p| p.mask_mode != Some(MODE_OWN))
+        .filter(|p| takes_rule(p.mask_mode))
         .collect();
     let saved = (doc.rules.rules.iter()).any(|r| {
         r.is_kind(SOLDER_MASK_EXPANSION)

@@ -20,13 +20,18 @@ use signex_types::property::PcbProperty;
 use uuid::Uuid;
 
 use crate::board_areas::{
-    PlacedPads, place_fill, place_region, report_pad_openings, surface_layers,
+    PlacedPads, RegionRoute, place_fill, place_linked, region_route, report_pad_openings,
+    surface_layers,
 };
-use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
+use crate::board_drawn::{apply_drawn, drawn_openings};
+use crate::board_mask::{
+    mask_rule, pad_mask, report_drilled_mask_drawn, report_modes, with_rule_cache,
+};
+use crate::board_paste::apply_paste_percent;
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
 use crate::octagon::{board_shape, report_board_octagons};
-use crate::pad_layer_sizes::pad_layer_sizes;
+use crate::pad_layer_sizes::{pad_layer_sizes, report_block_unread};
 use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
@@ -130,6 +135,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         doc,
         at: vec![None; p.pads.len()],
         cache: &cached,
+        // Openings regions and custom mask shapes draw (#45).
+        drawn: drawn_openings(doc, report),
     };
     for (i, pad) in p.pads.iter().enumerate() {
         let net = pad_net(doc, pad.common.net);
@@ -155,7 +162,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         // A drilled pad's mask is judged per face once the pad is built.
         if let Some((slot, k)) = placed.at[i].filter(|_| pad.hole > 0.0) {
             let out = &board.footprints[slot].pads[k];
-            report_drilled_mask(pad, out, cached.saved(i), report);
+            let drawn = placed.drawn.get(i).copied().unwrap_or_default();
+            report_drilled_mask_drawn(pad, out, cached.saved(i), drawn, report);
         }
     }
 
@@ -407,13 +415,14 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     ));
 
     for r in &p.regions {
-        let keepout = is_keepout(&r.common);
+        // The route is shared with `board_drawn` (`draws_opening`).
+        let route = region_route(r);
         // Poured copper belongs to its polygon, imported above.
-        if r.common.polygon.is_some() && !keepout {
+        if route == RegionRoute::Pour {
             continue;
         }
         let pts: Vec<Point> = r.outline.iter().map(|p| frame.world(*p)).collect();
-        if pts.len() < 3 {
+        if route == RegionRoute::TooFewPoints {
             report.warn(
                 "pcb.region_too_few_points",
                 "region with fewer than 3 points not imported",
@@ -421,14 +430,14 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             continue;
         }
         // A keepout region is a rule, also inside a footprint.
-        if keepout {
+        if route == RegionRoute::Keepout {
             board
                 .zones
                 .extend(keepout_area(&r.common, &pts, &names, &copper, report));
             continue;
         }
-        if r.common.component.is_some() {
-            place_region(r, &pts, &placed, &mut board, &names, report);
+        // A footprint's region, or a free one that shapes its pad (#48).
+        if place_linked(route, r, &pts, &placed, &mut board, &names, report) {
             continue;
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
@@ -446,9 +455,17 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             );
         }
     }
+    // Openings regions and custom mask shapes draw replace the computed
+    // ones (#45), before any opening is reported.
+    apply_drawn(&placed, &mut board, report);
     // Once regions have given pads their shapes: the openings each pad's
     // own expansion took away.
     report_pad_openings(&placed, &board, report);
+    // A percent paste rule sizes each pad on its final shape (#43), where
+    // the board-wide rule is the one that applies.
+    if rules.paste.cache_reason().is_none() {
+        apply_paste_percent(&placed, &mut board, rules.paste.sizing, report);
+    }
     report_board_octagons(&placed, &board, report);
 
     for (ty, n) in &p.skipped {
@@ -563,7 +580,7 @@ fn pulled_back(outline: &[Point], pullback: f64, report: &mut Report) -> Vec<Poi
 }
 
 /// Whether an item is a keepout: flagged as one, or on the keep-out layer.
-fn is_keepout(c: &apcb::Common) -> bool {
+pub(crate) fn is_keepout(c: &apcb::Common) -> bool {
     c.keepout || c.layer == Layer::KEEP_OUT
 }
 
@@ -1098,6 +1115,7 @@ fn convert_pad(
     });
     // Only a drilled pad has copper on more than one layer.
     let inner = names.stack.len() > 2;
+    report_block_unread(pad, report);
     let layer_sizes = if drilled {
         pad_layer_sizes(pad, swap, inner, report)
     } else {
@@ -1761,11 +1779,35 @@ pub(crate) mod tests {
         pad.shape_bottom = APadShape::Round;
     }
 
+    /// Assert that each corner of `pad`'s custom outline, placed the way
+    /// Signex places a pad of `fp`, lands on the corner of the region
+    /// `outline` (source frame of `doc`); `what` names the case.
+    pub(crate) fn assert_on_region(
+        doc: &PcbDoc,
+        fp: &signex_types::pcb::Footprint,
+        pad: &signex_types::pcb::Pad,
+        outline: &[Pt],
+        what: &str,
+    ) {
+        let frame = Frame::for_doc(doc);
+        assert_eq!(pad.custom_outline.len(), outline.len(), "{what}");
+        for (corner, source) in pad.custom_outline.iter().zip(outline) {
+            let local = Point::new(pad.position.x + corner.x, pad.position.y + corner.y);
+            let drawn = crate::check::signex_world(fp, local);
+            let want = frame.world(*source);
+            assert!(
+                (drawn.x - want.x).abs() < 1e-4 && (drawn.y - want.y).abs() < 1e-4,
+                "{what}: corner at {drawn:?}, region at {want:?}"
+            );
+        }
+    }
+
     /// Placed the way Signex places a pad, each corner of the custom
     /// outline lands on the region's corner, on both sides and at every
     /// quarter turn.
     #[test]
     fn a_linked_region_becomes_the_custom_outline_of_its_pad() {
+        // Each corner lands on the region's corner: `assert_on_region`.
         for layer in [Layer::TOP, Layer::BOTTOM] {
             for rotation in [0.0, 90.0, 180.0, 270.0] {
                 let mut doc = one_pad_board(layer, rotation);
@@ -1781,17 +1823,8 @@ pub(crate) mod tests {
                 assert_eq!(pad.shape, PadShape::Custom, "{} at {rotation}", fp.layer);
                 assert_eq!(pad.custom_outline.len(), 6);
                 assert!(signex_types::pcb_pad_shape::pad_shape_fault(pad).is_none());
-                let frame = Frame::for_doc(&doc);
-                for (corner, source) in pad.custom_outline.iter().zip(&outline) {
-                    let local = Point::new(pad.position.x + corner.x, pad.position.y + corner.y);
-                    let drawn = crate::check::signex_world(fp, local);
-                    let want = frame.world(*source);
-                    assert!(
-                        (drawn.x - want.x).abs() < 1e-4 && (drawn.y - want.y).abs() < 1e-4,
-                        "{} at {rotation}: corner at {drawn:?}, region at {want:?}",
-                        fp.layer
-                    );
-                }
+                let what = format!("{} at {rotation}", fp.layer);
+                assert_on_region(&doc, fp, pad, &outline, &what);
                 let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
                 assert!(messages.contains(&board_areas::REGION_PAD_SHAPE));
                 assert!(!messages.contains(&board_areas::FOOTPRINT_REGION_DROPPED));
@@ -1800,7 +1833,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A board's pad link is not read, so a region over two pads of its
+    /// A pad link that names no pad by record (these pads have none) leaves
+    /// the search by place, so a region over two pads of its
     /// component is not given to either: it is reported.
     #[test]
     fn a_linked_region_over_two_pads_is_reported_not_guessed() {

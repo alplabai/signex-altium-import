@@ -16,10 +16,12 @@ use signex_library::primitive::symbol::{
     SymbolGraphicKind, SymbolPin,
 };
 
+use crate::board_bottom_mask::{Kept, bottom_outcome, report_bottom, with_bottom_value};
+use crate::board_hole_mask::library_hole_mask;
 use crate::footprint_areas::{self, ProveJoin};
 use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
-use crate::pad_openings::{LIBRARY_CODES, Openings, neither_opening, openings};
+use crate::pad_openings::{LIBRARY_CODES, Openings, decide, neither_opening, openings};
 use crate::pcb::{LayerNames, arc_polyline, is_full};
 use crate::refs::{resolve_in_library, resolve_shape};
 use crate::report::Report;
@@ -1052,6 +1054,11 @@ fn bounding_box(segs: &[([f64; 2], [f64; 2])]) -> Vec<[f64; 2]> {
 }
 
 fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
+    // A mask measured from the hole edge, held as an own value (#47).
+    let held = library_hole_mask(p, report);
+    // A surface pad on the bottom takes its separate bottom value (#44).
+    let own = with_bottom_value(&held);
+    let p: &apcb::Pad = &own;
     let drilled = p.hole > 0.0;
     let bottom = p.common.layer == Layer::BOTTOM;
     let kind = match (drilled, p.plated) {
@@ -1152,6 +1159,15 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
         "solder mask",
         "footprint.pad_mask_margin_board_rule",
     );
+    // A drilled footprint pad has one solder mask margin, its top value: a
+    // separate bottom value is classified as on a board (#44).
+    // The source's bottom on its bottom copper; the footprint pad's on the
+    // one size it keeps.
+    let kept_open = decide(p, size, false).mask;
+    if drilled && let Some(outcome) = bottom_outcome(p, p.size_bottom, kept_open) {
+        let said = outcome.said(Kept::Footprint);
+        report_bottom(p, Kept::Footprint, outcome, said, report);
+    }
     let slotted = drilled && p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole;
     let drill = drilled.then(|| Drill {
         diameter: mm(p.hole),
