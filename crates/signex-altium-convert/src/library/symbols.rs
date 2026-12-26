@@ -8,13 +8,22 @@ const BODY_FILL: [u8; 4] = [255, 255, 176, 255];
 
 /// Every symbol of a schematic library, in library order, in one file.
 pub fn symbol_file(lib: &SchLib, name: &str, report: &mut Report) -> SymbolFile {
-    let mut symbols = lib.components.iter().map(|c| symbol(c, report));
+    let from = report.items().len();
+    let mut symbols = lib.components.iter().map(|c| symbol(c, &mut *report));
     let first = symbols
         .next()
         .unwrap_or_else(|| Symbol::empty(name.to_string()));
     let mut file = SymbolFile::from_symbol(first);
     file.symbols.extend(symbols);
     file.display_name = name.to_string();
+    // One "no value yet" line for the library, naming its symbols (#100).
+    crate::refs::merge_value_unset(
+        report,
+        from,
+        "symbol.comment_value_unset",
+        "symbol",
+        "symbols",
+    );
     file
 }
 
@@ -26,6 +35,7 @@ pub fn symbols_scoped(
     ids: &[uuid::Uuid],
     report: &mut Report,
 ) -> Vec<Symbol> {
+    let from = report.items().len();
     let out = lib
         .components
         .iter()
@@ -38,6 +48,17 @@ pub fn symbols_scoped(
         })
         .collect();
     report.set_scope("");
+    // One "no value yet" line for the library; each symbol's scope and id
+    // stay in its detail (#100).
+    crate::refs::merge_value_unset(
+        report,
+        from,
+        "symbol.comment_value_unset",
+        "symbol",
+        "symbols",
+    );
+    // The merged line is the library's, not its first symbol's.
+    report.rescope_since(from, "symbol.comment_value_unset", library);
     out
 }
 

@@ -211,6 +211,15 @@ impl Report {
         }
     }
 
+    /// Give every item of `code` after the first `from` the source `source`
+    /// and no id: a line that stands for several scoped items (#100).
+    pub fn rescope_since(&mut self, from: usize, code: &str, source: &str) {
+        for item in self.items.iter_mut().skip(from).filter(|i| i.code == code) {
+            item.source = source.to_string();
+            item.id = None;
+        }
+    }
+
     /// Remove detail `key` from every item after the first `from`.
     pub fn untag_since(&mut self, from: usize, key: &str) {
         for item in self.items.iter_mut().skip(from) {
