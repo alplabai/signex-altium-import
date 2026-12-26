@@ -621,7 +621,7 @@ impl Outcome {
             (
                 "pcb.part_link_channel",
                 self.channel,
-                "not linked to a schematic part: they sit in a repeated channel Signex cannot tell apart (a repeat form Signex does not read, or two repeats of one name placing one sheet)",
+                "not linked to a schematic part: they sit in a repeated channel Signex cannot tell apart (a repeat form only one side reads as a repeat, or two repeats of one name placing one sheet)",
             ),
             (
                 "pcb.part_link_missing",
