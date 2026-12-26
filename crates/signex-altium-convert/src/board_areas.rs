@@ -17,8 +17,8 @@ use crate::board_drawn::DrawnFaces;
 use crate::board_mask::{CachedPads, report_netlist_open};
 use crate::board_paste::report_no_paste_by_rule;
 use crate::board_regions::{
-    CAVITY, FootprintCopper, OUTLINE_NOT_WHOLE, RegionKind, not_drawn, place_copper, place_cutout,
-    place_pour_cutouts,
+    CAVITY, FLAGGED_OTHER, FootprintCopper, OUTLINE_NOT_WHOLE, RegionKind, not_drawn, place_copper,
+    place_cutout, place_pour_cutouts,
 };
 use crate::board_tenting::{
     NO_PASTE_KEEPS_OPEN, report_tenting_lost, surface_openings, surface_tented,
@@ -328,8 +328,9 @@ pub(crate) enum RegionRoute {
     Free,
 }
 
-/// Where the board's region loop sends region `r`.
-pub(crate) fn region_route(r: &apcb::Region) -> RegionRoute {
+/// Where the board's region loop sends region `r` of `doc`. A component
+/// index past the board's list is no owner.
+pub(crate) fn region_route(r: &apcb::Region, doc: &PcbDoc) -> RegionRoute {
     let keepout = is_keepout(&r.common);
     if r.common.polygon.is_some() && !keepout {
         RegionRoute::Pour
@@ -337,7 +338,7 @@ pub(crate) fn region_route(r: &apcb::Region) -> RegionRoute {
         RegionRoute::TooFewPoints
     } else if keepout {
         RegionRoute::Keepout
-    } else if r.common.component.is_some() {
+    } else if component_slot(doc, r.common.component).is_some() {
         RegionRoute::Footprint
     } else if matches!(r.common.layer, Layer::TOP | Layer::BOTTOM)
         && unconfirmed(r).is_none()
@@ -382,11 +383,12 @@ pub(crate) fn footprint_route(r: &apcb::Region, doc: &PcbDoc) -> FootprintRoute 
         return FootprintRoute::Dropped("its component is not on the board");
     };
     // The kind decides the route; an outline not read whole is not taken.
-    let kind = RegionKind::of(r, r.stated_kind());
+    let kind = RegionKind::of(r);
     match kind {
         RegionKind::Unknown => {
             return FootprintRoute::Dropped("it does not state kind 0 (copper or an opening)");
         }
+        RegionKind::FlaggedOther => return FootprintRoute::Dropped(FLAGGED_OTHER),
         RegionKind::Cavity => return FootprintRoute::Dropped(CAVITY),
         RegionKind::NamedOutline => return FootprintRoute::NotDrawn("named outline"),
         _ if r.outline_lossy => return FootprintRoute::Dropped(OUTLINE_NOT_WHOLE),
@@ -417,7 +419,7 @@ pub(crate) fn footprint_route(r: &apcb::Region, doc: &PcbDoc) -> FootprintRoute 
 /// of its footprint: the routes the region loop and [`place_region`]
 /// take. Only such a region can be a pad's drawn opening (`board_drawn`).
 pub(crate) fn draws_opening(r: &apcb::Region, doc: &PcbDoc) -> bool {
-    region_route(r) == RegionRoute::Footprint
+    region_route(r, doc) == RegionRoute::Footprint
         && matches!(footprint_route(r, doc), FootprintRoute::Opening(_))
 }
 

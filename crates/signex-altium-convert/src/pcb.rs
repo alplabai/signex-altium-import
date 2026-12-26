@@ -426,7 +426,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
 
     for r in &p.regions {
         // The route is shared with `board_drawn` (`draws_opening`).
-        let route = region_route(r);
+        let route = region_route(r, doc);
         // Poured copper belongs to its polygon, imported above.
         if route == RegionRoute::Pour {
             continue;
@@ -2067,6 +2067,10 @@ pub(crate) mod tests {
                 .iter()
                 .any(|i| i.code == "pcb.footprint_fill_zone")
         );
+        let why = (report.items().iter())
+            .find(|i| i.code == "pcb.footprint_fill_zone")
+            .map(|i| i.detail["reason"].clone());
+        assert_eq!(why, Some("it touches no pad of its footprint".into()));
     }
 
     /// An outline not read whole (holes, or data after its corners) is not
