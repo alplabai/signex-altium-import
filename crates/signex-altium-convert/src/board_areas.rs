@@ -372,6 +372,30 @@ pub(crate) fn draws_opening(r: &apcb::Region, doc: &PcbDoc) -> bool {
         && matches!(footprint_route(r, doc), FootprintRoute::Opening(_))
 }
 
+/// Place region `r` (outline `world`, board frame) where its `route` links
+/// it: a footprint's region ([`place_region`]), or a free copper region
+/// that shapes the pad it names ([`shape_free_pad`], #48). Whether it is
+/// placed; a free region that does not shape its pad is the caller's, as
+/// board copper.
+pub(crate) fn place_linked(
+    route: RegionRoute,
+    r: &apcb::Region,
+    world: &[Point],
+    placed: &PlacedPads<'_>,
+    board: &mut PcbBoard,
+    names: &LayerNames,
+    report: &mut Report,
+) -> bool {
+    match route {
+        RegionRoute::Footprint => {
+            place_region(r, world, placed, board, names, report);
+            true
+        }
+        RegionRoute::FreePadShape => shape_free_pad(r, world, placed, board, names, report),
+        _ => false,
+    }
+}
+
 /// One region of 3 or more corners, not a keepout, in a placed footprint;
 /// `world` is its outline in the board frame. Whatever is not carried is
 /// reported, with the reason.
@@ -478,7 +502,9 @@ fn shape_pad(
         );
         return;
     };
-    give_outline(i, (slot, k), world, placed, board, copper, report);
+    if let Err((why, detail)) = give_outline(i, (slot, k), world, placed, board, copper, report) {
+        report.warn_detail("pcb.region_pad_not_shaped", why.message(), detail);
+    }
 }
 
 /// A copper region with no component whose `PADINDEX` names a pad (#48):
@@ -496,30 +522,46 @@ pub(crate) fn shape_free_pad(
 ) -> bool {
     let layer = r.common.layer;
     let pads = &placed.doc.primitives.pads;
+    let none = serde_json::json!({});
     if r.pad_record().is_err() {
-        return free_not_shaped(r, "its pad link is not a record number", report);
+        return free_not_shaped(r, "its pad link is not a record number", none, report);
     }
     let Some(i) = record_pad(r, pads) else {
-        return free_not_shaped(r, "no pad has that record", report);
+        return free_not_shaped(r, "no pad has that record", none, report);
     };
-    if pads[i].hole > 0.0 || pads[i].common.layer != layer {
-        return free_not_shaped(r, "the pad is not on this layer", report);
+    if pads[i].hole > 0.0 {
+        return free_not_shaped(r, "the pad is drilled, not a surface pad", none, report);
+    }
+    if pads[i].common.layer != layer {
+        return free_not_shaped(r, "the pad is not on this layer", none, report);
     }
     if !shapes_pad(&r.outline, &pads[i], layer) {
-        return free_not_shaped(r, "the region does not cover the pad", report);
+        return free_not_shaped(r, "the region does not cover the pad", none, report);
     }
+    // Every pad is placed: in its component, or in a free pad's holder.
     let Some(at) = placed.at[i] else {
-        return free_not_shaped(r, "no pad has that record", report);
+        return free_not_shaped(r, "the pad is not placed", none, report);
     };
-    give_outline(i, at, world, placed, board, names.of(layer), report)
+    match give_outline(i, at, world, placed, board, names.of(layer), report) {
+        Ok(()) => true,
+        Err((why, detail)) => free_not_shaped(r, why.reason(), detail, report),
+    }
 }
 
-fn free_not_shaped(r: &apcb::Region, reason: &str, report: &mut Report) -> bool {
-    report.warn_detail(
-        "pcb.region_pad_not_shaped",
-        REGION_FREE_PAD_NOT_SHAPED,
-        serde_json::json!({ "reason": reason, "padindex": r.params.str("PADINDEX") }),
-    );
+/// Report free region `r` that did not shape its pad, for `reason`, with
+/// `detail` added (the pad's, where one was found); it stays board copper.
+fn free_not_shaped(
+    r: &apcb::Region,
+    reason: &str,
+    detail: serde_json::Value,
+    report: &mut Report,
+) -> bool {
+    let mut out = serde_json::json!({ "reason": reason, "padindex": r.params.str("PADINDEX") });
+    if let (Some(out), Some(detail)) = (out.as_object_mut(), detail.as_object()) {
+        out.extend(detail.clone());
+    }
+    let code = "pcb.free_region_pad_not_shaped";
+    report.warn_detail(code, REGION_FREE_PAD_NOT_SHAPED, out);
     false
 }
 
@@ -534,7 +576,7 @@ fn give_outline(
     board: &mut PcbBoard,
     copper: String,
     report: &mut Report,
-) -> bool {
+) -> Result<(), (NotShaped, serde_json::Value)> {
     let src = &placed.doc.primitives.pads[i];
     let fp = &board.footprints[slot];
     let boundary = open_ring(
@@ -551,14 +593,12 @@ fn give_outline(
     let detail = serde_json::json!({ "pad": pad.number, "footprint": reference });
     // An octagon's outline is the conversion's own; a region replaces it.
     if pad.shape == PadShape::Custom && !is_board_octagon(pad) {
-        report.warn_detail("pcb.region_pad_not_shaped", REGION_PAD_TAKEN, detail);
-        return false;
+        return Err((NotShaped::Taken, detail));
     }
     if let Err(fault) = set_outline(pad, &boundary) {
         let detail =
             serde_json::json!({ "pad": pad.number, "footprint": reference, "fault": fault });
-        report.warn_detail("pcb.region_pad_not_shaped", REGION_PAD_FAULT, detail);
-        return false;
+        return Err((NotShaped::Fault, detail));
     }
     let own = decide(src, opening_size(src, pad), true);
     let open = surface_openings(src, own);
@@ -572,7 +612,32 @@ fn give_outline(
         (false, false) => REGION_PAD_SHAPE_NEITHER,
     };
     report.warn_detail("pcb.region_pad_shape", what, detail);
-    true
+    Ok(())
+}
+
+/// Why a region named a pad but did not become its outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotShaped {
+    /// The pad already has a custom outline: a pad is never shaped twice.
+    Taken,
+    /// The outline cannot be a pad outline (detail `fault`).
+    Fault,
+}
+
+impl NotShaped {
+    fn message(self) -> &'static str {
+        match self {
+            NotShaped::Taken => REGION_PAD_TAKEN,
+            NotShaped::Fault => REGION_PAD_FAULT,
+        }
+    }
+
+    fn reason(self) -> &'static str {
+        match self {
+            NotShaped::Taken => "the pad already has a custom outline",
+            NotShaped::Fault => "the outline cannot be a pad outline",
+        }
+    }
 }
 
 /// Give board `pad` the custom outline `boundary` (footprint frame, mm),
@@ -618,10 +683,10 @@ mod tests {
         (board, report)
     }
 
-    /// The `reason` details of `pcb.region_pad_not_shaped`.
+    /// The `reason` details of `pcb.free_region_pad_not_shaped`.
     fn reasons(report: &Report) -> Vec<&str> {
         (report.items().iter())
-            .filter(|i| i.code == "pcb.region_pad_not_shaped")
+            .filter(|i| i.code == "pcb.free_region_pad_not_shaped")
             .map(|i| i.detail["reason"].as_str().unwrap_or_default())
             .collect()
     }
@@ -650,23 +715,74 @@ mod tests {
     }
 
     /// A free region that cannot shape its pad stays board copper, said
-    /// with why: no pad of that record, a pad on the other layer, a pad it
-    /// does not cover, a link that is not a number.
+    /// with why: no pad of that record, a drilled pad, a pad on the other
+    /// layer, a pad it does not cover, a link that is not a number.
     #[test]
     fn a_free_region_that_cannot_shape_its_pad_stays_copper() {
         let at = Pt::new(1100.0, 2050.0);
         let far = Pt::new(3000.0, 3000.0);
         let (top, bottom) = (Layer::TOP, Layer::BOTTOM);
-        for (layer, padindex, centre, why) in [
-            (top, "9", at, "no pad has that record"),
-            (bottom, "7", at, "the pad is not on this layer"),
-            (top, "7", far, "the region does not cover the pad"),
-            (top, "x", at, "its pad link is not a record number"),
+        for (layer, padindex, centre, drilled, why) in [
+            (top, "9", at, false, "no pad has that record"),
+            (top, "7", at, true, "the pad is drilled, not a surface pad"),
+            (bottom, "7", at, false, "the pad is not on this layer"),
+            (top, "7", far, false, "the region does not cover the pad"),
+            (top, "x", at, false, "its pad link is not a record number"),
         ] {
-            let (board, report) = converted(&free_region(layer, padindex, centre));
+            let mut doc = free_region(layer, padindex, centre);
+            if drilled {
+                let p = &mut doc.primitives.pads[0];
+                (p.common.layer, p.hole, p.plated) = (Layer::MULTI_LAYER, 10.0, true);
+            }
+            let (board, report) = converted(&doc);
             assert_ne!(pad(&board).shape, PadShape::Custom, "{why}");
             assert_eq!(board.zones.len(), 1, "{why}");
             assert_eq!(reasons(&report), [why]);
+        }
+    }
+
+    /// Two free regions name one pad: the first shapes it, the second stays
+    /// copper, said with why; a pad is never shaped twice.
+    #[test]
+    fn a_second_free_region_naming_a_shaped_pad_stays_copper() {
+        let at = Pt::new(1100.0, 2050.0);
+        let mut doc = free_region(Layer::TOP, "7", at);
+        let again = doc.primitives.regions[0].clone();
+        doc.primitives.regions.push(again);
+        let (board, report) = converted(&doc);
+        assert_eq!(pad(&board).shape, PadShape::Custom);
+        assert_eq!(board.zones.len(), 1);
+        assert_eq!(reasons(&report), ["the pad already has a custom outline"]);
+        let detail = (report.items().iter())
+            .find(|i| i.code == "pcb.free_region_pad_not_shaped")
+            .map(|i| i.detail.clone())
+            .unwrap_or_default();
+        assert_eq!(detail["pad"], "1");
+    }
+
+    /// On either side and at every quarter turn of its component, a free
+    /// region shapes the pad its record names: a valid custom outline of
+    /// the region's six corners, and no copper left.
+    #[test]
+    fn a_free_region_shapes_its_pad_on_both_sides_at_every_turn() {
+        for layer in [Layer::TOP, Layer::BOTTOM] {
+            for rotation in [0.0, 90.0, 180.0, 270.0] {
+                let mut doc = one_pad_board(layer, rotation);
+                placeholder_pad(&mut doc);
+                doc.primitives.pads[0].record = 7;
+                let outline = l_around(doc.primitives.pads[0].position);
+                let mut r = linked_region(layer, outline);
+                r.common.component = None;
+                r.params = altium_format::Params::parse(b"|KIND=0|PADINDEX=7|");
+                doc.primitives.regions.push(r);
+                let (board, report) = converted(&doc);
+                let p = pad(&board);
+                assert_eq!(p.shape, PadShape::Custom, "{layer:?} at {rotation}");
+                assert_eq!(p.custom_outline.len(), 6);
+                assert!(signex_types::pcb_pad_shape::pad_shape_fault(p).is_none());
+                assert!(board.zones.is_empty(), "{layer:?} at {rotation}");
+                assert!(reasons(&report).is_empty());
+            }
         }
     }
 

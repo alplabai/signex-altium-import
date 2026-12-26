@@ -218,8 +218,9 @@ pub struct Pad {
     /// Top-layer corner radius, percent of the shorter side's half.
     pub corner_radius_pct: u8,
     /// The pad's place among all records of its primitive stream, from 1
-    /// (0 when not read from a stream). A library region's `PADINDEX`
-    /// names its pad by this number ([`Region::pad_record`]).
+    /// (0 when not read from a stream): in a library footprint's stream,
+    /// or in a board's pad stream. A region's `PADINDEX` names its pad by
+    /// this number ([`Region::pad_record`]).
     pub record: usize,
     /// The pad's own paste expansion in mils (negative shrinks the
     /// opening); `None` when it follows the design rule.
@@ -334,10 +335,12 @@ pub struct Region {
 
 impl Region {
     /// The pad this region is part of, as [`Pad::record`]: `PADINDEX`
-    /// counts every record of the footprint's primitive stream from 1. In
-    /// the libraries checked so far it always names a pad the region
-    /// touches. `Ok(None)` with no link (absent, or 0); `Err` with the text
-    /// of a negative or unreadable one.
+    /// counts every record of a library footprint's primitive stream from
+    /// 1, or on a board the records of its pad stream from 1 (measured on
+    /// one board's copper regions, `docs/FORMAT_NOTES.md`). In the files
+    /// checked so far it always names a pad the region touches. `Ok(None)`
+    /// with no link (absent, or 0); `Err` with the text of a negative or
+    /// unreadable one.
     pub fn pad_record(&self) -> std::result::Result<Option<usize>, String> {
         let Some(raw) = self.params.get("PADINDEX") else {
             return Ok(None);

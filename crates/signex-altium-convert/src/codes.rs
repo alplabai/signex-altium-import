@@ -127,6 +127,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.rules_unread", D),
     ("pcb.region_pad_shape", A),
     ("pcb.region_pad_not_shaped", D),
+    ("pcb.free_region_pad_not_shaped", A),
     ("pcb.footprint_region_zone", A),
     ("pcb.footprint_fill_zone", A),
     ("pcb.opening_fill_outline", D),

@@ -20,8 +20,8 @@ use signex_types::property::PcbProperty;
 use uuid::Uuid;
 
 use crate::board_areas::{
-    PlacedPads, RegionRoute, place_fill, place_region, region_route, report_pad_openings,
-    shape_free_pad, surface_layers,
+    PlacedPads, RegionRoute, place_fill, place_linked, region_route, report_pad_openings,
+    surface_layers,
 };
 use crate::board_drawn::{apply_drawn, drawn_openings};
 use crate::board_mask::{
@@ -436,15 +436,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 .extend(keepout_area(&r.common, &pts, &names, &copper, report));
             continue;
         }
-        if route == RegionRoute::Footprint {
-            place_region(r, &pts, &placed, &mut board, &names, report);
-            continue;
-        }
-        // A copper region in no component linked to a pad shapes it (#48);
-        // one that cannot stays board copper, below.
-        if route == RegionRoute::FreePadShape
-            && shape_free_pad(r, &pts, &placed, &mut board, &names, report)
-        {
+        // A footprint's region, or a free one that shapes its pad (#48).
+        if place_linked(route, r, &pts, &placed, &mut board, &names, report) {
             continue;
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
