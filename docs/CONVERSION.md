@@ -427,14 +427,14 @@ They have no form a board places today:
 | Internal plane | A pour (`fill_type = "pour"`) over the board outline, pulled back from the edge by `PLANEnPULLBACK`, on the plane's net (`PLANEnNETNAME`); a plane with no net is written without one (reported). Split lines on a plane are reported, not imported: a split plane is one pour on its plane net, and the plane areas of its other nets are lost (reported). |
 | Fill or free region on an internal plane | A void in the plane's pour: a keepout zone on that plane (reported) |
 | Fill on the multi-layer, free or of a placed footprint (not a keepout) | Not imported, reported (`pcb.multilayer_fill_dropped`, detail `in_footprint`), as a plain region there: written on the multi-layer's token it would be top copper alone (#60). **Open:** which copper layers such a fill means is not known. |
-| Track, arc, text or polygon pour on the multi-layer, free or of a placed footprint (not a keepout; not a placed footprint's designator or comment string, nor an empty text) | Not imported, reported (`pcb.multilayer_item_dropped`, detail `kind`: `track`, `arc`, `text` or `pour`, and `in_footprint`; a pour is always free, so `false`), as fills there are (#68): written on the multi-layer's token it would be top copper alone. A keepout there keeps its own path (`pcb.keepout_non_copper`); an empty text there draws nothing and is dropped without a report. **Open:** which copper layers such an item means is not known. |
+| Track, arc, text or polygon pour on the multi-layer, free or of a placed footprint (not a keepout; not a placed footprint's designator or comment string, nor an empty text) | Not imported, reported (`pcb.multilayer_item_dropped`, detail `kind`: `track`, `arc`, `text` or `pour`, and `in_footprint`; a pour is always free, so `false`), as fills there are (#68): written on the multi-layer's token it would be top copper alone. A keepout there keeps its own path: a keepout of every copper layer (#73, keepout rows); an empty text there draws nothing and is dropped without a report. **Open:** which copper layers such an item means is not known. |
 | Track on copper | `Segment`. Tracks on other layers (not the multi-layer, row above) become board or footprint graphics. |
 | Arc on copper | Straight segments, 10° per chord (reported). Other arcs become graphics. |
 | Via | `Via`. Blind or buried when it does not span top to bottom. |
 | Polygon pour (not on the multi-layer, row above) | A pour (`fill_type = "pour"`) with the polygon's outline and net; Signex refills it. Altium pours the lowest `POURINDEX` first, Signex fills the highest priority first, so priority = the board's last pour index − `POURINDEX`. The clearance defers to the board's rule. |
 | Fill on copper, free copper region | Solid copper (`fill_type = "solid"`) |
 | Fill on another layer, outside a footprint | A `poly` board drawing, an outline only: the format has no filled board drawing (reported) |
-| Keepout fill or region (flagged keepout, or on the keep-out layer, also inside a footprint) | Keepout zones (`fill_type = "keepout"`): one per copper layer for the keep-out layer, else on the item's own copper layer. Per-object restrictions (tracks, vias, pads) become a keepout of all copper, and a footprint's keepout becomes a board keepout that does not move with the footprint; both are reported. |
+| Keepout fill or region (flagged keepout, or on the keep-out layer, also inside a footprint) | Keepout zones (`fill_type = "keepout"`): one per copper layer for the keep-out layer and for the multi-layer, which the source keeps clear on all copper (#73), else on the item's own copper layer; on any other layer not imported (`pcb.keepout_non_copper`). Per-object restrictions (tracks, vias, pads) become a keepout of all copper, and a footprint's keepout becomes a board keepout that does not move with the footprint; both are reported. |
 | Keepout lines and arcs | A keepout line keeps copper clear along the line only: each segment (each 10° chord of an arc) becomes a thin keepout zone at the line's width with round ends, on the layers a keepout region would use. A closed loop of keepout lines keeps its inside free. A line with no width is reported, not imported. |
 | Free plain region on a layer that is not copper | As a fill there: a `poly` board drawing, an outline only (reported). One whose outline was not read whole is reported, not imported. |
 | Region with fewer than 3 points, a free board cutout (the import writes no board sketch yet), a footprint region on a plane or the multi-layer, any other region not imported | Reported, not imported, with the reason (`reason`). **Open** (the conversion's choice, #58): a plain region on the multi-layer, free or owned, stays dropped. |
@@ -621,6 +621,11 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Keepouts on the multi-layer (#73).** A keepout area, line or arc on
+  the multi-layer was not imported, as on a non-copper layer
+  (`pcb.keepout_non_copper`). The source keeps it clear on all copper, so
+  it is now a keepout zone on every copper layer of the board, as one on
+  the keep-out layer is.
 - **Tracks, arcs, texts and pours on the multi-layer (#68).** They were
   written on top copper alone, with no report: copper the source does not
   have on that side. They are now not imported and reported
@@ -1051,7 +1056,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.unplated_corners_dropped` | dropped | An unplated hole's copper has corners (a rectangle, an octagon, or a rounded rectangle under 100 %) whose corner point lies outside the hole (round, or a slot with round ends): the pad is written as the hole, and the corners past it are lost. Once per footprint, naming it and the pads (detail `footprint`, `pads`) |
 | `footprint.slotted_drill` | info | A footprint has a slotted drill, written exactly: slot length, and its axis as the pad's hole rotation (Y flip negates it). A board places it and its drill file cuts it as written (signex #3128). Only quarter turns: a slot turned otherwise is not written. Once per footprint, naming it (detail `footprint`). Replaces `pad.slot_not_placeable`. |
 | `pcb.keepout_line_no_width` | dropped | Keepout line or arc with no width not imported |
-| `pcb.keepout_non_copper` | dropped | Keepout on a non-copper layer not imported |
+| `pcb.keepout_non_copper` | dropped | Keepout on a non-copper layer (not the keep-out layer or the multi-layer) not imported |
 | `pcb.footprint_keepout_moved` | approximated | Footprint keepout becomes a board keepout that does not move with the footprint |
 | `pcb.keepout_restrictions_merged` | approximated | Per-object keepout restrictions become a keepout of all copper |
 | `pcb.component_uid_dropped` | dropped | Source-tool component unique id dropped |
