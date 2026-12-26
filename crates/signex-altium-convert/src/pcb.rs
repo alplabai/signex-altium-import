@@ -24,6 +24,7 @@ use crate::board_areas::{
 };
 use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
+use crate::pad_layer_sizes::pad_layer_sizes;
 use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
@@ -1092,9 +1093,16 @@ fn convert_pad(
         },
         slot: None,
     });
+    // Only a drilled pad has copper on more than one layer.
+    let inner = names.stack.len() > 2;
+    let layer_sizes = if drilled {
+        pad_layer_sizes(pad, swap, inner, report)
+    } else {
+        None
+    };
     Pad {
         custom_outline: Vec::new(),
-        layer_sizes: None,
+        layer_sizes,
         net_locked: false,
         rotation: 0.0,
         trapezoid_delta: Point::new(0.0, 0.0),
@@ -2586,5 +2594,166 @@ mod tests {
         let world = crate::check::signex_world(fp, pad.position);
         assert!((world.x - fp.position.x - 2.54).abs() < 1e-6);
         assert!((world.y - fp.position.y + 1.27).abs() < 1e-6);
+    }
+
+    /// [`one_pad_board`] with its pad drilled through a copper stack of
+    /// `inner` mid layers, 20 x 40 mil on every layer.
+    fn drilled_pad_board(inner: u8) -> PcbDoc {
+        let mut doc = one_pad_board(Layer::MULTI_LAYER, 0.0);
+        let mut stack = vec![Layer::TOP];
+        stack.extend((2..2 + inner).map(Layer));
+        stack.push(Layer::BOTTOM);
+        doc.board.copper_stack = stack.into_iter().map(|l| (l, String::new())).collect();
+        let pad = &mut doc.primitives.pads[0];
+        pad.hole = 10.0;
+        pad.plated = true;
+        pad.size_mid = pad.size_top;
+        pad.layers = Some(apcb::PadLayers {
+            mid_sizes: vec![pad.size_top; 29],
+            ..Default::default()
+        });
+        doc
+    }
+
+    /// The `pcb.pad_layer_size_dropped` items of `report`, as their `why`.
+    fn layer_size_drops(report: &Report) -> Vec<String> {
+        report
+            .items()
+            .iter()
+            .filter(|i| i.code == "pcb.pad_layer_size_dropped")
+            .map(|i| i.detail["why"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    fn mm_pt(x: f64, y: f64) -> Point {
+        Point::new(mm(x), mm(y))
+    }
+
+    /// #37: a drilled pad with another bottom size keeps it, and its mask
+    /// is judged on that size on the bottom face.
+    #[test]
+    fn a_drilled_pad_with_another_bottom_size_keeps_it() {
+        let mut doc = drilled_pad_board(0);
+        doc.primitives.pads[0].size_bottom = Pt::new(40.0, 60.0);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let pad = &board.footprints[0].pads[0];
+        assert_eq!(pad.size, mm_pt(20.0, 40.0));
+        assert_eq!(
+            pad.layer_sizes,
+            Some(signex_types::pcb::LayerSizes::TopMiddleBottom {
+                top: mm_pt(20.0, 40.0),
+                middle: mm_pt(20.0, 40.0),
+                bottom: mm_pt(40.0, 60.0),
+            })
+        );
+        assert_eq!(
+            pad.size_on(signex_types::pcb_layer::CopperLayer::Bottom),
+            mm_pt(40.0, 60.0)
+        );
+        assert!(layer_size_drops(&report).is_empty());
+    }
+
+    /// A pad with one size on every layer gets no per-layer sizes and no
+    /// report, on a board with inner copper too; a 2-layer board does not
+    /// read the mid sizes, which make no copper there.
+    #[test]
+    fn a_pad_with_one_size_gets_no_layer_sizes_and_no_report() {
+        for inner in [0, 2] {
+            let mut doc = drilled_pad_board(inner);
+            if inner == 0 {
+                doc.primitives.pads[0].size_mid = Pt::new(70.0, 70.0);
+            }
+            let mut report = Report::default();
+            let board = convert(&doc, &mut report).expect("converts");
+            assert_eq!(board.footprints[0].pads[0].layer_sizes, None, "{inner}");
+            assert!(layer_size_drops(&report).is_empty(), "{inner}");
+        }
+    }
+
+    /// On a board with inner copper the main block's mid size is the
+    /// middle size; a quarter turn against the part swaps every size.
+    #[test]
+    fn a_drilled_pad_keeps_its_mid_size_turned_with_the_pad() {
+        let mut doc = drilled_pad_board(2);
+        let pad = &mut doc.primitives.pads[0];
+        pad.size_mid = Pt::new(30.0, 50.0);
+        pad.layers = Some(apcb::PadLayers {
+            mid_sizes: vec![Pt::new(30.0, 50.0); 29],
+            ..Default::default()
+        });
+        pad.rotation = 90.0;
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let out = &board.footprints[0].pads[0];
+        assert_eq!(out.size, mm_pt(40.0, 20.0));
+        assert_eq!(
+            out.layer_sizes,
+            Some(signex_types::pcb::LayerSizes::TopMiddleBottom {
+                top: mm_pt(40.0, 20.0),
+                middle: mm_pt(50.0, 30.0),
+                bottom: mm_pt(40.0, 20.0),
+            })
+        );
+        assert!(layer_size_drops(&report).is_empty());
+    }
+
+    /// A full per-layer stack whose inner sizes differ by layer keeps the
+    /// mid size on every inner layer and says so: which inner layer each
+    /// per-layer size is for is not proven.
+    #[test]
+    fn a_full_stack_pad_keeps_its_mid_size_and_reports_the_rest() {
+        let mut doc = drilled_pad_board(4);
+        let pad = &mut doc.primitives.pads[0];
+        pad.size_mid = Pt::new(30.0, 30.0);
+        let mut mids = vec![Pt::new(30.0, 30.0); 29];
+        mids[0] = Pt::new(50.0, 50.0);
+        mids[1] = Pt::new(60.0, 60.0);
+        pad.layers = Some(apcb::PadLayers {
+            mid_sizes: mids,
+            ..Default::default()
+        });
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(
+            board.footprints[0].pads[0].layer_sizes,
+            Some(signex_types::pcb::LayerSizes::TopMiddleBottom {
+                top: mm_pt(20.0, 40.0),
+                middle: mm_pt(30.0, 30.0),
+                bottom: mm_pt(20.0, 40.0),
+            })
+        );
+        assert_eq!(layer_size_drops(&report), ["inner_sizes_differ"]);
+        let item = report
+            .items()
+            .iter()
+            .find(|i| i.code == "pcb.pad_layer_size_dropped")
+            .expect("reported");
+        assert_eq!(item.detail["pad"], "1");
+        assert_eq!(item.detail["differing"], 2);
+    }
+
+    /// A bottom size the file cannot store takes the top size, reported.
+    #[test]
+    fn a_bottom_size_that_cannot_be_stored_takes_the_top_size() {
+        let mut doc = drilled_pad_board(0);
+        doc.primitives.pads[0].size_bottom = Pt::new(0.0, 40.0);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.footprints[0].pads[0].layer_sizes, None);
+        assert_eq!(layer_size_drops(&report), ["not_storable"]);
+    }
+
+    /// A per-layer block that does not read leaves the inner sizes unknown
+    /// on a board with inner copper: reported, the mid size kept.
+    #[test]
+    fn an_unread_per_layer_block_is_reported_on_inner_copper() {
+        let mut doc = drilled_pad_board(2);
+        doc.primitives.pads[0].layers = None;
+        doc.primitives.pads[0].size_and_shape_unread = true;
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.footprints[0].pads[0].layer_sizes, None);
+        assert_eq!(layer_size_drops(&report), ["unread"]);
     }
 }

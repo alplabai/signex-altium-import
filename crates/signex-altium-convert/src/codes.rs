@@ -82,6 +82,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.layer_unmapped", A),
     ("pcb.pad_rotation_dropped", A),
     ("pcb.pad_octagon_rect", A),
+    ("pcb.pad_layer_size_dropped", D),
     ("pcb.pad_paste_removed", A),
     ("pcb.pad_mask_removed", A),
     ("pcb.pad_mode_unknown", A),

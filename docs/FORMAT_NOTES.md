@@ -258,6 +258,16 @@ libraries checked so far, slots along a tall pad's long side carry 90 or
 is not proven (it does not matter for a half turn of a slot centred on its
 pad).
 
+- Shown by the object-list export of `simple.PcbDoc`: a pad lists a stack
+  mode and a size on the top layer, mid layers 1 to 30 and the bottom
+  layer; its pads, all in the Simple mode, hold their top size on every
+  layer. Which byte stores the stack mode is not known; the conversion
+  compares the stored sizes instead.
+- **Open:** which mid layer each of the 29 per-layer sizes is for, beside
+  the main block's mid size (30 mid layers in all). No pad read so far
+  has inner sizes that differ by layer, so a board pad's per-layer mid
+  sizes are not placed one by one (`pcb.pad_layer_size_dropped`).
+
 **Pad mask and paste expansion.** After the plated byte, the pad main
 block holds the paste expansion (`i32` coordinate at offset 86), the
 solder mask expansion (`i32` at 90), and two mode bytes at 101 and 102,
