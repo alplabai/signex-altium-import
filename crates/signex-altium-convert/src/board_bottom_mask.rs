@@ -25,37 +25,60 @@ use crate::units::{MM_PER_MIL, mm};
 /// alone. A surface pad on top keeps its top value. The pads are copied
 /// only when one changes.
 pub(crate) fn take_bottom_values(doc: &mut Cow<'_, PcbDoc>) {
-    let takes = |p: &apcb::Pad| {
-        p.hole <= 0.0
-            && p.common.layer == Layer::BOTTOM
-            && p.mask_expansion_bottom
-                .is_some_and(|v| p.mask_expansion != Some(v))
-    };
-    if !doc.primitives.pads.iter().any(takes) {
+    if !doc.primitives.pads.iter().any(takes_bottom) {
         return;
     }
-    for p in doc.to_mut().primitives.pads.iter_mut().filter(|p| takes(p)) {
+    let pads = &mut doc.to_mut().primitives.pads;
+    for p in pads.iter_mut().filter(|p| takes_bottom(p)) {
         p.mask_expansion = p.mask_expansion_bottom;
     }
 }
 
+/// Whether pad `p` is a surface pad on the bottom with a separate bottom
+/// value other than its top one, which it takes as its own.
+fn takes_bottom(p: &apcb::Pad) -> bool {
+    p.hole <= 0.0
+        && p.common.layer == Layer::BOTTOM
+        && p.mask_expansion_bottom
+            .is_some_and(|v| p.mask_expansion != Some(v))
+}
+
+/// Pad `p` with its bottom value as its own when it is a surface pad on the
+/// bottom ([`take_bottom_values`] for a library pad).
+pub(crate) fn with_bottom_value(p: &apcb::Pad) -> Cow<'_, apcb::Pad> {
+    if !takes_bottom(p) {
+        return Cow::Borrowed(p);
+    }
+    Cow::Owned(apcb::Pad {
+        mask_expansion: p.mask_expansion_bottom,
+        ..p.clone()
+    })
+}
+
 /// Report once that the board-wide solder mask rule keeps a separate bottom
 /// value that differs from its top one, which is not applied: the pads of
-/// `doc` that follow the rule take its top value on both faces. Nothing
-/// when no pad follows the rule.
-pub(crate) fn report_rule_bottom_unheld(doc: &PcbDoc, report: &mut Report) {
+/// `doc` that follow the rule and have bottom copper (drilled, or surface
+/// pads on the bottom) take its top value there, or, with narrower rules or
+/// rules that do not read (`why`), their saved or the board's value.
+/// Nothing when no such pad follows the rule.
+pub(crate) fn report_rule_bottom_unheld(doc: &PcbDoc, why: Option<&str>, report: &mut Report) {
+    let bottom_copper = |p: &apcb::Pad| p.hole > 0.0 || p.common.layer == Layer::BOTTOM;
     let count = (doc.primitives.pads.iter())
-        .filter(|p| takes_rule(p.mask_mode))
+        .filter(|p| takes_rule(p.mask_mode) && bottom_copper(p))
         .count();
     if count == 0 {
         return;
     }
+    let mut detail = serde_json::json!({ "count": count });
+    if let Some(why) = why {
+        detail["why"] = why.into();
+    }
     report.warn_detail(
         "pcb.mask_rule_bottom_unheld",
         format!(
-            "the board-wide solder mask rule keeps a separate bottom value; it is not applied, so the {count} pad(s) that follow the rule take its top value on their bottom face too"
+            "the board-wide solder mask rule keeps a separate bottom value; it is not applied, so the {count} pad(s) with bottom copper that follow the rule do not take it there"
         ),
-        serde_json::json!({ "count": count }),
+        detail,
     );
 }
 
@@ -67,43 +90,107 @@ pub(crate) fn report_rule_bottom_unheld(doc: &PcbDoc, report: &mut Report) {
 /// (`pcb.pad_mask_bottom_unheld`). Nothing when the values are equal or
 /// both close it.
 pub(crate) fn report_drilled_bottom(src: &apcb::Pad, out: &Pad, report: &mut Report) {
-    let (Some(top), Some(bottom)) = (src.mask_expansion, src.mask_expansion_bottom) else {
-        return;
-    };
-    if top == bottom {
-        return;
-    }
     let copper = out.size_on(CopperLayer::Bottom);
     let size = Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL);
+    let Some(outcome) = bottom_outcome(src, size) else {
+        return;
+    };
+    let said = match outcome {
+        BottomOutcome::Grown if is_board_octagon(out) => {
+            "its bottom value is not carried (its opening is its outline, pcb.pad_octagon_opening)"
+        }
+        _ => outcome.said("the board"),
+    };
+    report_bottom(src, "pcb", outcome, said, report);
+}
+
+/// What a drilled pad's separate bottom value does on the bottom face that
+/// the one value kept (its top value) does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BottomOutcome {
+    /// The source closes the bottom; the one value opens it.
+    Opened,
+    /// The source opens the bottom; the one value closes it.
+    Closed,
+    /// Both open it, grown by different values.
+    Grown,
+}
+
+impl BottomOutcome {
+    fn name(self) -> &'static str {
+        match self {
+            BottomOutcome::Opened => "opened",
+            BottomOutcome::Closed => "closed",
+            BottomOutcome::Grown => "grown",
+        }
+    }
+
+    /// What it says, `kept` naming what keeps the one value.
+    pub(crate) fn said(self, kept: &str) -> &'static str {
+        match (self, kept) {
+            (BottomOutcome::Opened, "the board") => {
+                "the source closes its bottom solder mask; the board opens it"
+            }
+            (BottomOutcome::Closed, "the board") => {
+                "the source opens its bottom solder mask; the board closes it"
+            }
+            (BottomOutcome::Opened, _) => {
+                "the source closes its bottom solder mask; the footprint pad opens it"
+            }
+            (BottomOutcome::Closed, _) => {
+                "the source opens its bottom solder mask; the footprint pad closes it"
+            }
+            (BottomOutcome::Grown, _) => "its bottom opening is grown by the top value",
+        }
+    }
+}
+
+/// How drilled pad `src`'s separate bottom value differs on its bottom
+/// face of copper `size` (mils) from its top value, which is kept: `None`
+/// when the values are equal, both close it, or the bottom is tented (the
+/// source opens nothing there whatever the value; a kept opening is
+/// `pcb.pad_tenting_lost`'s).
+pub(crate) fn bottom_outcome(src: &apcb::Pad, size: Pt) -> Option<BottomOutcome> {
+    let (Some(top), Some(bottom)) = (src.mask_expansion, src.mask_expansion_bottom) else {
+        return None;
+    };
+    if top == bottom || src.common.tent_bottom {
+        return None;
+    }
     let source = apcb::Pad {
         mask_expansion: Some(bottom),
         ..src.clone()
     };
-    let source_open = decide(&source, size, false).mask;
-    let board_open = decide(src, size, false).mask;
-    let (code, outcome, said) = match (source_open, board_open) {
-        (false, true) => (
-            "pcb.pad_mask_bottom_lost",
-            "opened",
-            "the source closes its bottom solder mask; the board opens it".to_string(),
-        ),
-        (true, false) => (
-            "pcb.pad_mask_bottom_lost",
-            "closed",
-            "the source opens its bottom solder mask; the board closes it".to_string(),
-        ),
-        (true, true) if is_board_octagon(out) => (
-            "pcb.pad_mask_bottom_unheld",
-            "grown",
-            "its bottom value is not carried (its opening is its outline, pcb.pad_octagon_opening)"
-                .to_string(),
-        ),
-        (true, true) => (
-            "pcb.pad_mask_bottom_unheld",
-            "grown",
-            "its bottom opening is grown by the top value".to_string(),
-        ),
-        (false, false) => return,
+    let (source_open, kept_open) = (
+        decide(&source, size, false).mask,
+        decide(src, size, false).mask,
+    );
+    match (source_open, kept_open) {
+        (false, true) => Some(BottomOutcome::Opened),
+        (true, false) => Some(BottomOutcome::Closed),
+        (true, true) => Some(BottomOutcome::Grown),
+        (false, false) => None,
+    }
+}
+
+/// Report `outcome` for pad `src` under `area` (`pcb` or `footprint`):
+/// `<area>.pad_mask_bottom_lost` when opened or closed,
+/// `<area>.pad_mask_bottom_unheld` when grown.
+pub(crate) fn report_bottom(
+    src: &apcb::Pad,
+    area: &str,
+    outcome: BottomOutcome,
+    said: &str,
+    report: &mut Report,
+) {
+    let (Some(top), Some(bottom)) = (src.mask_expansion, src.mask_expansion_bottom) else {
+        return;
+    };
+    let code = match (area, outcome) {
+        ("pcb", BottomOutcome::Grown) => "pcb.pad_mask_bottom_unheld",
+        ("pcb", _) => "pcb.pad_mask_bottom_lost",
+        (_, BottomOutcome::Grown) => "footprint.pad_mask_bottom_unheld",
+        _ => "footprint.pad_mask_bottom_lost",
     };
     report.warn_detail(
         code,
@@ -117,7 +204,7 @@ pub(crate) fn report_drilled_bottom(src: &apcb::Pad, out: &Pad, report: &mut Rep
             "pad": src.name,
             "top": mm(top),
             "bottom": mm(bottom),
-            "outcome": outcome,
+            "outcome": outcome.name(),
         }),
     );
 }
@@ -216,14 +303,30 @@ mod tests {
         assert!(of(&report, "pcb.pad_mask_bottom_lost").is_empty());
     }
 
-    /// A drilled pad of a flipped (bottom-side) component is judged the
-    /// same way: its bottom value is the board's bottom face's.
+    /// A drilled pad of a flipped (bottom-side) component is judged on its
+    /// bottom face's copper: 20 x 40 mil on top, 40 x 60 mil below. A -12
+    /// mil bottom value would close the top's 20 mil side but leaves the
+    /// bottom's 40 mil one open, so both open: grown, not lost.
     #[test]
-    fn a_flipped_components_drilled_pad_is_judged_the_same() {
-        let (_, report) = converted(&board(Layer::BOTTOM, true, 2, 1.0, -12.0));
-        let lost = of(&report, "pcb.pad_mask_bottom_lost");
-        assert_eq!(lost.len(), 1);
-        assert_eq!(lost[0].detail["outcome"], "opened");
+    fn a_flipped_components_drilled_pad_is_judged_on_its_bottom_copper() {
+        let mut doc = board(Layer::BOTTOM, true, 2, 1.0, -12.0);
+        doc.board.copper_stack = [Layer::TOP, Layer::BOTTOM]
+            .into_iter()
+            .map(|l| (l, String::new()))
+            .collect();
+        let pad = &mut doc.primitives.pads[0];
+        pad.size_mid = pad.size_top;
+        pad.size_bottom = Pt::new(40.0, 60.0);
+        pad.layers = Some(apcb::PadLayers {
+            mid_sizes: vec![pad.size_top; 29],
+            ..Default::default()
+        });
+        let (out, report) = converted(&doc);
+        assert!(out.layer_sizes.is_some());
+        assert!(of(&report, "pcb.pad_mask_bottom_lost").is_empty());
+        let items = unheld(&report);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].detail["outcome"], "grown");
     }
 
     /// A surface pad on the bottom takes its bottom value, which closes
@@ -241,38 +344,82 @@ mod tests {
     }
 
     /// A board-wide solder mask rule with a separate bottom value that
-    /// differs from its top one is reported once, with the following pads;
-    /// an equal bottom value or none says nothing.
+    /// differs from its top one is reported once, counting the following
+    /// pads with bottom copper; an equal bottom value or none says nothing,
+    /// and so does a board whose only following pad is on top. Under
+    /// narrower rules it is reported too, with why.
     #[test]
     fn a_rule_bottom_value_is_reported_not_applied() {
         use altium_format::Params;
         use altium_format::pcb_rules::{Rule, Rules};
-        let with_rule = |more: &str| {
-            let mut doc = board(Layer::TOP, false, 1, 0.0, 0.0);
+        let rule = |text: String| Rule {
+            number: 13,
+            params: Params::parse(text.as_bytes()),
+        };
+        let wide = |more: &str| {
+            format!(
+                "|RULEKIND=SolderMaskExpansion|ENABLED=TRUE|SCOPE1EXPRESSION=All\
+                 |PRIORITY=2|EXPANSION=4mil{more}"
+            )
+        };
+        let with_rules = |layer: Layer, rules: Vec<Rule>| {
+            let mut doc = board(layer, false, 1, 0.0, 0.0);
             doc.rules = Rules {
-                rules: vec![Rule {
-                    number: 13,
-                    params: Params::parse(
-                        format!(
-                            "|RULEKIND=SolderMaskExpansion|ENABLED=TRUE|SCOPE1EXPRESSION=All\
-                             |PRIORITY=1|EXPANSION=4mil{more}"
-                        )
-                        .as_bytes(),
-                    ),
-                }],
+                rules,
                 unread: false,
                 error: None,
             };
             converted(&doc).1
         };
-        let report = with_rule("|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=2mil");
+        let separate = "|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=2mil";
+        let report = with_rules(Layer::BOTTOM, vec![rule(wide(separate))]);
         let items = of(&report, "pcb.mask_rule_bottom_unheld");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].detail["count"], 1);
-        let same = with_rule("|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=4mil");
-        assert!(of(&same, "pcb.mask_rule_bottom_unheld").is_empty());
-        let off = with_rule("|USESEPARATEEXPANSIONS=FALSE|EXPANSIONBOTTOM=2mil");
-        assert!(of(&off, "pcb.mask_rule_bottom_unheld").is_empty());
+        assert!(items[0].detail.get("why").is_none());
+        let top_only = with_rules(Layer::TOP, vec![rule(wide(separate))]);
+        assert!(of(&top_only, "pcb.mask_rule_bottom_unheld").is_empty());
+        let same = "|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=4mil";
+        let report = with_rules(Layer::BOTTOM, vec![rule(wide(same))]);
+        assert!(of(&report, "pcb.mask_rule_bottom_unheld").is_empty());
+        let off = "|USESEPARATEEXPANSIONS=FALSE|EXPANSIONBOTTOM=2mil";
+        let report = with_rules(Layer::BOTTOM, vec![rule(wide(off))]);
+        assert!(of(&report, "pcb.mask_rule_bottom_unheld").is_empty());
+        // A narrower rule above it: still reported, with why.
+        let narrow = rule(
+            "|RULEKIND=SolderMaskExpansion|ENABLED=TRUE|SCOPE1EXPRESSION=IsPad\
+             |PRIORITY=1|EXPANSION=1mil"
+                .to_string(),
+        );
+        let report = with_rules(Layer::BOTTOM, vec![rule(wide(separate)), narrow]);
+        let items = of(&report, "pcb.mask_rule_bottom_unheld");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].detail["why"], "scoped");
+    }
+
+    /// A tented bottom opens nothing in the source whatever its value: no
+    /// bottom report of this pass; a kept board opening is the tenting
+    /// report's.
+    #[test]
+    fn a_tented_bottom_has_no_bottom_report() {
+        let tented = |top: f64, bottom: f64| {
+            let mut doc = board(Layer::TOP, true, 2, top, bottom);
+            doc.primitives.pads[0].common.tent_bottom = true;
+            converted(&doc).1
+        };
+        let lost = |report: &Report| faces(report, "pcb.pad_tenting_lost");
+        let quiet = |report: &Report| {
+            of(report, "pcb.pad_mask_bottom_lost").is_empty() && unheld(report).is_empty()
+        };
+        // The board closes it: nothing.
+        let report = tented(-12.0, 3.0);
+        assert!(quiet(&report) && lost(&report).is_empty());
+        // The board opens it: the tenting report alone.
+        for (top, bottom) in [(1.0, 3.0), (1.0, -12.0)] {
+            let report = tented(top, bottom);
+            assert!(quiet(&report), "{top} / {bottom}");
+            assert_eq!(lost(&report), ["bottom"], "{top} / {bottom}");
+        }
     }
 
     /// A rule pad has no bottom value (the reader gives none); an equal one

@@ -430,8 +430,8 @@ pub(crate) fn with_rule_cache<'a>(
     crate::board_tenting::take_rule_tenting(&mut out.doc, tenting);
     // A surface pad on the bottom takes its separate bottom value (#44).
     take_bottom_values(&mut out.doc);
-    if rules.solder.cache_reason().is_none() && rules.solder.bottom_differs {
-        report_rule_bottom_unheld(doc, report);
+    if rules.solder.bottom_differs {
+        report_rule_bottom_unheld(doc, rules.solder.cache_reason(), report);
     }
     out
 }

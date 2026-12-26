@@ -16,6 +16,7 @@ use signex_library::primitive::symbol::{
     SymbolGraphicKind, SymbolPin,
 };
 
+use crate::board_bottom_mask::{bottom_outcome, report_bottom, with_bottom_value};
 use crate::footprint_areas::{self, ProveJoin};
 use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
@@ -1052,6 +1053,9 @@ fn bounding_box(segs: &[([f64; 2], [f64; 2])]) -> Vec<[f64; 2]> {
 }
 
 fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
+    // A surface pad on the bottom takes its separate bottom value (#44).
+    let own = with_bottom_value(p);
+    let p: &apcb::Pad = &own;
     let drilled = p.hole > 0.0;
     let bottom = p.common.layer == Layer::BOTTOM;
     let kind = match (drilled, p.plated) {
@@ -1152,21 +1156,11 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
         "solder mask",
         "footprint.pad_mask_margin_board_rule",
     );
-    // A footprint pad has one solder mask margin: a separate bottom value
-    // that differs from the top one is not carried (#44).
-    if let (Some(top), Some(bottom)) = (p.mask_expansion, p.mask_expansion_bottom)
-        && top != bottom
-    {
-        report.warn_detail(
-            "footprint.pad_mask_bottom_unheld",
-            format!(
-                "pad {}: its bottom solder mask expansion ({} mm) differs from its top one ({} mm); the footprint pad has one margin, the top one",
-                p.name,
-                mm(bottom),
-                mm(top)
-            ),
-            serde_json::json!({ "pad": p.name, "top": mm(top), "bottom": mm(bottom) }),
-        );
+    // A drilled footprint pad has one solder mask margin, its top value: a
+    // separate bottom value is classified as on a board (#44).
+    if drilled && let Some(outcome) = bottom_outcome(p, p.size_bottom) {
+        let said = outcome.said("the footprint pad");
+        report_bottom(p, "footprint", outcome, said, report);
     }
     let slotted = drilled && p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole;
     let drill = drilled.then(|| Drill {

@@ -463,17 +463,42 @@ fn a_pad_mask_expansion_of_its_own_is_kept_and_reported() {
 /// separate bottom value that differs is reported, an equal one is not.
 #[test]
 fn a_pad_separate_bottom_mask_value_is_reported_not_carried() {
-    let (fp, report) = written(convert_with("Four pads", |f| {
-        f.primitives.pads[1].mask_expansion = Some(2.0);
-        f.primitives.pads[1].mask_expansion_bottom = Some(-3.0);
-    }));
+    // Pad 1 drilled, top +2 mil kept, a separate bottom value.
+    let drilled = |bottom: f64| {
+        written(convert_with("Four pads", |f| {
+            let pad = &mut f.primitives.pads[1];
+            pad.common.layer = Layer::MULTI_LAYER;
+            (pad.hole, pad.plated) = (10.0, true);
+            pad.mask_expansion = Some(2.0);
+            pad.mask_expansion_bottom = Some(bottom);
+        }))
+    };
+    // Both open, grown by different values.
+    let (fp, report) = drilled(-3.0);
     assert_eq!(fp.pads[1].solder_mask_margin, Some(0.0508));
     assert!(codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
-    let (_, report) = written(convert_with("Four pads", |f| {
-        f.primitives.pads[1].mask_expansion = Some(2.0);
-        f.primitives.pads[1].mask_expansion_bottom = Some(2.0);
-    }));
+    assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_lost"));
+    // The bottom value closes it; the footprint pad opens it.
+    let (_, report) = drilled(-1000.0);
+    assert!(codes(&report).contains(&"footprint.pad_mask_bottom_lost"));
     assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
+    let bottom_said = |report: &Report| {
+        codes(report)
+            .iter()
+            .any(|c| c.starts_with("footprint.pad_mask_bottom"))
+    };
+    // Equal values say nothing.
+    let (_, report) = drilled(2.0);
+    assert!(!bottom_said(&report));
+    // A surface pad on the bottom takes its bottom value as its margin.
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[1];
+        (pad.common.layer, pad.hole) = (Layer::BOTTOM, 0.0);
+        pad.mask_expansion = Some(2.0);
+        pad.mask_expansion_bottom = Some(-3.0);
+    }));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(-0.0762));
+    assert!(!bottom_said(&report));
 }
 
 #[test]
