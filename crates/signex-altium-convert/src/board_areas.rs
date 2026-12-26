@@ -661,7 +661,9 @@ fn points(xy: Vec<[f64; 2]>) -> Vec<Point> {
 mod tests {
     use super::*;
     use crate::pcb::convert;
-    use crate::pcb::tests::{l_around, linked_region, one_pad_board, placeholder_pad};
+    use crate::pcb::tests::{
+        assert_on_region, l_around, linked_region, one_pad_board, placeholder_pad,
+    };
 
     /// The one pad's board, the pad a 1 mil placeholder of record 7, with a
     /// copper region on `layer` in no component, linked by `padindex`,
@@ -761,8 +763,8 @@ mod tests {
     }
 
     /// On either side and at every quarter turn of its component, a free
-    /// region shapes the pad its record names: a valid custom outline of
-    /// the region's six corners, and no copper left.
+    /// region shapes the pad its record names: a valid custom outline whose
+    /// corners land on the region's, and no copper left.
     #[test]
     fn a_free_region_shapes_its_pad_on_both_sides_at_every_turn() {
         for layer in [Layer::TOP, Layer::BOTTOM] {
@@ -771,15 +773,16 @@ mod tests {
                 placeholder_pad(&mut doc);
                 doc.primitives.pads[0].record = 7;
                 let outline = l_around(doc.primitives.pads[0].position);
-                let mut r = linked_region(layer, outline);
+                let mut r = linked_region(layer, outline.clone());
                 r.common.component = None;
                 r.params = altium_format::Params::parse(b"|KIND=0|PADINDEX=7|");
                 doc.primitives.regions.push(r);
                 let (board, report) = converted(&doc);
                 let p = pad(&board);
-                assert_eq!(p.shape, PadShape::Custom, "{layer:?} at {rotation}");
-                assert_eq!(p.custom_outline.len(), 6);
+                let what = format!("{layer:?} at {rotation}");
+                assert_eq!(p.shape, PadShape::Custom, "{what}");
                 assert!(signex_types::pcb_pad_shape::pad_shape_fault(p).is_none());
+                assert_on_region(&doc, &board.footprints[0], p, &outline, &what);
                 assert!(board.zones.is_empty(), "{layer:?} at {rotation}");
                 assert!(reasons(&report).is_empty());
             }

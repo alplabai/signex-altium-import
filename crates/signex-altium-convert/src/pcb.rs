@@ -1779,11 +1779,35 @@ pub(crate) mod tests {
         pad.shape_bottom = APadShape::Round;
     }
 
+    /// Assert that each corner of `pad`'s custom outline, placed the way
+    /// Signex places a pad of `fp`, lands on the corner of the region
+    /// `outline` (source frame of `doc`); `what` names the case.
+    pub(crate) fn assert_on_region(
+        doc: &PcbDoc,
+        fp: &signex_types::pcb::Footprint,
+        pad: &signex_types::pcb::Pad,
+        outline: &[Pt],
+        what: &str,
+    ) {
+        let frame = Frame::for_doc(doc);
+        assert_eq!(pad.custom_outline.len(), outline.len(), "{what}");
+        for (corner, source) in pad.custom_outline.iter().zip(outline) {
+            let local = Point::new(pad.position.x + corner.x, pad.position.y + corner.y);
+            let drawn = crate::check::signex_world(fp, local);
+            let want = frame.world(*source);
+            assert!(
+                (drawn.x - want.x).abs() < 1e-4 && (drawn.y - want.y).abs() < 1e-4,
+                "{what}: corner at {drawn:?}, region at {want:?}"
+            );
+        }
+    }
+
     /// Placed the way Signex places a pad, each corner of the custom
     /// outline lands on the region's corner, on both sides and at every
     /// quarter turn.
     #[test]
     fn a_linked_region_becomes_the_custom_outline_of_its_pad() {
+        // Each corner lands on the region's corner: `assert_on_region`.
         for layer in [Layer::TOP, Layer::BOTTOM] {
             for rotation in [0.0, 90.0, 180.0, 270.0] {
                 let mut doc = one_pad_board(layer, rotation);
@@ -1799,17 +1823,8 @@ pub(crate) mod tests {
                 assert_eq!(pad.shape, PadShape::Custom, "{} at {rotation}", fp.layer);
                 assert_eq!(pad.custom_outline.len(), 6);
                 assert!(signex_types::pcb_pad_shape::pad_shape_fault(pad).is_none());
-                let frame = Frame::for_doc(&doc);
-                for (corner, source) in pad.custom_outline.iter().zip(&outline) {
-                    let local = Point::new(pad.position.x + corner.x, pad.position.y + corner.y);
-                    let drawn = crate::check::signex_world(fp, local);
-                    let want = frame.world(*source);
-                    assert!(
-                        (drawn.x - want.x).abs() < 1e-4 && (drawn.y - want.y).abs() < 1e-4,
-                        "{} at {rotation}: corner at {drawn:?}, region at {want:?}",
-                        fp.layer
-                    );
-                }
+                let what = format!("{} at {rotation}", fp.layer);
+                assert_on_region(&doc, fp, pad, &outline, &what);
                 let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
                 assert!(messages.contains(&board_areas::REGION_PAD_SHAPE));
                 assert!(!messages.contains(&board_areas::FOOTPRINT_REGION_DROPPED));
