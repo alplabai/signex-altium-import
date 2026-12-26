@@ -1,0 +1,895 @@
+//! Regions by kind (#58): which kind a region is, and what the board makes
+//! of the ones that neither shape a pad nor open its mask or paste:
+//! footprint drawings in copper, footprint cutouts, pour cutouts, and the
+//! kinds no output draws. Rules: `docs/CONVERSION.md`, "PCB".
+
+use altium_format::pcb::{self as apcb, Layer, PcbDoc};
+use altium_format::sch::Pt;
+use signex_types::pcb::{PcbBoard, Point, Zone};
+use signex_types::pcb_sketch::PcbCutout;
+use signex_types::zone_cutout::POUR_CUTOUT_FILL;
+use uuid::Uuid;
+
+use crate::area_geom::{EDGE_MILS, meet, pad_outline};
+use crate::board_areas::{PlacedPads, board_outline, filled_poly};
+use crate::footprint_areas::has_copper_on;
+use crate::pcb::{LayerNames, fp_local, pad_net, zone};
+use crate::report::Report;
+
+/// Why a region whose outline was not read whole is not imported.
+pub(crate) const OUTLINE_NOT_WHOLE: &str =
+    "its outline was not read whole (holes, or data after its corners)";
+
+/// Why a cavity region is not imported.
+pub(crate) const CAVITY: &str = "it defines a cavity, which Signex has no place for";
+
+/// Why a polygon cutout on an internal plane is not imported.
+pub(crate) const CUTOUT_ON_PLANE: &str = "a polygon cutout on a plane";
+
+const FREE_REGION_DROPPED: &str = "cutout or non-copper region not imported";
+
+const FOOTPRINT_POUR_CUTOUT: &str = "polygon cutout inside a placed footprint imported as a board pour cutout that does not move with the footprint";
+
+/// A region's kind, as its `KIND` and `ISBOARDCUTOUT` say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegionKind {
+    /// Kind 0: copper on a copper layer, a filled shape on another.
+    Plain,
+    /// Kind 0 or 1 flagged `ISBOARDCUTOUT`: a hole through the board.
+    BoardCutout,
+    /// Kind 1 without the flag: the pours on its layer leave it empty.
+    PolygonCutout,
+    /// Kind 2: a named or dashed outline, which no output draws.
+    NamedOutline,
+    /// Kind 4: the part's cavity.
+    Cavity,
+    /// Kind 3, any other kind, or none stated.
+    Unknown,
+    /// Flagged `ISBOARDCUTOUT` on another kind than 0 or 1: perhaps a lost
+    /// board cutout, so not taken as its kind.
+    FlaggedOther,
+}
+
+/// Why a region flagged a board cutout on another kind is not imported.
+pub(crate) const FLAGGED_OTHER: &str = "it is flagged a board cutout, but its kind is not 0 or 1";
+
+impl RegionKind {
+    /// The kind of `r`, as its `KIND` states it.
+    pub(crate) fn of(r: &apcb::Region) -> Self {
+        let kind = r.stated_kind();
+        match kind {
+            Some(0 | 1) if r.is_board_cutout() => Self::BoardCutout,
+            _ if r.is_board_cutout() => Self::FlaggedOther,
+            Some(0) => Self::Plain,
+            Some(1) => Self::PolygonCutout,
+            Some(2) => Self::NamedOutline,
+            Some(4) => Self::Cavity,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// The copper of board pad `p` on copper layer `layer`, grown by
+/// [`EDGE_MILS`] as the library path tests a touch: on an inner layer its
+/// mid size, which every inner layer of the board pad takes
+/// (`pad_layer_sizes`), on its own shape.
+fn copper_outline(p: &apcb::Pad, layer: Layer) -> Vec<Pt> {
+    if layer.mid().is_none() {
+        return pad_outline(p, layer, EDGE_MILS);
+    }
+    let inner = apcb::Pad {
+        size_top: p.size_mid,
+        ..p.clone()
+    };
+    pad_outline(&inner, layer, EDGE_MILS)
+}
+
+/// Why a copper drawing of footprint `slot` over `outline` (source frame)
+/// on `layer` would not be on `net`, the region's or fill's own; `None`
+/// when it would. Signex gives a footprint copper drawing the net of the
+/// footprint's own pads with a net and copper on its layer that it
+/// touches, and none when it touches none.
+pub(crate) fn drawing_net_differs(
+    slot: usize,
+    outline: &[Pt],
+    layer: Layer,
+    net: Option<u16>,
+    placed: &PlacedPads<'_>,
+) -> Option<&'static str> {
+    let doc = placed.doc;
+    let number = |n: Option<u16>| pad_net(doc, n).map_or(0, |n| n.number);
+    let own = number(net);
+    let mut touched: Vec<u32> = Vec::new();
+    for (i, p) in doc.primitives.pads.iter().enumerate() {
+        let mine = placed.at.get(i).copied().flatten().map(|(s, _)| s) == Some(slot);
+        let n = number(p.common.net);
+        if !mine || n == 0 || !has_copper_on(p, layer) {
+            continue;
+        }
+        if meet(outline, &copper_outline(p, layer)) {
+            touched.push(n);
+        }
+    }
+    touched.sort_unstable();
+    touched.dedup();
+    match touched.as_slice() {
+        [] if own == 0 => None,
+        [] => Some("it touches no pad of its footprint"),
+        [n] if *n == own => None,
+        [_] => Some("its net is not the net of the pads it touches"),
+        _ => Some("it touches pads of other nets"),
+    }
+}
+
+/// Copper of a placed footprint: a region or a fill that is neither a
+/// keepout nor on a plane, whose outline is simple.
+pub(crate) struct FootprintCopper<'a> {
+    pub(crate) slot: usize,
+    pub(crate) layer: Layer,
+    pub(crate) net: Option<u16>,
+    /// The outline in the source frame, for the pads it touches.
+    pub(crate) outline: &'a [Pt],
+    /// The outline in the board frame, without its closing corner.
+    pub(crate) world: Vec<Point>,
+    pub(crate) token: String,
+    /// The code and message when it stays board copper.
+    pub(crate) code: &'static str,
+    pub(crate) message: &'static str,
+}
+
+/// A copper drawing of its footprint when Signex would give it its own net
+/// ([`drawing_net_differs`]); otherwise board copper on its net, which
+/// does not move with the footprint, reported with the reason.
+pub(crate) fn place_copper(
+    c: FootprintCopper<'_>,
+    placed: &PlacedPads<'_>,
+    board: &mut PcbBoard,
+    report: &mut Report,
+) {
+    let Some(why) = drawing_net_differs(c.slot, c.outline, c.layer, c.net, placed) else {
+        let fp = &mut board.footprints[c.slot];
+        let g = filled_poly(fp, c.token, &c.world);
+        fp.graphics.push(g);
+        return;
+    };
+    report.warn_detail(
+        c.code,
+        c.message,
+        serde_json::json!({ "layer": c.token, "reason": why }),
+    );
+    board.zones.push(zone(placed.doc, c.net, c.token, c.world));
+}
+
+/// A board cutout of footprint `slot` over `ring` (board frame, without
+/// its closing corner): the footprint's own through cutout, with no edge
+/// radius, so it moves with the part. Fewer than 3 corners is not one.
+pub(crate) fn place_cutout(
+    slot: usize,
+    ring: &[Point],
+    board: &mut PcbBoard,
+    token: String,
+    report: &mut Report,
+) -> Result<(), &'static str> {
+    if ring.len() < 3 {
+        return Err("its outline has fewer than 3 corners");
+    }
+    let fp = &board.footprints[slot];
+    let mut boundary: Vec<Point> = ring.iter().map(|p| fp_local(fp, *p)).collect();
+    // `Footprint::placed_cutouts` reverses a bottom part's boundary, so
+    // stored reversed it is placed in the region's order.
+    if fp.is_bottom_side() {
+        boundary.reverse();
+    }
+    let fp = &mut board.footprints[slot];
+    fp.cutouts.push(PcbCutout {
+        uuid: Uuid::new_v4(),
+        boundary,
+        edge_radius: 0.0,
+        through: true,
+        depth: None,
+        side: Default::default(),
+    });
+    report.warn_detail(
+        "pcb.footprint_cutout",
+        "board cutout inside a placed footprint written as the footprint's own cutout",
+        serde_json::json!({ "footprint": fp.reference, "layer": token }),
+    );
+    Ok(())
+}
+
+/// A pour cutout on `layer` over `outline`: no copper and no net; the
+/// pours on its layer leave its area empty.
+fn pour_cutout(doc: &PcbDoc, layer: String, outline: Vec<Point>) -> Zone {
+    Zone {
+        fill_type: POUR_CUTOUT_FILL.into(),
+        ..zone(doc, None, layer, outline)
+    }
+}
+
+/// The pour cutouts of polygon cutout `r` (outline `world`, board frame):
+/// one on its copper layer, or, on the multi-layer, one on each copper
+/// layer of the stack that is not a plane. A footprint's (`owned`) is a
+/// board one and does not move with it, reported. `Err` with the reason
+/// when it is on a plane; on a layer that is not copper it is not drawn.
+pub(crate) fn place_pour_cutouts(
+    r: &apcb::Region,
+    world: &[Point],
+    owned: bool,
+    doc: &PcbDoc,
+    board: &mut PcbBoard,
+    names: &LayerNames,
+    report: &mut Report,
+) -> Result<(), &'static str> {
+    let layer = r.common.layer;
+    let layers: Vec<String> = if layer == Layer::MULTI_LAYER {
+        (names.stack.iter())
+            .filter(|(_, plane)| !plane)
+            .map(|(token, _)| token.clone())
+            .collect()
+    } else if layer.plane().is_some() {
+        return Err(CUTOUT_ON_PLANE);
+    } else if layer.is_copper() {
+        vec![names.of(layer)]
+    } else {
+        not_drawn("polygon cutout", names.of(layer), report);
+        return Ok(());
+    };
+    for token in layers {
+        if owned {
+            report.warn_detail(
+                "pcb.footprint_pour_cutout_board",
+                FOOTPRINT_POUR_CUTOUT,
+                serde_json::json!({ "layer": token }),
+            );
+        }
+        board.zones.push(pour_cutout(doc, token, world.to_vec()));
+    }
+    Ok(())
+}
+
+/// A region of a kind the source's outputs never draw (`kind`): not
+/// imported, and no loss.
+pub(crate) fn not_drawn(kind: &str, layer: String, report: &mut Report) {
+    report.warn_detail(
+        "pcb.region_not_drawn",
+        "region of a kind the source's outputs never draw not imported",
+        serde_json::json!({ "kind": kind, "layer": layer }),
+    );
+}
+
+/// A free region that is neither copper nor a plane void (`world`, board
+/// frame): a polygon cutout, a free plain region off copper, or a kind
+/// that is not imported, reported with the reason.
+pub(crate) fn place_free(
+    r: &apcb::Region,
+    world: Vec<Point>,
+    doc: &PcbDoc,
+    board: &mut PcbBoard,
+    names: &LayerNames,
+    report: &mut Report,
+) {
+    let layer = r.common.layer;
+    let token = names.of(layer);
+    // The kind as stated, read as for a footprint's region (free copper,
+    // the caller's, keeps a missing `KIND` as 0).
+    let why = match RegionKind::of(r) {
+        RegionKind::Plain | RegionKind::PolygonCutout if r.outline_lossy => OUTLINE_NOT_WHOLE,
+        RegionKind::Plain if layer != Layer::MULTI_LAYER => {
+            return board_outline(layer, token, world, board, report);
+        }
+        RegionKind::Plain => "a plain region on the multi-layer",
+        RegionKind::BoardCutout => {
+            "a board cutout outside a footprint: the import writes no board sketch yet"
+        }
+        RegionKind::PolygonCutout => {
+            match place_pour_cutouts(r, &world, false, doc, board, names, report) {
+                Ok(()) => return,
+                Err(why) => why,
+            }
+        }
+        RegionKind::NamedOutline => return not_drawn("named outline", token, report),
+        RegionKind::Cavity => CAVITY,
+        RegionKind::FlaggedOther => FLAGGED_OTHER,
+        RegionKind::Unknown => "its kind is not known",
+    };
+    report.warn_detail(
+        "pcb.region_cutout_dropped",
+        FREE_REGION_DROPPED,
+        serde_json::json!({ "layer": token, "reason": why }),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use altium_format::Params;
+    use signex_types::format::SnxPcb;
+    use signex_types::pcb::{Footprint, FpGraphic};
+
+    use super::*;
+    use crate::pcb::convert;
+    use crate::pcb::tests::{assert_lands_on, linked_region, one_pad_board};
+
+    fn converted(doc: &PcbDoc) -> (PcbBoard, Report) {
+        let mut report = Report::default();
+        let board = convert(doc, &mut report).expect("converts");
+        (board, report)
+    }
+
+    fn codes(report: &Report) -> Vec<&'static str> {
+        report.items().iter().map(|i| i.code).collect()
+    }
+
+    /// The `reason` details of the items under `code`.
+    fn reasons(report: &Report, code: &str) -> Vec<String> {
+        (report.items().iter())
+            .filter(|i| i.code == code)
+            .map(|i| i.detail["reason"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// A square of half side `half` mils around `centre`.
+    fn square(centre: Pt, half: f64) -> Vec<Pt> {
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .iter()
+            .map(|&(x, y)| Pt::new(centre.x + x * half, centre.y + y * half))
+            .collect()
+    }
+
+    /// A region of component 0 (`owned`) or of none, on `layer`, with the
+    /// properties `params`.
+    fn region(layer: Layer, params: &str, outline: Vec<Pt>, owned: bool) -> apcb::Region {
+        let mut r = linked_region(layer, outline);
+        r.params = Params::parse(params.as_bytes());
+        r.kind = r.params.i64("KIND").unwrap_or(0);
+        if !owned {
+            r.common.component = None;
+        }
+        r
+    }
+
+    /// The one pad's board with nets N0 to N7, its pad on net `net`.
+    fn netted(layer: Layer, rotation: f64, net: u16) -> PcbDoc {
+        let mut doc = one_pad_board(layer, rotation);
+        doc.nets = (0..8).map(|i| format!("N{i}")).collect();
+        doc.primitives.pads[0].common.net = Some(net);
+        doc
+    }
+
+    /// Drawing `g` of `fp`, placed on the board the way Signex places it.
+    fn placed(fp: &Footprint, g: &FpGraphic) -> Vec<Point> {
+        (g.points.iter())
+            .map(|p| crate::check::signex_world(fp, *p))
+            .collect()
+    }
+
+    const LOSSES: [&str; 3] = [
+        "pcb.footprint_region_dropped",
+        "pcb.footprint_region_zone",
+        "pcb.region_cutout_dropped",
+    ];
+
+    fn no_loss(report: &Report, what: &str) {
+        let codes = codes(report);
+        assert!(
+            !LOSSES.iter().any(|c| codes.contains(c)),
+            "{what}: {codes:?}"
+        );
+    }
+
+    /// A footprint's silkscreen or mechanical region is its filled drawing,
+    /// placed with it on either side.
+    #[test]
+    fn a_footprint_region_off_copper_is_its_filled_drawing() {
+        let outline = vec![
+            Pt::new(950.0, 1950.0),
+            Pt::new(1050.0, 1950.0),
+            Pt::new(1000.0, 2050.0),
+        ];
+        for (side, layer, rotation, token) in [
+            (Layer::TOP, Layer::TOP_OVERLAY, 0.0, "TopSilkscreen"),
+            (
+                Layer::BOTTOM,
+                Layer::BOTTOM_OVERLAY,
+                90.0,
+                "BottomSilkscreen",
+            ),
+            (Layer::TOP, Layer(69), 0.0, "Mechanical13"),
+        ] {
+            let mut doc = one_pad_board(side, rotation);
+            let r = region(layer, "|KIND=0|", outline.clone(), true);
+            doc.primitives.regions.push(r);
+            let (board, report) = converted(&doc);
+            let fp = &board.footprints[0];
+            assert_eq!(fp.graphics.len(), 1, "{token}");
+            let g = &fp.graphics[0];
+            let kind = (g.graphic_type.as_str(), g.layer.as_str(), g.fill.as_str());
+            assert_eq!(kind, ("poly", token, "solid"));
+            assert_lands_on(&doc, &placed(fp, g), &outline, token);
+            assert!(board.zones.is_empty(), "{token}");
+            no_loss(&report, token);
+        }
+    }
+
+    /// Copper over its own pad on the pad's net is the footprint's copper
+    /// drawing, at every quarter turn on both sides; also on the bottom
+    /// copper of a drilled pad.
+    #[test]
+    fn footprint_copper_on_its_pads_net_is_a_copper_drawing() {
+        for (side, token) in [(Layer::TOP, "TopCopper"), (Layer::BOTTOM, "BottomCopper")] {
+            for rotation in [0.0, 90.0, 180.0, 270.0] {
+                let what = format!("{token} at {rotation}");
+                let mut doc = netted(side, rotation, 4);
+                let outline = square(doc.primitives.pads[0].position, 15.0);
+                let mut r = region(side, "|KIND=0|", outline.clone(), true);
+                r.common.net = Some(4);
+                doc.primitives.regions.push(r);
+                let (board, report) = converted(&doc);
+                let fp = &board.footprints[0];
+                assert_eq!(fp.graphics.len(), 1, "{what}");
+                assert_eq!(fp.graphics[0].layer, token, "{what}");
+                assert_lands_on(&doc, &placed(fp, &fp.graphics[0]), &outline, &what);
+                assert!(board.zones.is_empty(), "{what}");
+                no_loss(&report, &what);
+            }
+        }
+        let mut doc = netted(Layer::TOP, 0.0, 4);
+        let p = &mut doc.primitives.pads[0];
+        (p.common.layer, p.hole, p.plated) = (Layer::MULTI_LAYER, 10.0, true);
+        let mut r = region(Layer::BOTTOM, "|KIND=0|", square(p.position, 15.0), true);
+        r.common.net = Some(4);
+        doc.primitives.regions.push(r);
+        let (board, report) = converted(&doc);
+        let layers: Vec<&str> = (board.footprints[0].graphics.iter())
+            .map(|g| g.layer.as_str())
+            .collect();
+        assert_eq!(layers, ["BottomCopper"]);
+        assert!(board.zones.is_empty());
+        no_loss(&report, "drilled");
+    }
+
+    /// Where Signex would give the drawing another net than the region's,
+    /// it stays board copper on the region's net, said with why; a region
+    /// with no net that touches no pad is a drawing.
+    #[test]
+    fn footprint_copper_whose_net_its_pads_do_not_give_is_board_copper() {
+        let at = Pt::new(1100.0, 2050.0);
+        let far = Pt::new(3000.0, 3000.0);
+        let both = vec![
+            Pt::new(1090.0, 2040.0),
+            Pt::new(1110.0, 2040.0),
+            Pt::new(1110.0, 2110.0),
+            Pt::new(1090.0, 2110.0),
+        ];
+        for (outline, net, why) in [
+            (
+                square(at, 15.0),
+                Some(5),
+                "its net is not the net of the pads it touches",
+            ),
+            (
+                square(far, 15.0),
+                Some(4),
+                "it touches no pad of its footprint",
+            ),
+            (both, Some(4), "it touches pads of other nets"),
+            (square(far, 15.0), None, ""),
+        ] {
+            let mut doc = netted(Layer::TOP, 0.0, 4);
+            let mut second = doc.primitives.pads[0].clone();
+            second.name = "2".into();
+            second.position = Pt::new(1100.0, 2120.0);
+            second.common.net = Some(6);
+            doc.primitives.pads.push(second);
+            let mut r = region(Layer::TOP, "|KIND=0|", outline, true);
+            r.common.net = net;
+            doc.primitives.regions.push(r);
+            let (board, report) = converted(&doc);
+            let zone_reasons = reasons(&report, "pcb.footprint_region_zone");
+            if why.is_empty() {
+                assert_eq!(board.footprints[0].graphics.len(), 1);
+                assert!(board.zones.is_empty());
+                no_loss(&report, "no net");
+                continue;
+            }
+            assert_eq!(zone_reasons, [why]);
+            assert_eq!(board.zones.len(), 1, "{why}");
+            let number = net.map_or(0, |n| u32::from(n) + 1);
+            assert_eq!(board.zones[0].net, number, "{why}");
+            assert!(board.footprints[0].graphics.is_empty(), "{why}");
+        }
+    }
+
+    /// A footprint's copper fill takes the same rule.
+    #[test]
+    fn a_footprint_copper_fill_takes_the_copper_region_rule() {
+        for (net, drawn) in [(4, true), (5, false)] {
+            let mut doc = netted(Layer::TOP, 0.0, 4);
+            doc.primitives.fills.push(apcb::Fill {
+                common: apcb::Common {
+                    layer: Layer::TOP,
+                    component: Some(0),
+                    net: Some(net),
+                    ..Default::default()
+                },
+                a: Pt::new(1080.0, 2040.0),
+                b: Pt::new(1120.0, 2060.0),
+                rotation: 0.0,
+            });
+            let (board, report) = converted(&doc);
+            let graphics = &board.footprints[0].graphics;
+            let fill_zone = reasons(&report, "pcb.footprint_fill_zone");
+            if drawn {
+                assert_eq!(graphics.len(), 1);
+                assert_eq!(graphics[0].layer, "TopCopper");
+                assert!(board.zones.is_empty());
+                assert!(fill_zone.is_empty());
+            } else {
+                assert!(graphics.is_empty());
+                assert_eq!(board.zones.len(), 1);
+                assert_eq!(fill_zone, ["its net is not the net of the pads it touches"]);
+            }
+        }
+    }
+
+    /// A footprint's board cutout (kind 1 or 0, flagged) is its own through
+    /// cutout, placed back on the region's corners on either side.
+    #[test]
+    fn a_footprint_board_cutout_is_its_own_cutout() {
+        let outline = square(Pt::new(1000.0, 2000.0), 30.0);
+        for params in ["|KIND=1|ISBOARDCUTOUT=TRUE|", "|KIND=0|ISBOARDCUTOUT=TRUE|"] {
+            for (side, rotation) in [(Layer::TOP, 0.0), (Layer::BOTTOM, 90.0)] {
+                let what = format!("{params} on {side:?}");
+                let mut doc = one_pad_board(side, rotation);
+                let r = region(Layer::MULTI_LAYER, params, outline.clone(), true);
+                doc.primitives.regions.push(r);
+                let (board, report) = converted(&doc);
+                let fp = &board.footprints[0];
+                assert_eq!(fp.cutouts.len(), 1, "{what}");
+                let c = &fp.cutouts[0];
+                assert!(c.through && c.edge_radius == 0.0, "{what}");
+                assert_eq!(c.boundary.len(), 4, "{what}");
+                let on_board: Vec<_> = fp.placed_cutouts().collect();
+                assert_lands_on(&doc, &on_board[0].boundary, &outline, &what);
+                assert_eq!(
+                    codes(&report)
+                        .iter()
+                        .filter(|c| **c == "pcb.footprint_cutout")
+                        .count(),
+                    1
+                );
+                no_loss(&report, &what);
+            }
+        }
+    }
+
+    /// The pour cutouts of `board`.
+    fn pour_cutouts(board: &PcbBoard) -> Vec<&Zone> {
+        board.zones.iter().filter(|z| z.is_pour_cutout()).collect()
+    }
+
+    /// A free polygon cutout on copper is a pour cutout with no net, kept
+    /// as one through a save; on the multi-layer one per copper layer that
+    /// is not a plane.
+    #[test]
+    fn a_free_polygon_cutout_is_a_pour_cutout() {
+        let outline = square(Pt::new(500.0, 500.0), 20.0);
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives
+            .regions
+            .push(region(Layer::TOP, "|KIND=1|", outline.clone(), false));
+        let (board, report) = converted(&doc);
+        let cut = pour_cutouts(&board);
+        assert_eq!(cut.len(), 1);
+        assert_eq!((cut[0].layer.as_str(), cut[0].net), ("TopCopper", 0));
+        assert_lands_on(&doc, &cut[0].outline, &outline, "pour cutout");
+        no_loss(&report, "pour cutout");
+        let text = SnxPcb::new(board).write_string().expect("writes");
+        let again = SnxPcb::parse(&text).expect("reads").board;
+        assert_eq!(pour_cutouts(&again).len(), 1);
+
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.board.copper_stack = [Layer::TOP, Layer(2), Layer(39), Layer::BOTTOM]
+            .into_iter()
+            .map(|l| (l, String::new()))
+            .collect();
+        doc.primitives
+            .regions
+            .push(region(Layer::MULTI_LAYER, "|KIND=1|", outline, false));
+        let (board, _) = converted(&doc);
+        let mut layers: Vec<&str> = pour_cutouts(&board)
+            .into_iter()
+            .map(|z| z.layer.as_str())
+            .collect();
+        assert_eq!(layers.len(), 3);
+        layers.dedup();
+        assert_eq!(layers.len(), 3, "{layers:?}");
+    }
+
+    /// A footprint's polygon cutout is a board one, said so; one on a plane
+    /// is not imported, said with why.
+    #[test]
+    fn owned_and_plane_polygon_cutouts_are_reported() {
+        let outline = square(Pt::new(1000.0, 2000.0), 20.0);
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives
+            .regions
+            .push(region(Layer::TOP, "|KIND=1|", outline.clone(), true));
+        let (board, report) = converted(&doc);
+        assert_eq!(pour_cutouts(&board).len(), 1);
+        let codes = codes(&report);
+        let board_cut = codes
+            .iter()
+            .filter(|c| **c == "pcb.footprint_pour_cutout_board");
+        assert_eq!(board_cut.count(), 1);
+
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives
+            .regions
+            .push(region(Layer(39), "|KIND=1|", outline, false));
+        let (board, report) = converted(&doc);
+        assert!(pour_cutouts(&board).is_empty());
+        assert_eq!(
+            reasons(&report, "pcb.region_cutout_dropped"),
+            [CUTOUT_ON_PLANE]
+        );
+    }
+
+    /// Named outlines are never drawn (info), free or owned; a cavity is
+    /// dropped with why.
+    #[test]
+    fn named_outlines_and_cavities_are_not_imported() {
+        let outline = square(Pt::new(1000.0, 2000.0), 20.0);
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        for owned in [false, true] {
+            let r = region(Layer(57), "|KIND=2|", outline.clone(), owned);
+            doc.primitives.regions.push(r);
+        }
+        let (board, report) = converted(&doc);
+        assert!(board.footprints[0].graphics.is_empty());
+        assert!(board.graphics.is_empty());
+        let codes = codes(&report);
+        assert_eq!(
+            codes
+                .iter()
+                .filter(|c| **c == "pcb.region_not_drawn")
+                .count(),
+            2
+        );
+        no_loss(&report, "named outline");
+
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        let r = region(Layer(57), "|KIND=4|CAVITYHEIGHT=10mil|", outline, true);
+        doc.primitives.regions.push(r);
+        let (board, report) = converted(&doc);
+        assert!(board.footprints[0].graphics.is_empty());
+        assert_eq!(reasons(&report, "pcb.footprint_region_dropped"), [CAVITY]);
+    }
+
+    /// A free silkscreen region is a board outline, as a free fill is.
+    #[test]
+    fn a_free_silkscreen_region_is_a_board_outline() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        let outline = square(Pt::new(500.0, 500.0), 20.0);
+        doc.primitives
+            .regions
+            .push(region(Layer::TOP_OVERLAY, "|KIND=0|", outline, false));
+        let (board, report) = converted(&doc);
+        assert_eq!(board.graphics.len(), 1);
+        assert_eq!(board.graphics[0].layer, "TopSilkscreen");
+        assert!(codes(&report).contains(&"pcb.board_fill_outline"));
+        no_loss(&report, "free silkscreen");
+    }
+
+    /// Unchanged: an owned paste region is still its footprint's paste
+    /// drawing (pad-linked copper still shapes its pad: `board_areas`).
+    #[test]
+    fn an_owned_paste_region_is_still_a_paste_drawing() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        let outline = square(Pt::new(1000.0, 2000.0), 20.0);
+        doc.primitives
+            .regions
+            .push(region(Layer::TOP_PASTE, "|KIND=0|", outline, true));
+        let (board, _) = converted(&doc);
+        let layers: Vec<&str> = (board.footprints[0].graphics.iter())
+            .map(|g| g.layer.as_str())
+            .collect();
+        assert_eq!(layers, ["TopPaste"]);
+    }
+
+    /// The routes that import nothing, or a pour cutout per layer: each
+    /// says what it says, with its reason or count.
+    #[test]
+    fn the_other_region_routes_say_why() {
+        let outline = square(Pt::new(1000.0, 2000.0), 20.0);
+        let stack = [Layer::TOP, Layer(2), Layer(39), Layer::BOTTOM];
+        let flagged = "|KIND=2|ISBOARDCUTOUT=TRUE|";
+        let free_cutout =
+            "a board cutout outside a footprint: the import writes no board sketch yet";
+        // (layer, params, owned, lossy, code, reason or "" for a count)
+        let cases: [(Layer, &str, bool, bool, &str, &str); 10] = [
+            (
+                Layer::TOP,
+                "|KIND=1|ISBOARDCUTOUT=TRUE|",
+                false,
+                false,
+                "pcb.region_cutout_dropped",
+                free_cutout,
+            ),
+            (
+                Layer(57),
+                "|KIND=4|",
+                false,
+                false,
+                "pcb.region_cutout_dropped",
+                CAVITY,
+            ),
+            (
+                Layer::MULTI_LAYER,
+                "|KIND=0|",
+                false,
+                false,
+                "pcb.region_cutout_dropped",
+                "a plain region on the multi-layer",
+            ),
+            (
+                Layer(39),
+                "|KIND=1|",
+                true,
+                false,
+                "pcb.footprint_region_dropped",
+                CUTOUT_ON_PLANE,
+            ),
+            (
+                Layer(57),
+                "|KIND=1|",
+                false,
+                false,
+                "pcb.region_not_drawn",
+                "",
+            ),
+            (
+                Layer::TOP,
+                "|KIND=1|",
+                false,
+                true,
+                "pcb.region_cutout_dropped",
+                OUTLINE_NOT_WHOLE,
+            ),
+            (
+                Layer::TOP_OVERLAY,
+                "|KIND=0|",
+                false,
+                true,
+                "pcb.region_cutout_dropped",
+                OUTLINE_NOT_WHOLE,
+            ),
+            (
+                Layer(57),
+                flagged,
+                false,
+                false,
+                "pcb.region_cutout_dropped",
+                FLAGGED_OTHER,
+            ),
+            (
+                Layer(57),
+                flagged,
+                true,
+                false,
+                "pcb.footprint_region_dropped",
+                FLAGGED_OTHER,
+            ),
+            (
+                Layer::TOP_OVERLAY,
+                "|ISBOARDCUTOUT=FALSE|",
+                false,
+                false,
+                "pcb.region_cutout_dropped",
+                "its kind is not known",
+            ),
+        ];
+        for (layer, params, owned, lossy, code, why) in cases {
+            let what = format!("{layer:?} {params} owned {owned} lossy {lossy}");
+            let mut doc = one_pad_board(Layer::TOP, 0.0);
+            let mut r = region(layer, params, outline.clone(), owned);
+            r.outline_lossy = lossy;
+            doc.primitives.regions.push(r);
+            let (board, report) = converted(&doc);
+            assert!(pour_cutouts(&board).is_empty(), "{what}");
+            assert!(board.graphics.is_empty(), "{what}");
+            assert!(board.footprints[0].graphics.is_empty(), "{what}");
+            if why.is_empty() {
+                let n = codes(&report).iter().filter(|c| **c == code).count();
+                assert_eq!(n, 1, "{what}");
+            } else {
+                assert_eq!(reasons(&report, code), [why], "{what}");
+            }
+        }
+
+        // A footprint's polygon cutout on the multi-layer: one board pour
+        // cutout and one report per copper layer that is not a plane.
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.board.copper_stack = stack.into_iter().map(|l| (l, String::new())).collect();
+        let r = region(Layer::MULTI_LAYER, "|KIND=1|", outline, true);
+        doc.primitives.regions.push(r);
+        let (board, report) = converted(&doc);
+        assert_eq!(pour_cutouts(&board).len(), 3);
+        let codes = codes(&report);
+        let said = codes
+            .iter()
+            .filter(|c| **c == "pcb.footprint_pour_cutout_board");
+        assert_eq!(said.count(), 3);
+    }
+
+    /// A component index past the board's list is no owner: the region is
+    /// free, here a silkscreen board outline.
+    #[test]
+    fn a_region_of_a_component_the_board_lacks_is_free() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        let outline = square(Pt::new(500.0, 500.0), 20.0);
+        let mut r = region(Layer::TOP_OVERLAY, "|KIND=0|", outline, true);
+        r.common.component = Some(5);
+        doc.primitives.regions.push(r);
+        let (board, report) = converted(&doc);
+        assert_eq!(board.graphics.len(), 1);
+        assert!(codes(&report).contains(&"pcb.board_fill_outline"));
+        no_loss(&report, "component past the list");
+    }
+
+    /// On an inner layer a drilled pad's copper is its mid size, as the
+    /// board pad's inner layers are: a region that meets only the mid size
+    /// touches it.
+    #[test]
+    fn inner_copper_meets_the_pads_mid_size() {
+        let mut doc = netted(Layer::TOP, 0.0, 4);
+        doc.board.copper_stack = [Layer::TOP, Layer(2), Layer::BOTTOM]
+            .into_iter()
+            .map(|l| (l, String::new()))
+            .collect();
+        let p = &mut doc.primitives.pads[0];
+        (p.common.layer, p.hole, p.plated) = (Layer::MULTI_LAYER, 10.0, true);
+        p.size_mid = Pt::new(60.0, 60.0);
+        // 15 mil right of the top copper's edge, inside the mid size.
+        let mut r = region(
+            Layer(2),
+            "|KIND=0|",
+            square(Pt::new(1125.0, 2050.0), 3.0),
+            true,
+        );
+        r.common.net = Some(4);
+        doc.primitives.regions.push(r);
+        let (board, report) = converted(&doc);
+        let layers: Vec<&str> = (board.footprints[0].graphics.iter())
+            .map(|g| g.layer.as_str())
+            .collect();
+        assert_eq!(layers, ["Inner1Copper"]);
+        assert!(board.zones.is_empty());
+        no_loss(&report, "inner");
+    }
+
+    /// Pinned (Open): a pad a linked region shaped is tested on its source
+    /// copper, not on the custom outline Signex writes, so copper that
+    /// meets only the outline touches no pad and stays board copper.
+    #[test]
+    fn a_region_shaped_pad_is_touched_on_its_source_copper() {
+        let mut doc = netted(Layer::TOP, 0.0, 4);
+        crate::pcb::tests::placeholder_pad(&mut doc);
+        let at = doc.primitives.pads[0].position;
+        doc.primitives.pads[0].record = 1;
+        let shape = linked_region(Layer::TOP, crate::pcb::tests::l_around(at));
+        doc.primitives.regions.push(shape);
+        // Over the L's foot, 15 mil from the pad's middle.
+        let foot = square(Pt::new(at.x + 15.0, at.y - 5.0), 3.0);
+        let mut r = region(Layer::TOP, "|KIND=0|", foot, true);
+        r.common.net = Some(4);
+        doc.primitives.regions.push(r);
+        let (board, report) = converted(&doc);
+        assert_eq!(
+            board.footprints[0].pads[0].shape,
+            signex_types::pcb::PadShape::Custom
+        );
+        let why = reasons(&report, "pcb.footprint_region_zone");
+        assert_eq!(why, ["it touches no pad of its footprint"]);
+        assert_eq!(board.zones.len(), 1);
+    }
+}

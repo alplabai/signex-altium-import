@@ -52,12 +52,15 @@ fn converted_board_round_trips_and_matches_the_object_list() {
     assert!(board.segments.iter().all(|s| s.net == 4));
     // The Net1 pour, plus the fiducial's keepout ring on the top layer: a
     // keepout arc keeps copper clear along its line only, one thin keepout
-    // per 10 degree chord of the full circle.
-    assert_eq!(board.zones.len(), 37);
+    // per 10 degree chord of the full circle, plus the pour cutout of a
+    // polygon cutout inside a placed footprint, the fiducial's (#58).
+    assert_eq!(board.zones.len(), 38);
     assert_eq!(
         board.zones.iter().filter(|z| z.fill_type == "pour").count(),
         1
     );
+    let cutout = |z: &&signex_types::pcb::Zone| z.is_pour_cutout() && z.layer == "TopCopper";
+    assert_eq!(board.zones.iter().filter(cutout).count(), 1);
     assert_eq!(
         board
             .zones
