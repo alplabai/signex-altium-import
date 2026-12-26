@@ -23,18 +23,40 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// Whether the rule is of `kind`, compared trimmed and case-folded.
     pub fn is_kind(&self, kind: &str) -> bool {
-        self.params.str("RULEKIND").eq_ignore_ascii_case(kind)
+        let rule_kind = self.params.str("RULEKIND");
+        rule_kind.trim().eq_ignore_ascii_case(kind)
+    }
+
+    /// `ENABLED` as the rules read it: `TRUE`, `T`, `1` or `YES`, and
+    /// `FALSE`, `F`, `0` or `NO`, any case; `None` when missing or another
+    /// text (such a rule is left out, said where it matters).
+    pub fn enabled_value(&self) -> Option<bool> {
+        let text = self.params.get("ENABLED")?.trim().to_ascii_uppercase();
+        match text.as_str() {
+            "TRUE" | "T" | "1" | "YES" => Some(true),
+            "FALSE" | "F" | "0" | "NO" => Some(false),
+            _ => None,
+        }
     }
 
     pub fn enabled(&self) -> bool {
-        self.params.bool("ENABLED")
+        self.enabled_value() == Some(true)
     }
 
-    /// 1 is the highest priority; a rule with no readable priority comes
-    /// last.
+    /// `PRIORITY` as the rules read it: the integer part of the number in
+    /// its text, 1 the highest; `None` when missing, not a number, or
+    /// below 1.
+    pub fn priority_value(&self) -> Option<i64> {
+        let value: f64 = self.params.get("PRIORITY")?.trim().parse().ok()?;
+        let whole = value.trunc();
+        (whole >= 1.0 && whole <= i64::MAX as f64).then_some(whole as i64)
+    }
+
+    /// [`Rule::priority_value`]; a rule with none comes last.
     pub fn priority(&self) -> i64 {
-        self.params.i64("PRIORITY").unwrap_or(i64::MAX)
+        self.priority_value().unwrap_or(i64::MAX)
     }
 
     /// Whether a one-object rule (the solder mask and paste expansion

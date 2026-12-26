@@ -37,6 +37,43 @@ fn follow<'a>(text: &'a str, find: impl Fn(&str) -> Option<&'a str>) -> Option<&
     None
 }
 
+/// Whether `text` is a reference whose chain ends on the name `Value`, case
+/// ignored, and nothing answers it: the source's "no value yet" Comment.
+fn value_unset<'a>(text: &'a str, find: impl Fn(&str) -> Option<&'a str>) -> bool {
+    let mut text = text;
+    for _ in 0..=MAX_HOPS {
+        let Some(name) = name_of(text) else {
+            return false;
+        };
+        match find(name) {
+            Some(next) => text = next,
+            None => return name.eq_ignore_ascii_case("Value"),
+        }
+    }
+    false
+}
+
+/// Report a Comment that is the "no value yet" marker; `noun` names what
+/// has no Value.
+fn report_value_unset(code: &'static str, noun: &str, owner: &str, report: &mut Report) {
+    report.warn_detail(
+        code,
+        format!("Comment is =Value and the {noun} has no Value; its value is left empty"),
+        serde_json::json!({ "owner": owner }),
+    );
+}
+
+/// Whether the Comment `text` of a library component is the "no value yet"
+/// marker; if so, it is reported under `symbol.comment_value_unset`.
+pub(crate) fn comment_unset_in_library(text: &str, comp: &Component, report: &mut Report) -> bool {
+    let unset = value_unset(text, |name| own(comp, name));
+    if unset {
+        let owner = &comp.lib_reference;
+        report_value_unset("symbol.comment_value_unset", "symbol", owner, report);
+    }
+    unset
+}
+
 fn report_unresolved(code: &'static str, text: &str, owner: &str, report: &mut Report) {
     report.warn_detail(
         code,
@@ -104,6 +141,18 @@ impl Params {
         follow(text, |name| {
             comp.and_then(|c| own(c, name)).or_else(|| self.get(name))
         })
+    }
+
+    /// Whether the Comment `text` of `comp` is the "no value yet" marker,
+    /// looked up as [`Params::find`] does.
+    pub(crate) fn comment_unset(&self, text: &str, comp: &Component) -> bool {
+        value_unset(text, |name| own(comp, name).or_else(|| self.get(name)))
+    }
+
+    /// Report the Comment of `comp` as the "no value yet" marker.
+    pub(crate) fn report_comment_unset(comp: &Component, report: &mut Report) {
+        let owner = comp.designator.as_ref().map_or("", |d| d.text.as_str());
+        report_value_unset("sch.comment_value_unset", "part", owner, report);
     }
 
     /// As [`Params::find`]; an unresolved reference is reported and stays as
@@ -176,5 +225,21 @@ mod tests {
         assert_eq!(follow("=Loop", find), None);
         assert_eq!(follow("=Missing", find), None);
         assert_eq!(follow("literal", find), Some("literal"));
+    }
+
+    #[test]
+    fn a_chain_to_a_missing_value_is_the_no_value_marker() {
+        let find = |name: &str| match name {
+            "Alias" => Some("=Value"),
+            "Loop" => Some("=Loop"),
+            _ => None,
+        };
+        for text in ["=Value", "=value", "= Value ", "=\"Value\"", "=Alias"] {
+            assert!(value_unset(text, find), "{text}");
+        }
+        for text in ["=Valu", "=Loop", "Value", "4k7"] {
+            assert!(!value_unset(text, find), "{text}");
+        }
+        assert!(!value_unset("=Value", |_| Some("")));
     }
 }
