@@ -253,3 +253,45 @@ fn mid_31_in_the_rows_is_a_stack_layer() {
         .collect();
     assert_eq!(read, [serde_json::json!({ "family": "V9", "copper": 3 })]);
 }
+
+/// A board of Top, Mid 31, Bottom (V9 rows) with drill pairs `pairs`
+/// and one via from Top to the mid placeholder byte 31.
+fn via_board(pairs: &str) -> (PcbBoard, Report) {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let header = format!(
+        "|V9_MASTERSTACK_ID={{M}}|\
+         V9_STACK_LAYER0_LAYERID=16777217|V9_STACK_LAYER1_LAYERID=16777248|\
+         V9_STACK_LAYER2_LAYERID=16842751|{pairs}"
+    );
+    doc.board.params = Params::parse(header.as_bytes());
+    doc.board.stack = read_stack(&doc.board.params);
+    doc.board.copper_stack = doc.board.stack.copper();
+    doc.primitives.vias.push(apcb::Via {
+        common: Default::default(),
+        position: Pt::new(0.0, 0.0),
+        diameter: 20.0,
+        hole: 10.0,
+        start_layer: Layer::TOP,
+        end_layer: Layer(31),
+    });
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    (board, report)
+}
+
+/// Spec test 11 on a board: one fitting pair resolves the via (reported
+/// as provisional); two leave it on its bytes, reported as ambiguous.
+#[test]
+fn a_via_on_byte_31_takes_the_one_drill_pair_that_fits() {
+    let (board, report) = via_board("LAYERPAIR0LOW=TOP|LAYERPAIR0HIGH=MID31|");
+    assert_eq!(board.vias[0].layers, ["TopCopper", "Inner1Copper"]);
+    let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+    assert!(codes.contains(&"pcb.via_span_provisional"), "{codes:?}");
+    let (board, report) =
+        via_board("LAYERPAIR0LOW=TOP|LAYERPAIR0HIGH=MID31|LAYERPAIR1LOW=TOP|LAYERPAIR1HIGH=MID35|");
+    assert_eq!(board.vias[0].layers[0], "TopCopper");
+    assert_ne!(board.vias[0].layers[1], "Inner1Copper");
+    let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+    assert!(codes.contains(&"pcb.via_span_ambiguous"), "{codes:?}");
+    assert!(!codes.contains(&"pcb.via_span_provisional"), "{codes:?}");
+}

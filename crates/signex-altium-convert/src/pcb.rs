@@ -45,6 +45,7 @@ mod geometry;
 mod layers;
 mod planes;
 mod stackup;
+mod vias;
 mod zones;
 
 use copper_arcs::add_copper_arc;
@@ -333,8 +334,12 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
     }
 
+    let mut via_spans = vias::ViaSpans::default();
     for v in &p.vias {
-        let through = v.start_layer == Layer::TOP && v.end_layer == Layer::BOTTOM;
+        // A via stores bytes only: an end on a placeholder (31, 54) is
+        // resolved against the drill pairs (#86).
+        let (start, end) = via_spans.resolve(v, &doc.board.stack.drill_pairs);
+        let through = start == Layer::TOP && end == Layer::BOTTOM;
         board.vias.push(Via {
             attributes: Default::default(),
             layer_sizes: None,
@@ -343,7 +348,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             position: frame.world(v.position),
             diameter: mm(v.diameter),
             drill: mm(v.hole),
-            layers: vec![names.of(v.start_layer), names.of(v.end_layer)],
+            layers: vec![names.of(start), names.of(end)],
             net: net_number(v.common.net),
             via_type: if through {
                 ViaType::Through
@@ -353,6 +358,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             unknown_columns: Default::default(),
         });
     }
+    via_spans.report(report);
 
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {

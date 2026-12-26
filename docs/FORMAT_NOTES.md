@@ -869,8 +869,19 @@ place. Solder mask rows are known by id (`0x0103000A` top, `0x0103000B`
 bottom); the dielectric
 below layer n is `LAYER<n>DIEL*`. Where V9 is chosen and V8 lists other
 copper, and where the legacy chain does (compared only when no row is
-past the byte), it is noted. Not read: the drill pairs a via past the
-byte would be resolved against, and the embedded `V9_STACKCUSTOMDATA`.
+past the byte), it is noted.
+
+A via record stores only its start and end bytes, so an end on 31 or 54
+may be Mid 30 / Plane 16 or any layer past them. The drill pairs
+(`LAYERPAIR<k>LOW` / `HIGH`, text tokens `TOP`, `BOTTOM`, `MID<n>`,
+`PLANE<n>` of any number) resolve it: a pair fits when each via end may
+stand for one pair end, either way round. One fitting pair gives the
+span (provisional); two or more leave the bytes (ambiguous); none leaves
+the bytes. The embedded stack description `V9_STACKCUSTOMDATA` is base64
+of zlib-compressed XML whose layer `Id`s are the V9 rows' `ID` GUIDs in
+row order. The rows are authoritative: the importer only checks that it
+decodes and names the rows in order, notes it when it does not, and adds
+no layer from it.
 
 **Library footprints.** Each footprint is a storage whose `Data` stream
 starts with `[u32 len][length-prefixed name]` and is followed by

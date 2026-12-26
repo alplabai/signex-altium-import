@@ -56,6 +56,8 @@ pub struct StackRow {
     /// The row index N (legacy: position in the chain).
     pub index: u32,
     pub name: String,
+    /// The row GUID (`ID`, braces kept); empty for a legacy row.
+    pub guid: String,
     /// The saved id (`LAYERID`); 0 for a legacy row, which has none.
     pub layer_id: u32,
     pub kind: StackRowKind,
@@ -77,6 +79,8 @@ pub struct BoardStack {
     pub notes: Vec<String>,
     /// Why the legacy stack was refused (a loop), when it was.
     pub refused: Option<String>,
+    /// The drill pairs the header defines, for vias on a placeholder byte.
+    pub drill_pairs: Vec<super::DrillPair>,
 }
 
 impl BoardStack {
@@ -135,7 +139,16 @@ pub fn read_stack(p: &Params) -> BoardStack {
     notes.append(&mut stack.notes);
     stack.notes = notes;
     compare(&mut stack, &keys, p);
+    // The embedded description is checked against V9 rows only; the
+    // rows stay authoritative.
+    if stack.family == Some(StackFamily::V9) {
+        let guids = super::stack_extra::row_guids(&stack.rows);
+        stack
+            .notes
+            .extend(super::stack_extra::check_custom_data(p, &guids));
+    }
     refuse_open_ends(&mut stack);
+    stack.drill_pairs = super::stack_extra::drill_pairs(p);
     stack
 }
 
@@ -335,6 +348,7 @@ fn from_rows(family: StackFamily, rows: Rows) -> BoardStack {
         out.rows.push(StackRow {
             index: n,
             name: text("NAME").to_string(),
+            guid: text("ID").to_string(),
             layer_id: id,
             kind,
             layer,
@@ -379,6 +393,7 @@ fn legacy(p: &Params) -> BoardStack {
         out.rows.push(StackRow {
             index,
             name,
+            guid: String::new(),
             layer_id: 0,
             kind: if Layer(at).is_plane() {
                 StackRowKind::Plane
@@ -407,6 +422,7 @@ fn legacy(p: &Params) -> BoardStack {
             out.rows.push(StackRow {
                 index: out.rows.len() as u32,
                 name: String::new(),
+                guid: String::new(),
                 layer_id: 0,
                 kind: StackRowKind::Dielectric,
                 layer: None,
