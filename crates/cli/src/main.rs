@@ -32,6 +32,7 @@ use clap::{Parser, ValueEnum};
 use signex_altium_convert::Report;
 use signex_altium_convert::check::{EndCheck, track_ends};
 use signex_altium_convert::harness;
+use signex_altium_convert::part_links::{PartIndex, SheetSource, link_parts};
 use signex_altium_convert::sch::{PortScope, SchOptions, base_name, part_values, snx_sheet_name};
 use signex_types::format::{SnxPcb, SnxSchematic};
 use signex_types::project::{ProjectData, SchematicDesignSettings, SheetEntry};
@@ -394,10 +395,21 @@ fn convert_project(
             "project has several PCB documents; the first is the project's board",
         );
     }
+    // Footprints link to their schematic parts by the same sheet ids (#94).
+    let parts = PartIndex::build(
+        &(sheets.iter())
+            .map(|(path, doc)| SheetSource {
+                document: project_path(project_dir, &prj, path),
+                file_name: file_name(path),
+                doc,
+            })
+            .collect::<Vec<_>>(),
+    );
     for ((path, doc), name) in boards.iter().zip(&board_names) {
         let document = project_path(project_dir, &prj, path);
-        let board = signex_altium_convert::pcb::convert_document(doc, &document, report)
+        let mut board = signex_altium_convert::pcb::convert_document(doc, &document, report)
             .with_context(|| format!("converting {}", path.display()))?;
+        link_parts(doc, &mut board, &parts, report);
         texts.push((name, SnxPcb::new(board).write_string()?));
     }
     for (name, text) in &texts {

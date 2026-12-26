@@ -25,6 +25,7 @@ use crate::port_end::Contacts;
 use crate::refs::{Params, resolve_shape};
 use crate::report::Report;
 use crate::sheet_text;
+use crate::source_ids::SourceIds;
 use crate::units::{MM_PER_PT, deg, mm};
 
 mod blankets;
@@ -95,11 +96,10 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     let mut libs = LibTable::default();
     // Symbol ids derive from each part's source id and unit, so a
     // re-import keeps them (`crate::source_ids`).
-    let mut ids = crate::source_ids::SourceIds::new(&opts.document, "symbol");
-    for (i, comp) in doc.components.iter().enumerate() {
+    let (symbol_uuids, ids) = symbol_ids(doc, &opts.document);
+    for (comp, uuid) in doc.components.iter().zip(symbol_uuids) {
         let mut symbol = component(comp, &frame, &doc.setup, &params, &parts, &mut libs, report);
-        let unit = comp.current_part_id.to_string();
-        symbol.uuid = ids.id(&comp.unique_id, &unit, i);
+        symbol.uuid = uuid;
         sheet.symbols.push(symbol);
     }
     ids.report("sch.source_id_fallback", "symbol", report);
@@ -187,10 +187,10 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
             .push(NoErcDirective::new(Uuid::new_v4(), frame.world(*p)));
     }
     // Child sheet ids too, so the instance paths through them are kept.
-    let mut sheet_ids = crate::source_ids::SourceIds::new(&opts.document, "sheet");
-    for (i, s) in doc.sheet_symbols.iter().enumerate() {
+    let (child_uuids, sheet_ids) = child_sheet_ids(doc, &opts.document);
+    for (s, uuid) in doc.sheet_symbols.iter().zip(child_uuids) {
         let mut child = child_sheet(s, &frame, opts);
-        child.uuid = sheet_ids.id(&s.unique_id, "", i);
+        child.uuid = uuid;
         sheet.child_sheets.push(child);
     }
     sheet_ids.report("sch.source_id_fallback", "child sheet", report);
@@ -236,6 +236,26 @@ pub(crate) fn junction(position: Point) -> Junction {
         minted: false,
         unknown_columns: Default::default(),
     }
+}
+
+/// The symbol id of each component of `doc`, by index, from its source id
+/// and unit (`crate::source_ids`); the ids keep the count of fallbacks.
+/// Board links (#94) take the same ids from here.
+pub(crate) fn symbol_ids(doc: &SchDoc, document: &str) -> (Vec<Uuid>, SourceIds) {
+    let mut ids = SourceIds::new(document, "symbol");
+    let uuids = (doc.components.iter().enumerate())
+        .map(|(i, c)| ids.id(&c.unique_id, &c.current_part_id.to_string(), i))
+        .collect();
+    (uuids, ids)
+}
+
+/// The child sheet id of each sheet symbol of `doc`, by index.
+pub(crate) fn child_sheet_ids(doc: &SchDoc, document: &str) -> (Vec<Uuid>, SourceIds) {
+    let mut ids = SourceIds::new(document, "sheet");
+    let uuids = (doc.sheet_symbols.iter().enumerate())
+        .map(|(i, s)| ids.id(&s.unique_id, "", i))
+        .collect();
+    (uuids, ids)
 }
 
 /// Altium sheet -> Signex sheet coordinates.

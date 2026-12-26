@@ -102,6 +102,11 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.keepout_mask_unread", A),
     // Ids from the source's own ids; `pcb.component_uid_dropped` before.
     ("pcb.source_id_fallback", I),
+    ("pcb.part_link_by_leaf", I),
+    ("pcb.part_link_by_designator", I),
+    ("pcb.part_link_ambiguous", D),
+    ("pcb.part_link_channel", D),
+    ("pcb.part_link_missing", D),
     ("sch.source_id_fallback", I),
     ("pcb.free_pad_holder", A),
     ("pcb.plane_split_line_dropped", D),
