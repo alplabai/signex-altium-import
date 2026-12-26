@@ -511,6 +511,10 @@ pub struct PcbDoc {
     pub mask_shapes: crate::pcb_mask_shapes::MaskShapes,
     /// The object classes (`Classes6/Data`, #55).
     pub classes: crate::pcb_classes::Classes,
+    /// The dimensions (`Dimensions6/Data`, #97).
+    pub dimensions: Vec<crate::pcb_dimensions::Dimension>,
+    /// How `Dimensions6/Data` read: not at all, or cut short.
+    pub dimension_storage: crate::pcb_dimensions::DimensionStorage,
 }
 
 impl PcbDoc {
@@ -551,6 +555,9 @@ impl PcbDoc {
         // Optional too: a fault is counted, the pads left as they are.
         let mask_shapes =
             crate::pcb_mask_shapes::mask_shapes_read(c.stream_opt("CustomMaskShapes/Data"));
+        // Optional too: a fault marks the dimensions unread, not the board.
+        let (dimensions, dimension_storage) =
+            crate::pcb_dimensions::dimensions_from(c.stream_opt("Dimensions6/Data"));
         Ok(Self {
             board,
             nets,
@@ -561,6 +568,8 @@ impl PcbDoc {
             rules,
             mask_shapes,
             classes: crate::pcb_classes::classes_read(c.stream_opt("Classes6/Data")),
+            dimensions,
+            dimension_storage,
         })
     }
 

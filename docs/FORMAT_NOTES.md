@@ -590,6 +590,49 @@ draw it, but the source's outputs do not.
   happens to lie under it, links the wrong pad, whose paste opening it
   then replaces.
 
+### Board dimensions
+
+From the clean-side spec of #97 (`crates/altium-format/src/pcb_dimensions.rs`).
+
+- Board files only: `Dimensions6/Data`. `Dimensions6/Header` holds a
+  record count, not read: the stream is walked to its end.
+- A record: one byte, the kind; one byte, always 0, kept unread; a `u32`
+  length L; L bytes of property text ending in a NUL (L counts it). No
+  second length inside. The walk stops when fewer than 6 bytes remain or
+  L runs past the stream, keeping the records before and counting the
+  bytes left unread for a report; at most 100 000 records are read.
+- The text is the usual `|KEY=VALUE` list, Windows-1252, the first of a
+  repeated key winning. `UNICODE=EXISTS` is a marker only. A
+  `UNICODE__<KEY>` list of decimal UTF-16 units replaces `<KEY>` only when
+  it has as many units as the plain value has bytes.
+- Lengths are `mil` text (a bare number is mils too), angles
+  ` 1.80000000000000E+0002`-style reals in degrees, booleans `TRUE`.
+- `DIMENSIONKIND` is the kind, winning over the byte: 1 linear, 2
+  angular, 3 radial, 4 leader (layout unknown), 5 datum, 6 baseline, 7
+  centre, 8 older format, 9 linear diameter, 10 radial diameter.
+- Layer: no layer byte. The first of `LAYER_V7`, `DIMENSIONLAYER_V7`,
+  `V7_LAYER`, `DIMENSIONLAYER`, `LAYER` that parses as a layer token. A
+  dimension on Mechanical 17 and up may store the token directly
+  (`LAYER=MECHANICAL24`) or as `LAYER=MECHANICAL16` with the exact token
+  in `LAYER_V7`; both are read, and the second is no disagreement where
+  the exact-layer key (`LAYER_V7`, `DIMENSIONLAYER_V7`, `V7_LAYER`) wins.
+- References: `REFERENCES_COUNT`, not trusted: the reader stops at the
+  first index with neither X nor Y, and takes no more than the record has
+  pairs. Per i `REFERENCE<i>POINTX/Y` (the measured point; one of the two
+  missing is marked, never read as 0), `REFERENCE<i>OBJECTSTRING` (wins) or
+  `REFERENCE<i>OBJECTID` (1 arc, 2 pad, 3 via, 4 track, 5 text, 6 fill,
+  11 region, 25 board outline, -1 none), `REFERENCE<i>PRIM` (index in
+  that family's stream as read; -1 none), `REFERENCE<i>ANCHOR`.
+- A linear dimension measures its two reference points projected on the
+  line through `TEXTX/Y` at `ANGLE`; a radial one the radius of the arc
+  (from the arc record) or half the pad's top width its first reference
+  names. `X1/Y1/X2/Y2` are not the measured points.
+- Text: `TEXTHEIGHT`, `TEXTPRECISION`, `TEXTDIMENSIONUNIT`, `TEXTFORMAT`
+  (`10` number only, `10mil` with the unit, `10 (mil)` bracketed); the
+  prefix and suffix from `TEXTPREFIXUNIV` / `TEXTSUFFIXUNIV` (UTF-16
+  units) when present, else the plain copy, where byte 0xFF is a space;
+  `TEXTPOSITION`, and `TEXT<n>X/Y/ANGLE/MIRROR` for n from 1.
+
 ### Copper regions linked to a pad
 
 On a board, a copper region's `PADINDEX` names its pad by record: the
