@@ -1042,6 +1042,27 @@ pub(crate) mod tests {
         assert_eq!(on_plane, [POUR_FILL]);
         let pour = board.zones.iter().find(|z| z.layer == "Inner1Copper");
         assert_eq!(pour.map(|z| z.holes.len()), Some(2));
+        // The fill's corners, then the region's, on the board (Y down from
+        // the 1000 mil top).
+        let at = |x: f64, y: f64| Point::new(x * 0.0254, (1000.0 - y) * 0.0254);
+        let fill = [
+            (100.0, 100.0),
+            (200.0, 100.0),
+            (200.0, 200.0),
+            (100.0, 200.0),
+        ];
+        let region = [(300.0, 300.0), (400.0, 300.0), (400.0, 400.0)];
+        let holes = &pour.expect("the pour").holes;
+        for (hole, want) in holes.iter().zip([&fill[..], &region[..]]) {
+            assert_eq!(hole.len(), want.len());
+            for (p, &(x, y)) in hole.iter().zip(want) {
+                let q = at(x, y);
+                assert!(
+                    (p.x - q.x).abs() < 1e-9 && (p.y - q.y).abs() < 1e-9,
+                    "{p:?}"
+                );
+            }
+        }
         assert!(board.zones.iter().all(|z| z.fill_type != "solid"));
         assert!(report.entries().all(|(m, _)| m != PLANE_VOID));
     }

@@ -56,7 +56,7 @@ pub(super) fn plane_pours(
                 "plane with no net written as a pour without a net",
             );
         }
-        let area = pulled_back(outline, pullback, report);
+        let area = pulled_back(outline, pullback, token, report);
         let mut z = zone(doc, net, token.clone(), area);
         z.fill_type = POUR_FILL.into();
         z.clearance = 0.0;
@@ -116,6 +116,14 @@ pub(super) fn cut_planes(
         }
         board.zones.extend(kept);
     }
+    // A void on a plane outside the stack (`Unmapped<n>`) has no pour:
+    // a keepout there, as before.
+    let planes: Vec<&String> = names.planes.iter().map(|(_, t)| t).collect();
+    for (token, outline) in voids.into_iter().filter(|(t, _)| !planes.contains(&t)) {
+        let detail = serde_json::json!({ "layer": token, "kind": "void" });
+        report.warn_detail("pcb.plane_void_keepout", super::PLANE_VOID, detail);
+        board.zones.push(plane_void(token, outline));
+    }
 }
 
 /// Whether `outline` is a hole of pour `z` as it stands; if so it is one.
@@ -135,22 +143,26 @@ fn through_cutouts(footprints: &[Footprint]) -> Vec<Vec<Point>> {
 }
 
 /// `ring` grown by `by` mm with round corners, so a pour around it keeps
-/// that far; `None` when the offset fails.
+/// that far: grown to the corners' chords, which lie inside the true arc;
+/// `None` when the offset fails.
 fn grown_by(ring: &[Point], by: f64) -> Option<Vec<Point>> {
     let ring: Vec<Point2> = ring.iter().map(|p| Point2::new(p.x, p.y)).collect();
     let round = CornerStyle::Round {
         arc_segments: ARC_SEGMENTS,
     };
-    let out = offset_polygon(&ring, by, round);
+    // A corner's arc turns at most 180 degrees in ARC_SEGMENTS chords.
+    let half_step = std::f64::consts::PI / f64::from(2 * ARC_SEGMENTS);
+    let out = offset_polygon(&ring, by / half_step.cos(), round);
     (out.len() >= 3).then(|| out.into_iter().map(|p| Point::new(p.x, p.y)).collect())
 }
 
 /// Chords per round corner of a pullback.
 const ARC_SEGMENTS: u32 = 16;
 
-/// `outline` shrunk by `pullback` mm. An offset that collapses or turns
-/// the outline inside out is not applied, and reported.
-fn pulled_back(outline: &[Point], pullback: f64, report: &mut Report) -> Vec<Point> {
+/// `outline` shrunk by `pullback` mm for plane `layer`. An offset that
+/// collapses or turns the outline inside out is not applied, and reported;
+/// an inner corner left beveled is reported where it is.
+fn pulled_back(outline: &[Point], pullback: f64, layer: &str, report: &mut Report) -> Vec<Point> {
     if pullback <= 0.0 {
         return outline.to_vec();
     }
@@ -168,10 +180,15 @@ fn pulled_back(outline: &[Point], pullback: f64, report: &mut Report) -> Vec<Poi
         report.warn("pcb.pullback_not_applied", PULLBACK_NOT_APPLIED);
         return outline.to_vec();
     }
-    let inner = rounded_inner_corners(inner, &ring, pullback).unwrap_or_else(|beveled| {
-        report.warn("pcb.pullback_corner_beveled", PULLBACK_CORNER_BEVELED);
-        beveled
-    });
+    let (inner, beveled) = rounded_inner_corners(inner, &ring, pullback);
+    for at in beveled {
+        let detail = serde_json::json!({ "layer": layer, "x": at.x, "y": at.y });
+        report.warn_detail(
+            "pcb.pullback_corner_beveled",
+            PULLBACK_CORNER_BEVELED,
+            detail,
+        );
+    }
     inner.into_iter().map(|p| Point::new(p.x, p.y)).collect()
 }
 
@@ -182,15 +199,17 @@ pub(super) const PULLBACK_CORNER_BEVELED: &str = "plane pullback beveled at an i
 /// corners beveled, with the copper within `pullback` of each such corner
 /// cut away, so the pour keeps the pullback there too: a disk about the
 /// corner, a little larger than the pullback so the bevel's ends lie inside
-/// it. `Err` with `inner` as it was when a cut cannot be made.
+/// it. A corner where the cut cannot be made (the cut would split the
+/// pour, or the offset crosses itself where the outline is narrower than
+/// twice the pullback) stays beveled; those corners are returned too.
 fn rounded_inner_corners(
     inner: Vec<Point2>,
     ring: &[Point2],
     pullback: f64,
-) -> Result<Vec<Point2>, Vec<Point2>> {
+) -> (Vec<Point2>, Vec<Point2>) {
     let ccw = signed_area(ring) > 0.0;
     let n = ring.len();
-    let mut out = inner.clone();
+    let (mut out, mut beveled) = (inner, Vec::new());
     for i in 0..n {
         let (prev, curr, next) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
         let reflex = match orient2d(prev, curr, next) {
@@ -204,10 +223,10 @@ fn rounded_inner_corners(
         let disk = disk_about(curr, pullback);
         match polygon_op(&out, &disk, BoolOp::Difference) {
             Ok(mut rings) if rings.len() == 1 => out = rings.remove(0),
-            _ => return Err(inner),
+            _ => beveled.push(curr),
         }
     }
-    Ok(out)
+    (out, beveled)
 }
 
 /// A polygon about `centre` whose every edge lies a little more than
@@ -238,7 +257,12 @@ mod tests {
     /// The one-pad board with plane 1 (net GND) between top and bottom,
     /// its outline `corners` (mils), and board `params`.
     fn plane_board(corners: &[(f64, f64)], params: &str) -> PcbDoc {
-        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        plane_board_on(Layer::TOP, corners, params)
+    }
+
+    /// As [`plane_board`], the part on `side`.
+    fn plane_board_on(side: Layer, corners: &[(f64, f64)], params: &str) -> PcbDoc {
+        let mut doc = one_pad_board(side, 0.0);
         let stack = [Layer::TOP, Layer(39), Layer::BOTTOM];
         doc.board.copper_stack = stack.iter().map(|l| (*l, String::new())).collect();
         let vertex = |&(x, y): &(f64, f64)| Vertex {
@@ -355,6 +379,130 @@ mod tests {
         });
         let closest = near.map(to_edge).fold(f64::INFINITY, f64::min);
         assert!(closest >= 50.0 * MM * (1.0 - 1e-6), "{closest}");
+        // The disk takes only what is within the pullback: 1.05 pullbacks
+        // from the inner corner, on its diagonal, is plane.
+        let d = 1.05 * 50.0 / std::f64::consts::SQRT_2;
+        let ring: Vec<Point2> = outline.iter().map(|p| Point2::new(p.x, p.y)).collect();
+        assert!(point_in_polygon(world(1500.0 - d, 1500.0 - d), &ring));
+    }
+
+    /// #3: where the outline is narrower than twice the pullback beside an
+    /// inner corner, cutting the corner would split the pour: the corner
+    /// stays beveled, reported where it is.
+    #[test]
+    fn an_inner_corner_that_cannot_be_cut_stays_beveled() {
+        // A 200 mil notch down to 400.1 mil above the bottom edge.
+        let notched = [
+            (0.0, 0.0),
+            (2000.0, 0.0),
+            (2000.0, 2000.0),
+            (1100.0, 2000.0),
+            (1100.0, 400.1),
+            (900.0, 400.1),
+            (900.0, 2000.0),
+            (0.0, 2000.0),
+        ];
+        let doc = plane_board(&notched, "|PLANE1PULLBACK=200mil");
+        let (board, report) = converted(&doc);
+        let items = report.items().iter();
+        let beveled: Vec<_> = items
+            .filter(|i| i.code == "pcb.pullback_corner_beveled")
+            .collect();
+        assert!(!beveled.is_empty());
+        assert!(beveled.iter().all(|i| i.detail["layer"] == "Inner1Copper"));
+        assert!(pour(&board).outline.len() >= 3);
+    }
+
+    /// A footprint board cutout (60 mil square at (1000, 2000) mil).
+    fn add_cutout(doc: &mut PcbDoc, at: (f64, f64)) {
+        let (x, y) = at;
+        let corners = [
+            (x - 30.0, y - 30.0),
+            (x + 30.0, y - 30.0),
+            (x + 30.0, y + 30.0),
+            (x - 30.0, y + 30.0),
+        ];
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer::MULTI_LAYER,
+                component: Some(0),
+                ..Default::default()
+            },
+            outline: corners.iter().map(|&(x, y)| Pt::new(x, y)).collect(),
+            params: altium_format::Params::parse(b"|KIND=1|ISBOARDCUTOUT=TRUE|"),
+            ..Default::default()
+        });
+    }
+
+    fn holds(hole: &[Point], p: Point2) -> bool {
+        let ring: Vec<Point2> = hole.iter().map(|q| Point2::new(q.x, q.y)).collect();
+        point_in_polygon(p, &ring)
+    }
+
+    /// #3: a grown cutout reaching the pour's edge, or meeting a void
+    /// already a hole, is a keepout on the plane (kind cutout).
+    #[test]
+    fn a_grown_cutout_that_is_no_hole_is_a_keepout() {
+        let mut at_edge = plane_board(&SQUARE, "|PLANE1PULLBACK=50mil");
+        add_cutout(&mut at_edge, (2960.0, 1000.0));
+        let mut by_void = plane_board(&SQUARE, "|PLANE1PULLBACK=50mil");
+        add_cutout(&mut by_void, (1000.0, 2000.0));
+        plane_fill(&mut by_void, (1060.0, 1990.0), (1100.0, 2010.0));
+        for (doc, holes) in [(at_edge, 0), (by_void, 1)] {
+            let (board, report) = converted(&doc);
+            assert_eq!(pour(&board).holes.len(), holes);
+            assert_eq!(plane_keepouts(&board), 1);
+            assert_eq!(void_kinds(&report), ["cutout"]);
+        }
+    }
+
+    /// #3: with no pullback a cutout makes no hole in the plane.
+    #[test]
+    fn with_no_pullback_a_cutout_is_no_plane_hole() {
+        let mut doc = plane_board(&SQUARE, "");
+        add_cutout(&mut doc, (1000.0, 2000.0));
+        let (board, report) = converted(&doc);
+        assert!(pour(&board).holes.is_empty());
+        assert_eq!(plane_keepouts(&board), 0);
+        assert!(void_kinds(&report).is_empty());
+    }
+
+    /// #3: a bottom-side part's cutout is a hole where the board has it.
+    #[test]
+    fn a_bottom_side_cutout_is_a_plane_hole_where_it_is() {
+        let mut doc = plane_board_on(Layer::BOTTOM, &SQUARE, "|PLANE1PULLBACK=50mil");
+        add_cutout(&mut doc, (1000.0, 2000.0));
+        let (board, _) = converted(&doc);
+        let holes = &pour(&board).holes;
+        assert_eq!(holes.len(), 1);
+        assert!(holds(&holes[0], world(1000.0, 2000.0)));
+        assert!(holds(&holes[0], world(945.0, 2000.0)));
+        assert!(!holds(&holes[0], world(895.0, 2000.0)));
+    }
+
+    /// #3: a void on a plane with no pour (the board has no outline), or
+    /// on a plane outside the stack, is a keepout, as before.
+    #[test]
+    fn a_void_with_no_pour_to_cut_is_a_keepout() {
+        let mut no_outline = plane_board(&[], "");
+        plane_fill(&mut no_outline, (100.0, 100.0), (200.0, 200.0));
+        let (board, report) = converted(&no_outline);
+        assert_eq!(plane_keepouts(&board), 1);
+        assert_eq!(void_kinds(&report), ["void"]);
+        let mut unmapped = plane_board(&SQUARE, "");
+        unmapped.primitives.fills.push(apcb::Fill {
+            common: apcb::Common {
+                layer: Layer(40),
+                ..Default::default()
+            },
+            a: Pt::new(100.0, 100.0),
+            b: Pt::new(200.0, 200.0),
+            rotation: 0.0,
+        });
+        let (board, report) = converted(&unmapped);
+        let off_stack = |z: &&Zone| z.layer.starts_with("Unmapped") && z.fill_type == "keepout";
+        assert_eq!(board.zones.iter().filter(off_stack).count(), 1);
+        assert_eq!(void_kinds(&report), ["void"]);
     }
 
     /// #3: a footprint's through cutout inside the plane, with a pullback,
