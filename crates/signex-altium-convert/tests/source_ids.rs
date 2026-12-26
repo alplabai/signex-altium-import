@@ -1,0 +1,72 @@
+//! A re-import of the same document gives the same ids for its footprints,
+//! symbols and child sheets (and so its sheet instance paths); another
+//! document key gives other ids.
+
+use altium_format::pcb::PcbDoc;
+use altium_format::sch::SchDoc;
+use signex_altium_convert::Report;
+use signex_altium_convert::sch::SchOptions;
+use uuid::Uuid;
+
+fn sample(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/samples")
+        .join(name)
+}
+
+fn footprint_ids(document: &str) -> Vec<Uuid> {
+    let doc = PcbDoc::open(sample("simple.PcbDoc")).unwrap();
+    let mut report = Report::default();
+    let board = signex_altium_convert::pcb::convert_document(&doc, document, &mut report).unwrap();
+    assert!(
+        !report
+            .items()
+            .iter()
+            .any(|i| i.code == "pcb.source_id_fallback")
+    );
+    board.footprints.iter().map(|f| f.uuid).collect()
+}
+
+fn sheet_ids(document: &str) -> (Vec<Uuid>, Vec<Uuid>) {
+    let doc = SchDoc::open(sample("simple.SchDoc")).unwrap();
+    let opts = SchOptions {
+        document: document.into(),
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    let sheet = signex_altium_convert::sch::convert(&doc, &opts, &mut report);
+    assert!(
+        !report
+            .items()
+            .iter()
+            .any(|i| i.code == "sch.source_id_fallback")
+    );
+    (
+        sheet.symbols.iter().map(|s| s.uuid).collect(),
+        sheet.child_sheets.iter().map(|c| c.uuid).collect(),
+    )
+}
+
+#[test]
+fn a_re_import_keeps_footprint_ids() {
+    let first = footprint_ids("simple.PcbDoc");
+    assert!(!first.is_empty());
+    assert_eq!(first, footprint_ids("simple.PcbDoc"));
+    assert_ne!(first, footprint_ids("other/simple.PcbDoc"));
+}
+
+#[test]
+fn a_re_import_keeps_symbol_and_child_sheet_ids() {
+    let (symbols, sheets) = sheet_ids("simple.SchDoc");
+    assert!(!symbols.is_empty() && !sheets.is_empty());
+    // Every symbol keeps its id: parts by their source id, power ports by
+    // their place in the file.
+    let again = sheet_ids("simple.SchDoc");
+    assert_eq!(symbols, again.0);
+    assert_eq!(sheets, again.1, "the child sheet, so its instance path");
+    // A project import keys the sheet by its project path; opened alone,
+    // by its file name: the same document at the project root agrees.
+    assert_eq!(symbols, sheet_ids("Simple.SchDoc").0);
+    let moved = sheet_ids("sub/simple.SchDoc");
+    assert!(symbols.iter().all(|s| !moved.0.contains(s)));
+}

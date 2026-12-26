@@ -147,6 +147,8 @@ fn run(cli: &Cli) -> Result<Summary> {
             let opts = SchOptions {
                 port_scope: port_scope(cli.ports, !doc.sheet_symbols.is_empty()),
                 sheet_name: stem(&input),
+                // Opened alone: keyed by its file name (ids, CONVERSION.md).
+                document: file_name(&input),
                 ..Default::default()
             };
             let name = snx_sheet_name(&file_name(&input));
@@ -158,7 +160,11 @@ fn run(cli: &Cli) -> Result<Summary> {
             let doc = PcbDoc::open(&input)?;
             let name = format!("{}.snxpcb", stem(&input));
             out.check_free(std::slice::from_ref(&name))?;
-            let board = signex_altium_convert::pcb::convert(&doc, &mut summary.report)?;
+            let board = signex_altium_convert::pcb::convert_document(
+                &doc,
+                &file_name(&input),
+                &mut summary.report,
+            )?;
             summary.track_ends = Some(track_ends(&board));
             out.write(&name, &SnxPcb::new(board).write_string()?)?;
         }
@@ -367,6 +373,7 @@ fn convert_project(
     let mut texts: Vec<(&String, String)> = Vec::new();
     for ((path, doc), name) in sheets.iter().zip(&sheet_names) {
         opts.sheet_name = stem(path);
+        opts.document = project_path(project_dir, path);
         let sheet = signex_altium_convert::sch::convert(doc, &opts, report);
         entries.push(SheetEntry {
             name: stem(path),
@@ -388,7 +395,8 @@ fn convert_project(
         );
     }
     for ((path, doc), name) in boards.iter().zip(&board_names) {
-        let board = signex_altium_convert::pcb::convert(doc, report)
+        let document = project_path(project_dir, path);
+        let board = signex_altium_convert::pcb::convert_document(doc, &document, report)
             .with_context(|| format!("converting {}", path.display()))?;
         texts.push((name, SnxPcb::new(board).write_string()?));
     }
@@ -448,6 +456,16 @@ fn stem(p: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("untitled")
         .to_string()
+}
+
+/// A document's key for its derived ids: its path relative to the project
+/// folder, else (outside it) its file name.
+fn project_path(project_dir: &Path, p: &Path) -> String {
+    p.strip_prefix(project_dir)
+        .ok()
+        .and_then(|r| r.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| file_name(p))
 }
 
 fn file_name(p: &Path) -> String {

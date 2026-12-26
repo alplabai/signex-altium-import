@@ -458,6 +458,8 @@ pub struct SheetSymbol {
     pub name: String,
     pub file_name: String,
     pub entries: Vec<SheetEntry>,
+    /// The record's `UniqueID`, the source's id for this placement.
+    pub unique_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -730,6 +732,7 @@ impl SchDoc {
                     doc.sheet_symbols.push(SheetSymbol {
                         location: loc(p, "Location"),
                         size: Pt::new(p.sch_mils("XSize"), p.sch_mils("YSize")),
+                        unique_id: p.string("UniqueID"),
                         ..Default::default()
                     });
                 }

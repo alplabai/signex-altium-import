@@ -71,7 +71,20 @@ pub enum ConvertError {
     TooManyCopperLayers { count: usize, max: usize },
 }
 
+/// [`convert_document`] for a board with no document key: its ids are
+/// derived from its source ids alone.
 pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertError> {
+    convert_document(doc, "", report)
+}
+
+/// The board of `doc`, whose document key (its path in the project, or
+/// its file name) is `document`: footprint ids derive from it and each
+/// component's source id (`crate::source_ids`).
+pub fn convert_document(
+    doc: &PcbDoc,
+    document: &str,
+    report: &mut Report,
+) -> Result<PcbBoard, ConvertError> {
     let frame = Frame::for_doc(doc);
     let names = LayerNames::for_doc(doc)?;
     let copper = names.copper_tokens();
@@ -138,15 +151,16 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
 
     // Footprints first, so owned primitives can find their parent. Slot i
     // of `board.footprints` is Altium component i.
+    // Each footprint's id derives from its component's source id, so a
+    // re-import keeps it.
+    let mut ids = crate::source_ids::SourceIds::new(document, "footprint");
     for (i, c) in doc.components.iter().enumerate() {
-        if !c.unique_id.is_empty() {
-            report.warn(
-                "pcb.component_uid_dropped",
-                "source-tool component unique id dropped",
-            );
-        }
-        board.footprints.push(footprint(i as u16, c, doc, &frame));
+        let mut fp = footprint(i as u16, c, doc, &frame);
+        fp.uuid = ids.id(&c.unique_id, "", i);
+        board.footprints.push(fp);
     }
+    ids.report("pcb.source_id_fallback", "footprint", report);
+    let free_ids = crate::source_ids::SourceIds::new(document, "free pad");
     let owner = |c: Option<u16>| c.map(usize::from).filter(|&i| i < doc.components.len());
     let comp_rotation = |slot: usize| doc.components[slot].rotation;
 
@@ -173,6 +187,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                     "free pad (not in a component) imported into its own footprint",
                 );
                 let mut fp = free_pad_holder(pad, &frame);
+                // By its pad's place in the file, so a re-import keeps it.
+                fp.uuid = free_ids.indexed(i);
                 let pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
                 placed.at[i] = Some((board.footprints.len(), 0));
                 fp.pads.push(pad);
@@ -739,7 +755,11 @@ pub(crate) mod tests {
         assert!(
             messages.contains(&"source layer 80 has no Signex layer; its items are on Unmapped80")
         );
-        assert!(messages.contains(&"source-tool component unique id dropped"));
+        // The component's unique id is no longer dropped: the footprint's
+        // id derives from it.
+        assert!(!messages.iter().any(|m| m.contains("unique id dropped")));
+        let want = crate::source_ids::SourceIds::new("", "footprint").id("ABCDEFGH", "", 0);
+        assert_eq!(board.footprints[0].uuid, want);
     }
 
     #[test]

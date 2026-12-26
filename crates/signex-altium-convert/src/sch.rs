@@ -67,6 +67,11 @@ pub struct SchOptions {
     pub part_values: Option<PartValues>,
     /// The sheet's name, for the report.
     pub sheet_name: String,
+    /// The document's key, which symbol and child sheet ids derive from:
+    /// its path in the project, or its file name when it is converted
+    /// alone (`crate::source_ids::document_key`). Empty: keyed by the
+    /// source ids alone.
+    pub document: String,
 }
 
 pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> SchematicSheet {
@@ -88,12 +93,26 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
         None => part_values([doc], opts),
     };
     let mut libs = LibTable::default();
-    for comp in &doc.components {
-        let symbol = component(comp, &frame, &doc.setup, &params, &parts, &mut libs, report);
+    // Symbol ids derive from each part's source id and unit, so a
+    // re-import keeps them (`crate::source_ids`).
+    let mut ids = crate::source_ids::SourceIds::new(&opts.document, "symbol");
+    for (i, comp) in doc.components.iter().enumerate() {
+        let mut symbol = component(comp, &frame, &doc.setup, &params, &parts, &mut libs, report);
+        let unit = comp.current_part_id.to_string();
+        symbol.uuid = ids.id(&comp.unique_id, &unit, i);
         sheet.symbols.push(symbol);
     }
-    for pp in doc.power_ports.iter().filter(|p| !p.cross_sheet) {
-        sheet.symbols.push(power_port(pp, &frame, &mut libs));
+    ids.report("sch.source_id_fallback", "symbol", report);
+    let power_ids = crate::source_ids::SourceIds::new(&opts.document, "power port");
+    for (i, pp) in doc
+        .power_ports
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.cross_sheet)
+    {
+        let mut symbol = power_port(pp, &frame, &mut libs);
+        symbol.uuid = power_ids.indexed(i);
+        sheet.symbols.push(symbol);
     }
     sheet.lib_symbols = libs.symbols.into_iter().collect();
 
@@ -166,9 +185,14 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
             .no_erc_directives
             .push(NoErcDirective::new(Uuid::new_v4(), frame.world(*p)));
     }
-    for s in &doc.sheet_symbols {
-        sheet.child_sheets.push(child_sheet(s, &frame, opts));
+    // Child sheet ids too, so the instance paths through them are kept.
+    let mut sheet_ids = crate::source_ids::SourceIds::new(&opts.document, "sheet");
+    for (i, s) in doc.sheet_symbols.iter().enumerate() {
+        let mut child = child_sheet(s, &frame, opts);
+        child.uuid = sheet_ids.id(&s.unique_id, "", i);
+        sheet.child_sheets.push(child);
     }
+    sheet_ids.report("sch.source_id_fallback", "child sheet", report);
     let on_harness =
         crate::harness::convert(doc, opts, &frame, &port_labels, &added, &mut sheet, report);
     crate::contacts::bridge(&mut sheet, &on_harness);
