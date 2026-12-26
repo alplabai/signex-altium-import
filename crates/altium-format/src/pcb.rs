@@ -16,6 +16,12 @@ use crate::sch::Pt;
 mod layer_ids;
 mod mech_pairs;
 mod records;
+mod stack;
+mod stack_extra;
+
+pub use stack_extra::{DrillPair, ViaSpan, check_custom_data, drill_pairs, resolve_via};
+
+pub use stack::{BoardStack, Dielectric, StackFamily, StackRow, StackRowKind, read_stack};
 
 pub use mech_pairs::{MechPairs, mechanical_pairs};
 
@@ -72,7 +78,12 @@ impl Layer {
     /// Every plane rule (split lines, voids) goes by this, not by
     /// [`Layer::plane`], which names only the byte's planes.
     pub fn is_plane(self) -> bool {
-        self.plane().is_some() || self.plane_past_byte().is_some()
+        self.plane_number().is_some()
+    }
+
+    /// The plane number of an internal plane, by byte or past it (#86).
+    pub fn plane_number(self) -> Option<u16> {
+        self.plane().map(u16::from).or(self.plane_past_byte())
     }
 
     /// Top, bottom, a mid layer or a plane, those past the byte too (#82).
@@ -424,8 +435,11 @@ pub struct Component {
 pub struct Board {
     pub origin: Pt,
     pub outline: Vec<Vertex>,
-    /// Copper layers, top to bottom, with their display names.
+    /// Copper layers, top to bottom, with their display names: the copper
+    /// rows of [`Board::stack`].
     pub copper_stack: Vec<(Layer, String)>,
+    /// The layer stack as read, with its family and notes (#86).
+    pub stack: BoardStack,
     /// The mechanical layer pairs the header defines (#84).
     pub mechanical_pairs: MechPairs,
     pub params: Params,

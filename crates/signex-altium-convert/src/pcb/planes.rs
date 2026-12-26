@@ -32,7 +32,7 @@ pub(super) fn plane_pours(
     doc: &PcbDoc,
     names: &LayerNames,
     outline: &[Point],
-    split_planes: &BTreeSet<u8>,
+    split_planes: &BTreeSet<u16>,
     report: &mut Report,
 ) -> Vec<Zone> {
     let mut pours = Vec::new();
@@ -70,9 +70,16 @@ pub(super) fn plane_pours(
 }
 
 /// Plane `n`'s pullback from the board edge, mm (`PLANEnPULLBACK`).
-fn pullback(doc: &PcbDoc, n: u8) -> f64 {
+fn pullback(doc: &PcbDoc, n: u16) -> f64 {
     let key = format!("PLANE{n}PULLBACK");
-    doc.board.params.pcb_mils(&key).map_or(0.0, mm)
+    // A plane past 16 has no such key: its stack row's
+    // `PULLBACKDISTANCE` gives it (#86).
+    let row = || {
+        (doc.board.stack.rows.iter())
+            .find(|r| r.layer.and_then(|l| l.plane_number()) == Some(n))
+            .and_then(|r| r.pullback_mils)
+    };
+    doc.board.params.pcb_mils(&key).or_else(row).map_or(0.0, mm)
 }
 
 /// The voids and cutouts of the planes (#3), once the board has them all:

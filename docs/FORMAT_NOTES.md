@@ -814,7 +814,7 @@ its saved id in a side field, read at these offsets of the main subrecord
 The importer lets a side id decide the layer only on a placeholder byte
 and only into that byte's own family past what the byte names: 72 to
 Mechanical 17 and up, 31 to Mid 31 and up, 54 to Plane 17 and up (next
-section). An item off its placeholder never moves, so a wrong id can not
+section). An item off its placeholder never moves, so a wrong id cannot
 take copper off its layer. The pad offset is proven only by the
 samples' pads, none of them past the byte: it is unproven for Mechanical
 17+, Mid 31+ and Plane 17+. Zero, missing, of another family or on
@@ -853,8 +853,49 @@ up byte 54 (Plane 16's), with the exact layer in its side id: signal
 family `0x01000000 + m + 1` for Mid m (Top is `0x01000001`, Bottom the
 special `0x0100FFFF`), plane family `0x01010000 + m`. The importer moves
 an item only off its own placeholder and only into that byte's family.
-**Open:** how the board header links such a layer into the copper stack;
-the stack is read from `LAYER<n>NEXT`, whose values are bytes.
+
+**Layer stack** (#86). The board header can hold three stack row
+families at once: V9 rows (`V9_STACK_LAYER<N>_<FIELD>`, chosen when
+`V9_MASTERSTACK_ID` is present), V8 rows (`LAYER_V8_<N><FIELD>`, no
+underscore between N and the field, chosen when `LAYERMASTERSTACK_V8ID`
+is), and the legacy chain (`LAYER<n>NEXT` from Top, when `LAYER1NAME`
+is). The newest present alone gives the stack; keys match in any case.
+A V9/V8 row's `LAYERID` is its saved id, so these rows name Mid 31 and
+up and Plane 17 and up; the stack runs top to bottom in ascending N (a
+gap is noted), and a row's Mid number gives no depth. Copper rows carry
+`COPTHICK`; dielectric (family 4) and solder mask rows `DIELHEIGHT`,
+`DIELCONST`, `DIELTYPE`, `DIELMATERIAL`; a dielectric id is identity
+only. V8 goes on past the stack (drill guide, keep-out, the mechanical
+and system layers): the importer keeps the rows from the first to the
+last copper row, the surface rows above, and as many below as above,
+stopping at any row that is no overlay, paste or mask (`0x01030006` to
+`0x0103000B`) or dielectric. A deciding key that is blank, or whose rows
+hold no copper, falls back to the first family with copper rows, V9
+first. A `LAYERID` listed twice keeps its first row. A plane row's
+`PULLBACKDISTANCE` gives the pullback of a plane past 16, which has no
+`PLANE<n>PULLBACK` key. The legacy chain follows `NEXT` while it
+names a copper or plane byte with a `COPTHICK` row and stops at anything
+else; it is refused on a loop. Any family's stack that does not run from
+Top to Bottom is refused, as its last layer would take the Bottom layer's
+place. Solder mask rows are known by id (`0x0103000A` top, `0x0103000B`
+bottom); the dielectric
+below layer n is `LAYER<n>DIEL*`. Where V9 is chosen and V8 lists other
+copper, and where the legacy chain does (compared only when no row is
+past the byte), it is noted.
+
+A via record stores only its start and end bytes, so an end on 31 or 54
+may be Mid 30 / Plane 16 or any layer past them. The drill pairs
+(`LAYERPAIR<k>LOW` / `HIGH`, text tokens `TOP`, `BOTTOM`, `MID<n>`,
+`PLANE<n>`; Mid up to 65533, Plane up to 65535, past which the number
+would name another layer) resolve it: a pair fits when each via end may
+stand for one pair end, either way round. The bytes are a reading of
+their own when the stack holds Mid 30 / Plane 16. One reading gives the
+span (a pair: provisional, in the via's own order); two or more leave
+the bytes (ambiguous); none leaves the bytes. The embedded stack description `V9_STACKCUSTOMDATA` is base64
+of zlib-compressed XML whose layer `Id`s are the V9 rows' `ID` GUIDs in
+row order. The rows are authoritative: the importer only checks that it
+decodes and names the rows in order, notes it when it does not, and adds
+no layer from it.
 
 **Library footprints.** Each footprint is a storage whose `Data` stream
 starts with `[u32 len][length-prefixed name]` and is followed by
