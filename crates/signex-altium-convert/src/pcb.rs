@@ -2160,6 +2160,77 @@ mod tests {
         assert_eq!(removed.detail["from_rules"], true);
     }
 
+    /// Under a narrower mask rule, a saved mask value that closes the mask
+    /// is reported as the saved value's: on a surface pad whose paste is
+    /// its own (mode 0, open), and on each face of a drilled pad.
+    #[test]
+    fn a_saved_mask_value_that_closes_the_mask_says_so_on_surface_and_drilled_pads() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.rules.rules = [
+            "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=4mil",
+            "|SCOPE1EXPRESSION=InNet('GND')|PRIORITY=1|EXPANSION=-20mil",
+        ]
+        .iter()
+        .map(|r| altium_format::pcb_rules::Rule {
+            number: 0,
+            params: altium_format::Params::parse(
+                format!("|RULEKIND=SolderMaskExpansion|SCOPE2EXPRESSION=All|ENABLED=TRUE{r}")
+                    .as_bytes(),
+            ),
+        })
+        .collect();
+        // 20 x 40 mil: a saved -20 mil closes the mask on either face.
+        let surface = &mut doc.primitives.pads[0];
+        surface.mask_mode = Some(1);
+        surface.mask_rule_cache = Some(-20.0);
+        surface.paste_mode = Some(0);
+        let mut drilled = doc.primitives.pads[0].clone();
+        drilled.name = "2".into();
+        drilled.common.layer = Layer::MULTI_LAYER;
+        drilled.hole = 10.0;
+        drilled.plated = true;
+        doc.primitives.pads.push(drilled);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let pads = &board.footprints[0].pads;
+        assert_eq!(pads[0].layers, ["TopCopper", "TopPaste"]);
+        let removed: Vec<&crate::report::Item> = report
+            .items()
+            .iter()
+            .filter(|i| i.code == "pcb.pad_mask_removed" || i.code == "pcb.pad_paste_removed")
+            .collect();
+        let got: Vec<(&str, &str, String)> = removed
+            .iter()
+            .map(|i| {
+                (
+                    i.code,
+                    i.detail["face"].as_str().unwrap_or_default(),
+                    i.message.clone(),
+                )
+            })
+            .collect();
+        let saved = "the solder mask expansion it saved from the board's rules is -0.508 mm";
+        let want = [
+            (
+                "pcb.pad_mask_removed",
+                "top",
+                format!("pad 2 has no solder mask opening on its top face: {saved}"),
+            ),
+            (
+                "pcb.pad_mask_removed",
+                "bottom",
+                format!("pad 2 has no solder mask opening on its bottom face: {saved}"),
+            ),
+            (
+                "pcb.pad_mask_removed",
+                "",
+                format!("pad 1 has no solder mask opening: {saved}"),
+            ),
+        ];
+        assert_eq!(got, want);
+        assert!(removed.iter().all(|i| i.detail["from_rules"] == true));
+    }
+
     /// A container fault on the rules stream, read as the reader reads it,
     /// still converts the board, with no rule, and reports it with the
     /// fault's text.
