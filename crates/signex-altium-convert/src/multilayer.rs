@@ -201,7 +201,8 @@ mod tests {
         }
     }
 
-    /// A keepout on the multi-layer keeps its own path, checked first.
+    /// A keepout on the multi-layer keeps its own path, checked first: a
+    /// keepout of every copper layer (#73), not a dropped item.
     #[test]
     fn a_keepout_on_the_multi_layer_is_not_reported_as_dropped_here() {
         let mut doc = one_pad_board(apcb::Layer::TOP, 0.0);
@@ -224,10 +225,14 @@ mod tests {
             width: 10.0,
         });
         let mut report = Report::default();
-        convert(&doc, &mut report).expect("converts");
+        let board = convert(&doc, &mut report).expect("converts");
         let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
-        let non_copper = codes.iter().filter(|c| **c == "pcb.keepout_non_copper");
-        assert_eq!(non_copper.count(), 2);
+        assert!(!codes.contains(&"pcb.keepout_non_copper"), "{codes:?}");
         assert!(dropped(&report).is_empty());
+        // The track's one segment and the arc's nine chords, on both
+        // copper layers of a board with no stack.
+        let keepouts = board.zones.iter().filter(|z| z.fill_type == "keepout");
+        let on = |layer: &str| keepouts.clone().filter(|z| z.layer == layer).count();
+        assert_eq!((on("TopCopper"), on("BottomCopper")), (10, 10));
     }
 }

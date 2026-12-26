@@ -77,7 +77,8 @@ pub(crate) fn plane_void(layer: String, outline: Vec<Point>) -> Zone {
 }
 
 /// The copper layers a keepout keeps clear: every copper layer for the
-/// keep-out layer, the item's own layer for a keepout on copper, none
+/// keep-out layer and for the multi-layer (#73), which the source keeps
+/// clear on all copper, the item's own layer for a keepout on copper, none
 /// (reported) for any other layer. Also reports what Signex cannot carry.
 fn keepout_layers(
     doc: &PcbDoc,
@@ -86,7 +87,7 @@ fn keepout_layers(
     copper: &[String],
     report: &mut Report,
 ) -> Option<Vec<String>> {
-    let layers = if c.layer == Layer::KEEP_OUT {
+    let layers = if c.layer == Layer::KEEP_OUT || c.layer == Layer::MULTI_LAYER {
         copper.to_vec()
     } else if c.layer.is_copper() {
         vec![names.of(c.layer)]
@@ -232,6 +233,36 @@ mod tests {
         let past_width = Point::new(1.27, 0.2);
         assert!(keepouts.iter().any(|z| covers(z, inside_width)));
         assert!(keepouts.iter().all(|z| !covers(z, past_width)));
+    }
+
+    /// #73: a keepout on the multi-layer keeps every copper layer of the
+    /// board clear, inner ones too, as one on the keep-out layer does.
+    #[test]
+    fn a_keepout_on_the_multi_layer_keeps_all_copper_clear() {
+        let mut doc = stacked(&[Layer::TOP, Layer(2), Layer::BOTTOM]);
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer::MULTI_LAYER,
+                keepout: true,
+                ..Default::default()
+            },
+            outline: vec![
+                Pt::new(0.0, 0.0),
+                Pt::new(100.0, 0.0),
+                Pt::new(100.0, 100.0),
+            ],
+            ..Default::default()
+        });
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let layers: Vec<&str> = (board.zones.iter())
+            .filter(|z| z.fill_type == KEEPOUT_FILL)
+            .map(|z| z.layer.as_str())
+            .collect();
+        assert_eq!(layers, ["TopCopper", "Inner1Copper", "BottomCopper"]);
+        let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+        assert!(!messages.contains(&KEEPOUT_NON_COPPER), "{messages:?}");
+        assert!(messages.contains(&KEEPOUT_RESTRICTIONS));
     }
 
     #[test]
