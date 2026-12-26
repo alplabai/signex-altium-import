@@ -343,8 +343,8 @@ fn a_label_of_the_same_name_becomes_the_global_one() {
 
 #[test]
 fn a_label_stays_off_wires_and_parts_at_the_far_end() {
-    // A's wire ends on another wire (a T without a junction joins nothing),
-    // B's on a port: neither end is free.
+    // A's wire ends on another wire (a T, which gets a junction, #28), B's
+    // on a port: neither end is free.
     let sheet = doc(
         &[
             PORT,

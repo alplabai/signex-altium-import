@@ -3,7 +3,7 @@
 use altium_format::sch::{Pin, Pt, SchDoc};
 
 use super::bundles::Bundles;
-use crate::geom::{PointIndex, Segment, SegmentIndex, Sets, near, segments};
+use crate::geom::{PointIndex, Segment, SegmentIndex, Sets, directions, near, segments};
 
 pub(super) struct Wiring {
     /// Every wire, piece by piece.
@@ -17,7 +17,9 @@ pub(super) struct Wiring {
 }
 
 impl Wiring {
-    pub(super) fn new(doc: &SchDoc, bundles: &Bundles<'_>) -> Self {
+    /// The wiring of `doc`; `added` are the junctions written besides the
+    /// source's (`wire_joins`, #28).
+    pub(super) fn new(doc: &SchDoc, bundles: &Bundles<'_>, added: &[Pt]) -> Self {
         let pieces: Vec<Segment> = segments(&doc.wires).map(|(_, s)| s).collect();
         let pins = doc.components.iter().flat_map(|c| &c.pins);
         let contacts = pins
@@ -32,7 +34,7 @@ impl Wiring {
         Self {
             index: SegmentIndex::new(pieces.iter().copied().enumerate()),
             segments: pieces,
-            dots: PointIndex::new(doc.junctions.iter().map(|p| (*p, ()))),
+            dots: PointIndex::new(doc.junctions.iter().chain(added).map(|p| (*p, ()))),
             contacts: PointIndex::new(contacts.map(|p| (p, ()))),
             entries: PointIndex::new(entries),
         }
@@ -65,20 +67,8 @@ impl Wiring {
         if self.dots.has(at) {
             return 0;
         }
-        let mut directions: Vec<(f64, f64)> = Vec::new();
-        for i in self.at(at) {
-            if self.has_end(i, at) {
-                continue;
-            }
-            let (a, b) = self.segments[i];
-            let length = (b.x - a.x).hypot(b.y - a.y);
-            let d = ((b.x - a.x) / length, (b.y - a.y) / length);
-            let along = |o: &(f64, f64)| (o.0 * d.1 - o.1 * d.0).abs() < 1e-6;
-            if !directions.iter().any(along) {
-                directions.push(d);
-            }
-        }
-        directions.len()
+        let through = self.at(at).into_iter().filter(|&i| !self.has_end(i, at));
+        directions(through.map(|i| self.segments[i]))
     }
 
     /// Whether the entry at `at` needs a junction: the source joins it to a

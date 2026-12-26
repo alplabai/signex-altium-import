@@ -22,6 +22,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("sch.bezier_polygon", A),
     ("sch.image_dropped", D),
     ("sch.record_dropped", D),
+    ("sch.junction_added", I),
     ("sch.reference_unresolved", A),
     ("sch.value_from_comment", A),
     ("sch.unit_value_replaced", A),
