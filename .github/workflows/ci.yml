@@ -28,7 +28,12 @@ jobs:
       # the trimmed manifests drop; the main repo runs them.
       - run: cargo clippy --workspace --exclude signex-library --exclude signex-sketch --exclude signex-expr --all-targets -- -D warnings
       - run: cargo clippy -p signex-library -p signex-sketch -p signex-expr -- -D warnings
+      # A vendored signex-types test overflows the default 2 MiB test-thread
+      # stack in a Windows debug build (alplabai/signex#4302); remove the
+      # larger stack once the vendored crates carry that fix.
       - run: cargo test --workspace --exclude signex-library --exclude signex-sketch --exclude signex-expr
+        env:
+          RUST_MIN_STACK: ${{ runner.os == 'Windows' && '8388608' || '' }}
 
   license:
     name: licence guard
