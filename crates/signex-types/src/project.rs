@@ -14,10 +14,25 @@ use crate::format_version::FormatVersionError;
 mod annotate_undo;
 mod annotation;
 mod bom_alternates;
+mod checklist;
+#[cfg(test)]
+mod checklist_library_tests;
+#[cfg(test)]
+mod checklist_tests;
 mod erc_waiver;
+mod extensions;
+#[cfg(test)]
+mod extensions_tests;
 mod fab_outputs;
 mod fab_tier;
+mod fonts;
+#[cfg(test)]
+mod fonts_tests;
+mod lib_symbols;
 mod min_slot;
+mod not_fitted_style;
+#[cfg(test)]
+mod not_fitted_style_tests;
 mod order;
 mod profile_override;
 mod rails;
@@ -51,9 +66,27 @@ pub use bom_alternates::{
     BomAlternateProblem, BomLineAlternates, MAX_BOM_KEY_CHARS, MPN_LINE_PREFIX, bom_line_key,
     bom_mpn_key, bom_row_key,
 };
+pub use checklist::{
+    CHECKLIST_KEY, CHECKLIST_TEMPLATES, CSV_COLUMNS, ChecklistField, ChecklistItem, ChecklistLink,
+    ChecklistProblem, ChecklistStage, ChecklistTemplate, DesignChecklist, EditStamp, HISTORY_LIMIT,
+    HistoryEntry, HistoryEvent, ItemState, LinkResult, NewChecklistItem, ObjectTarget,
+    SavedTemplate, SavedTemplateItem, SheetTargets, StateCounts, TEMPLATE_LIBRARY_FILE,
+    TITLE_BLOCK_REQUIRED, TemplateItem, TemplateLibrary, TemplateLink, TemplateRef, merge_link_run,
+    sheet_targets, title_block_missing,
+};
 pub use erc_waiver::ErcWaiver;
+pub use extensions::{EXTENSIONS_KEY, ExtensionData, ExtensionDataError};
 pub use fab_outputs::FabOutputKinds;
 pub use fab_tier::FabCapabilities;
+pub use fonts::{
+    BOARD_TEXT_FONT_KEY, FontEmbedding, FontFace, FontFileInfo, MAX_FONT_LICENSE_CHARS,
+    MAX_PROJECT_FONT_BYTES, MAX_PROJECT_FONT_FILES, MAX_PROJECT_FONT_TOTAL_BYTES,
+    PROJECT_FONT_EXTENSIONS, PROJECT_FONTS_DIR, PROJECT_FONTS_KEY, ProjectFontFamily,
+    ProjectFontFile, ProjectFontProblem, is_project_font_asset_path, project_font_asset_path,
+    project_font_extension,
+};
+pub use lib_symbols::{HoistCollision, ProjectLibSymbols, written_body_refs};
+pub use not_fitted_style::StoredNotFittedStyle;
 pub use order::ListMove;
 pub use profile_override::{
     ProfileChange, builtin_override, duplicate_profile, override_builtin, rename_user_profile,
@@ -63,7 +96,7 @@ pub use rails::{RAILS_KEY, RailEdit, RailProblem, RailSpec, is_percent};
 pub use requirements::{
     DEFAULT_PART_STATES, LIFECYCLE_STATES, MAX_REQUIREMENT_ID_CHARS, REQUIREMENT_KINDS,
     REQUIREMENTS_KEY, Requirement, RequirementEntry, RequirementField, RequirementKind,
-    RequirementProblem,
+    RequirementProblem, RequirementWaiver, WAIVER_KEY,
 };
 pub use rule_file::{MAX_RULE_FILE_BYTES, RuleFileError, RuleTemplate};
 pub use rule_profile::{
@@ -91,7 +124,9 @@ pub use setup_profile::{
     designator_token, stepped_layers,
 };
 pub use token::{
-    SNXPRJ_FORMAT_V1, SNXPRJ_FORMAT_V1_1, SNXPRJ_VERSION, snxprj_opens_read_only, snxprj_token,
+    SNXPRJ_FORMAT_LIB_SYMBOLS, SNXPRJ_FORMAT_LIB_SYMBOLS_NO_FILL, SNXPRJ_FORMAT_PIN_INSIDE_MARKS,
+    SNXPRJ_FORMAT_V1, SNXPRJ_FORMAT_V1_1, SNXPRJ_FORMAT_V1_2, SNXPRJ_VERSION,
+    snxprj_opens_read_only, snxprj_token,
 };
 pub use unknown::UnknownJson;
 pub use user_profile::{
@@ -356,6 +391,17 @@ pub struct ProjectData {
     /// No format token changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bom_alternates: Vec<BomLineAlternates>,
+    /// Each extension's data, opaque and kept byte for byte (#3074). Read
+    /// and written by `parse_project_bytes` and `encode_project`, not serde.
+    #[serde(skip)]
+    pub extensions: ExtensionData,
+    /// Every library symbol body version the project's sheets draw with, and
+    /// the current one of each (#2212). Skipped when empty, so a project
+    /// without one stays `snxprj/1` byte for byte; when set, the file is
+    /// `snxprj/1.3` ([`snxprj_token`]). Format:
+    /// `docs/architecture/snxprj-format.md`, "Library symbol bodies".
+    #[serde(default, skip_serializing_if = "ProjectLibSymbols::is_empty")]
+    pub lib_symbols: ProjectLibSymbols,
     /// Keys written by a newer build that this one does not know; kept so a
     /// save does not drop them (#788).
     #[serde(default, flatten, skip_serializing_if = "UnknownJson::is_empty")]
@@ -416,9 +462,13 @@ mod description_tests;
 #[cfg(test)]
 mod document_id_tests;
 #[cfg(test)]
+mod legacy_listing_tests;
+#[cfg(test)]
 mod net_class_tests;
 #[cfg(test)]
 mod parameters_tests;
+#[cfg(test)]
+mod requirement_waiver_tests;
 #[cfg(test)]
 mod requirements_tests;
 #[cfg(test)]
@@ -621,6 +671,8 @@ mod tests {
             fab_outputs: None,
             router_tool_diameter: None,
             bom_alternates: Vec::new(),
+            extensions: Default::default(),
+            lib_symbols: Default::default(),
             requirements: Default::default(),
             parameters: Default::default(),
             unknown: Default::default(),
@@ -662,6 +714,8 @@ mod tests {
             fab_outputs: None,
             router_tool_diameter: None,
             bom_alternates: Vec::new(),
+            extensions: Default::default(),
+            lib_symbols: Default::default(),
             requirements: Default::default(),
             parameters: Default::default(),
             unknown: Default::default(),
@@ -766,13 +820,26 @@ pub fn parse_project(path: &Path) -> Result<ProjectData, ProjectError> {
         path: path.display().to_string(),
         source,
     })?;
-    parse_project_bytes(path, &bytes)
+    parse_project_bytes(path, &bytes, files_on_disk(path))
+}
+
+/// The desktop file listing for [`parse_project_bytes`]: whether a file named
+/// `name` sits in the folder of the project file `path`.
+pub fn files_on_disk(path: &Path) -> impl Fn(&str) -> bool + '_ {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    move |name| dir.join(name).exists()
 }
 
 /// [`parse_project`] over bytes already read. `path` names the project (its
 /// folder and stem fill `dir` and `name`) and need not hold these bytes: a
 /// recovery copy of the project parses as the project it stands for.
-pub fn parse_project_bytes(path: &Path, bytes: &[u8]) -> Result<ProjectData, ProjectError> {
+/// `file_exists` answers for a file name in the project folder; only an empty
+/// or legacy marker asks it (a desktop caller passes [`files_on_disk`], #2431).
+pub fn parse_project_bytes(
+    path: &Path,
+    bytes: &[u8],
+    file_exists: impl Fn(&str) -> bool,
+) -> Result<ProjectData, ProjectError> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let project_name = path
         .file_stem()
@@ -838,7 +905,19 @@ pub fn parse_project_bytes(path: &Path, bytes: &[u8]) -> Result<ProjectData, Pro
         let alternates = value
             .as_object_mut()
             .and_then(|map| map.remove(bom_alternates::BOM_ALTERNATES_KEY));
+        let kept = value
+            .as_object_mut()
+            .and_then(|map| map.remove(EXTENSIONS_KEY));
+        let bodies = value
+            .as_object_mut()
+            .and_then(|map| map.remove(lib_symbols::LIB_SYMBOLS_KEY));
         let mut data = serde_json::from_value::<ProjectData>(value).map_err(corrupt)?;
+        if let Some(raw) = kept {
+            extensions::take_extension_data(&mut data, trimmed, raw);
+        }
+        if let Some(raw) = bodies {
+            lib_symbols::take_lib_symbols(&mut data, raw);
+        }
         if let Some(raw) = alternates {
             bom_alternates::take_bom_alternates(&mut data, raw);
         }
@@ -879,14 +958,14 @@ pub fn parse_project_bytes(path: &Path, bytes: &[u8]) -> Result<ProjectData, Pro
     // Non-JSON legacy/empty marker — directory-driven probe (the
     // original pre-JSON behaviour).
     let snx_sch_name = format!("{}.snxsch", project_name);
-    let schematic_root = if dir.join(&snx_sch_name).exists() {
+    let schematic_root = if file_exists(&snx_sch_name) {
         Some(snx_sch_name)
     } else {
         None
     };
 
     let snx_pcb_name = format!("{}.snxpcb", project_name);
-    let pcb_file = if dir.join(&snx_pcb_name).exists() {
+    let pcb_file = if file_exists(&snx_pcb_name) {
         Some(snx_pcb_name)
     } else {
         None
@@ -927,6 +1006,8 @@ pub fn parse_project_bytes(path: &Path, bytes: &[u8]) -> Result<ProjectData, Pro
         fab_outputs: None,
         router_tool_diameter: None,
         bom_alternates: Vec::new(),
+        extensions: Default::default(),
+        lib_symbols: Default::default(),
         requirements: Vec::new(),
         parameters: Default::default(),
         unknown: UnknownJson::default(),
@@ -1021,7 +1102,7 @@ pub fn encode_project(data: &ProjectData) -> Result<Vec<u8>, serde_json::Error> 
             stamped.insert(variant_settings::VARIANT_SETTINGS_KEY.into(), kept.clone());
         }
     }
-    serde_json::to_vec_pretty(&Value::Object(stamped))
+    extensions::encode_with_extension_data(stamped, &data.extensions)
 }
 
 /// What [`retarget_library_entry`] did to the project file on disk.

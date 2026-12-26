@@ -35,11 +35,14 @@ fn pad(uuid: &str) -> Pad {
         rotation: 0.0,
         layer_sizes: None,
         net_locked: false,
+        thermal: Default::default(),
+        mask: Default::default(),
     }
 }
 
 fn footprint(uuid: &str, reference: &str, pad_uuid: &str) -> Footprint {
     Footprint {
+        cutouts: Vec::new(),
         schematic_link: None,
         library_ref: None,
         component: Default::default(),

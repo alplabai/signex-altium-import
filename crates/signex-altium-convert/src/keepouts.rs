@@ -123,6 +123,13 @@ fn keepout_zone(layer: String, outline: Vec<Point>) -> Zone {
         thermal_width: 0.0,
         clearance: 0.0,
         min_thickness: 0.0,
+        corners: Default::default(),
+        corner_size: 0.0,
+        fill_mode: Default::default(),
+        hatch_width: 0.0,
+        hatch_gap: 0.0,
+        blanket: None,
+        locked: false,
         unknown: Default::default(),
     }
 }

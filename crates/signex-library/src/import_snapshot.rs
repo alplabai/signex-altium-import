@@ -17,6 +17,11 @@ pub const IMPORT_TRAILER: &str = "Signex-Import";
 /// (`docs/CLI.md`, "Library tools").
 pub const FOOTPRINT_DIFF_ATTRIBUTE: &str = "*.snxfpt diff=snxfpt";
 
+/// The `.gitattributes` line that keeps every file's bytes as written: git
+/// never converts line endings in an import repository, whatever
+/// `core.autocrlf` or `core.eol` say, so a restore is byte for byte.
+pub const BYTES_AS_WRITTEN_ATTRIBUTE: &str = "* -text";
+
 /// The repo-local setting that names the textconv driver.
 pub const FOOTPRINT_TEXTCONV_KEY: &str = "diff.snxfpt.textconv";
 
@@ -48,13 +53,24 @@ pub fn find_signex_cli() -> Option<PathBuf> {
 }
 
 fn find_signex_cli_in(path_var: Option<&OsStr>, app_dir: Option<&Path>) -> Option<PathBuf> {
+    find_executable_in(path_var, app_dir, CLI_NAME)
+}
+
+/// The executable `name` in an absolute entry of `path_var` (a `PATH`
+/// value), else in `extra_dir`. Relative entries are skipped: they depend on
+/// the working directory. Blocking: stats every candidate.
+pub(crate) fn find_executable_in(
+    path_var: Option<&OsStr>,
+    extra_dir: Option<&Path>,
+    name: &str,
+) -> Option<PathBuf> {
     let on_path = path_var
         .into_iter()
         .flat_map(std::env::split_paths)
         .filter(|dir| dir.is_absolute());
     on_path
-        .chain(app_dir.map(Path::to_path_buf))
-        .map(|dir| dir.join(CLI_NAME))
+        .chain(extra_dir.map(Path::to_path_buf))
+        .map(|dir| dir.join(name))
         .find(|candidate| is_executable(candidate))
 }
 
@@ -83,6 +99,9 @@ pub struct SnapshotState {
     pub uncommitted: Vec<String>,
     /// Commits reachable from HEAD that are not imports.
     pub local_commits: usize,
+    /// HEAD's history holds at least one Signex import commit: the folder
+    /// is a library Signex imported, so an update can run over it.
+    pub has_import: bool,
 }
 
 fn backend(what: &str, e: impl std::fmt::Display) -> LibraryError {
@@ -114,6 +133,18 @@ pub fn read_snapshot_state(root: &Path) -> Result<SnapshotState, LibraryError> {
         return Ok(SnapshotState::default());
     }
     let repo = git2::Repository::open(root).map_err(|e| backend("git open", e))?;
+    let (has_import, local_commits) = count_local_commits(&repo)?;
+    Ok(SnapshotState {
+        has_repo: true,
+        uncommitted: uncommitted_paths(&repo)?,
+        local_commits,
+        has_import,
+    })
+}
+
+/// Working-tree paths of `repo` that differ from the last commit, untracked
+/// ones included and Signex's write-lock files left out.
+pub(crate) fn uncommitted_paths(repo: &git2::Repository) -> Result<Vec<String>, LibraryError> {
     let mut options = git2::StatusOptions::new();
     options
         .include_untracked(true)
@@ -122,24 +153,26 @@ pub fn read_snapshot_state(root: &Path) -> Result<SnapshotState, LibraryError> {
     let statuses = repo
         .statuses(Some(&mut options))
         .map_err(|e| backend("git status", e))?;
-    let uncommitted = statuses
+    Ok(statuses
         .iter()
         .filter(|entry| entry.status() != git2::Status::CURRENT)
         .filter_map(|entry| entry.path().ok().map(str::to_owned))
         .filter(|path| !is_write_lock_file(Path::new(path)))
-        .collect();
-    Ok(SnapshotState {
-        has_repo: true,
-        uncommitted,
-        local_commits: count_local_commits(&repo)?,
-    })
+        .collect())
 }
 
-/// Commits on HEAD made after its newest import commit (all of them when
-/// there is none).
-fn count_local_commits(repo: &git2::Repository) -> Result<usize, LibraryError> {
+/// Whether the library at `root` stores files with Git LFS: its
+/// `.gitattributes` routes some path through the `lfs` filter. Blocking.
+pub(crate) fn uses_lfs(root: &Path) -> bool {
+    std::fs::read_to_string(root.join(".gitattributes"))
+        .is_ok_and(|attributes| attributes.contains("filter=lfs"))
+}
+
+/// Whether HEAD's history holds an import commit, and the commits on HEAD
+/// made after its newest one (all of them when there is none).
+fn count_local_commits(repo: &git2::Repository) -> Result<(bool, usize), LibraryError> {
     let Some(tip) = repo.head().ok().and_then(|head| head.target()) else {
-        return Ok(0);
+        return Ok((false, 0));
     };
     let log = |e: git2::Error| backend("git log", e);
     let walk_from_tip = || -> Result<git2::Revwalk<'_>, LibraryError> {
@@ -162,7 +195,7 @@ fn count_local_commits(repo: &git2::Repository) -> Result<usize, LibraryError> {
     if let Some(import) = newest_import {
         walk.hide(import).map_err(log)?;
     }
-    Ok(walk.count())
+    Ok((newest_import.is_some(), walk.count()))
 }
 
 /// Put the working tree back to HEAD after a failed update over a tree that
@@ -170,13 +203,14 @@ fn count_local_commits(repo: &git2::Repository) -> Result<usize, LibraryError> {
 /// untracked files the run added are removed; ignored files stay. Refused
 /// for a library that uses Git LFS, whose checkout would write pointers.
 pub fn restore_to_head(root: &Path) -> Result<(), LibraryError> {
-    let attributes = std::fs::read_to_string(root.join(".gitattributes")).unwrap_or_default();
-    if attributes.contains("filter=lfs") {
+    if uses_lfs(root) {
         return Err(LibraryError::Conflict(
             "the library uses Git LFS, so it was not restored automatically".into(),
         ));
     }
     let repo = git2::Repository::open(root).map_err(|e| backend("git open", e))?;
+    // A repository an older build prepared has no setting yet.
+    keep_line_endings(&repo)?;
     let head = repo
         .head()
         .and_then(|h| h.peel_to_commit())
@@ -232,12 +266,10 @@ fn prepare_snapshot_repo_with(root: &Path, cli: Option<&Path>) -> Result<bool, L
         files.write()?;
         git2::Repository::init(root).map_err(|e| backend("git init", e))?;
     }
-    ensure_footprint_attribute(root)?;
+    ensure_attributes(root)?;
     let repo = git2::Repository::open(root).map_err(|e| backend("git open", e))?;
-    let config = repo.config().map_err(|e| backend("git config", e))?;
-    let mut local = config
-        .open_level(git2::ConfigLevel::Local)
-        .map_err(|e| backend("git config", e))?;
+    keep_line_endings(&repo)?;
+    let mut local = local_config(&repo)?;
     match cli {
         Some(exe) => local
             .set_str(FOOTPRINT_TEXTCONV_KEY, &footprint_textconv_command(exe))
@@ -250,17 +282,37 @@ fn prepare_snapshot_repo_with(root: &Path, cli: Option<&Path>) -> Result<bool, L
     Ok(created)
 }
 
-/// Add [`FOOTPRINT_DIFF_ATTRIBUTE`] to `.gitattributes` unless a line
-/// already says it; the rest of the file is kept.
-fn ensure_footprint_attribute(root: &Path) -> Result<(), LibraryError> {
+pub(crate) fn local_config(repo: &git2::Repository) -> Result<git2::Config, LibraryError> {
+    repo.config()
+        .and_then(|config| config.open_level(git2::ConfigLevel::Local))
+        .map_err(|e| backend("git config", e))
+}
+
+/// Turn line-ending conversion off for this repository: `core.autocrlf =
+/// false` in its own config wins over a user's global setting. Without it
+/// a user with `core.autocrlf = true` gets CRLF files back from a restore
+/// (#3190). The `.gitattributes` line is written by the import itself
+/// ([`prepare_snapshot_repo`]), so a restore leaves the tree as committed.
+fn keep_line_endings(repo: &git2::Repository) -> Result<(), LibraryError> {
+    local_config(repo)?
+        .set_bool("core.autocrlf", false)
+        .map_err(|e| backend("git config core.autocrlf", e))
+}
+
+/// Add [`BYTES_AS_WRITTEN_ATTRIBUTE`] and [`FOOTPRINT_DIFF_ATTRIBUTE`] to
+/// `.gitattributes` unless a line already says each; the rest of the file
+/// is kept.
+fn ensure_attributes(root: &Path) -> Result<(), LibraryError> {
     let path = root.join(".gitattributes");
     let existing = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(backend(&format!("read {}", path.display()), e)),
     };
-    let merged =
-        signex_types::managed_block::append_missing_lines(&existing, FOOTPRINT_DIFF_ATTRIBUTE);
+    let merged = signex_types::managed_block::append_missing_lines(
+        &existing,
+        &format!("{BYTES_AS_WRITTEN_ATTRIBUTE}\n{FOOTPRINT_DIFF_ATTRIBUTE}"),
+    );
     if merged == existing {
         return Ok(());
     }
@@ -393,7 +445,10 @@ mod tests {
         std::fs::write(dir.path().join(".gitattributes"), "*.step filter=lfs\n").unwrap();
         prepare_snapshot_repo(dir.path()).unwrap();
         let attributes = std::fs::read_to_string(dir.path().join(".gitattributes")).unwrap();
-        assert_eq!(attributes, "*.step filter=lfs\n*.snxfpt diff=snxfpt\n");
+        assert_eq!(
+            attributes,
+            "*.step filter=lfs\n* -text\n*.snxfpt diff=snxfpt\n"
+        );
     }
 
     #[test]
@@ -444,6 +499,23 @@ mod tests {
         std::fs::write(dir.path().join("b.snxsym"), "b\n").unwrap();
         commit_snapshot(dir.path(), IMPORT).unwrap();
         assert_eq!(read_snapshot_state(dir.path()).unwrap().local_commits, 0);
+    }
+
+    #[test]
+    fn only_a_history_with_an_import_commit_counts_as_imported() {
+        let dir = library_dir();
+        prepare_snapshot_repo(dir.path()).unwrap();
+        assert!(
+            !read_snapshot_state(dir.path()).unwrap().has_import,
+            "no commit yet"
+        );
+        commit_snapshot(dir.path(), "mine\n").unwrap();
+        let state = read_snapshot_state(dir.path()).unwrap();
+        assert!(!state.has_import, "a hand commit is not an import");
+        assert_eq!(state.local_commits, 1);
+        std::fs::write(dir.path().join("a.snxsym"), "a\n").unwrap();
+        commit_snapshot(dir.path(), IMPORT).unwrap();
+        assert!(read_snapshot_state(dir.path()).unwrap().has_import);
     }
 
     #[test]

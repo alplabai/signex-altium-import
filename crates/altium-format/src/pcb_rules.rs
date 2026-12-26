@@ -1,0 +1,186 @@
+//! A board's design rules (`Rules6/Data`): per rule a `u16` number, then
+//! its text parameters as a length-prefixed block. Layout and what is
+//! proven: `docs/FORMAT_NOTES.md`, "Design rules".
+
+use crate::bin::Reader;
+use crate::error::{Error, Result};
+use crate::params::Params;
+
+/// `RULEKIND` of the solder mask expansion rule.
+pub const SOLDER_MASK_EXPANSION: &str = "SolderMaskExpansion";
+
+/// `RULEKIND` of the paste expansion rule.
+pub const PASTE_MASK_EXPANSION: &str = "PasteMaskExpansion";
+
+/// One design rule as stored.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rule {
+    /// The number before the parameters. It differs by kind (13 for the
+    /// solder mask rule, 14 for the paste rule in the sample) but is not
+    /// proven to name it, so the kind is read from `RULEKIND`.
+    pub number: u16,
+    pub params: Params,
+}
+
+impl Rule {
+    pub fn is_kind(&self, kind: &str) -> bool {
+        self.params.str("RULEKIND").eq_ignore_ascii_case(kind)
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.params.bool("ENABLED")
+    }
+
+    /// 1 is the highest priority; a rule with no readable priority comes
+    /// last.
+    pub fn priority(&self) -> i64 {
+        self.params.i64("PRIORITY").unwrap_or(i64::MAX)
+    }
+
+    /// Whether the rule covers the whole board: both scopes are `All`.
+    pub fn is_board_wide(&self) -> bool {
+        ["SCOPE1EXPRESSION", "SCOPE2EXPRESSION"]
+            .iter()
+            .all(|k| self.params.str(k).trim().eq_ignore_ascii_case("All"))
+    }
+
+    /// `EXPANSION` of a mask or paste expansion rule, in mils.
+    pub fn expansion_mils(&self) -> Option<f64> {
+        self.params.pcb_mils("EXPANSION").filter(|v| v.is_finite())
+    }
+
+    /// A solder mask rule that covers (tents) the objects in its scope on
+    /// either face.
+    pub fn tents(&self) -> bool {
+        self.params.bool("ISTENTINGTOP") || self.params.bool("ISTENTINGBOTTOM")
+    }
+}
+
+/// The rules of a board, and whether they do not read whole: the stream
+/// ends in a record that does not read (the rules before it are kept), or
+/// the stream itself does not read (none are).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rules {
+    pub rules: Vec<Rule>,
+    pub unread: bool,
+    /// Why they do not read whole, when they do not.
+    pub error: Option<String>,
+}
+
+impl Rules {
+    fn stop(&mut self, e: Error) {
+        self.unread = true;
+        self.error = Some(e.to_string());
+    }
+}
+
+/// Read the `Rules6/Data` stream as the container gave it: a stream that
+/// does not read leaves the board without rules, marked unread, rather
+/// than failing the board (the rules are optional).
+pub fn rules_read(read: Result<Option<Vec<u8>>>) -> Rules {
+    match read {
+        Ok(data) => rules(data.as_deref()),
+        Err(e) => {
+            let mut out = Rules::default();
+            out.stop(e);
+            out
+        }
+    }
+}
+
+/// Read `Rules6/Data`; no stream is no rules.
+pub fn rules(data: Option<&[u8]>) -> Rules {
+    let mut out = Rules::default();
+    let Some(data) = data else {
+        return out;
+    };
+    let mut r = Reader::new(data, "Rules6");
+    while !r.is_empty() {
+        let number = match r.u16("rule number") {
+            Ok(n) => n,
+            Err(e) => {
+                out.stop(e);
+                break;
+            }
+        };
+        let block = match r.block("rule record") {
+            Ok(b) => b,
+            Err(e) => {
+                out.stop(e);
+                break;
+            }
+        };
+        out.rules.push(Rule {
+            number,
+            params: Params::parse(block),
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(number: u16, text: &str) -> Vec<u8> {
+        let mut b = number.to_le_bytes().to_vec();
+        let body = [text.as_bytes(), &[0]].concat();
+        b.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        b.extend_from_slice(&body);
+        b
+    }
+
+    #[test]
+    fn a_mask_rule_reads_its_kind_scope_and_expansion() {
+        let data = [
+            record(
+                13,
+                "|RULEKIND=SolderMaskExpansion|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All\
+                 |ENABLED=TRUE|PRIORITY=1|EXPANSION=4mil|ISTENTINGTOP=FALSE",
+            ),
+            record(
+                14,
+                "|RULEKIND=PasteMaskExpansion|SCOPE1EXPRESSION=IsPad|SCOPE2EXPRESSION=All\
+                 |ENABLED=FALSE|PRIORITY=2|EXPANSION=-0.1mm",
+            ),
+        ]
+        .concat();
+        let read = rules(Some(&data));
+        assert!(!read.unread);
+        let [mask, paste] = read.rules.as_slice() else {
+            panic!("{read:?}")
+        };
+        assert_eq!(mask.number, 13);
+        assert!(mask.is_kind(SOLDER_MASK_EXPANSION) && !mask.is_kind(PASTE_MASK_EXPANSION));
+        assert!(mask.enabled() && mask.is_board_wide() && !mask.tents());
+        assert_eq!(mask.priority(), 1);
+        assert_eq!(mask.expansion_mils(), Some(4.0));
+        assert!(paste.is_kind(PASTE_MASK_EXPANSION));
+        assert!(!paste.enabled() && !paste.is_board_wide());
+        let mils = paste.expansion_mils().unwrap();
+        assert!((mils + 0.1 / 0.0254).abs() < 1e-9, "{mils}");
+    }
+
+    #[test]
+    fn a_record_cut_short_keeps_the_rules_before_it() {
+        let mut data = record(13, "|RULEKIND=SolderMaskExpansion|EXPANSION=4mil");
+        let whole = data.len();
+        data.extend(record(14, "|RULEKIND=PasteMaskExpansion"));
+        data.truncate(whole + 8);
+        let read = rules(Some(&data));
+        assert!(read.unread);
+        assert_eq!(read.rules.len(), 1);
+        assert!(read.error.is_some_and(|e| e.contains("Rules6")));
+        assert!(rules(None).rules.is_empty() && !rules(None).unread);
+    }
+
+    /// A container fault on the stream marks the rules unread with the
+    /// fault's text; it does not fail the board.
+    #[test]
+    fn a_stream_that_does_not_read_is_no_rules_marked_unread() {
+        let read = rules_read(Err(Error::Malformed("bad sector chain".into())));
+        assert!(read.unread && read.rules.is_empty());
+        assert_eq!(read.error.as_deref(), Some("bad sector chain"));
+        assert_eq!(rules_read(Ok(None)), Rules::default());
+    }
+}

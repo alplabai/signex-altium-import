@@ -291,6 +291,7 @@ fn show_serialised_pcb_for_inspection() {
         },
     ];
     board.footprints.push(Footprint {
+        cutouts: Vec::new(),
         schematic_link: None,
         library_ref: None,
         component: Default::default(),
@@ -453,6 +454,8 @@ fn snxpcb_round_trip_with_data() {
         rotation: 0.0,
         layer_sizes: None,
         net_locked: false,
+        thermal: Default::default(),
+        mask: Default::default(),
     };
     let pad2 = Pad {
         unknown_columns: Default::default(),
@@ -475,9 +478,12 @@ fn snxpcb_round_trip_with_data() {
         rotation: 0.0,
         layer_sizes: None,
         net_locked: false,
+        thermal: Default::default(),
+        mask: Default::default(),
     };
 
     let footprint = Footprint {
+        cutouts: Vec::new(),
         schematic_link: None,
         library_ref: None,
         component: Default::default(),
@@ -574,7 +580,14 @@ fn snxpcb_round_trip_with_data() {
         remove_dead_islands: false,
         shelved: false,
         unfilled: false,
+        corners: Default::default(),
+        corner_size: 0.0,
+        fill_mode: Default::default(),
+        hatch_width: 0.0,
+        hatch_gap: 0.0,
+        blanket: None,
         unknown: Default::default(),
+        locked: false,
     });
 
     let snx = SnxPcb::new(board.clone());
@@ -631,7 +644,14 @@ fn zone_without_holes_writes_no_holes_key() {
         remove_dead_islands: false,
         shelved: false,
         unfilled: false,
+        corners: Default::default(),
+        corner_size: 0.0,
+        fill_mode: Default::default(),
+        hatch_width: 0.0,
+        hatch_gap: 0.0,
+        blanket: None,
         unknown: Default::default(),
+        locked: false,
     });
     let text = SnxPcb::new(board).write_string().expect("serialise");
     assert!(!text.contains("holes"), "{text}");

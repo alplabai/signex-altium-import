@@ -428,6 +428,8 @@ fn convert_project(
         requirements: Vec::new(),
         bom_alternates: Default::default(),
         router_tool_diameter: None,
+        extensions: Default::default(),
+        lib_symbols: Default::default(),
     };
     let path = out.dir.join(&project_name);
     signex_types::project::write_project(&path, &data)

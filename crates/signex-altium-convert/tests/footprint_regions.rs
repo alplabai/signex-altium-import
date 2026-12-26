@@ -14,6 +14,7 @@ use signex_library::primitive::footprint::{
     FootprintFile, FpGraphic, FpGraphicKind, Pad, PadKind, PadShape,
 };
 use signex_library::primitive::{Footprint, PrimitiveRef};
+use signex_types::object_id::UuidV7Ids;
 
 fn sample(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -143,7 +144,7 @@ fn refused(got: (Option<Footprint>, Report), name: &str) -> String {
 /// The footprint as Signex places it on a board, or why it refuses.
 fn places(fp: &Footprint) -> Result<signex_types::pcb::Footprint, String> {
     let address = PrimitiveRef::new(uuid::Uuid::from_u128(1), fp.uuid);
-    resolve_named_footprint(&address, |_, _| Some(fp.clone()))
+    resolve_named_footprint(&address, |_, _| Some(fp.clone()), &mut UuidV7Ids)
         .map(|r| r.footprint)
         .map_err(|e| format!("{e:?}"))
 }

@@ -469,6 +469,11 @@ pub struct LibGraphic {
     #[serde(default = "default_body_style")]
     pub body_style: u32,
     pub graphic: Graphic,
+    /// The Symbol Editor's explicit No fill or fill colour (#2511, #2512);
+    /// written only when set. An explicit No fill makes the sheet
+    /// `snxsch/1.7` (`format::sch_token`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored_fill: Option<AuthoredFill>,
 }
 
 /// A pin inside a library symbol, tagged with unit and body-style.
@@ -626,6 +631,10 @@ pub enum Graphic {
 pub struct Pin {
     pub direction: PinDirection,
     pub shape_style: PinShapeStyle,
+    /// A second inside-edge mark `shape_style` has no room for (#3229).
+    /// Written only when set: a file without one keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside_mark: Option<PinInsideMark>,
     pub position: Point,
     #[serde(default)]
     pub rotation: f64,
@@ -807,6 +816,8 @@ impl Default for Symbol {
 
 // ---------------------------------------------------------------------------
 // Wiring primitives
+mod authored_fill;
+pub use authored_fill::AuthoredFill;
 mod body_fill;
 pub use body_fill::{BodyFillShape, default_body_fill_shapes};
 mod body_style;
@@ -846,7 +857,8 @@ pub use directive::{
     parse_erc_exclusions,
 };
 pub use directive::{
-    BlanketPour, DIFF_PAIR_SUFFIX_PAIRS, DiffPairHalves, NetRules, diff_pair_halves,
+    BlanketBoardPour, BlanketPour, DIFF_PAIR_SUFFIX_PAIRS, DiffPairHalves, NetRules,
+    diff_pair_halves,
 };
 mod directive_flag;
 pub use directive_flag::{
@@ -859,6 +871,20 @@ mod not_fitted;
 pub use not_fitted::{
     NOT_FITTED_CROSS_WIDTH_SCALE, NOT_FITTED_PAPER_SHARE, greyed_ink, not_fitted_cross,
 };
+mod not_fitted_style;
+pub use not_fitted_style::{
+    NOT_FITTED_BADGE_TEXT_MM, NotFittedBadge, NotFittedStyle, aabb_edges, not_fitted_badge_anchor,
+    not_fitted_outline,
+};
+mod note_format;
+pub use note_format::{RICH_NOTE_TYPST_RELEASE, TextNoteFormat};
+mod rich_note_layout;
+pub use rich_note_layout::{
+    DEFAULT_NOTE_HEIGHT_MM, DEFAULT_NOTE_WIDTH_MM, MIN_NOTE_EDGE_MM, NoteFrame, NoteSize,
+    RichNoteLayout,
+};
+mod selected_objects;
+pub use selected_objects::selected_objects;
 mod sheet;
 pub use sheet::*;
 mod sheet_frame;
@@ -899,6 +925,17 @@ pub use pin_labels::{
     PIN_NUMBER_ALONG_RATIO, PIN_NUMBER_OFFSET_MM, PinLabel, PinLabelKind, PinTextLayout,
     lower_pin_labels, pin_text_layout,
 };
+mod pin_glyphs;
+pub use pin_glyphs::PIN_GLYPH_HALF_MM;
+mod pin_inside_mark;
+pub use pin_inside_mark::PinInsideMark;
+#[cfg(test)]
+mod pin_inside_mark_tests;
+mod pin_marks;
+pub use pin_marks::{
+    PIN_BUBBLE_RADIUS_MM, PIN_CLOCK_DEPTH_MM, PIN_CLOCK_HALF_WIDTH_MM,
+    PIN_HYSTERESIS_HALF_HEIGHT_MM, PinMark,
+};
 mod symbol_geometry;
 mod text_extents;
 mod text_widths;
@@ -920,13 +957,22 @@ pub use harness::{
 };
 mod union;
 pub use union::{SchUnion, union_member_kinds};
+mod curve_shape;
+#[cfg(test)]
+mod curve_shape_tests;
 mod drawing_bezier;
+mod drawing_curve;
 mod drawing_dimension;
+mod drawing_ops;
 mod sch_table;
+pub use curve_shape::{
+    CurveShape, CurveTool, MIN_CURVE_SIZE_MM, angle_deg, max_corner_radius, point_on_ellipse,
+};
 pub use drawing_bezier::{
     BEZIER_FLATTEN_SEGMENTS, LINE_END_ARROW_HALF_WIDTH_MM, LINE_END_ARROW_LENGTH_MM, LineEnds,
     SchBezier,
 };
+pub use drawing_curve::SchCurve;
 pub use drawing_dimension::{
     DIMENSION_MAX_PRECISION, DIMENSION_TEXT_MM, DimensionArrows, DimensionDirection,
     DimensionGeometry, DimensionUnits, SchDimension,
@@ -938,9 +984,19 @@ pub use sch_table::{
 };
 #[cfg(test)]
 mod drawing_kinds_tests;
+mod sch_image;
+pub use sch_image::{SchImage, first_size_mm, free_area_mm};
+mod sch_image_edit;
+pub use sch_image_edit::{
+    IMAGE_MAX_EDGE_MM, ImageEdit, ImageEditRefusal, ImageHandle, resized_by_handle,
+};
 mod repeat;
 #[cfg(test)]
 mod repeat_tests;
+#[cfg(test)]
+mod sch_image_edit_tests;
+#[cfg(test)]
+mod sch_image_tests;
 pub use repeat::{
     ChannelFormatError, ChannelOccurrence, ChannelRepeat, MAX_CHANNELS, RepeatStack, StackLayer,
     channel_alpha, check_format, entry_port_name, renamed_entry, repeated_entry_name,

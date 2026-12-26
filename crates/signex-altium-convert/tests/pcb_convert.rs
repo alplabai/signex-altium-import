@@ -2,6 +2,7 @@ use altium_format::pcb::PcbDoc;
 use signex_altium_convert::Report;
 use signex_types::format::SnxPcb;
 use signex_types::pcb::{PadShape, PadType, Point};
+use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask};
 
 fn sample(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -86,6 +87,24 @@ fn converted_board_round_trips_and_matches_the_object_list() {
     assert_eq!(pad.pad_type, PadType::Smd);
     assert_eq!(pad.net.as_ref().unwrap().name, "Net1");
 
+    // The object list: this pad's own solder mask -0.05 mm and paste
+    // -100 mm (Manual), the capacitor's pads From Rule; the board's
+    // rules, both scope All, are 0.1016 mm (4 mil) mask and 0 mm paste.
+    assert_eq!(
+        pad.mask,
+        PadMask {
+            solder: Some(MaskValue::Length { mm: -0.05 }),
+            paste: Some(MaskValue::Length { mm: -100.0 }),
+        }
+    );
+    assert_eq!(
+        board.options.mask_expansion,
+        MaskExpansionRule {
+            solder: MaskValue::Length { mm: 0.1016 },
+            paste: MaskValue::ZERO,
+        }
+    );
+
     // The capacitor's pads are turned 90 degrees in a 0 degree footprint:
     // 0.84 x 0.75 becomes 0.75 x 0.84.
     let cap = board
@@ -101,6 +120,11 @@ fn converted_board_round_trips_and_matches_the_object_list() {
             "pad {num}"
         );
         assert_eq!((p.size.x, p.size.y), (0.75, 0.84));
+        assert!(p.mask.is_rule(), "pad {num}");
+        assert_eq!(
+            board.pad_mask_value(p, MaskKind::Solder),
+            MaskValue::Length { mm: 0.1016 }
+        );
     }
     // Silkscreen and courtyard lines belong to the footprint.
     assert!(cap.graphics.iter().any(|g| g.layer == "TopSilkscreen"));

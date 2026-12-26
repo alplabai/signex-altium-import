@@ -44,7 +44,7 @@ pub(crate) fn openings(
     report: &mut Report,
 ) -> Openings {
     let open = decide(p, size, surface);
-    report_removed(p, open, surface, codes, report);
+    report_removed(p, open, surface, None, codes, report);
     open
 }
 
@@ -58,11 +58,14 @@ pub(crate) fn decide(p: &apcb::Pad, size: Pt, surface: bool) -> Openings {
     }
 }
 
-/// Report each opening of `open` that pad `p`'s own expansion took away.
+/// Report each opening of `open` that pad `p`'s own expansion took away;
+/// on `face` alone when one is named (a drilled pad's faces are judged
+/// apart).
 pub(crate) fn report_removed(
     p: &apcb::Pad,
     open: Openings,
     surface: bool,
+    face: Option<&str>,
     codes: &OpeningCodes,
     report: &mut Report,
 ) {
@@ -77,21 +80,29 @@ pub(crate) fn report_removed(
         (!mask, p.mask_expansion, "solder mask", codes.mask_removed),
     ] {
         if gone && let Some(e) = value {
+            let on = face
+                .map(|f| format!(" on its {f} face"))
+                .unwrap_or_default();
+            let mut detail = serde_json::json!({ "pad": p.name, "expansion_mm": mm(e) });
+            if let Some(f) = face {
+                detail["face"] = f.into();
+            }
             report.warn_detail(
                 code,
                 format!(
-                    "pad {} has no {what} opening: its own {what} expansion is {} mm",
+                    "pad {} has no {what} opening{on}: its own {what} expansion is {} mm",
                     p.name,
                     mm(e)
                 ),
-                serde_json::json!({ "pad": p.name, "expansion_mm": mm(e) }),
+                detail,
             );
         }
     }
 }
 
-/// The start of the line both callers write for a pad left with neither
-/// opening; each says what it does with such a pad.
+/// The start of the line a library footprint writes for a pad left with
+/// neither opening. A board needs none: the pad's own values keep both
+/// closed (`board_mask`).
 pub(crate) fn neither_opening(p: &apcb::Pad) -> String {
     format!(
         "pad {} has no solder mask opening (its own expansion removes it) and no paste",

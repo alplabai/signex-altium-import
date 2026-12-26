@@ -12,6 +12,7 @@
 
 mod area_geom;
 mod board_areas;
+mod board_mask;
 pub mod check;
 pub mod codes;
 mod contacts;

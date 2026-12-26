@@ -15,7 +15,7 @@
 //! ├── footprints/<uuid>.snxfpt
 //! ├── sims/<uuid>.snxsim
 //! ├── assets/datasheets/<hash>.pdf (pinned datasheets)
-//! ├── .gitattributes               (written when [`LibraryInitOptions::use_lfs`])
+//! ├── .gitattributes               (line endings, footprint diffs, LFS rules)
 //! ├── .gitignore                   (the managed block, with version control)
 //! └── .git/
 //! ```
@@ -46,7 +46,7 @@ use crate::component::ComponentRow;
 use crate::git_identity::identity_for_repo;
 use crate::identity::{InternalPn, RowId};
 use crate::library_file::{LibraryFile, LibraryRow, LibraryTable, SnxlibManifest};
-use crate::manifest::{LibraryMeta, Manifest};
+use crate::manifest::{LibraryMeta, LibraryMode, Manifest};
 use crate::primitive::{Footprint, PrimitiveKind, SimFile, SimModel, Symbol, SymbolFile};
 use crate::tables::{
     ALTERNATE_SYMBOLS_COLUMN, TABLE_HEADER, alternate_symbols_cell, record_to_row, row_to_record,
@@ -200,7 +200,7 @@ impl LocalGitAdapter {
 
             let repo = git2::Repository::init(&root_dir)
                 .map_err(|e| LibraryError::Backend(format!("git init: {e}")))?;
-            commit_initial(&repo, &file_path, opts.use_lfs, None)?;
+            commit_initial(&repo, &file_path, None)?;
         }
 
         let manifest_synth = synthesize_manifest(&library_file.manifest);
@@ -248,10 +248,8 @@ impl LocalGitAdapter {
         let head = reinit_tree::refuse_foreign_history(&repo, &file_path, &root_dir)?;
         let wrote_attributes = opts.use_lfs && ensure_lfs_attributes(&root_dir)?;
         match &head {
-            None => commit_initial(&repo, &file_path, opts.use_lfs, None),
-            Some(head) if wrote_attributes => {
-                commit_initial(&repo, &file_path, opts.use_lfs, Some(head))
-            }
+            None => commit_initial(&repo, &file_path, None),
+            Some(head) if wrote_attributes => commit_initial(&repo, &file_path, Some(head)),
             Some(_) => Ok(()),
         }
     }
@@ -271,6 +269,16 @@ impl LocalGitAdapter {
         if adapter.root_dir.join(".git").exists() {
             git2::Repository::open(&adapter.root_dir)
                 .map_err(|e| LibraryError::Backend(format!("git open: {e}")))?;
+            // A repository an older build made gets the settings a new one
+            // has (#2343, #3109). They only help, so a failure never stops
+            // the open.
+            if let Err(e) = repo_settings::prepare_existing_repo(&adapter.root_dir) {
+                tracing::warn!(
+                    target: "signex::library",
+                    "could not add the line-ending and diff settings to {}: {e}",
+                    adapter.root_dir.display()
+                );
+            }
         }
         adapter.seed_uncommitted_from_working_tree();
         Ok(adapter)
@@ -286,7 +294,24 @@ impl LocalGitAdapter {
     }
 
     /// Parse the `.snxlib` at `file_path` into an adapter. Reads only.
+    ///
+    /// Refuses a library-server (Database-mode) file: its rows live on the
+    /// server, so a local adapter would read and write a stale local copy
+    /// while the server is never touched. There is no fallback to it.
     fn read_library(file_path: &Path) -> Result<Self, LibraryError> {
+        let adapter = Self::read_library_any_mode(file_path)?;
+        if matches!(adapter.manifest_synth.mode, LibraryMode::Database { .. }) {
+            return Err(LibraryError::Backend(format!(
+                "{} belongs to a library server (mode = database) and cannot be opened as a \
+                 local library; open it through the library server",
+                file_path.display()
+            )));
+        }
+        Ok(adapter)
+    }
+
+    /// [`Self::read_library`] without the mode check.
+    fn read_library_any_mode(file_path: &Path) -> Result<Self, LibraryError> {
         let file_path = file_path.to_path_buf();
         Self::validate_file_path(&file_path)?;
         Self::require_library_file(&file_path)?;
@@ -400,6 +425,16 @@ impl LocalGitAdapter {
         let file_path = file_path.as_ref().to_path_buf();
         Self::validate_file_path(&file_path)?;
         Self::require_library_file(&file_path)?;
+        // A server library never gets a local repository: refuse, with the
+        // same error as `open`, before anything touches the disk. Only a file
+        // that reads as a server library is refused here; one that does not
+        // parse keeps its old path (the identity check below still runs
+        // first, as recovery has always done).
+        if let Ok(adapter) = Self::read_library_any_mode(&file_path)
+            && matches!(adapter.manifest_synth.mode, LibraryMode::Database { .. })
+        {
+            Self::read_library(&file_path)?;
+        }
         let root_dir = parent_dir(&file_path)?;
 
         // Refuse before `git init` touches disk: an unresolvable user
@@ -517,6 +552,7 @@ impl LocalGitAdapter {
 }
 
 mod adapter;
+mod alternate_supply;
 pub(crate) mod branch_switch;
 mod commit_lock;
 mod disk_sync;
@@ -537,10 +573,14 @@ mod index_lock;
 #[cfg(test)]
 mod index_lock_tests;
 mod reinit_tree;
+mod repo_settings;
+#[cfg(test)]
+mod repo_settings_tests;
 pub(crate) use adapter::check_table_name;
 pub use helpers::component_to_library_row;
 pub(crate) use helpers::library_row_to_component;
 pub use helpers::slugify;
+pub(crate) use repo_settings::prepare_existing_repo as prepare_library_repo_settings;
 pub(crate) use write_lock::lock_library_file;
 #[cfg(test)]
 mod ledger_hygiene_tests;

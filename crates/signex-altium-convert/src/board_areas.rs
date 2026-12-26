@@ -6,13 +6,16 @@
 
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 use altium_format::sch::Pt;
+use signex_types::format::parse_pcb_layer;
 use signex_types::pcb::{BoardGraphic, Footprint, FpGraphic, Pad, PadShape, PcbBoard, Point};
+use signex_types::pcb_layer::BoardSide;
 use signex_types::pcb_pad_shape::outline_fault;
 use uuid::Uuid;
 
 use crate::area_geom::shapes_pad;
+use crate::board_mask::report_netlist_open;
 use crate::footprint_areas::{open_ring, pad_frame_outline};
-use crate::pad_openings::{BOARD_CODES, Openings, decide, neither_opening, report_removed};
+use crate::pad_openings::{BOARD_CODES, Openings, decide, report_removed};
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, zone};
 use crate::report::Report;
 use crate::units::MM_PER_MIL;
@@ -43,11 +46,6 @@ pub(crate) const OPENING_FILL_OUTLINE: &str =
     "a filled shape on a mask or paste layer outside a footprint is drawn as an outline";
 
 const BOARD_FILL_OUTLINE: &str = "a filled shape outside a footprint is drawn as an outline";
-
-/// What a board does with a surface pad left with neither opening: it
-/// lists its copper alone, and fabrication gives a surface pad that lists
-/// no mask or paste layer both.
-const NO_OPENING_ON_BOARD: &str = "; it is written with its copper layer alone, so fabrication opens solder mask and paste on it, the reverse of the source";
 
 /// The source document and where each of its pads landed: footprint slot
 /// and place in that footprint's pads, by source pad index.
@@ -117,7 +115,10 @@ fn opening_size(src: &apcb::Pad, pad: &Pad) -> Pt {
 }
 
 /// Report, for every surface pad on the board, each opening its own
-/// expansion took away, and a pad left with neither.
+/// expansion took away. A pad left with neither lists its copper alone;
+/// fabrication then gives it both, each grown by the pad's own value, so
+/// it opens nothing, as in the source; the IPC-356 netlist still marks it
+/// open, also reported (`board_mask::report_netlist_open`).
 pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, report: &mut Report) {
     for (src, at) in placed.doc.primitives.pads.iter().zip(&placed.at) {
         let Some((slot, k)) = *at else { continue };
@@ -126,13 +127,17 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         }
         let fp = &board.footprints[slot];
         let open = decide(src, opening_size(src, &fp.pads[k]), true);
-        report_removed(src, open, true, &BOARD_CODES, report);
+        report_removed(src, open, true, None, &BOARD_CODES, report);
         if !open.paste && !open.mask {
-            report.warn_detail(
-                "pcb.pad_no_opening",
-                format!("{}{NO_OPENING_ON_BOARD}", neither_opening(src)),
-                serde_json::json!({ "pad": src.name, "footprint": fp.reference }),
-            );
+            // The face the netlist gives the pad: its footprint's side (a
+            // free pad's holder is on top).
+            let side = parse_pcb_layer(&fp.layer).and_then(|l| l.side());
+            let face = if side == Some(BoardSide::Bottom) {
+                "bottom"
+            } else {
+                "top"
+            };
+            report_netlist_open(src, face, report);
         }
     }
 }
@@ -200,6 +205,8 @@ pub(crate) fn place_fill(
         center: None,
         radius: 0.0,
         points: world,
+        locked: false,
+        end_cap: Default::default(),
     });
 }
 

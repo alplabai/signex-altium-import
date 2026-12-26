@@ -2,6 +2,7 @@
 //! to `simple.csv` (coordinates relative to the board origin, in mm).
 
 use altium_format::pcb::{HoleShape, Layer, PadShape, PcbDoc, PcbLib};
+use altium_format::pcb_rules::{PASTE_MASK_EXPANSION, SOLDER_MASK_EXPANSION};
 use altium_format::prj::Project;
 use altium_format::sch::Pt;
 
@@ -131,6 +132,29 @@ fn pcbdoc_matches_the_exported_object_list() {
     assert_eq!(doc.board.copper_stack.last().unwrap().0, Layer::BOTTOM);
     assert_eq!(doc.polygons.len(), 1);
     assert!(doc.polygons[0].vertices.len() >= 3);
+}
+
+/// Solder Mask Expansion Rule ... True,1,All,All,Expansion = 0.1016mm and
+/// Paste Mask Expansion Rule ... True,1,All,All,Expansion = 0mm.
+#[test]
+fn pcbdoc_rules_match_the_exported_object_list() {
+    let doc = PcbDoc::open(sample("simple.PcbDoc")).unwrap();
+    assert!(!doc.rules.unread);
+    // The stream holds 35 records end to end (the export lists 34 rules).
+    assert_eq!(doc.rules.rules.len(), 35);
+    let one = |kind: &str| {
+        let of_kind: Vec<_> = doc.rules.rules.iter().filter(|r| r.is_kind(kind)).collect();
+        assert_eq!(of_kind.len(), 1, "{kind}");
+        of_kind[0]
+    };
+    let mask = one(SOLDER_MASK_EXPANSION);
+    assert!(mask.enabled() && mask.is_board_wide() && !mask.tents());
+    assert_eq!(mask.priority(), 1);
+    // 4 mil is 0.1016 mm.
+    assert_eq!(mask.expansion_mils(), Some(4.0));
+    let paste = one(PASTE_MASK_EXPANSION);
+    assert!(paste.enabled() && paste.is_board_wide());
+    assert_eq!(paste.expansion_mils(), Some(0.0));
 }
 
 #[test]

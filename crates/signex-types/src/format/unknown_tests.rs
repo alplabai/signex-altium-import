@@ -173,6 +173,8 @@ fn unknown_tables_survive_adding_a_text_note() {
         justify_h: crate::schematic::HAlign::Left,
         justify_v: crate::schematic::VAlign::Bottom,
         locked: false,
+        format: Default::default(),
+        rich: Default::default(),
     });
     let again = load(&save(&sheet));
     assert_eq!(again.text_notes.len(), 1);
@@ -229,8 +231,11 @@ pub(super) fn plain_board() -> PcbBoard {
         rotation: 0.0,
         layer_sizes: None,
         net_locked: false,
+        thermal: Default::default(),
+        mask: Default::default(),
     };
     let footprint = Footprint {
+        cutouts: Vec::new(),
         schematic_link: None,
         library_ref: None,
         component: Default::default(),
@@ -445,7 +450,14 @@ fn unknown_zone_keys_survive_a_round_trip() {
         remove_dead_islands: false,
         shelved: false,
         unfilled: false,
+        corners: Default::default(),
+        corner_size: 0.0,
+        fill_mode: Default::default(),
+        hatch_width: 0.0,
+        hatch_gap: 0.0,
+        blanket: None,
         unknown: Default::default(),
+        locked: false,
     });
     let text = save_pcb(&board);
     let marker = "min_thickness = 0.0\n";

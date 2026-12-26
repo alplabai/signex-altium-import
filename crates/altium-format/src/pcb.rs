@@ -497,6 +497,7 @@ pub struct PcbDoc {
     pub polygons: Vec<Polygon>,
     pub primitives: Primitives,
     pub layer_kinds: HashMap<u8, LayerKind>,
+    pub rules: crate::pcb_rules::Rules,
 }
 
 impl PcbDoc {
@@ -532,6 +533,8 @@ impl PcbDoc {
             .map(board)
             .unwrap_or_default();
         let layer_kinds = layer_kinds(c.stream_opt("LayerKindMapping/Data")?.as_deref());
+        // Optional: a fault here marks the rules unread, not the board.
+        let rules = crate::pcb_rules::rules_read(c.stream_opt("Rules6/Data"));
         Ok(Self {
             board,
             nets,
@@ -539,6 +542,7 @@ impl PcbDoc {
             polygons,
             primitives: prims,
             layer_kinds,
+            rules,
         })
     }
 

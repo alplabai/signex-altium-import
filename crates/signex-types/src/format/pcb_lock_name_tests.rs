@@ -26,6 +26,8 @@ fn pad(n: u128, locked: bool) -> Pad {
         rotation: 0.0,
         layer_sizes: None,
         net_locked: locked,
+        thermal: Default::default(),
+        mask: Default::default(),
         unknown: Default::default(),
         unknown_columns: Default::default(),
     }
@@ -49,6 +51,7 @@ fn board_with_pads(locked: &[bool]) -> PcbBoard {
             .collect(),
         graphics: Vec::new(),
         properties: Vec::new(),
+        cutouts: Vec::new(),
         schematic_link: None,
         library_ref: None,
         component: Default::default(),

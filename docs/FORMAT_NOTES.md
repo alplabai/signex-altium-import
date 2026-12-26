@@ -276,13 +276,39 @@ is a value of the pad's own, 1 follows the design rule.
   value of its own at 86 (-1 mm, for example) beside the rule's 4 mil mask.
 - **Open:** what mode value 0 means. Most pads of the libraries checked so
   far carry it; it is read as following the rule, and reported once per
-  footprint. Any value above 2 refuses the footprint.
+  footprint (once per board for board pads). Any value above 2 refuses a
+  library footprint; on a board it is read as following the rule and
+  reported pad by pad.
 - **Open:** what byte 103 means (1 on every pad of the export, which
   shows paste enabled; 0 on most library pads). It is not read.
 
 Pads under paste regions carry mode 2 and a value far below minus half the
 pad (-99999 mil, -1000 mm), which removes their own paste. Older blocks
 too short to hold offset 102 read as following the rule.
+
+**Design rules.** `Rules6/Data` holds one record per rule: a `u16`, a
+`u32` length, then that many bytes of `|KEY=VALUE` text ending in a NUL.
+`RULEKIND` names the kind (`SolderMaskExpansion`, `PasteMaskExpansion`,
+`Clearance`, ...), `SCOPE1EXPRESSION` and `SCOPE2EXPRESSION` the objects it
+covers (`All` for the whole board), `ENABLED` and `PRIORITY` (1 first)
+whether and in which order it applies. A mask or paste expansion rule
+holds its value in `EXPANSION` as a length with its unit (`4mil`); the
+mask rule also has `ISTENTINGTOP`.
+
+- Proven by the object-list export of `simple.PcbDoc`: its rules
+  `SolderMaskExpansion` (`EXPANSION=4mil`, both scopes `All`, priority 1)
+  and `PasteMaskExpansion` (`EXPANSION=0mil`) are the export's Solder Mask
+  Expansion Rule (Expansion = 0.1016mm, scope All, priority 1) and Paste
+  Mask Expansion Rule (0mm), and the export's two From Rule pads report a
+  0.1016 mm mask and 0 mm paste expansion. Its 35 records fill the
+  16604-byte stream end to end (the export lists 34 rules).
+- **Open:** what the `u16` counts. It differs by kind in the sample (13 for
+  the mask rule, 14 for paste, 62 for the first rule); the kind is read
+  from `RULEKIND`, not from it.
+- **Open:** how a rule with separate top and bottom mask values, a
+  percentage paste value or `ISTENTINGBOTTOM` is stored; none is in the
+  sample. Only `EXPANSION` is read; tenting on either face is reported,
+  not carried.
 
 `WideStrings6` is a run of `[u32 index][u32 byte len][UTF-16LE]`.
 

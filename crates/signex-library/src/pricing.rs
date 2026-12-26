@@ -302,6 +302,34 @@ pub fn current_pricing<'a>(
     out
 }
 
+/// The largest stock the current offers of `row` report, from any of its
+/// distributors; `None` when no offer reports one. A part is in stock when
+/// this is above zero, as the Components table and the Change Part
+/// session's In stock filter both read it (#3236).
+pub fn best_stock(row: &crate::component::ComponentRow, cached: &RowPricing) -> Option<u32> {
+    best_stock_offer(row, cached).and_then(|price| price.stock)
+}
+
+/// The current offer of `row` that reports the largest stock ([`best_stock`]),
+/// the first in the row's distributor order on a tie; `None` when no offer
+/// reports a stock. The Components table shows this offer's price next to
+/// its stock, so both describe one distributor's SKU (#3246).
+pub fn best_stock_offer<'a>(
+    row: &crate::component::ComponentRow,
+    cached: &'a RowPricing,
+) -> Option<&'a CachedPricing> {
+    let mut best: Option<&CachedPricing> = None;
+    for (_, price) in current_pricing(row, cached) {
+        let Some(stock) = price.stock else {
+            continue;
+        };
+        if best.and_then(|b| b.stock).is_none_or(|top| stock > top) {
+            best = Some(price);
+        }
+    }
+    best
+}
+
 /// Drop the records of `cached` that no longer describe `row`, and keep only
 /// the newest record a SKU-less listing accounts for; returns whether
 /// anything was removed.
@@ -362,6 +390,7 @@ mod tests {
             currency: "usd".into(),
             stock: Some(10),
             part_number: None,
+            lifecycle: None,
             by_distributor: BTreeMap::from([("Mouser".to_string(), breaks)]),
         }
     }
@@ -666,5 +695,59 @@ mod tests {
             cached["Mouser"].keys().collect::<Vec<_>>(),
             ["603-A", "603-C"]
         );
+    }
+
+    /// #3236: a part one distributor is out of and another has stocked
+    /// reports the larger stock; none reported reads as `None`.
+    #[test]
+    fn best_stock_reads_every_distributor() {
+        let row = row_listing(&[("Mouser", "M-1"), ("DigiKey", "D-1")]);
+        let now = Utc::now();
+        let stocked = |sku: &str, stock| CachedPricing {
+            stock,
+            ..price(sku, now)
+        };
+        let mut cached = RowPricing::new();
+        cached
+            .entry("Mouser".into())
+            .or_default()
+            .insert("M-1".into(), stocked("M-1", Some(0)));
+        cached
+            .entry("DigiKey".into())
+            .or_default()
+            .insert("D-1".into(), stocked("D-1", Some(5000)));
+        assert_eq!(best_stock(&row, &cached), Some(5000));
+        for per_sku in cached.values_mut() {
+            for p in per_sku.values_mut() {
+                p.stock = None;
+            }
+        }
+        assert_eq!(best_stock(&row, &cached), None);
+    }
+
+    /// #3246: the offer behind the best stock is the one that reports it,
+    /// and on a tie the first in the row's distributor order.
+    #[test]
+    fn the_best_stock_offer_is_the_one_reporting_it() {
+        let row = row_listing(&[("Mouser", "M-1"), ("DigiKey", "D-1"), ("Arrow", "A-1")]);
+        let now = Utc::now();
+        let stocked = |sku: &str, stock| CachedPricing {
+            stock,
+            ..price(sku, now)
+        };
+        let mut cached = RowPricing::new();
+        for (name, sku, stock) in [
+            ("Mouser", "M-1", Some(0)),
+            ("DigiKey", "D-1", Some(5000)),
+            ("Arrow", "A-1", Some(5000)),
+        ] {
+            cached
+                .entry(name.into())
+                .or_default()
+                .insert(sku.into(), stocked(sku, stock));
+        }
+        let offer = best_stock_offer(&row, &cached).expect("an offer reports stock");
+        assert_eq!(offer.sku, "D-1", "the first of the tied offers");
+        assert_eq!(offer.stock, Some(5000));
     }
 }

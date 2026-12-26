@@ -316,12 +316,14 @@ fn board_sketch(b: &mut Builder) -> BoardSketch {
         edge.board_cutout = Some(BoardCutoutAttr {
             edge_radius_expr: Some(format!("{SLOT_EDGE_RADIUS}mm")),
             through: true,
+            ..BoardCutoutAttr::default()
         });
     });
     for point in fixed {
         sketch.constraints.push(Constraint {
             id: ConstraintId(b.uuid()),
             kind: ConstraintKind::Fixed { point },
+            suppressed: false,
         });
     }
     let (x0, y0, x1, y1) = KEEPOUT;
@@ -337,6 +339,8 @@ fn board_sketch(b: &mut Builder) -> BoardSketch {
         boundary: rect(x0, y0, x1, y1),
         edge_radius: SLOT_EDGE_RADIUS,
         through: true,
+        depth: None,
+        side: Default::default(),
     };
     BoardSketch {
         sketch,

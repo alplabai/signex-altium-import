@@ -19,6 +19,21 @@ pub const ROOM_PALETTE: [&str; 8] = [
 /// The margin a new room starts with, mm.
 pub const ROOM_DEFAULT_MARGIN_MM: f64 = 0.5;
 
+/// The fewest corners a polygon room keeps (#2693).
+pub const ROOM_MIN_CORNERS: usize = 3;
+
+/// One change to the corners of a polygon room, as the board canvas makes
+/// it (#2693). Corners are numbered in outline order from 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CornerEdit {
+    /// Corner `index` moves to `to`.
+    Move { index: usize, to: Point },
+    /// A new corner at `at` on the edge from corner `after` to the next.
+    Insert { after: usize, at: Point },
+    /// Corner `index` goes.
+    Remove { index: usize },
+}
+
 /// The `index`-th colour of [`ROOM_PALETTE`], wrapping round.
 pub fn palette_colour(index: usize) -> &'static str {
     ROOM_PALETTE[index % ROOM_PALETTE.len()]
@@ -199,6 +214,23 @@ impl RoomOutline {
         })
     }
 
+    /// The outline's area, mm²; a polygon's by its corners in order.
+    pub fn area_mm2(&self) -> f64 {
+        match self {
+            RoomOutline::Rect { w_mm, h_mm, .. } => w_mm * h_mm,
+            RoomOutline::Polygon(points) => {
+                let n = points.len();
+                let twice: f64 = (0..n)
+                    .map(|i| {
+                        let (a, b) = (points[i], points[(i + 1) % n]);
+                        a.x * b.y - b.x * a.y
+                    })
+                    .sum();
+                twice.abs() / 2.0
+            }
+        }
+    }
+
     /// The outline moved by `(dx, dy)` mm.
     pub fn translated(&self, dx: f64, dy: f64) -> Self {
         match *self {
@@ -288,8 +320,38 @@ impl RoomOutline {
     pub fn has_area(&self) -> bool {
         match self {
             RoomOutline::Rect { w_mm, h_mm, .. } => *w_mm > 0.0 && *h_mm > 0.0,
-            RoomOutline::Polygon(points) => points.len() >= 3,
+            RoomOutline::Polygon(points) => points.len() >= ROOM_MIN_CORNERS,
         }
+    }
+
+    /// The polygon with `edit` made. `None` for a rectangle, a corner that
+    /// is not there, a point that is not finite, a corner landing on the
+    /// corner next to it, and a removal that would leave fewer than
+    /// [`ROOM_MIN_CORNERS`].
+    pub fn with_corner_edit(&self, edit: CornerEdit) -> Option<RoomOutline> {
+        let RoomOutline::Polygon(points) = self else {
+            return None;
+        };
+        let mut points = points.clone();
+        match edit {
+            CornerEdit::Move { index, to } => *points.get_mut(index)? = to,
+            CornerEdit::Insert { after, at } => {
+                if after >= points.len() {
+                    return None;
+                }
+                points.insert(after + 1, at);
+            }
+            CornerEdit::Remove { index } => {
+                if index >= points.len() || points.len() <= ROOM_MIN_CORNERS {
+                    return None;
+                }
+                points.remove(index);
+            }
+        }
+        let n = points.len();
+        let distinct = (0..n).all(|i| points[i] != points[(i + 1) % n]);
+        let outline = RoomOutline::Polygon(points);
+        (distinct && outline.is_finite() && outline.has_area()).then_some(outline)
     }
 }
 
@@ -307,6 +369,15 @@ impl Room {
             margin_mm: ROOM_DEFAULT_MARGIN_MM,
             locked: false,
         }
+    }
+
+    /// The room's own colour as `[r, g, b]`; `None` when it is not `#RRGGBB`.
+    pub fn colour_rgb(&self) -> Option<[u8; 3]> {
+        if !is_room_colour(&self.colour) {
+            return None;
+        }
+        let channel = |at: usize| u8::from_str_radix(&self.colour[at..at + 2], 16).ok();
+        Some([channel(1)?, channel(3)?, channel(5)?])
     }
 
     /// Whether `footprint` is a member: linked to a part on the room's
@@ -362,6 +433,35 @@ mod tests {
     }
 
     #[test]
+    fn the_area_of_a_rectangle_and_of_a_polygon() {
+        let rect = RoomOutline::Rect {
+            x_mm: 1.0,
+            y_mm: 2.0,
+            w_mm: 20.0,
+            h_mm: 15.0,
+        };
+        assert_eq!(rect.area_mm2(), 300.0);
+        let triangle = RoomOutline::Polygon(vec![
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(0.0, 10.0),
+        ]);
+        assert_eq!(triangle.area_mm2(), 50.0);
+        // The winding does not change the sign.
+        let reversed = RoomOutline::Polygon(triangle.corners().into_iter().rev().collect());
+        assert_eq!(reversed.area_mm2(), 50.0);
+    }
+
+    #[test]
+    fn a_room_colour_reads_as_rgb() {
+        let rect = RoomOutline::rect_between(Point::new(0.0, 0.0), Point::new(1.0, 1.0));
+        let mut room = Room::drawn(Uuid::nil(), "R".into(), "#2CA8B8", rect);
+        assert_eq!(room.colour_rgb(), Some([0x2C, 0xA8, 0xB8]));
+        room.colour = "teal".into();
+        assert_eq!(room.colour_rgb(), None);
+    }
+
+    #[test]
     fn a_polygon_keeps_its_corners_through_a_shape_round_trip() {
         let rect = RoomOutline::Rect {
             x_mm: 1.0,
@@ -402,6 +502,76 @@ mod tests {
         assert_eq!(palette_colour(ROOM_PALETTE.len()), ROOM_PALETTE[0]);
         assert!(is_room_colour("#A058C8"));
         assert!(!is_room_colour("teal"));
+    }
+
+    fn triangle() -> RoomOutline {
+        RoomOutline::Polygon(vec![
+            Point::new(0.0, 0.0),
+            Point::new(4.0, 0.0),
+            Point::new(4.0, 3.0),
+        ])
+    }
+
+    /// #2693: a corner moves, one is added after a corner and one is
+    /// removed, each leaving the other corners where they were.
+    #[test]
+    fn a_polygon_takes_each_corner_edit() {
+        let moved = triangle().with_corner_edit(CornerEdit::Move {
+            index: 2,
+            to: Point::new(5.0, 6.0),
+        });
+        assert_eq!(
+            moved.map(|o| o.corners()),
+            Some(vec![
+                Point::new(0.0, 0.0),
+                Point::new(4.0, 0.0),
+                Point::new(5.0, 6.0)
+            ])
+        );
+        let square = triangle()
+            .with_corner_edit(CornerEdit::Insert {
+                after: 2,
+                at: Point::new(0.0, 3.0),
+            })
+            .expect("a fourth corner");
+        assert_eq!(square.corners()[3], Point::new(0.0, 3.0));
+        let back = square.with_corner_edit(CornerEdit::Remove { index: 3 });
+        assert_eq!(back, Some(triangle()));
+    }
+
+    /// #2693: no edit leaves a polygon of fewer than three corners, two
+    /// corners on one point, a corner that is not there or a rectangle
+    /// changed.
+    #[test]
+    fn a_corner_edit_that_would_break_the_room_is_refused() {
+        let t = triangle();
+        assert_eq!(t.with_corner_edit(CornerEdit::Remove { index: 0 }), None);
+        let onto_next = CornerEdit::Move {
+            index: 0,
+            to: Point::new(4.0, 0.0),
+        };
+        assert_eq!(t.with_corner_edit(onto_next), None);
+        let nowhere = CornerEdit::Move {
+            index: 3,
+            to: Point::new(9.0, 9.0),
+        };
+        assert_eq!(t.with_corner_edit(nowhere), None);
+        let after_last = CornerEdit::Insert {
+            after: 3,
+            at: Point::new(9.0, 9.0),
+        };
+        assert_eq!(t.with_corner_edit(after_last), None);
+        let infinite = CornerEdit::Move {
+            index: 1,
+            to: Point::new(f64::INFINITY, 0.0),
+        };
+        assert_eq!(t.with_corner_edit(infinite), None);
+        let rect = RoomOutline::rect_between(Point::ZERO, Point::new(2.0, 2.0));
+        let move_rect = CornerEdit::Move {
+            index: 0,
+            to: Point::new(-1.0, -1.0),
+        };
+        assert_eq!(rect.with_corner_edit(move_rect), None);
     }
 
     #[test]
