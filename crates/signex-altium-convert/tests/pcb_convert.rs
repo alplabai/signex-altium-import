@@ -110,7 +110,9 @@ fn converted_board_round_trips_and_matches_the_object_list() {
     );
 
     // The capacitor's pads are turned 90 degrees in a 0 degree footprint:
-    // 0.84 x 0.75 becomes 0.75 x 0.84.
+    // 0.84 x 0.75 in the pad's frame, the turn its own rotation (#3: 270
+    // on the Y-down board), so the long side runs along the board's y as
+    // in the source.
     let cap = board
         .footprints
         .iter()
@@ -123,7 +125,17 @@ fn converted_board_round_trips_and_matches_the_object_list() {
             close(pad_world(cap, p.position), csv_to_signex(x, 21.0)),
             "pad {num}"
         );
-        assert_eq!((p.size.x, p.size.y), (0.75, 0.84));
+        assert_eq!((p.size.x, p.size.y), (0.84, 0.75));
+        assert_eq!(p.rotation, 270.0, "pad {num}");
+        // The pad's x axis (its 0.84 side), turned by the pad and placed by
+        // the part, is upright on the board.
+        let (s, c) = p.rotation.to_radians().sin_cos();
+        let tip = signex_types::pcb::Point::new(p.position.x + c, p.position.y + s);
+        let (a, b) = (pad_world(cap, p.position), pad_world(cap, tip));
+        assert!(
+            (b.x - a.x).abs() < 1e-9 && (b.y - a.y).abs() > 0.99,
+            "pad {num}"
+        );
         assert!(p.mask.is_rule(), "pad {num}");
         assert_eq!(
             board.pad_mask_value(p, MaskKind::Solder),
