@@ -429,7 +429,9 @@ and `SOLDERMASKFROMHOLE` are not.
 
 The paste rule's fields are `EXPANSION`, `PERCENT` and `USEPASTE` (#43).
 `USEPASTE` false gives the pads it covers no paste; so does an
-`EXPANSION` at or below -1000 mm (-39370.0787 mil, within 1e-6 mil),
+`EXPANSION` at or below -1000 mm (-39370.0787 mil, within 1e-3 mil, as a
+value set in mm is saved in whole 1/10000 mil and -1000 mm reads back
+about 4e-5 mil above it),
 which both no-paste values pads under paste regions carry (-99999 mil and
 -1000 mm, "Pad mask and paste expansion") reach and no real expansion
 does. A no-paste rule's own value never becomes the board's: the board's

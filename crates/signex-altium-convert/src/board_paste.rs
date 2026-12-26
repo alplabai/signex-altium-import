@@ -30,7 +30,10 @@ const NO_PASTE_AT_MILS: f64 = -1000.0 / MM_PER_MIL;
 
 /// How far above [`NO_PASTE_AT_MILS`] a value still counts, for -1000 mm
 /// read back through mils.
-const NO_PASTE_TOLERANCE_MILS: f64 = 1e-6;
+/// A value set in mm is saved in whole 1/10000 mil, so -1000 mm reads back
+/// as -39370.0787 mil, about 4e-5 mil above the threshold; -999 mm is
+/// 39 mil away.
+const NO_PASTE_TOLERANCE_MILS: f64 = 1e-3;
 
 /// Whether a rule expansion of `mils` gives no paste.
 fn is_no_paste(mils: f64) -> bool {
@@ -79,10 +82,9 @@ fn follows(p: &apcb::Pad) -> bool {
 /// the sentinel as its own paste value, so it lists no paste layer.
 /// Returns, for each pad, whether it was closed so.
 pub(crate) fn take_no_paste(pads: &mut [apcb::Pad], sizing: PasteSizing) -> Vec<bool> {
-    let closes = sizing == PasteSizing::NoPaste;
     pads.iter_mut()
         .map(|p| {
-            let close = closes && follows(p);
+            let close = closes(p, sizing);
             if close {
                 p.paste_expansion = Some(NO_PASTE_MILS);
             }
@@ -91,9 +93,27 @@ pub(crate) fn take_no_paste(pads: &mut [apcb::Pad], sizing: PasteSizing) -> Vec<
         .collect()
 }
 
-/// Whether the no-paste rule `sizing` closes any pad of `pads`.
+/// Whether the rule `sizing` closes pad `p`'s paste: a pad that follows a
+/// no-paste rule, or a percent rule whose shrink closes its copper once
+/// rounded (judged on its source shape, before the conversion's reports
+/// see it).
+fn closes(p: &apcb::Pad, sizing: PasteSizing) -> bool {
+    if !follows(p) {
+        return false;
+    }
+    match sizing {
+        PasteSizing::NoPaste => true,
+        PasteSizing::Percent(pct) => {
+            let (land, w, h) = source_land(p);
+            percent_side_mils(land, w, h, pct).is_none()
+        }
+        PasteSizing::Expansion => false,
+    }
+}
+
+/// Whether the rule `sizing` closes any pad of `pads`.
 pub(crate) fn closes_any(pads: &[apcb::Pad], sizing: PasteSizing) -> bool {
-    sizing == PasteSizing::NoPaste && pads.iter().any(follows)
+    pads.iter().any(|p| closes(p, sizing))
 }
 
 /// Report a pad the board's paste rule gives no paste (#43).
@@ -180,8 +200,9 @@ fn source_land(p: &apcb::Pad) -> (Land, f64, f64) {
 fn percent_side_mils(land: Land, w: f64, h: f64, p: f64) -> Option<f64> {
     let units = |v: f64| v * UNITS_PER_MIL;
     let x = axis_growth(land, units(w), units(h), p)?;
-    let side = (x / 2.0).round_ties_even();
-    (side > -units(w.min(h)) / 2.0).then_some(side / UNITS_PER_MIL)
+    let side = (x / 2.0).round_ties_even() / UNITS_PER_MIL;
+    // Judged on the value written: the shorter side, in mm, grown by it.
+    (mm(w.min(h)) + 2.0 * mm(side) > 0.0).then_some(side)
 }
 
 /// Give each pad of `board` that follows the percent paste rule `sizing`
@@ -236,8 +257,14 @@ pub(crate) fn apply_paste_percent(
                     pad.mask.paste = Some(length);
                 }
             }
+            // The source shape kept it open (`closes`), the final one does
+            // not: closed as the rule's, with the no-paste value as its own
+            // so a pad that lists no other opening does not open paste.
             None => {
                 pad.layers.retain(|l| !l.ends_with("Paste"));
+                pad.mask.paste = Some(MaskValue::Length {
+                    mm: mm(NO_PASTE_MILS),
+                });
                 report_no_paste_by_rule(src, report);
             }
         }
@@ -267,7 +294,8 @@ pub(crate) fn report_paste_cache_differs(
             PasteSizing::NoPaste => !closed_by(saved),
             PasteSizing::Percent(pct) => match percent_side_mils(land, w, h, pct) {
                 None => !closed_by(saved),
-                Some(side) => (mm(saved) - mm(side)).abs() > SAME_MM,
+                // In file units: one unit of difference is rounding.
+                Some(side) => (saved - side).abs() * UNITS_PER_MIL > 1.0 + 1e-9,
             },
         }
     };
@@ -288,10 +316,6 @@ pub(crate) fn report_paste_cache_differs(
         serde_json::json!({ "count": names.len(), "first": first }),
     );
 }
-
-/// How far a saved value may sit from the computed one and still be the
-/// same: one rounding step of [`mm`].
-const SAME_MM: f64 = 1e-5;
 
 #[cfg(test)]
 mod tests {
@@ -507,7 +531,8 @@ mod tests {
     /// board's paste value, which stays no expansion.
     #[test]
     fn both_sentinels_close_the_pads_and_leave_the_board_value_zero() {
-        for expansion in ["-99999mil", "-1000mm"] {
+        // -1000 mm as a file saves it, in whole 1/10000 mil, too.
+        for expansion in ["-99999mil", "-1000mm", "-39370.0787mil"] {
             let doc = rect_board(&format!("|EXPANSION={expansion}"));
             let (board, _) = converted_board(&doc);
             assert!(!has_paste(&board.footprints[0].pads[0]), "{expansion}");
@@ -590,12 +615,30 @@ mod tests {
         let (board, report) = converted_board(&rect_board("|PERCENT=-99.9999999"));
         let pad = &board.footprints[0].pads[0];
         assert!(!has_paste(pad));
-        assert_eq!(pad.mask.paste, None);
+        // The no-paste value as its own, as a no-paste rule gives it.
+        let closed = MaskValue::Length {
+            mm: mm(NO_PASTE_MILS),
+        };
+        assert_eq!(pad.mask.paste, Some(closed));
         let removed: Vec<&crate::report::Item> = (report.items().iter())
             .filter(|i| i.code == "pcb.pad_paste_removed")
             .collect();
         assert_eq!(removed.len(), 1, "{:?}", codes(&report));
         assert_eq!(removed[0].detail["from_paste_rule"], true);
+    }
+
+    /// The close is decided before the openings are reported, so a tented
+    /// pad left without paste keeps its mask opening and says so (#41).
+    #[test]
+    fn a_tented_pad_closed_by_a_percent_reports_its_kept_mask() {
+        let mut doc = rect_board("|PERCENT=-99.9999999");
+        doc.primitives.pads[0].common.tent_top = true;
+        doc.primitives.pads[0].mask_mode = Some(2);
+        let (board, report) = converted_board(&doc);
+        let pad = &board.footprints[0].pads[0];
+        assert_eq!(pad.layers, ["TopCopper", "TopSolderMask"]);
+        assert!(codes(&report).contains(&"pcb.pad_tenting_lost"));
+        assert!(codes(&report).contains(&"pcb.pad_paste_removed"));
     }
 
     /// A rule that sizes by its expansion converts as before.
