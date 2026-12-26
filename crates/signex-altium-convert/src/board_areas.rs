@@ -14,6 +14,9 @@ use uuid::Uuid;
 
 use crate::area_geom::shapes_pad;
 use crate::board_mask::{CachedPads, report_netlist_open};
+use crate::board_tenting::{
+    NO_PASTE_KEEPS_OPEN, report_tenting_lost, surface_openings, surface_tented,
+};
 use crate::footprint_areas::{open_ring, pad_frame_outline};
 use crate::pad_openings::{BOARD_CODES, Openings, decide, report_removed};
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, zone};
@@ -27,6 +30,8 @@ pub(crate) const REGION_PAD_SHAPE: &str = "a region linked to a pad became the p
 pub(crate) const REGION_PAD_SHAPE_NO_PASTE: &str = "a region linked to a pad became the pad's custom outline; its solder mask opens over the whole outline (its own expansion removes its paste)";
 
 const REGION_PAD_SHAPE_NO_MASK: &str = "a region linked to a pad became the pad's custom outline; its paste opens over the whole outline (its own expansion removes its solder mask opening)";
+
+pub(crate) const REGION_PAD_SHAPE_TENTED: &str = "a region linked to a pad became the pad's custom outline; its paste opens over the whole outline (the pad is tented, so it opens no solder mask)";
 
 const REGION_PAD_SHAPE_NEITHER: &str = "a region linked to a pad became the pad's custom outline; its own expansions remove its solder mask and paste openings";
 
@@ -139,6 +144,14 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         let open = decide(src, opening_size(src, &fp.pads[k]), true);
         let saved = placed.cache.saved(i);
         report_removed(src, open, true, None, saved, &BOARD_CODES, report);
+        if open.mask && !open.paste && surface_tented(src) {
+            let face = if src.common.layer == Layer::BOTTOM {
+                "bottom"
+            } else {
+                "top"
+            };
+            report_tenting_lost(src, face, NO_PASTE_KEEPS_OPEN, report);
+        }
         if !open.paste && !open.mask {
             // The face the netlist gives the pad: its footprint's side (a
             // free pad's holder is on top).
@@ -351,11 +364,13 @@ fn shape_pad(
         report.warn_detail("pcb.region_pad_not_shaped", REGION_PAD_FAULT, detail);
         return;
     }
-    let open = decide(src, opening_size(src, pad), true);
+    let own = decide(src, opening_size(src, pad), true);
+    let open = surface_openings(src, own);
     pad.layers = surface_layers(copper, src.common.layer == Layer::BOTTOM, open);
     let what = match (open.mask, open.paste) {
         (true, true) => REGION_PAD_SHAPE,
         (true, false) => REGION_PAD_SHAPE_NO_PASTE,
+        (false, true) if own.mask => REGION_PAD_SHAPE_TENTED,
         (false, true) => REGION_PAD_SHAPE_NO_MASK,
         (false, false) => REGION_PAD_SHAPE_NEITHER,
     };

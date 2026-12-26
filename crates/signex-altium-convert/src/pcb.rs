@@ -23,6 +23,7 @@ use crate::board_areas::{
     PlacedPads, place_fill, place_region, report_pad_openings, surface_layers,
 };
 use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
+use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
 use crate::pad_layer_sizes::pad_layer_sizes;
 use crate::pad_openings::decide;
@@ -1082,7 +1083,12 @@ fn convert_pad(
         // reported per face once the pad is built (`report_drilled_mask`).
         PadType::Thru | PadType::NpThru => vec!["TopCopper".into(), "BottomCopper".into()],
         // Reported once the pad's shape is final (`report_pad_openings`).
-        _ => surface_layers(names.of(pad.common.layer), bottom, decide(pad, size, true)),
+        // A face tented (#41) opens no mask where it keeps its paste.
+        _ => surface_layers(
+            names.of(pad.common.layer),
+            bottom,
+            surface_openings(pad, decide(pad, size, true)),
+        ),
     };
     let drill = drilled.then(|| DrillDef {
         diameter: mm(pad.hole),
@@ -1721,7 +1727,7 @@ pub(crate) mod tests {
 
     /// A region outline (mils) around `centre`: an L whose upright holds
     /// the centre, clear of its corners.
-    fn l_around(centre: Pt) -> Vec<Pt> {
+    pub(crate) fn l_around(centre: Pt) -> Vec<Pt> {
         [
             (-10.0, -10.0),
             (20.0, -10.0),
@@ -1735,7 +1741,7 @@ pub(crate) mod tests {
         .collect()
     }
 
-    fn linked_region(layer: Layer, outline: Vec<Pt>) -> apcb::Region {
+    pub(crate) fn linked_region(layer: Layer, outline: Vec<Pt>) -> apcb::Region {
         apcb::Region {
             common: apcb::Common {
                 layer,
@@ -1750,7 +1756,7 @@ pub(crate) mod tests {
 
     /// Make the board's pad a 1 mil round pad, the placeholder size a pad
     /// whose shape is a region carries.
-    fn placeholder_pad(doc: &mut PcbDoc) {
+    pub(crate) fn placeholder_pad(doc: &mut PcbDoc) {
         let pad = &mut doc.primitives.pads[0];
         pad.size_top = Pt::new(1.0, 1.0);
         pad.size_bottom = Pt::new(1.0, 1.0);

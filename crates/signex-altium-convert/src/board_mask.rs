@@ -14,6 +14,7 @@ use signex_types::pcb::Pad;
 use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask};
 
+use crate::board_tenting::{DRILLED_KEEPS_OPEN, report_tenting_lost, tented_on};
 use crate::pad_openings::{BOARD_CODES, Saved, decide, report_removed};
 use crate::report::Report;
 use crate::units::{MM_PER_MIL, mm};
@@ -72,6 +73,8 @@ pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, saved: Saved, repo
         report_removed(src, open, false, Some(face), saved, &BOARD_CODES, report);
         if !open.mask {
             report_netlist_open(src, face, report);
+        } else if tented_on(src, matches!(layer, CopperLayer::Bottom)) {
+            report_tenting_lost(src, face, DRILLED_KEEPS_OPEN, report);
         }
     }
 }
@@ -100,6 +103,9 @@ pub(crate) struct KindRule {
     /// The rules do not read: the rules stream does not read whole, or the
     /// board-wide rule's value does not read.
     pub(crate) unread: bool,
+    /// The tenting the board-wide rule saved for the top and the bottom
+    /// face (`Rule::tenting`, #41); none without such a rule.
+    pub(crate) tenting: [Option<bool>; 2],
 }
 
 impl KindRule {
@@ -201,6 +207,7 @@ fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Repor
         value: value.unwrap_or(MaskValue::ZERO),
         scoped: scoped > 0,
         unread: value.is_none(),
+        tenting: winner.map(|r| r.tenting()).unwrap_or_default(),
     }
 }
 
@@ -230,9 +237,20 @@ fn board_value(
         report.warn_detail(
             "pcb.mask_rule_tenting",
             format!(
-                "the board-wide {what} rule tents (covers with mask) the objects it applies to; tenting is not imported, so they keep their openings"
+                "the board-wide {what} rule tents (covers with mask) the objects it applies to; pads that follow the rule take its tenting where it is the rule that covers them (pcb.rule_tenting_unused says when that is not known, pcb.pad_tenting_lost where a pad cannot hold it), other objects keep their openings"
             ),
             serde_json::json!({ "rule": name }),
+        );
+    }
+    let unread = rule.tenting_unread();
+    if !unread.is_empty() {
+        report.warn_detail(
+            "pcb.mask_rule_tenting_unread",
+            format!(
+                "the board-wide {what} rule's tenting field {} does not read as true or false; pads that follow the rule keep their own tenting on the faces it would set",
+                unread.join(", ")
+            ),
+            serde_json::json!({ "rule": name, "fields": unread }),
         );
     }
     let value = rule.expansion_mils().and_then(length);
@@ -296,6 +314,26 @@ pub(crate) fn with_rule_cache<'a>(
             None => report_cache_differs(&doc.primitives.pads, kind, rule.value, report),
         }
     }
+    // The board-wide rule's tenting only where that rule is the one that
+    // applies; else a following pad keeps its own bits (reported). The
+    // rule is known when only its value does not read, so its tenting
+    // still applies then.
+    let unknown = if doc.rules.unread {
+        Some("unread")
+    } else if rules.solder.scoped {
+        Some("scoped")
+    } else {
+        None
+    };
+    let tenting = match unknown {
+        None => rules.solder.tenting,
+        Some(why) => {
+            let board = rules.solder.tenting;
+            crate::board_tenting::report_rule_tenting_unused(doc, board, why, report);
+            [None, None]
+        }
+    };
+    crate::board_tenting::take_rule_tenting(&mut out.doc, tenting);
     out
 }
 
@@ -573,7 +611,7 @@ mod tests {
         let doc = board(
             vec![
                 rule(&format!(
-                    "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=1|EXPANSION=4mil|ISTENTINGBOTTOM=TRUE"
+                    "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=1|EXPANSION=4mil|ISTENTINGTOP=TRUE"
                 )),
                 rule(&format!(
                     "|RULEKIND=PasteMaskExpansion{WIDE}|PRIORITY=1|EXPANSION=wide"
@@ -808,14 +846,18 @@ mod tests {
                 "pcb.rule_cache_used",
                 "pcb.rule_cache_missing",
                 "pcb.rule_cache_used",
-                "pcb.rule_cache_missing"
+                "pcb.rule_cache_missing",
+                "pcb.rule_tenting_unused"
             ]
         );
         assert!(
-            report.items()[1..]
+            report.items()[1..5]
                 .iter()
                 .all(|i| i.detail["why"] == "unread" && i.detail["pads"] == 1)
         );
+        // Both pads follow the mask rule, whose tenting is not known (#41).
+        assert_eq!(report.items()[5].detail["why"], "unread");
+        assert_eq!(report.items()[5].detail["count"], 2);
 
         // Only the paste rule's value does not read: the mask rule stands,
         // and the pad's differing saved mask value is reported.

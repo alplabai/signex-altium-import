@@ -92,6 +92,11 @@ pub struct Common {
     pub layer: Layer,
     pub locked: bool,
     pub keepout: bool,
+    /// Bits 0x20 and 0x40 of the first flag byte: on a pad, its top and
+    /// bottom faces tented (covered by solder mask, #41). Read on every
+    /// record; only a pad's are used.
+    pub tent_top: bool,
+    pub tent_bottom: bool,
     pub net: Option<u16>,
     pub polygon: Option<u16>,
     pub component: Option<u16>,
@@ -114,6 +119,8 @@ fn common(r: &mut Reader) -> Result<Common> {
         // Bit 2 of the first flag byte is *unlocked*.
         locked: f1 & 0x04 == 0,
         keepout: f2 & 0x02 != 0,
+        tent_top: f1 & 0x20 != 0,
+        tent_bottom: f1 & 0x40 != 0,
         net,
         polygon,
         component,
@@ -1233,6 +1240,24 @@ mod tests {
         };
         assert!(pad.paste_removed(Pt::new(20.0, 40.0)));
         assert!(!pad.paste_removed(Pt::new(30.0, 40.0)));
+    }
+
+    /// #41: bits 0x20 and 0x40 of the first flag byte are the top and
+    /// bottom tenting, beside the unlocked bit 0x04.
+    #[test]
+    fn the_first_flag_byte_holds_the_tenting_of_each_face() {
+        let read = |f1: u8| {
+            let mut bytes = vec![1, f1, 0];
+            bytes.extend([0xFF; 6]);
+            bytes.extend([0; 4]);
+            common(&mut Reader::new(&bytes, "test")).expect("reads")
+        };
+        let plain = read(0x04);
+        assert!(!plain.tent_top && !plain.tent_bottom && !plain.locked);
+        let top = read(0x24);
+        assert!(top.tent_top && !top.tent_bottom && !top.locked);
+        let both = read(0x60);
+        assert!(both.tent_top && both.tent_bottom && both.locked);
     }
 
     /// The mask pair, as `Simple.PcbLib` shows it: the pad named
