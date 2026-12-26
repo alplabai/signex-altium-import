@@ -196,3 +196,19 @@ fn a_signal_reaching_a_wire_through_a_tee_gets_one_global_label() {
     let nets = Nets::of(&[&out]);
     assert!(nets.joined((0, named[0].position), (0, at(800.0, 5200.0))));
 }
+
+/// A wire end 0.3 mil off another wire's middle is not on it: no junction.
+/// The wider port-end match (#31) is the port's alone.
+#[test]
+fn a_wire_end_just_off_a_middle_gets_none() {
+    let d = SchDoc {
+        wires: vec![
+            vec![Pt::new(1000.0, 5000.0), Pt::new(2000.0, 5000.0)],
+            vec![Pt::new(1500.0, 5000.3), Pt::new(1500.0, 5500.0)],
+        ],
+        ..Default::default()
+    };
+    let (out, report) = convert(&d);
+    assert!(out.junctions.is_empty());
+    assert!(added(&report).is_empty());
+}

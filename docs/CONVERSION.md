@@ -43,7 +43,7 @@ Each approximation is also counted in the run's report.
 | Net label | `Label` (net) |
 | Power port | Power `Symbol` with `lib_id` `power:<style>` and the net name as value. |
 | Off-sheet connector | global `Label` |
-| Port | `Label`, hierarchical when the design has sheet symbols, otherwise global. Override with `--ports`. Placed at whichever end of the port something touches, its body over the port's. |
+| Port | `Label`, hierarchical when the design has sheet symbols, otherwise global. Override with `--ports`. Placed at whichever end of the port something touches, its body over the port's. An end touches a wire end, pin end or harness point within 0.5 mil on each axis, or within 2 mil on a sheet in metric units (`Display_Unit` odd), the source's own match; the label is placed on the point it touched, not the port's computed end, which can carry a fraction (#31). An end within that box of a wire's or harness line's middle, and of no end, is moved onto that line (its nearest point), so the label and the harness bundle meet there. A port that touches nothing, with an end within 10 mil of such a point, is reported (`sch.port_end_unmatched`). **Open:** a port with wires at both ends is one short wire in the source; its label joins one end only. |
 | Sheet symbol and entries | `ChildSheet` and `SheetPin`, file name rewritten to the converted `.snxsch` |
 | Harness connector, its entries and its type | `HarnessConnector` with `HarnessEntry` rows ("Signal harnesses" below) |
 | Signal harness line | `HarnessWire` |
@@ -172,8 +172,20 @@ display modes other than the one in use.
   the one whose ends come first. Where wires cross at such a label and the other
   one gets a global label of that name, the name makes them one net, and that is
   reported (`sch.harness_label_crossing`). Otherwise the global label goes to
-  the nearest loose end of the wire, pointing away from it, and only when
-  there is none to the entry, pointing away from the connector. Its text is
+  the nearest loose end of the wire, pointing away from it. With none, it
+  goes at the end of a 100 mil stub wire added from a point of the net (a
+  wire end or bend point, the nearest to the entry first), in the first
+  direction where the stub touches nothing (away from the connector, then
+  across, then toward it): no wire, bus or harness line, pin end, junction,
+  label, sheet entry, no-connect or no-ERC mark, pin line, sheet symbol,
+  connector body or symbol body, an edge or a stub placed before it; a
+  junction is added, unless one is there,
+  where the stub's start then has three wire ends (#31,
+  `sch.harness_label_stub`, info). Only when no stub is clear does it go on
+  the entry, pointing away from the connector, over its wire
+  (`sch.harness_label_on_wire`). **Open:** the stub's length and direction
+  order are the conversion's choice; symbol bodies are their drawn boxes,
+  without field or pin texts. Its text is
   the net label the sheets already put on that net, so the nets keep matching
   the board, when all sheets agree on one and no other net could claim it;
   otherwise it is `PORT.ENTRY` (`PORT.ENTRY.ENTRY` for a harness in a
@@ -617,6 +629,16 @@ requires parameters the part lacks, one `info` item lists them
   the top copper, a footprint's a filled drawing there: top-side copper the
   source does not have, with no report. Both are now not imported and
   reported (`pcb.multilayer_fill_dropped`), as plain regions there are.
+- **Harness signal labels on a stub (#31).** Where a signal's net has no
+  loose end, its global label went on the entry, along its wire. It now
+  goes at the end of a short stub wire from a clear point of the net
+  (`sch.harness_label_stub`), and only else on the entry, reported
+  (`sch.harness_label_on_wire`).
+- **Port ends (#31).** On a sheet in metric units a port end touches what
+  lies within 2 mil of it, as in the source (0.5 mil, as before, in
+  imperial units), and the label is placed on the point the end touched,
+  or on the line whose middle it touched.
+  A near miss is reported (`sch.port_end_unmatched`).
 - **Overlined names (#30).** A name with backslashes (`E\N\`) was written
   with them, so Signex showed them. It is now written in overbar markup
   (`_~EN~_`), on every kind of name that makes a net and on pin names, so
@@ -974,6 +996,9 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
 | `sch.junction_added` | info | A junction added where a wire end, bend point, pin end or power port lies on the middle of a wire, which the source joins there (detail `x`, `y` in mm, `objects`, `wires`: the directions through the point, `crossing`: two or more, so all are one net) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
+| `sch.harness_label_stub` | info | A harness signal's global label placed at the end of an added 100 mil stub: its net has no loose end (detail `name`, `x`, `y` in mm) |
+| `sch.harness_label_on_wire` | approximated | A harness signal's global label placed on its entry, over its wire: no loose end and no clear stub (detail `name`, `harness`, `entry`, `x`, `y` in mm) |
+| `sch.port_end_unmatched` | approximated | A port touches nothing, but an end is within 10 mil of a wire end, pin end or harness point (detail `port`, `distance_mil`: the nearest, `x`, `y` in mm) |
 | `sch.pin_numbers_split` | approximated | A placed part's pin listing several pads written as one stacked pin per pad, the first drawn (detail `designator`, `pin`, `pads`) |
 | `sch.overline_names_joined` | approximated | Two source names written as one overlined name on a sheet, so Signex joins nets the source keeps apart: net names together, and the entries of one harness together (detail `written`, `names`, and `harness` for entries) |
 | `sch.overline_kept` | approximated | An overlined name kept with its backslashes: without them only spaces are left (detail `text`) |

@@ -10,6 +10,7 @@ mod labels;
 mod lost;
 mod members;
 mod names;
+mod stubs;
 mod wiring;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -303,7 +304,7 @@ fn global_signals(
                     serde_json::json!({ "port": port.name, "name": plain, "written": text }),
                 );
             }
-            placer.name_net(text, points, sheet);
+            placer.name_net(text, points, sheet, report);
         }
         if !signals.wired.is_empty() {
             report.warn_detail(

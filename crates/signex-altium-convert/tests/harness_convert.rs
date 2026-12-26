@@ -354,6 +354,41 @@ fn a_label_of_the_same_name_becomes_the_global_one() {
 #[test]
 fn a_label_stays_off_wires_and_parts_at_the_far_end() {
     // A's wire ends on a power port, B's on a port: neither end is free.
+    // A wire of another net boxes both far ends in (left, above A, below
+    // B), so no stub is clear (#31) and the labels fall back to the
+    // entries.
+    let sheet = doc(
+        &[
+            PORT,
+            SIGNAL_A,
+            SIGNAL_B,
+            "|RECORD=17|Text=VCC|Location.X=80|Location.Y=495|",
+            "|RECORD=18|Name=X|Location.X=30|Location.Y=485|Width=50|",
+            "|RECORD=27|LocationCount=4|X1=85|Y1=500|X2=75|Y2=500|X3=75|Y3=480|X4=85|Y4=480|",
+        ],
+        &[&RIGHT[..], &[WIRE]].concat(),
+    );
+    let (out, report) = run(&sheet, &flat());
+    let on_wire = codes(&report);
+    let on_wire = on_wire
+        .iter()
+        .filter(|c| **c == "sch.harness_label_on_wire");
+    assert_eq!(on_wire.count(), 2);
+    for (entry, text) in [("A", "P.A"), ("B", "P.B")] {
+        let l = out.labels.iter().find(|l| l.text == text).unwrap();
+        same(l.position, entry_at(&out, entry));
+        // Outwards: the connector and the entry's name are to the right.
+        assert_eq!(l.rotation, 180.0);
+    }
+    let want = nets_with_labels_at_entries(&sheet, [("A", "P.A"), ("B", "P.B")]);
+    assert_eq!(nets(&out), want);
+}
+
+/// The fixture above without the boxing wire (#31). A's far end, on the
+/// power port, has a clear stub, off the power symbol's body; B's far end
+/// is the port's own label, so B has no stub and falls back to its entry.
+#[test]
+fn at_the_far_end_a_takes_a_stub_and_b_falls_back() {
     let sheet = doc(
         &[
             PORT,
@@ -364,15 +399,19 @@ fn a_label_stays_off_wires_and_parts_at_the_far_end() {
         ],
         &[&RIGHT[..], &[WIRE]].concat(),
     );
-    let (out, _) = run(&sheet, &flat());
-    for (entry, text) in [("A", "P.A"), ("B", "P.B")] {
-        let l = out.labels.iter().find(|l| l.text == text).unwrap();
-        same(l.position, entry_at(&out, entry));
-        // Outwards: the connector and the entry's name are to the right.
-        assert_eq!(l.rotation, 180.0);
-    }
-    let want = nets_with_labels_at_entries(&sheet, [("A", "P.A"), ("B", "P.B")]);
-    assert_eq!(nets(&out), want);
+    let (out, report) = run(&sheet, &flat());
+    let codes = codes(&report);
+    let count = |code: &str| codes.iter().filter(|c| **c == code).count();
+    assert_eq!(count("sch.harness_label_stub"), 1);
+    assert_eq!(count("sch.harness_label_on_wire"), 1);
+    let a = out.labels.iter().find(|l| l.text == "P.A").unwrap();
+    let key = a.position.um_key();
+    assert_ne!(key, entry_at(&out, "A").um_key());
+    let stub = out.wires.iter().find(|w| w.end.um_key() == key).unwrap();
+    let crossed = signex_types::schematic::symbol_crossed_by(&out, stub.start, stub.end);
+    assert!(crossed.is_none(), "the stub crosses {crossed:?}");
+    let b = out.labels.iter().find(|l| l.text == "P.B").unwrap();
+    same(b.position, entry_at(&out, "B"));
 }
 
 /// #28: A's wire ends on the middle of an upright wire, so a junction joins

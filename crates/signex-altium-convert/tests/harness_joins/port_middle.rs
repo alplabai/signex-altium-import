@@ -20,6 +20,22 @@ fn a_port_is_placed_at_its_end_on_the_line() {
     assert_eq!((port.rotation, port.justify), (180.0, HAlign::Right));
 }
 
+/// #31: the port's far end is 0.3 mil off the middle of a harness line
+/// from the connector. It is moved onto the line, so the port joins the
+/// harness (its signal is named) and its label lies on the line.
+#[test]
+fn a_far_end_just_off_a_lines_middle_joins_the_harness() {
+    let port = "|RECORD=18|Name=P|HarnessType=BUS|Location.X=120|Location.Y=500|Width=50|";
+    let mut d = doc(&[port, WIRE_A], &CONNECTOR);
+    let bent = [(1600.0, 4900.0), (1700.3, 4900.0), (1700.3, 5200.0)];
+    let bent = bent.iter().map(|&(x, y)| altium_format::sch::Pt::new(x, y));
+    d.harness.wires.push(bent.collect());
+    let out = sheet(&d, &flat());
+    let port = out.labels.iter().find(|l| l.text == "P").unwrap();
+    assert_eq!(port.position.um_key(), at(1700.3, 5000.0).um_key());
+    assert!(out.labels.iter().any(|l| l.text == "P.A"));
+}
+
 #[test]
 fn a_port_is_placed_at_its_end_on_an_entry() {
     let port = "|RECORD=18|Name=N|Location.X=50|Location.Y=495|Width=50|";
