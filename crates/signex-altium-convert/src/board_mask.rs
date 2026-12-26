@@ -22,9 +22,14 @@ use crate::board_hole_mask::report_board_held_face;
 use crate::board_paste::{
     PasteSizing, closes_any, report_paste_cache_differs, report_paste_rule_unused, take_no_paste,
 };
+use crate::board_scoped_rules::{
+    chosen_tenting, report_chosen_fields, take_paste_sizing, take_scoped, tenting_unknown,
+};
 use crate::board_tenting::{DRILLED_KEEPS_OPEN, report_tenting_lost, tented_on};
+use crate::board_tenting::{report_rule_tenting_unused, take_pad_tenting, take_rule_tenting};
 use crate::pad_openings::{BOARD_CODES, Openings, Saved, decide, report_removed};
 use crate::report::Report;
+use crate::rule_scope::{Choice, board_facts};
 use crate::units::{MM_PER_MIL, mm};
 
 const RULES_UNREAD: &str = "the board's design rules do not read whole (the stream does not read, or ends in a record that does not); the rules not read are not imported";
@@ -40,7 +45,7 @@ pub(crate) fn pad_mask(pad: &apcb::Pad) -> PadMask {
 }
 
 /// An expansion in mils as a value that can be stored, or none.
-fn length(mils: f64) -> Option<MaskValue> {
+pub(crate) fn length(mils: f64) -> Option<MaskValue> {
     Some(MaskValue::Length { mm: mm(mils) }).filter(|v| v.is_valid())
 }
 
@@ -160,7 +165,9 @@ pub(crate) fn report_netlist_open(p: &apcb::Pad, face: &str, report: &mut Report
 pub(crate) struct KindRule {
     /// The board's value: its whole-board rule's.
     pub(crate) value: MaskValue,
-    /// Narrower rules, which are not evaluated, cover some objects.
+    /// Narrower rules, or rules whose ENABLED or PRIORITY does not read,
+    /// may rank above the board-wide one: each pad's rule is chosen by
+    /// scope (`board_scoped_rules`, #50).
     pub(crate) scoped: bool,
     /// The rules do not read: the rules stream does not read whole, or the
     /// board-wide rule's value does not read.
@@ -216,6 +223,8 @@ pub(crate) fn mask_rule(doc: &PcbDoc, report: &mut Report) -> BoardRules {
             serde_json::json!({ "error": doc.rules.error }),
         );
     }
+    // The classes the scopes read (#55).
+    crate::rule_scope::report_classes(doc, report);
     let rules = &doc.rules.rules;
     let mut read = BoardRules {
         solder: board_rule(
@@ -237,7 +246,7 @@ pub(crate) fn mask_rule(doc: &PcbDoc, report: &mut Report) -> BoardRules {
 }
 
 /// The name of a kind in the report details.
-fn kind_name(kind: MaskKind) -> &'static str {
+pub(crate) fn kind_name(kind: MaskKind) -> &'static str {
     match kind {
         MaskKind::Solder => "solder_mask",
         MaskKind::Paste => "paste",
@@ -250,22 +259,40 @@ fn kind_name(kind: MaskKind) -> &'static str {
 /// (the board-wide rule covers every object first), so only those above it
 /// are reported.
 fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Report) -> KindRule {
-    let what = name.replace('_', " ");
     let of_kind: Vec<&Rule> = rules.iter().filter(|r| r.is_kind(kind)).collect();
-    let enabled: Vec<&Rule> = of_kind.iter().copied().filter(|r| r.enabled()).collect();
-    let winner = enabled
-        .iter()
-        .filter(|r| r.is_board_wide())
-        .min_by_key(|r| r.priority());
-    let scoped = enabled
-        .iter()
-        .filter(|r| !r.is_board_wide() && winner.is_none_or(|w| r.priority() < w.priority()))
+    // Read as the per-pad choice reads them (`Rule::enabled_value`,
+    // `Rule::priority_value`); a disabled rule is left out.
+    let live: Vec<&Rule> = (of_kind.iter().copied())
+        .filter(|r| r.enabled_value() != Some(false))
+        .collect();
+    // The first of the lowest priority, in saved order.
+    let winner_at = (live.iter().enumerate())
+        .filter(|(_, r)| r.enabled() && r.priority_value().is_some() && r.is_board_wide())
+        .min_by_key(|(_, r)| r.priority())
+        .map(|(at, _)| at);
+    let winner = winner_at.map(|at| &live[at]);
+    // Narrower rules above the board-wide one, and rules whose ENABLED or
+    // PRIORITY does not read (they may rank first), are chosen pad by pad
+    // (#50, `board_scoped_rules`); other objects take the board's value.
+    // Ties keep saved order, as the per-pad choice sorts (`RuleChoice`):
+    // a rule saved before the winner at its priority ranks first.
+    fn may_rank_first(r: &Rule, at: usize, top: Option<(i64, usize)>) -> bool {
+        let uncertain = r.enabled_value().is_none() || r.priority_value().is_none();
+        let above = top.is_none_or(|(w, wat)| {
+            (r.priority_value()).is_none_or(|p| p < w || (p == w && at < wat))
+        });
+        (uncertain || !r.is_board_wide()) && above
+    }
+    let top = winner_at.map(|at| (live[at].priority(), at));
+    let scoped = (live.iter().enumerate())
+        .filter(|(at, r)| may_rank_first(r, *at, top))
         .count();
     if scoped > 0 {
+        let what = name.replace('_', " ");
         report.warn_detail(
-            "pcb.mask_rule_scoped",
+            "pcb.mask_rule_narrower",
             format!(
-                "{scoped} {what} expansion rule(s) for only part of the board not imported; pads that saved the value the rules gave them take that saved value (pcb.rule_cache_used), other objects take the board's value"
+                "{scoped} {what} expansion rule(s) cover only part of the board; each pad that follows the rules takes the one that covers it (pcb.rule_scope_chosen, pcb.mask_rule_scoped), other objects take the board's value"
             ),
             serde_json::json!({ "rule": name, "count": scoped }),
         );
@@ -373,7 +400,7 @@ fn board_value(
 const SAME_MM: f64 = 2e-5;
 
 /// How many pad names a `pcb.rule_cache_differs` detail lists.
-const FIRST_PADS: usize = 5;
+pub(crate) const FIRST_PADS: usize = 5;
 
 /// A board's pads with the rule cache applied, and which expansions of
 /// each pad came from it.
@@ -381,7 +408,13 @@ pub(crate) struct CachedPads<'a> {
     pub(crate) doc: Cow<'a, PcbDoc>,
     saved: Vec<Saved>,
     /// The pads the board's no-paste rule closed (#43).
-    no_paste: Vec<bool>,
+    pub(crate) no_paste: Vec<bool>,
+    /// On a board with narrower rules, the rule that covers each pad that
+    /// follows them, solder mask then paste (#50); empty otherwise.
+    pub(crate) chosen: [Vec<Option<Choice>>; 2],
+    /// On a board with narrower paste rules, how each following pad's
+    /// paste is sized (#50); empty otherwise.
+    pub(crate) paste_sizing: Vec<Option<PasteSizing>>,
 }
 
 impl CachedPads<'_> {
@@ -393,6 +426,27 @@ impl CachedPads<'_> {
     /// Whether the board's no-paste rule took pad `i`'s paste away.
     pub(crate) fn no_paste(&self, i: usize) -> bool {
         self.no_paste.get(i).copied().unwrap_or_default()
+    }
+
+    /// How pad `i`'s paste is sized: by the rule that covers it on a board
+    /// with narrower paste rules, else by the board-wide rule's `board`.
+    pub(crate) fn paste_sizing(&self, i: usize, board: PasteSizing) -> PasteSizing {
+        self.paste_sizing.get(i).copied().flatten().unwrap_or(board)
+    }
+
+    /// Size the per-pad tables for `count` pads.
+    pub(crate) fn resize(&mut self, count: usize) {
+        let (saved, closed) = (self.saved.len(), self.no_paste.len());
+        self.saved.resize(count.max(saved), Saved::default());
+        self.no_paste.resize(count.max(closed), false);
+    }
+
+    /// Mark pad `i`'s value of `kind` as the one the rules give it.
+    pub(crate) fn mark_from_rules(&mut self, i: usize, kind: MaskKind) {
+        match kind {
+            MaskKind::Solder => self.saved[i].mask = true,
+            MaskKind::Paste => self.saved[i].paste = true,
+        }
     }
 }
 
@@ -413,17 +467,31 @@ pub(crate) fn with_rule_cache<'a>(
         doc: Cow::Borrowed(doc),
         saved: Vec::new(),
         no_paste: Vec::new(),
+        chosen: [Vec::new(), Vec::new()],
+        paste_sizing: Vec::new(),
+    };
+    // What each pad is, as the narrower rules' scopes ask it (#50).
+    let scoped = |r: &KindRule| r.cache_reason() == Some("scoped");
+    let facts = if scoped(&rules.solder) || scoped(&rules.paste) {
+        board_facts(doc)
+    } else {
+        Vec::new()
     };
     for (kind, rule) in [
         (MaskKind::Solder, rules.solder),
         (MaskKind::Paste, rules.paste),
     ] {
         match rule.cache_reason() {
-            Some(why) => take_rule_cache(&mut out, kind, rule.value, why, report),
+            // Narrower rules: each pad takes the rule that covers it (#50).
+            Some("scoped") => take_scoped(&mut out, kind, rule.value, &facts, report),
+            Some(why) => take_rule_cache(&mut out, kind, rule.value, why, &|_| true, report),
             // A rule that sizes otherwise than by its expansion gives no
             // value to compare a saved one with (#43).
             None if rule.sizing != PasteSizing::Expansion => {}
-            None => report_cache_differs(&doc.primitives.pads, kind, rule.value, report),
+            None => {
+                let pads = &doc.primitives.pads;
+                report_cache_differs(pads, kind, &|_| Some(rule.value), false, report);
+            }
         }
     }
     // The board-wide paste rule's no-paste sizing, where that rule is the
@@ -438,28 +506,16 @@ pub(crate) fn with_rule_cache<'a>(
                 out.no_paste = take_no_paste(&mut out.doc.to_mut().primitives.pads, sizing);
             }
         }
-        Some(why) => report_paste_rule_unused(doc, why, report),
-    }
-    // The board-wide rule's tenting only where that rule is the one that
-    // applies; else a following pad keeps its own bits (reported). The
-    // rule is known when only its value does not read, so its tenting
-    // still applies then.
-    let unknown = if doc.rules.unread {
-        Some("unread")
-    } else if rules.solder.scoped {
-        Some("scoped")
-    } else {
-        None
-    };
-    let tenting = match unknown {
-        None => rules.solder.tenting,
-        Some(why) => {
-            let board = rules.solder.tenting;
-            crate::board_tenting::report_rule_tenting_unused(doc, board, why, report);
-            [None, None]
+        // Narrower rules: each pad sized by the rule that covers it (#50).
+        Some("scoped") => {
+            let unknown = take_paste_sizing(&mut out);
+            report_paste_rule_unused(doc, "scoped", &|i| unknown[i], report);
         }
-    };
-    crate::board_tenting::take_rule_tenting(&mut out.doc, tenting);
+        Some(why) => report_paste_rule_unused(doc, why, &|_| true, report),
+    }
+    take_tenting(&mut out, rules, report);
+    // What of the narrower rules that cover pads they cannot take (#50).
+    report_chosen_fields(&out, report);
     // A mask measured from the hole edge, held as an own value (#47).
     let count = out.doc.primitives.pads.len();
     for (i, values) in crate::board_hole_mask::take_hole_masks(&mut out.doc, report) {
@@ -474,18 +530,42 @@ pub(crate) fn with_rule_cache<'a>(
     out
 }
 
+/// Give the pads that follow the solder mask rule its tenting. The
+/// board-wide rule's applies where it is the one that covers the pads (the
+/// rule is known when only its value does not read, so it applies then);
+/// with narrower rules, each pad takes the tenting of the rule that covers
+/// it (#50). A pad whose rule is not known, or every pad when the rules do
+/// not read, keeps its own bits (reported).
+fn take_tenting(out: &mut CachedPads<'_>, rules: &BoardRules, report: &mut Report) {
+    let board = rules.solder.tenting;
+    if out.doc.rules.unread {
+        report_rule_tenting_unused(&out.doc, board, "unread", &|_| true, report);
+    } else if rules.solder.scoped {
+        let read: &CachedPads<'_> = out;
+        let unknown = |i: usize| tenting_unknown(read, i);
+        report_rule_tenting_unused(&read.doc, board, "scoped", &unknown, report);
+        let tenting: Vec<[Option<bool>; 2]> = (0..read.doc.primitives.pads.len())
+            .map(|i| chosen_tenting(read, i))
+            .collect();
+        take_pad_tenting(&mut out.doc, &tenting);
+    } else {
+        take_rule_tenting(&mut out.doc, board);
+    }
+}
+
 /// Give each pad that saved a value of `kind` from the board's rules other
 /// than the board's `value` that saved value as its own; a pad that saved
 /// the board's value stays on the rule. Pads that follow the rule with no
 /// saved value that reads (mode 0, or mode 1 without one) keep the
 /// board's value, which may not be theirs, and are counted. A drilled
-/// pad's paste is never judged, so it is left out for paste. Reported
-/// with `why` (`scoped` or `unread`).
-fn take_rule_cache(
+/// pad's paste is never judged, so it is left out for paste. Only the pads
+/// `only` names are taken. Reported with `why` (`scoped` or `unread`).
+pub(crate) fn take_rule_cache(
     out: &mut CachedPads<'_>,
     kind: MaskKind,
     value: MaskValue,
     why: &str,
+    only: &dyn Fn(usize) -> bool,
     report: &mut Report,
 ) {
     let pads = &out.doc.primitives.pads;
@@ -493,7 +573,7 @@ fn take_rule_cache(
     let mut cached = Vec::new();
     let mut missing = 0;
     for (i, p) in pads.iter().enumerate() {
-        if matches!(kind, MaskKind::Paste) && p.hole > 0.0 {
+        if !only(i) || (matches!(kind, MaskKind::Paste) && p.hole > 0.0) {
             continue;
         }
         match rule_cache(p, kind).and_then(length) {
@@ -550,26 +630,38 @@ fn report_rule_cache(kind: MaskKind, why: &str, used: usize, missing: usize, rep
 
 /// Report once the pads whose saved value of `kind` differs from the
 /// board's `value`, which they keep.
-fn report_cache_differs(pads: &[apcb::Pad], kind: MaskKind, value: MaskValue, report: &mut Report) {
-    let differ: Vec<&str> = pads
-        .iter()
-        .filter(|p| {
-            rule_cache(p, kind)
-                .and_then(length)
-                .is_some_and(|v| !same(v, value))
+/// Report once the pads whose saved value of `kind` differs from the value
+/// `expected` gives them (none: not judged), which they keep: the board's
+/// value, or with narrower rules (`of_rule`) the covering rule's (#50).
+pub(crate) fn report_cache_differs(
+    pads: &[apcb::Pad],
+    kind: MaskKind,
+    expected: &dyn Fn(usize) -> Option<MaskValue>,
+    of_rule: bool,
+    report: &mut Report,
+) {
+    let differ: Vec<&str> = (pads.iter().enumerate())
+        .filter(|(i, p)| {
+            let saved = rule_cache(p, kind).and_then(length);
+            saved.zip(expected(*i)).is_some_and(|(s, e)| !same(s, e))
         })
-        .map(|p| p.name.as_str())
+        .map(|(_, p)| p.name.as_str())
         .collect();
     if differ.is_empty() {
         return;
     }
     let name = kind_name(kind);
     let what = name.replace('_', " ");
+    let (against, used) = if of_rule {
+        ("the value of the rule that covers them", "the rule's value")
+    } else {
+        ("the board's value", "the board's value")
+    };
     let first = &differ[..differ.len().min(FIRST_PADS)];
     report.warn_detail(
         "pcb.rule_cache_differs",
         format!(
-            "{} pad(s) saved a {what} expansion from the board's rules that differs from the board's value (first: {}); the board's value is used",
+            "{} pad(s) saved a {what} expansion from the board's rules that differs from {against} (first: {}); {used} is used",
             differ.len(),
             first.join(", ")
         ),
@@ -579,7 +671,7 @@ fn report_cache_differs(pads: &[apcb::Pad], kind: MaskKind, value: MaskValue, re
 
 /// The value in mils pad `p` saved from the board's rules for `kind`
 /// (mode byte 1), when it reads as a value that can be stored.
-fn rule_cache(p: &apcb::Pad, kind: MaskKind) -> Option<f64> {
+pub(crate) fn rule_cache(p: &apcb::Pad, kind: MaskKind) -> Option<f64> {
     let saved = match kind {
         MaskKind::Solder => p.mask_rule_cache,
         MaskKind::Paste => p.paste_rule_cache,
@@ -591,7 +683,7 @@ fn rule_cache(p: &apcb::Pad, kind: MaskKind) -> Option<f64> {
 /// rule: 1, or 0 (`docs/FORMAT_NOTES.md`, "Pad mask and paste expansion").
 /// Narrower than `pad_openings::takes_rule`: a pad counted as having no
 /// saved value must hold a known rule mode, not a missing or unknown one.
-fn follows_rule(p: &apcb::Pad, kind: MaskKind) -> bool {
+pub(crate) fn follows_rule(p: &apcb::Pad, kind: MaskKind) -> bool {
     let mode = match kind {
         MaskKind::Solder => p.mask_mode,
         MaskKind::Paste => p.paste_mode,
@@ -600,7 +692,7 @@ fn follows_rule(p: &apcb::Pad, kind: MaskKind) -> bool {
 }
 
 /// Pad `p`'s own expansion of `kind`, in mils.
-fn own_expansion(p: &mut apcb::Pad, kind: MaskKind) -> &mut Option<f64> {
+pub(crate) fn own_expansion(p: &mut apcb::Pad, kind: MaskKind) -> &mut Option<f64> {
     match kind {
         MaskKind::Solder => &mut p.mask_expansion,
         MaskKind::Paste => &mut p.paste_expansion,
@@ -608,7 +700,7 @@ fn own_expansion(p: &mut apcb::Pad, kind: MaskKind) -> &mut Option<f64> {
 }
 
 /// Whether two values are the same to the file's resolution.
-fn same(a: MaskValue, b: MaskValue) -> bool {
+pub(crate) fn same(a: MaskValue, b: MaskValue) -> bool {
     match (a, b) {
         (MaskValue::Length { mm: a }, MaskValue::Length { mm: b }) => (a - b).abs() <= SAME_MM,
         _ => a == b,
@@ -698,10 +790,10 @@ mod tests {
         assert_eq!(got.solder, MaskValue::Length { mm: 0.1016 });
         assert_eq!(got.paste, MaskValue::ZERO);
         let item = &report.items()[0];
-        assert_eq!(item.code, "pcb.mask_rule_scoped");
+        assert_eq!(item.code, "pcb.mask_rule_narrower");
         assert_eq!(item.detail["count"], 1);
         assert_eq!(item.detail["rule"], "solder_mask");
-        assert_eq!(codes(&report), ["pcb.mask_rule_scoped"]);
+        assert_eq!(codes(&report), ["pcb.mask_rule_narrower"]);
     }
 
     #[test]
@@ -724,7 +816,7 @@ mod tests {
         assert_eq!(
             codes(&report),
             [
-                "pcb.mask_rule_scoped",
+                "pcb.mask_rule_narrower",
                 "pcb.mask_rule_none",
                 "pcb.mask_rule_none"
             ]
@@ -831,8 +923,10 @@ mod tests {
                 rule(&format!(
                     "|RULEKIND=SolderMaskExpansion{WIDE}|PRIORITY=2|EXPANSION=4mil"
                 )),
+                // A scope no pad fact answers (#50): the rule that covers
+                // each pad is not known, so the saved values are taken.
                 rule(
-                    "|RULEKIND=SolderMaskExpansion|SCOPE1EXPRESSION=InNet('GND')\
+                    "|RULEKIND=SolderMaskExpansion|SCOPE1EXPRESSION=IsTestpoint\
                      |SCOPE2EXPRESSION=All|ENABLED=TRUE|PRIORITY=1|EXPANSION=1mil",
                 ),
             ],
@@ -875,23 +969,25 @@ mod tests {
         assert_eq!(
             codes(&report),
             [
+                "pcb.mask_rule_narrower",
+                "pcb.rule_scope_skipped",
                 "pcb.mask_rule_scoped",
                 "pcb.rule_cache_used",
                 "pcb.rule_cache_missing"
             ]
         );
-        let used = &report.items()[1];
+        let used = &report.items()[3];
         assert_eq!(used.detail["rule"], "solder_mask");
         assert_eq!(used.detail["pads"], 2);
         assert_eq!(used.detail["why"], "scoped");
-        let missing = &report.items()[2];
+        let missing = &report.items()[4];
         assert_eq!(missing.detail["rule"], "solder_mask");
         assert_eq!(missing.detail["pads"], 1);
         assert_eq!(missing.detail["why"], "scoped");
         assert!(
-            report.items()[0].message.contains("saved value"),
+            report.items()[2].message.contains("saved value"),
             "{}",
-            report.items()[0].message
+            report.items()[2].message
         );
     }
 
@@ -1053,8 +1149,9 @@ mod tests {
                 rule(&format!(
                     "|RULEKIND=PasteMaskExpansion{WIDE}|PRIORITY=2|EXPANSION=0mil"
                 )),
+                // A scope no pad fact answers (#50): the rule is not known.
                 rule(
-                    "|RULEKIND=PasteMaskExpansion|SCOPE1EXPRESSION=InComponent('U1')\
+                    "|RULEKIND=PasteMaskExpansion|SCOPE1EXPRESSION=IsTestpoint\
                      |SCOPE2EXPRESSION=All|ENABLED=TRUE|PRIORITY=1|EXPANSION=-2mil",
                 ),
             ],
@@ -1085,9 +1182,14 @@ mod tests {
         assert_eq!(pad_mask(&out.doc.primitives.pads[2]).paste, None);
         assert_eq!(
             codes(&report),
-            ["pcb.mask_rule_scoped", "pcb.rule_cache_missing"]
+            [
+                "pcb.mask_rule_narrower",
+                "pcb.rule_scope_skipped",
+                "pcb.mask_rule_scoped",
+                "pcb.rule_cache_missing"
+            ]
         );
-        let missing = &report.items()[1];
+        let missing = &report.items()[3];
         assert_eq!(missing.detail["rule"], "paste");
         assert_eq!(missing.detail["pads"], 2);
         assert_eq!(missing.detail["why"], "scoped");

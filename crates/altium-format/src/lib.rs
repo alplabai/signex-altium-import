@@ -21,6 +21,7 @@ pub mod intlib;
 pub mod limits;
 pub mod params;
 pub mod pcb;
+pub mod pcb_classes;
 pub mod pcb_mask_shapes;
 mod pcb_pad_corners;
 pub mod pcb_rules;
