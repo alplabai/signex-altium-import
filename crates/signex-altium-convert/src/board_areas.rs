@@ -25,6 +25,7 @@ use crate::board_tenting::{
 };
 use crate::footprint_areas::{open_ring, pad_frame_outline};
 use crate::octagon::is_board_octagon;
+use crate::outline_loops::simple_loops;
 use crate::pad_openings::{BOARD_CODES, Openings, decide, report_removed};
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, is_keepout, zone};
 use crate::report::Report;
@@ -515,21 +516,37 @@ pub(crate) fn place_region(
         }
         return;
     }
-    if outline_fault(&ring).is_some() {
-        return dropped(token, "its copper outline is not a simple polygon", report);
-    }
-    let copper = FootprintCopper {
+    let piece = |outline: Vec<Pt>, world: Vec<Point>, token: String| FootprintCopper {
         slot,
         layer,
         net: r.common.net,
-        outline: r.outline.clone(),
-        world: ring,
+        outline,
+        world,
         token,
         code: "pcb.footprint_region_zone",
         message: FOOTPRINT_COPPER_ZONE,
     };
-    pending.push(copper);
+    if outline_fault(&ring).is_none() {
+        return pending.push(piece(r.outline.clone(), ring, token));
+    }
+    // Self-crossing or folded back (#63): its simple loops, each decided
+    // on its own.
+    let (loops, corners) = match simple_loops(&r.outline, world) {
+        Ok(found) => found,
+        Err(why) => return dropped(token, why, report),
+    };
+    report.warn_detail(
+        "pcb.footprint_region_split",
+        REGION_SPLIT,
+        serde_json::json!({ "layer": token, "pieces": loops.len(), "corners_dropped": corners }),
+    );
+    for l in loops {
+        let (outline, world) = l.into_iter().unzip();
+        pending.push(piece(outline, world, token.clone()));
+    }
 }
+
+const REGION_SPLIT: &str = "footprint copper region whose outline crosses itself or folds back imported as simple polygons: the same copper";
 
 fn dropped(layer: String, reason: &str, report: &mut Report) {
     report.warn_detail(

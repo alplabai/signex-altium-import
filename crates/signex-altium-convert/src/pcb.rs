@@ -9,12 +9,11 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
-use altium_format::pcb::{self as apcb, Layer, LayerKind, PadShape as APadShape, PcbDoc, Vertex};
+use altium_format::pcb::{self as apcb, Layer, LayerKind, PadShape as APadShape, PcbDoc};
 use altium_format::sch::Pt;
-use signex_sketch::geom::{CornerStyle, Point2, offset_polygon, signed_area};
 use signex_types::pcb::{
     BoardGraphic, BoardText, DrillDef, Footprint, FpGraphic, LayerDef, NetDef, Pad, PadNet,
-    PadShape, PadType, PcbBoard, PcbSetup, Point, Segment, Via, ViaType, Zone,
+    PadShape, PadType, PcbBoard, PcbSetup, Point, Segment, Via, ViaType,
 };
 use signex_types::property::PcbProperty;
 use uuid::Uuid;
@@ -31,6 +30,7 @@ use crate::board_paste::apply_paste_percent;
 use crate::board_regions::{place_copper, place_free};
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
+use crate::multilayer;
 use crate::octagon::{board_shape, report_board_octagons};
 use crate::pad_layer_sizes::{pad_layer_sizes, report_block_unread};
 use crate::pad_openings::decide;
@@ -38,16 +38,21 @@ use crate::report::Report;
 use crate::units::{deg, mm};
 
 mod footprints;
+mod geometry;
 mod layers;
+mod planes;
+mod zones;
 
 #[cfg(test)]
 use footprints::rotate;
 use footprints::{convert_pad, footprint, free_pad_holder};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
+use geometry::{arc_points, outline};
+pub(crate) use geometry::{arc_polyline, is_full, rect_corners};
 pub(crate) use layers::LayerNames;
-
-/// Arcs flattened to chords of at most this many degrees.
-const ARC_STEP_DEG: f64 = 10.0;
+use planes::plane_pours;
+use zones::pour;
+pub(crate) use zones::zone;
 
 /// The footprint id of the holder a free pad (one in no component) gets.
 const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
@@ -199,6 +204,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             split_planes.insert(n);
             continue;
         }
+        if multilayer::dropped(doc, t.common.layer, t.common.component, "track", report) {
+            continue;
+        }
         let layer = names.of(t.common.layer);
         if t.common.layer.is_copper() {
             board
@@ -257,6 +265,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         if let Some(n) = a.common.layer.plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
             split_planes.insert(n);
+            continue;
+        }
+        if multilayer::dropped(doc, a.common.layer, a.common.component, "arc", report) {
             continue;
         }
         let layer = names.of(a.common.layer);
@@ -342,6 +353,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     }
 
     for t in &p.texts {
+        if multilayer::text_dropped(doc, t, report) {
+            continue;
+        }
         match owner(t.common.component) {
             // The designator and comment strings are the footprint's own
             // reference and value.
@@ -407,7 +421,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             .into_iter()
             .map(|p| frame.world(p))
             .collect();
-        if pts.len() < 3 {
+        if pts.len() < 3 || multilayer::dropped(doc, poly.layer, None, "pour", report) {
             continue;
         }
         let hatch = poly.params.str("HATCHSTYLE");
@@ -503,14 +517,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
 
 const SPLIT_LINE_DROPPED: &str = "plane split line not imported: the plane is one pour on its net";
 
-const SPLIT_PLANE_NETS_LOST: &str = "split plane written as one pour on its plane net: \
-     the plane areas of its other nets are lost";
-
 const PLANE_VOID: &str =
     "fill or region on an internal plane imported as a void (keepout) in the plane's pour";
-
-const PULLBACK_NOT_APPLIED: &str =
-    "plane pullback could not be applied to the board outline; the plane pours to the board edge";
 
 /// A footprint text's own turn: Altium's turns are counter-clockwise with
 /// Y up, Signex's run the other way on its Y-down board, and on a
@@ -521,78 +529,6 @@ fn text_own_turn(fp: &Footprint, comp_rotation: f64, text_rotation: f64) -> f64 
     } else {
         deg(comp_rotation - text_rotation)
     }
-}
-
-/// Each internal plane as a pour over the board outline, pulled back from
-/// the edge by `PLANEnPULLBACK`, on the plane's net (`PLANEnNETNAME`), so
-/// Signex fills it; a plane with no net is written without one and
-/// reported. A split plane keeps only its plane net (reported).
-fn plane_pours(
-    doc: &PcbDoc,
-    names: &LayerNames,
-    outline: &[Point],
-    split_planes: &BTreeSet<u8>,
-    report: &mut Report,
-) -> Vec<Zone> {
-    let mut pours = Vec::new();
-    for (n, token) in &names.planes {
-        if outline.len() < 3 {
-            report.warn(
-                "pcb.plane_no_outline",
-                "plane not written: the board has no outline to pour it over",
-            );
-            continue;
-        }
-        if split_planes.contains(n) {
-            report.warn("pcb.split_plane_nets_lost", SPLIT_PLANE_NETS_LOST);
-        }
-        let pullback = doc
-            .board
-            .params
-            .pcb_mils(&format!("PLANE{n}PULLBACK"))
-            .map_or(0.0, mm);
-        let net_name = doc.board.params.string(&format!("PLANE{n}NETNAME"));
-        let net = doc
-            .nets
-            .iter()
-            .position(|name| *name == net_name)
-            .and_then(|i| u16::try_from(i).ok());
-        if net.is_none() {
-            report.warn(
-                "pcb.plane_no_net",
-                "plane with no net written as a pour without a net",
-            );
-        }
-        let area = pulled_back(outline, pullback, report);
-        let mut z = zone(doc, net, token.clone(), area);
-        z.fill_type = POUR_FILL.into();
-        z.clearance = 0.0;
-        pours.push(z);
-    }
-    pours
-}
-
-/// `outline` shrunk by `pullback` mm. An offset that collapses or turns
-/// the outline inside out is not applied, and reported.
-fn pulled_back(outline: &[Point], pullback: f64, report: &mut Report) -> Vec<Point> {
-    if pullback <= 0.0 {
-        return outline.to_vec();
-    }
-    let mut ring: Vec<Point2> = outline.iter().map(|p| Point2::new(p.x, p.y)).collect();
-    // The offset needs every edge to have a length: drop a closing repeat.
-    if let (Some(first), Some(last)) = (ring.first(), ring.last())
-        && ring.len() > 1
-        && first.distance(*last) < 1e-9
-    {
-        ring.pop();
-    }
-    let inner = offset_polygon(&ring, -pullback, CornerStyle::Miter { miter_limit: 4.0 });
-    let (before, after) = (signed_area(&ring), signed_area(&inner));
-    if inner.len() < 3 || before * after <= 0.0 || after.abs() >= before.abs() {
-        report.warn("pcb.pullback_not_applied", PULLBACK_NOT_APPLIED);
-        return outline.to_vec();
-    }
-    inner.into_iter().map(|p| Point::new(p.x, p.y)).collect()
 }
 
 /// Whether an item is a keepout: flagged as one, or on the keep-out layer.
@@ -658,135 +594,16 @@ impl Frame {
     }
 }
 
-/// Text-record outline -> points, with arc edges flattened.
-fn outline(vertices: &[Vertex]) -> Vec<Pt> {
-    let mut out = Vec::new();
-    for v in vertices {
-        match v.arc {
-            Some(a) if a.radius > 0.0 => {
-                // Walk the arc from whichever end the vertex sits on.
-                let mut pts = arc_polyline(a.center, a.radius, a.start, a.end);
-                let d = |p: &Pt| (p.x - v.at.x).hypot(p.y - v.at.y);
-                if let (Some(first), Some(last)) = (pts.first(), pts.last())
-                    && d(last) < d(first)
-                {
-                    pts.reverse();
-                }
-                out.extend(pts);
-            }
-            _ => out.push(v.at),
-        }
-    }
-    out.dedup_by(|a, b| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6);
-    out
-}
-
-pub(crate) fn is_full(start: f64, end: f64) -> bool {
-    let s = (end - start).rem_euclid(360.0);
-    s < 1e-6 || (s - 360.0).abs() < 1e-6
-}
-
-fn sweep(start: f64, end: f64) -> f64 {
-    let s = (end - start).rem_euclid(360.0);
-    if s < 1e-9 { 360.0 } else { s }
-}
-
-fn on_arc(c: Pt, r: f64, a: f64) -> Pt {
-    let t = a.to_radians();
-    Pt::new(c.x + r * t.cos(), c.y + r * t.sin())
-}
-
-fn arc_points(c: Pt, r: f64, start: f64, end: f64) -> (Pt, Pt, Pt) {
-    let s = sweep(start, end);
-    (
-        on_arc(c, r, start),
-        on_arc(c, r, start + s / 2.0),
-        on_arc(c, r, start + s),
-    )
-}
-
-pub(crate) fn arc_polyline(c: Pt, r: f64, start: f64, end: f64) -> Vec<Pt> {
-    let s = sweep(start, end);
-    let n = (s / ARC_STEP_DEG).ceil().max(1.0) as usize;
-    (0..=n)
-        .map(|i| on_arc(c, r, start + s * i as f64 / n as f64))
-        .collect()
-}
-
-pub(crate) fn rect_corners(a: Pt, b: Pt, rotation: f64) -> Vec<Pt> {
-    let c = Pt::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
-    let (hw, hh) = ((b.x - a.x).abs() / 2.0, (b.y - a.y).abs() / 2.0);
-    let (s, co) = rotation.to_radians().sin_cos();
-    [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
-        .iter()
-        .map(|(x, y)| Pt::new(c.x + x * co - y * s, c.y + x * s + y * co))
-        .collect()
-}
-
-/// The `fill_type` of a polygon pour, whose copper Signex computes.
-const POUR_FILL: &str = "pour";
-
-/// A polygon pour as a Signex pour: its net, its pour order as the
-/// priority, and the board's clearance rule (a 0 clearance defers to it);
-/// Signex refills it rather than taking the poured copper as drawn.
-///
-/// Altium pours the lowest `POURINDEX` first, and later pours give way to
-/// it; Signex fills the highest priority first. So the priority counts
-/// down from the board's last pour index: `last_pour - POURINDEX`.
-fn pour(
-    doc: &PcbDoc,
-    poly: &apcb::Polygon,
-    last_pour: i64,
-    layer: String,
-    outline: Vec<Point>,
-) -> Zone {
-    let mut z = zone(doc, poly.net, layer, outline);
-    z.fill_type = POUR_FILL.into();
-    let index = poly.params.i64("POURINDEX").unwrap_or(0).max(0);
-    z.priority = u32::try_from((last_pour - index).max(0)).unwrap_or(u32::MAX);
-    z.clearance = 0.0;
-    z
-}
-
-/// Solid copper exactly `outline` (a fill or a copper region).
-pub(crate) fn zone(doc: &PcbDoc, net: Option<u16>, layer: String, outline: Vec<Point>) -> Zone {
-    let (net, net_name) = pad_net(doc, net)
-        .map(|n| (n.number, n.name))
-        .unwrap_or_default();
-    Zone {
-        min_island_area: 0.0,
-        remove_dead_islands: false,
-        shelved: false,
-        unfilled: false,
-        uuid: Uuid::new_v4(),
-        net,
-        net_name,
-        layer,
-        outline,
-        holes: Vec::new(),
-        priority: 0,
-        fill_type: "solid".into(),
-        thermal_relief: true,
-        thermal_gap: signex_types::pcb::PCB_THERMAL_GAP_MM,
-        thermal_width: signex_types::pcb::PCB_THERMAL_BRIDGE_MM,
-        clearance: signex_types::pcb::PCB_DEFAULT_CLEARANCE_MM,
-        min_thickness: signex_types::pcb::PCB_ZONE_MIN_THICKNESS_MM,
-        corners: Default::default(),
-        corner_size: 0.0,
-        fill_mode: Default::default(),
-        hatch_width: 0.0,
-        hatch_gap: 0.0,
-        blanket: None,
-        locked: false,
-        unknown: Default::default(),
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::geometry::on_arc;
+    use super::planes::{PULLBACK_NOT_APPLIED, SPLIT_PLANE_NETS_LOST};
+    use super::zones::POUR_FILL;
     use super::*;
     use crate::board_areas;
     use crate::keepouts::KEEPOUT_FILL;
+    use altium_format::pcb::Vertex;
+    use signex_types::pcb::Zone;
     use signex_types::pcb_pad_mask::{MaskKind, MaskValue, PadMask};
 
     #[test]
@@ -805,13 +622,6 @@ pub(crate) mod tests {
         let world = Point::new(fp.position.x + r.x, fp.position.y + r.y);
         let back = fp_local(&fp, world);
         assert!((back.x - 1.0).abs() < 1e-9 && back.y.abs() < 1e-9);
-    }
-
-    #[test]
-    fn arc_polyline_covers_the_sweep() {
-        let pts = arc_polyline(Pt::new(0.0, 0.0), 10.0, 350.0, 10.0);
-        assert_eq!(pts.len(), 3);
-        assert!((pts[1].x - 10.0).abs() < 1e-9 && pts[1].y.abs() < 1e-9);
     }
 
     /// A one-component board: the component on `layer` at (1000, 2000) mil
@@ -1281,9 +1091,10 @@ pub(crate) mod tests {
             outline: vec![Pt::new(0.0, 0.0), Pt::new(100.0, 0.0)],
             ..Default::default()
         });
-        // Copper whose outline crosses itself is no simple path, so it is
-        // not made board copper; silkscreen inside a footprint is its
-        // filled drawing (#58), whatever its outline.
+        // Copper whose outline crosses itself, a figure eight, is its two
+        // lobes (#63): with no net and no pad under them, two copper
+        // drawings. Silkscreen inside a footprint is its filled drawing
+        // (#58), whatever its outline.
         for layer in [Layer::TOP, Layer::TOP_OVERLAY] {
             doc.primitives.regions.push(apcb::Region {
                 common: apcb::Common {
@@ -1324,16 +1135,24 @@ pub(crate) mod tests {
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
         assert!(board.zones.is_empty());
-        assert_eq!(board.footprints[0].graphics.len(), 1);
-        assert_eq!(board.footprints[0].graphics[0].layer, "TopSilkscreen");
+        let layers: Vec<&str> = (board.footprints[0].graphics.iter())
+            .map(|g| g.layer.as_str())
+            .collect();
+        assert_eq!(layers, ["TopSilkscreen", "TopCopper", "TopCopper"]);
         let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
         assert!(messages.contains(&"region with fewer than 3 points not imported"));
         assert!(messages.contains(&"region inside a placed footprint not imported"));
         assert!(
             report
                 .entries()
-                .any(|(m, n)| m == board_areas::FOOTPRINT_REGION_DROPPED && n == 3)
+                .any(|(m, n)| m == board_areas::FOOTPRINT_REGION_DROPPED && n == 2)
         );
+        let split = report.items().iter();
+        let split: Vec<_> = split
+            .filter(|i| i.code == "pcb.footprint_region_split")
+            .collect();
+        assert_eq!(split.len(), 1);
+        assert_eq!(split[0].detail["pieces"], 2);
         let reasons: Vec<&str> = report
             .items()
             .iter()
@@ -1343,7 +1162,6 @@ pub(crate) mod tests {
         assert_eq!(
             reasons,
             [
-                "its copper outline is not a simple polygon",
                 "it does not state kind 0 (copper or an opening)",
                 "its outline was not read whole (holes, or data after its corners)",
             ]

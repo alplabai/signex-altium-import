@@ -87,6 +87,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.plane_void_keepout", A),
     ("pcb.pour_hatch_solid", A),
     ("pcb.region_too_few_points", D),
+    ("pcb.footprint_region_split", I),
     ("pcb.footprint_region_dropped", D),
     ("pcb.region_cutout_dropped", D),
     ("pcb.footprint_cutout", I),
@@ -156,6 +157,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.opening_fill_outline", D),
     ("pcb.board_fill_outline", D),
     ("pcb.multilayer_fill_dropped", D),
+    ("pcb.multilayer_item_dropped", D),
     // Projects.
     ("project.several_boards", I),
     ("project.harness_definition_merged", A),

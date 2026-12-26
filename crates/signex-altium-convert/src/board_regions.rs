@@ -1059,4 +1059,215 @@ mod tests {
         assert!(board.zones.is_empty());
         assert!(reasons(&report, "pcb.footprint_fill_zone").is_empty());
     }
+
+    /// The one pad's board (the pad 20 x 40 mil at (1100, 2050), net 4) with
+    /// a footprint copper region on `net` over `outline`, offset from the
+    /// pad's middle.
+    fn self_crossing(net: u16, outline: &[(f64, f64)]) -> (PcbBoard, Report) {
+        self_crossing_on((Layer::TOP, 0.0), net, outline)
+    }
+
+    /// As [`self_crossing`], the footprint on `side` turned by its angle.
+    fn self_crossing_on(
+        (layer, rotation): (Layer, f64),
+        net: u16,
+        outline: &[(f64, f64)],
+    ) -> (PcbBoard, Report) {
+        let mut doc = netted(layer, rotation, 4);
+        let at = doc.primitives.pads[0].position;
+        let outline = outline.iter().map(|&(x, y)| Pt::new(at.x + x, at.y + y));
+        let mut r = region(layer, "|KIND=0|", outline.collect(), true);
+        r.common.net = Some(net);
+        doc.primitives.regions.push(r);
+        converted(&doc)
+    }
+
+    /// A figure eight crossing at the pad's middle, a lobe each side.
+    const EIGHT: [(f64, f64); 4] = [(-10.0, -10.0), (10.0, 10.0), (10.0, -10.0), (-10.0, 10.0)];
+
+    fn split_pieces(report: &Report) -> Vec<(u64, u64)> {
+        let items = report.items().iter();
+        let split = items.filter(|i| i.code == "pcb.footprint_region_split");
+        let pieces = |i: &crate::report::Item| {
+            let n = |k: &str| i.detail[k].as_u64().unwrap_or_default();
+            (n("pieces"), n("corners_dropped"))
+        };
+        split.map(pieces).collect()
+    }
+
+    /// The area, mm², of a polygon.
+    fn area_mm2(ring: &[Point]) -> f64 {
+        let n = ring.len();
+        let twice: f64 = (0..n)
+            .map(|i| ring[i].x * ring[(i + 1) % n].y - ring[(i + 1) % n].x * ring[i].y)
+            .sum();
+        twice.abs() / 2.0
+    }
+
+    /// #63: a figure eight of footprint copper on its pad's net is its two
+    /// lobes, each the footprint's copper drawing, covering the source's
+    /// area, both lobes included; said with the number of pieces.
+    #[test]
+    fn a_figure_eight_of_footprint_copper_is_both_its_lobes() {
+        let (board, report) = self_crossing(4, &EIGHT);
+        let fp = &board.footprints[0];
+        let copper: Vec<_> = fp
+            .graphics
+            .iter()
+            .filter(|g| g.layer == "TopCopper")
+            .collect();
+        assert_eq!(copper.len(), 2);
+        assert!(board.zones.is_empty());
+        no_loss(&report, "eight");
+        assert_eq!(split_pieces(&report), [(2, 0)]);
+        // Two triangles of 100 mil² each.
+        let area: f64 = copper.iter().map(|g| area_mm2(&placed(fp, g))).sum();
+        let want = 200.0 * MM_PER_MIL * MM_PER_MIL;
+        assert!((area - want).abs() < 1e-9, "{area} {want}");
+    }
+
+    /// #63: each lobe takes the net rule on its own: on another net than
+    /// the pad's, both are board copper on their net, said with why.
+    #[test]
+    fn lobes_on_another_net_are_board_copper() {
+        let (board, report) = self_crossing(5, &EIGHT);
+        assert_eq!(copper_drawings(&board), 0);
+        assert_eq!(board.zones.len(), 2);
+        let why = reasons(&report, "pcb.footprint_region_zone");
+        let want = "its net is not the net of the pads it touches";
+        assert_eq!(why, [want, want]);
+        assert!(reasons(&report, "pcb.footprint_region_dropped").is_empty());
+    }
+
+    /// #63: a square with a zero-width spike on one side is the square.
+    #[test]
+    fn a_spike_on_footprint_copper_is_dropped_from_its_outline() {
+        let spiked = [
+            (-5.0, -5.0),
+            (5.0, -5.0),
+            (5.0, 0.0),
+            (5.0, 8.0),
+            (5.0, 0.0),
+            (5.0, 5.0),
+            (-5.0, 5.0),
+        ];
+        let (board, report) = self_crossing(4, &spiked);
+        assert_eq!(copper_drawings(&board), 1);
+        no_loss(&report, "spike");
+        assert_eq!(split_pieces(&report), [(1, 3)]);
+    }
+
+    /// #63 (Open): loops that share area would need the source's fill
+    /// rule, which is not known, so the region is dropped, with why.
+    #[test]
+    fn footprint_copper_that_curls_over_itself_is_dropped() {
+        let curl = [
+            (-20.0, -20.0),
+            (10.0, -20.0),
+            (10.0, 10.0),
+            (-10.0, 10.0),
+            (-10.0, -10.0),
+            (0.0, -10.0),
+            (0.0, 20.0),
+            (-20.0, 20.0),
+        ];
+        let (board, report) = self_crossing(4, &curl);
+        assert_eq!(copper_drawings(&board), 0);
+        assert!(board.zones.is_empty());
+        let why = reasons(&report, "pcb.footprint_region_dropped");
+        assert_eq!(why, [crate::outline_loops::OVERLAPS]);
+        assert!(split_pieces(&report).is_empty());
+    }
+
+    /// The copper drawings' placed area, mm².
+    fn drawn_area(board: &PcbBoard) -> f64 {
+        let fp = &board.footprints[0];
+        let copper = fp.graphics.iter().filter(|g| g.layer.ends_with("Copper"));
+        copper.map(|g| area_mm2(&placed(fp, g))).sum()
+    }
+
+    /// #63: a figure eight whose waist is a corner the outline passes twice
+    /// is its two lobes too.
+    #[test]
+    fn a_figure_eight_with_a_corner_waist_is_both_its_lobes() {
+        let eight = [
+            (-10.0, -10.0),
+            (0.0, 0.0),
+            (10.0, -10.0),
+            (10.0, 10.0),
+            (0.0, 0.0),
+            (-10.0, 10.0),
+        ];
+        let (board, report) = self_crossing(4, &eight);
+        assert_eq!(copper_drawings(&board), 2);
+        assert!(board.zones.is_empty());
+        no_loss(&report, "waist");
+        assert_eq!(split_pieces(&report), [(2, 0)]);
+        let want = 200.0 * MM_PER_MIL * MM_PER_MIL;
+        assert!((drawn_area(&board) - want).abs() < 1e-9);
+    }
+
+    /// #63: each lobe takes the net rule on its own: one over the pad is a
+    /// drawing, one beside it, on the pad's net but touching no pad, board
+    /// copper said with why.
+    #[test]
+    fn a_lobe_off_the_pad_is_board_copper() {
+        let eight = [(5.0, -10.0), (25.0, 10.0), (25.0, -10.0), (5.0, 10.0)];
+        let (board, report) = self_crossing(4, &eight);
+        assert_eq!(copper_drawings(&board), 1);
+        assert_eq!(board.zones.len(), 1);
+        let why = reasons(&report, "pcb.footprint_region_zone");
+        assert_eq!(why, ["it touches no pad of its footprint"]);
+    }
+
+    /// #63: on a turned and on a mirrored footprint each lobe is tested on
+    /// its source corners and drawn on its board ones: both lobes over the
+    /// pad are drawings of the source's area.
+    #[test]
+    fn the_lobes_of_a_turned_or_mirrored_footprint_keep_their_corners() {
+        for side in [
+            (Layer::TOP, 90.0),
+            (Layer::BOTTOM, 0.0),
+            (Layer::BOTTOM, 270.0),
+        ] {
+            let (board, report) = self_crossing_on(side, 4, &EIGHT);
+            assert_eq!(copper_drawings(&board), 2, "{side:?}");
+            assert!(board.zones.is_empty(), "{side:?}");
+            no_loss(&report, &format!("{side:?}"));
+            let want = 200.0 * MM_PER_MIL * MM_PER_MIL;
+            assert!((drawn_area(&board) - want).abs() < 1e-9, "{side:?}");
+        }
+    }
+
+    /// #63: an outline whose edges run along each other runs back along
+    /// itself: dropped, as not a simple polygon.
+    #[test]
+    fn footprint_copper_running_back_along_itself_is_dropped() {
+        let back = [
+            (-15.0, -5.0),
+            (15.0, -5.0),
+            (15.0, 5.0),
+            (5.0, 5.0),
+            (5.0, -5.0),
+            (-5.0, -5.0),
+            (-5.0, 5.0),
+            (-15.0, 5.0),
+        ];
+        let (board, report) = self_crossing(4, &back);
+        assert_eq!(copper_drawings(&board), 0);
+        let why = reasons(&report, "pcb.footprint_region_dropped");
+        assert_eq!(why, [crate::outline_loops::NOT_SIMPLE]);
+    }
+
+    /// #63: two lobes meeting where one's corner lies on the other's edge,
+    /// turned 30 degrees, so the stored corner is not on the edge exactly:
+    /// cut there and kept as the two lobes, not dropped.
+    #[test]
+    fn lobes_meeting_on_an_edge_off_the_axes_are_kept() {
+        let t = crate::outline_loops::tests::turned_t();
+        let (board, report) = self_crossing(4, &t);
+        assert!(reasons(&report, "pcb.footprint_region_dropped").is_empty());
+        assert_eq!(split_pieces(&report), [(2, 0)]);
+        assert_eq!(copper_drawings(&board) + board.zones.len(), 2);
+    }
 }
