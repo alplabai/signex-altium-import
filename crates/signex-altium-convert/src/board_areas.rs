@@ -414,7 +414,7 @@ pub(crate) fn footprint_route(r: &apcb::Region, doc: &PcbDoc) -> FootprintRoute 
     };
     if linked && (layer == Layer::TOP || layer == Layer::BOTTOM) {
         FootprintRoute::PadShape(slot)
-    } else if layer.plane().is_some() || layer == Layer::MULTI_LAYER {
+    } else if layer.is_plane() || layer == Layer::MULTI_LAYER {
         FootprintRoute::Dropped("a region on this layer is not carried")
     } else if layer.is_copper() {
         FootprintRoute::CopperDrawing(slot)

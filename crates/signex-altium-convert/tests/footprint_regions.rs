@@ -1832,13 +1832,13 @@ fn a_line_past_mechanical_32_is_dropped_not_moved() {
 #[test]
 fn a_courtyard_role_past_mechanical_32_is_the_courtyard() {
     let m40 = Layer::mechanical_n(40);
-    let line = |y: f64| apcb::Track {
+    let line = |a: (f64, f64), b: (f64, f64)| apcb::Track {
         common: Common {
             layer: m40,
             ..Default::default()
         },
-        a: Pt::new(-50.0, y),
-        b: Pt::new(50.0, y),
+        a: Pt::new(a.0, a.1),
+        b: Pt::new(b.0, b.1),
         width: 5.0,
     };
     let mut lib = sample_lib();
@@ -1848,7 +1848,17 @@ fn a_courtyard_role_past_mechanical_32_is_the_courtyard() {
         .iter_mut()
         .find(|f| f.name == "Four pads")
         .unwrap();
-    f.primitives.tracks.push(line(500.0));
+    // A closed 2000 mil square on Mechanical 40, larger than anything the
+    // footprint draws: the largest closed outline, so the courtyard.
+    let corners = [
+        (-1000.0, -1000.0),
+        (1000.0, -1000.0),
+        (1000.0, 1000.0),
+        (-1000.0, 1000.0),
+    ];
+    for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+        f.primitives.tracks.push(line(*a, *b));
+    }
     let before = written(convert_lib(&sample_lib(), "Four pads")).0;
     let (fp, report) = written(convert_lib(&lib, "Four pads"));
     let codes = codes(&report);
@@ -1858,4 +1868,34 @@ fn a_courtyard_role_past_mechanical_32_is_the_courtyard() {
         "{codes:?}"
     );
     assert_eq!(fp.layer_graphics, before.layer_graphics);
+    // The lines reached the courtyard: it is the square (25.4 mm a side
+    // from the centre).
+    assert_ne!(fp.courtyard.points, before.courtyard.points);
+    assert_eq!(fp.courtyard.points.len(), 4, "{:?}", fp.courtyard.points);
+    for p in &fp.courtyard.points {
+        assert!((p[0].abs() - 25.4).abs() < 1e-6, "{p:?}");
+        assert!((p[1].abs() - 25.4).abs() < 1e-6, "{p:?}");
+    }
+}
+
+/// #82: Mid 31 (held by saved id) is copper: a line there refuses the
+/// footprint, as copper lines do, and is drawn on no layer.
+#[test]
+fn a_line_on_mid_31_refuses_its_footprint() {
+    let got = convert_with("Four pads", |f| {
+        f.primitives
+            .tracks
+            .push(track_on(Layer(0x0100_0020), false));
+    });
+    let why = refused(got, "Four pads");
+    assert!(why.contains("copper track(s)"), "{why}");
+}
+
+/// #82: a region on Mid 31 is inner copper, which a library footprint has
+/// no layer stack for: refused.
+#[test]
+fn a_region_on_mid_31_refuses_its_footprint() {
+    let r = region(Layer(0x0100_0020), "|KIND=0|", &square(0.0, -60.0, 5.0));
+    let why = refused(with_regions("Four pads", vec![r]), "Four pads");
+    assert!(why.contains("copper on an inner layer"), "{why}");
 }

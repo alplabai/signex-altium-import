@@ -35,6 +35,23 @@ fn close(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() < 1e-3 && (a.y - b.y).abs() < 1e-3
 }
 
+/// #82: every side layer id of the sample board names the layer its byte
+/// does, so a wrong reading of the signal, Bottom, plane or mechanical
+/// ids fails here.
+#[test]
+fn the_sample_board_s_side_ids_agree_with_their_bytes() {
+    let doc = PcbDoc::open(sample("simple.PcbDoc")).unwrap();
+    let mut report = Report::default();
+    signex_altium_convert::pcb::convert(&doc, &mut report).expect("converts");
+    let disagree: Vec<&str> = (report.items().iter())
+        .filter(|i| i.code == "layer.id_disagrees" || i.code == "layer.id_unknown")
+        .map(|i| i.message.as_str())
+        .collect();
+    assert!(disagree.is_empty(), "{disagree:?}");
+    // The check ran: the sample's items carry side ids.
+    assert!(doc.primitives.tracks.iter().any(|t| t.common.layer_id != 0));
+}
+
 #[test]
 fn converted_board_round_trips_and_matches_the_object_list() {
     let doc = PcbDoc::open(sample("simple.PcbDoc")).unwrap();
