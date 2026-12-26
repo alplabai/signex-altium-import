@@ -15,7 +15,10 @@ use crate::report::Report;
 use crate::units::{MM_PER_PT, mm};
 
 const NOTE_NOT_CARRIED: &str = "note imported as a framed text note without its author, \
-     collapsed state, own fill, border and text colours, folded corner or shadow";
+     collapsed state, own fill, border and text colours, folded corner, shadow, or word-wrap and \
+     clip switches";
+const NOTE_TABS: &str = "note text with tabs imported with each tab as a space: tab stops are \
+     not kept";
 
 /// The sheet's paper when its record stores no colour: white.
 const WHITE: u32 = 0x00FF_FFFF;
@@ -30,6 +33,9 @@ pub(super) fn add_notes(
 ) {
     for n in notes {
         sheet.text_notes.push(text_note(n, setup, frame));
+        if n.text.contains('\t') {
+            report.warn_detail("sch.note_tabs", NOTE_TABS, serde_json::json!({}));
+        }
         let detail = serde_json::json!({
             "author": n.author,
             "collapsed": n.collapsed,
@@ -47,21 +53,34 @@ pub(super) fn add_notes(
 }
 
 fn text_note(n: &Note, setup: &SheetSetup, frame: &Frame) -> TextNote {
-    let top_left = altium_format::sch::Pt::new(n.low.x, n.high.y);
+    // Signex moves the box from its anchor by the alignment: the anchor is
+    // the top's left end, middle or right end.
+    let justify_h = alignment(n.alignment);
+    let x = match justify_h {
+        HAlign::Left => n.low.x,
+        HAlign::Center => (n.low.x + n.high.x) / 2.0,
+        HAlign::Right => n.high.x,
+    };
     // A fill the paper does not show reads as a bordered note.
-    let frame_kind = if n.area_color == WHITE {
+    let frame_kind = if n.area_color == setup.paper.unwrap_or(WHITE) {
         NoteFrame::Border
     } else {
         NoteFrame::Filled
     };
+    // Text that is not clipped stays visible: the box grows with it.
+    let size = if n.clip {
+        NoteSize::FixedBox
+    } else {
+        NoteSize::FixedWidth
+    };
     TextNote {
         uuid: Uuid::new_v4(),
         text: typst_escaped(&n.text),
-        position: frame.world(top_left),
+        position: frame.world(altium_format::sch::Pt::new(x, n.high.y)),
         rotation: 0.0,
         font_size: setup.font_size(n.font_id) * MM_PER_PT,
         font_family: None,
-        justify_h: alignment(n.alignment),
+        justify_h,
         justify_v: VAlign::Top,
         locked: false,
         format: TextNoteFormat::Typst,
@@ -69,7 +88,7 @@ fn text_note(n: &Note, setup: &SheetSetup, frame: &Frame) -> TextNote {
             frame: frame_kind,
             border_mm: None,
             padding_mm: mm(n.margin),
-            size: NoteSize::FixedBox,
+            size,
             width_mm: mm(n.high.x - n.low.x),
             height_mm: mm(n.high.y - n.low.y),
         },
@@ -87,25 +106,36 @@ fn alignment(code: i64) -> HAlign {
 }
 
 /// A BGR colour as `#RRGGBB`.
-fn hex(bgr: u32) -> String {
+pub(super) fn hex(bgr: u32) -> String {
     let (r, g, b) = (bgr & 0xFF, (bgr >> 8) & 0xFF, (bgr >> 16) & 0xFF);
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
 /// Plain text as Typst markup that shows it as written: each markup
-/// character is escaped with a backslash, and each line break is a forced
-/// break (`\` at the end of the line), as a bare newline is a space there.
+/// character is escaped with a backslash, each line break is a forced
+/// break (`\` at the end of the line), as a bare newline is a space there,
+/// and spaces Typst would collapse (a line's leading ones and each after
+/// the first of a run) are non-breaking (`~`). A tab is a space.
 pub(crate) fn typst_escaped(text: &str) -> String {
     const SPECIAL: &str = "\\#*_`$<>@[]~/=-+.:'\"";
     let lines: Vec<String> = text
         .split('\n')
         .map(|line| {
             let mut out = String::with_capacity(line.len());
+            // Whether the last character written was a space, or the line
+            // has had nothing yet.
+            let mut after_space = true;
             for c in line.chars() {
+                if c == ' ' || c == '\t' {
+                    out.push(if after_space { '~' } else { ' ' });
+                    after_space = true;
+                    continue;
+                }
                 if SPECIAL.contains(c) {
                     out.push('\\');
                 }
                 out.push(c);
+                after_space = false;
             }
             out
         })
@@ -178,26 +208,65 @@ mod tests {
 
     /// The spec's test (#78): a stored Alignment of 1 is left-aligned,
     /// though one description of the format numbers 1 centre; 0 is centred
-    /// and 2 right.
+    /// and 2 right. The anchor is the top's left end, middle or right end,
+    /// so the box stays on the frame (x 1000 to 3000 mil).
     #[test]
     fn a_stored_alignment_of_1_is_left_aligned() {
-        for (code, want) in [(1, HAlign::Left), (0, HAlign::Center), (2, HAlign::Right)] {
+        let cases = [
+            (1, HAlign::Left, 25.4),
+            (0, HAlign::Center, 50.8),
+            (2, HAlign::Right, 76.2),
+        ];
+        for (code, want, x) in cases {
             let n = Note {
                 alignment: code,
                 ..note()
             };
-            assert_eq!(convert(&n).0.text_notes[0].justify_h, want, "{code}");
+            let t = &convert(&n).0.text_notes[0];
+            assert_eq!((t.justify_h, t.position.x), (want, x), "{code}");
         }
     }
 
-    /// A white fill on the default white paper is a bordered note.
+    /// A fill of the paper's colour is a bordered note: white on the
+    /// default paper, or the sheet's own paper colour.
     #[test]
-    fn a_white_note_is_bordered() {
+    fn a_note_of_the_papers_colour_is_bordered() {
         let n = Note {
             area_color: WHITE,
             ..note()
         };
         assert_eq!(convert(&n).0.text_notes[0].rich.frame, NoteFrame::Border);
+        let mut sheet = SchematicSheet::default();
+        let setup = SheetSetup {
+            paper: Some(15_790_320),
+            ..Default::default()
+        };
+        let frame = Frame { height: 7600.0 };
+        add_notes(
+            &[note()],
+            &setup,
+            &frame,
+            &mut sheet,
+            &mut Report::default(),
+        );
+        assert_eq!(sheet.text_notes[0].rich.frame, NoteFrame::Border);
+    }
+
+    /// Review of #78: spaces Typst would collapse are non-breaking; a note
+    /// with tabs is reported; one that does not clip grows with its text.
+    #[test]
+    fn spaces_tabs_and_unclipped_notes() {
+        assert_eq!(typst_escaped("  a  b\tc"), "~~a ~b c");
+        assert_eq!(typst_escaped("x \n y"), "x \\\n~y");
+        let n = Note {
+            text: "a\tb".into(),
+            clip: false,
+            ..note()
+        };
+        let (sheet, report) = convert(&n);
+        assert_eq!(sheet.text_notes[0].rich.size, NoteSize::FixedWidth);
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        assert_eq!(codes, ["sch.note_tabs", "sch.note_not_carried"]);
     }
 
     #[test]

@@ -11,7 +11,9 @@ use crate::bin::Reader;
 use crate::container::Container;
 use crate::error::{Error, Result};
 use crate::params::Params;
-use crate::sch_directives::{Blanket, Note, ParameterSet, blankets, note, parameter_set};
+use crate::sch_directives::{
+    Blanket, Note, ParameterSet, blankets, note, parameter_set, unowned_parameter,
+};
 use crate::sch_harness::{Harnesses, distance_from_top, harness_type, is_harness_record};
 use crate::sch_shape::shape;
 use crate::sch_stream::{Frame, frames};
@@ -393,6 +395,9 @@ pub struct Component {
     pub params: Params,
     /// Records of a library symbol read with [`Params::ansi_pipe_assumed`].
     pub ansi_pipe_assumed: usize,
+    /// Records of a library symbol this model does not lift, by `RECORD=`
+    /// number: notes, parameter sets and blankets (#78).
+    pub skipped: HashMap<i64, usize>,
 }
 
 impl Component {
@@ -488,6 +493,8 @@ pub struct SheetSetup {
     pub fonts: HashMap<i64, f64>,
     /// The sheet shows metric units (`Display_Unit` odd); missing is imperial.
     pub metric: bool,
+    /// The paper colour (`AreaColor`, BGR); `None` when not stored.
+    pub paper: Option<u32>,
 }
 
 impl SheetSetup {
@@ -547,6 +554,9 @@ pub struct SchDoc {
     pub additional_unreadable: Option<String>,
     /// Records this model does not lift, by `RECORD=` number.
     pub skipped: HashMap<i64, usize>,
+    /// Parameters (41) whose owner keeps none, by the owner's `RECORD=`
+    /// number (-1 when the owner index names no record), #78.
+    pub unowned_parameters: HashMap<i64, usize>,
 }
 
 impl SchDoc {
@@ -609,7 +619,9 @@ impl SchDoc {
             if is_harness_record(rec) {
                 continue; // read by `sch_harness::lift`
             }
-            if p.bool("OwnerIndexAdditionalList") {
+            // A blanket is read by `sch_directives::blankets`, whatever list
+            // its owner is in: counted once.
+            if p.bool("OwnerIndexAdditionalList") && rec != kind::BLANKET {
                 // The owner is in the other list; here its index names an
                 // unrelated record.
                 *doc.skipped.entry(rec).or_default() += 1;
@@ -645,8 +657,12 @@ impl SchDoc {
                         (Some(slot), _) => doc.components[slot].parameters.push(param),
                         (None, Some(slot)) => doc.parameter_sets[slot].children.push(param),
                         _ if owner.is_none() => doc.parameters.push(param),
-                        // Owned by a record this model does not lift.
-                        _ => *doc.skipped.entry(rec).or_default() += 1,
+                        _ => {
+                            let lost = unowned_parameter(&records, owner, &param.name);
+                            if let Some(kind) = lost {
+                                *doc.unowned_parameters.entry(kind).or_default() += 1;
+                            }
+                        }
                     }
                 }
                 kind::PARAMETER_SET => {
@@ -858,7 +874,10 @@ fn section_keys(c: &mut Container) -> Result<HashMap<String, String>> {
 pub fn parse_symbol_stream(data: &[u8]) -> Result<Component> {
     let mut comp: Option<Component> = None;
     let mut in_impl_list = false;
-    for frame in frames(data, "symbol Data")? {
+    // Records of a library symbol this model does not lift (#78), by frame
+    // index: a parameter one of them owns is its, not the symbol's.
+    let mut unlifted: Vec<usize> = Vec::new();
+    for (index, frame) in frames(data, "symbol Data")?.into_iter().enumerate() {
         match frame {
             Frame::Binary(b) => {
                 let pin = Pin::from_binary(&b)?;
@@ -879,6 +898,19 @@ pub fn parse_symbol_stream(data: &[u8]) -> Result<Component> {
                 match rec {
                     kind::PIN => c.pins.push(Pin::from_params(&p)),
                     kind::DESIGNATOR => c.designator = Some(Text::from_params(&p)),
+                    kind::PARAMETER_SET | kind::NOTE | kind::BLANKET => {
+                        unlifted.push(index);
+                        *c.skipped.entry(rec).or_default() += 1;
+                    }
+                    // The symbol's own parameters name no owner (or 0). One
+                    // that names another record is that record's: dropped
+                    // with it, or counted when that record is not one.
+                    kind::PARAMETER if p.i64("OwnerIndex").is_some_and(|o| o > 0) => {
+                        let owner = p.i64("OwnerIndex").and_then(|o| usize::try_from(o).ok());
+                        if !owner.is_some_and(|o| unlifted.contains(&o)) {
+                            *c.skipped.entry(rec).or_default() += 1;
+                        }
+                    }
                     kind::PARAMETER => c.parameters.push(Parameter {
                         name: p.string("Name"),
                         text: Text::from_params(&p),
@@ -976,6 +1008,7 @@ fn sheet_setup(p: &Params) -> SheetSetup {
         custom,
         fonts,
         metric: p.i64("Display_Unit").is_some_and(|u| u % 2 != 0),
+        paper: p.i64("AreaColor").and_then(|c| u32::try_from(c).ok()),
     }
 }
 

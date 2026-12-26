@@ -28,6 +28,7 @@ use crate::sheet_text;
 use crate::units::{MM_PER_PT, deg, mm};
 
 mod blankets;
+mod diff_pairs;
 mod directives;
 mod graphics;
 mod notes;
@@ -188,6 +189,14 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
                 format!("{what} not imported"),
                 serde_json::json!({ "record": kind }),
             );
+        }
+    }
+    // Parameters whose owner keeps none (#78), by the owner's type.
+    for (owner, n) in &doc.unowned_parameters {
+        let detail = serde_json::json!({ "record": 41, "owner_record": owner });
+        let message = format!("parameter of a record of type {owner} not imported");
+        for _ in 0..*n {
+            report.warn_detail("sch.record_dropped", message.clone(), detail.clone());
         }
     }
     sheet

@@ -9,6 +9,7 @@ use signex_types::schematic::SchDirective;
 use uuid::Uuid;
 
 use super::Frame;
+use super::notes::hex;
 use crate::report::Report;
 
 const OUTLINE_BOUNDING_BOX: &str = "blanket outline that is not a rectangle imported as its \
@@ -46,8 +47,8 @@ pub(super) fn convert_blankets<'a>(
             report.warn_detail("sch.blanket_bounding_box", OUTLINE_BOUNDING_BOX, detail);
         }
         let detail = serde_json::json!({
-            "color": b.color,
-            "fill": b.area_color,
+            "color": hex(b.color),
+            "fill": hex(b.area_color),
             "line_style": b.line_style,
             "collapsed": b.collapsed,
         });

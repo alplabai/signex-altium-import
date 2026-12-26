@@ -174,6 +174,23 @@ fn blanket(p: &Params) -> Blanket {
     }
 }
 
+/// The `RECORD=` number of the owner of a parameter `name` that neither a
+/// component nor a parameter set holds, when its value is lost: `None` for
+/// a pin's `PinUniqueId`, the pin's identity in the source, as a record's
+/// `UniqueID` is (#78). -1 when `owner` names no record of `records`.
+pub(crate) fn unowned_parameter(
+    records: &[Frame],
+    owner: Option<usize>,
+    name: &str,
+) -> Option<i64> {
+    let kind = match owner.and_then(|o| records.get(o)) {
+        Some(Frame::Text(p)) => p.i64("RECORD").unwrap_or(-1),
+        _ => -1,
+    };
+    let identity = kind == crate::sch::kind::PIN && name.eq_ignore_ascii_case("PinUniqueId");
+    (!identity).then_some(kind)
+}
+
 /// The blankets of both lists (each without its header frame).
 pub(crate) fn blankets(main: &[Frame], additional: &[Frame]) -> Vec<Blanket> {
     let text = |f: &Frame| match f {

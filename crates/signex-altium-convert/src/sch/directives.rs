@@ -1,19 +1,19 @@
 //! Schematic parameter sets (`RECORD=43`, #78): each set becomes a
 //! directive at its foot. A pair set (`DifferentialPair=True`) becomes a
-//! Differential Pair; the source puts one on each half of a pair, and
-//! Signex lists a pair once per directive, so the two are merged into one
-//! at the positive half's set. A set with a `ClassName` becomes a Net
-//! Parameters directive, or, on a blanket's outline, gives the blanket its
-//! class (inferred: nothing in the file links them). Design note:
-//! `docs/CONVERSION.md`, "Parameter sets".
+//! Differential Pair (`diff_pairs`). A set with a `ClassName` becomes a Net
+//! Parameters directive, or, on a blanket's outline and on no wire, gives
+//! the blanket its class (inferred: nothing in the file links them).
+//! Design note: `docs/CONVERSION.md`, "Notes, parameter sets and blankets".
 
-use altium_format::sch::{Pt, SchDoc};
+use altium_format::sch::SchDoc;
 use altium_format::sch_directives::ParameterSet;
-use signex_types::schematic::{Point, SchDirective, diff_pair_halves};
+use signex_types::schematic::{Point, SchDirective};
 use uuid::Uuid;
 
 use super::Frame;
 use super::blankets::{Placed, convert_blankets, on_outline};
+use super::diff_pairs::{on_run, pair_directives, xy};
+use super::notes::hex;
 use crate::report::Report;
 
 const SET_NOT_CARRIED: &str = "parameter set imported as a directive without its flag's \
@@ -23,17 +23,8 @@ const COMP_CLASS_DROPPED: &str = "component class parameter of a parameter set n
 const UNKNOWN_DROPPED: &str = "parameter of a parameter set with a name no directive reads \
      not imported";
 const VISIBLE_DROPPED: &str = "visible parameter text of a parameter set not drawn";
-const PAIR_MERGED: &str = "differential pair set on the other half of a pair merged into the \
-     pair's one directive";
-const PAIR_CLASS_MISMATCH: &str = "the two sets of a differential pair name different pair \
-     classes: the positive half's is kept";
 const BLANKET_CLASS_INFERRED: &str = "net class of a parameter set on a blanket's outline given \
      to the blanket: inferred from where the set stands";
-
-/// The two sets of a pair stand this close in the source (100 mil); a
-/// pair set with no named net is paired with the nearest such set within
-/// this distance, in mils.
-const PAIR_REACH_MILS: f64 = 300.0;
 
 /// Add `doc`'s blankets and parameter sets to `directives`, in that order.
 pub(super) fn add_directives(
@@ -49,18 +40,19 @@ pub(super) fn add_directives(
         report_set(set, report);
         let class = child_text(set, "ClassName");
         let pair_class = child_text(set, "DifferentialPairClassName");
-        let on_blanket =
-            (blankets.iter_mut()).find(|b| on_outline(&b.source.outline, set.location));
-        // A class on a blanket's outline is the blanket's; the set itself
-        // is then not a directive of its own.
-        let (class, took) = match (class, on_blanket) {
-            (Some(class), Some(blanket)) => {
-                give_class(blanket, &class, report);
-                (None, true)
-            }
-            (class, _) => (class, false),
-        };
         let position = frame.world(set.location);
+        // A class set on a blanket's outline, and on no wire, gives the
+        // blanket its class and is then not a directive of its own. A
+        // blanket that has a class already leaves the set as it is.
+        let on_wire = doc.wires.iter().any(|run| on_run(run, set.location));
+        let on_blanket = (blankets.iter_mut())
+            .filter(|_| !on_wire)
+            .find(|b| on_outline(&b.source.outline, set.location));
+        let took = match (&class, on_blanket) {
+            (Some(class), Some(blanket)) => give_class(blanket, class, position, report),
+            _ => false,
+        };
+        let class = if took { None } else { class };
         if set.is_diff_pair() {
             pairs.push(i);
             if let Some(net_class) = class {
@@ -70,20 +62,35 @@ pub(super) fn add_directives(
             flags.push((i, net_parameters(position, class, pair_class)));
         }
     }
-    flags.extend(merged_pairs(doc, &pairs, frame, report));
+    flags.extend(pair_directives(doc, &pairs, frame, report));
     flags.sort_by_key(|(i, _)| *i);
     directives.extend(blankets.into_iter().map(|b| b.directive));
     directives.extend(flags.into_iter().map(|(_, d)| d));
 }
 
-fn give_class(blanket: &mut Placed<'_>, class: &str, report: &mut Report) {
-    if let SchDirective::Blanket { net_class, .. } = &mut blanket.directive
-        && net_class.is_none()
-    {
-        *net_class = Some(class.to_string());
-        let detail = serde_json::json!({ "class": class });
-        report.warn_detail("sch.blanket_class_inferred", BLANKET_CLASS_INFERRED, detail);
+/// Give `blanket` net class `class` from a set at `at`; `false` when it
+/// has one already.
+fn give_class(blanket: &mut Placed<'_>, class: &str, at: Point, report: &mut Report) -> bool {
+    let SchDirective::Blanket {
+        net_class,
+        start,
+        end,
+        ..
+    } = &mut blanket.directive
+    else {
+        return false;
+    };
+    if net_class.is_some() {
+        return false;
     }
+    *net_class = Some(class.to_string());
+    let detail = serde_json::json!({
+        "class": class,
+        "position": xy(at),
+        "blanket": [xy(*start), xy(*end)],
+    });
+    report.warn_detail("sch.blanket_class_inferred", BLANKET_CLASS_INFERRED, detail);
+    true
 }
 
 fn net_parameters(
@@ -102,7 +109,7 @@ fn net_parameters(
 }
 
 /// The trimmed text of `set`'s first child `name`, when not blank.
-fn child_text(set: &ParameterSet, name: &str) -> Option<String> {
+pub(super) fn child_text(set: &ParameterSet, name: &str) -> Option<String> {
     let text = set.child(name)?.text.text.trim();
     (!text.is_empty()).then(|| text.to_string())
 }
@@ -113,7 +120,7 @@ fn report_set(set: &ParameterSet, report: &mut Report) {
         "name": set.name,
         "orientation": set.orientation,
         "style": if set.style == 1 { "tiny" } else { "large" },
-        "color": set.color,
+        "color": hex(set.color),
     });
     report.warn_detail("sch.directive_not_carried", SET_NOT_CARRIED, detail);
     for child in &set.children {
@@ -134,119 +141,9 @@ fn report_set(set: &ParameterSet, report: &mut Report) {
     }
 }
 
-/// One Differential Pair directive per pair of the pair sets `pairs`
-/// (indexes into `doc.parameter_sets`), keyed by the kept set's index.
-fn merged_pairs(
-    doc: &SchDoc,
-    pairs: &[usize],
-    frame: &Frame,
-    report: &mut Report,
-) -> Vec<(usize, SchDirective)> {
-    let sets = &doc.parameter_sets;
-    let nets: Vec<Option<String>> = (pairs.iter())
-        .map(|&i| net_at(doc, sets[i].location))
-        .collect();
-    let mut out = Vec::new();
-    for group in pair_groups(doc, pairs, &nets) {
-        // The positive half's set, else the first in record order.
-        let positive = |&(_, k): &(usize, usize)| {
-            nets[k]
-                .as_deref()
-                .is_some_and(|n| diff_pair_halves(n, true).is_some_and(|h| h.positive == n))
-        };
-        let kept = group.iter().copied().find(positive).unwrap_or(group[0]);
-        let (i, _) = kept;
-        let mut class = child_text(&sets[i], "DifferentialPairClassName");
-        for &(j, _) in group.iter().filter(|&&m| m != kept) {
-            let detail = serde_json::json!({
-                "kept": xy(frame.world(sets[i].location)),
-                "merged": xy(frame.world(sets[j].location)),
-            });
-            report.warn_detail("sch.diff_pair_merged", PAIR_MERGED, detail);
-            let other = child_text(&sets[j], "DifferentialPairClassName");
-            match (&class, other) {
-                (Some(kept), Some(dropped)) if *kept != dropped => {
-                    let detail = serde_json::json!({ "kept": kept, "dropped": dropped });
-                    report.warn_detail("sch.diff_pair_class_mismatch", PAIR_CLASS_MISMATCH, detail);
-                }
-                (None, Some(named)) => class = Some(named),
-                _ => {}
-            }
-        }
-        let directive = SchDirective::DiffPair {
-            uuid: Uuid::new_v4(),
-            position: frame.world(sets[i].location),
-            class,
-        };
-        out.push((i, directive));
-    }
-    out
-}
-
-fn xy(p: Point) -> [f64; 2] {
-    [p.x, p.y]
-}
-
-/// The pair sets grouped into pairs, each member as (set index, place in
-/// `pairs`): sets whose nets are the two halves of one pair, then the rest
-/// each with the nearest unpaired one within [`PAIR_REACH_MILS`], in record
-/// order. A set with no partner is a group of its own.
-fn pair_groups(doc: &SchDoc, pairs: &[usize], nets: &[Option<String>]) -> Vec<Vec<(usize, usize)>> {
-    let mut groups: Vec<Vec<(usize, usize)>> = Vec::new();
-    let mut by_name: Vec<(String, usize)> = Vec::new();
-    let mut loose: Vec<(usize, usize)> = Vec::new();
-    for (k, &i) in pairs.iter().enumerate() {
-        let name = nets[k]
-            .as_deref()
-            .and_then(|n| diff_pair_halves(n, true))
-            .map(|h| h.name);
-        match name {
-            Some(name) => match by_name.iter().find(|(n, _)| *n == name) {
-                Some(&(_, g)) => groups[g].push((i, k)),
-                None => {
-                    by_name.push((name, groups.len()));
-                    groups.push(vec![(i, k)]);
-                }
-            },
-            None => loose.push((i, k)),
-        }
-    }
-    let at = |i: usize| doc.parameter_sets[i].location;
-    while !loose.is_empty() {
-        let first = loose.remove(0);
-        let near = (loose.iter().enumerate())
-            .map(|(n, &(j, _))| (n, gap(at(first.0), at(j))))
-            .filter(|&(_, d)| d <= PAIR_REACH_MILS)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(n, _)| n);
-        let mut group = vec![first];
-        group.extend(near.map(|n| loose.remove(n)));
-        groups.push(group);
-    }
-    groups
-}
-
-fn gap(a: Pt, b: Pt) -> f64 {
-    (a.x - b.x).hypot(a.y - b.y)
-}
-
-/// The net name at `p`: the text of a net label on the wire run `p` lies
-/// on; `None` when no run or no label there names it.
-fn net_at(doc: &SchDoc, p: Pt) -> Option<String> {
-    let run = doc.wires.iter().find(|run| on_run(run, p))?;
-    let label = doc.net_labels.iter().find(|l| on_run(run, l.location))?;
-    Some(label.text.trim().to_string()).filter(|t| !t.is_empty())
-}
-
-/// Whether `p` lies on one of the run's segments (a two-point outline is
-/// its segment).
-fn on_run(run: &[Pt], p: Pt) -> bool {
-    run.windows(2).any(|s| on_outline(&[s[0], s[1]], p))
-}
-
 #[cfg(test)]
 mod tests {
-    use altium_format::sch::{Parameter, Text};
+    use altium_format::sch::{Parameter, Pt, Text};
     use altium_format::sch_directives::Blanket;
 
     use super::*;
@@ -365,27 +262,62 @@ mod tests {
         );
     }
 
-    /// With no net names the halves cannot be told: the first set in
-    /// record order is kept; a pair set with no partner near is its own.
-    #[test]
-    fn unnamed_pairs_keep_the_first_set() {
-        let sets = vec![
-            pair_set((500.0, 400.0), None),
-            pair_set((500.0, 500.0), Some("USB0")),
-            pair_set((5000.0, 5000.0), None),
-        ];
-        let (out, report) = convert(&doc(&[], sets));
-        let positions: Vec<(f64, Option<&str>)> = (out.iter())
+    /// Four lanes at y = 0, 100, 200 and 300 with a pair set each, in the
+    /// record order D0_N, D1_P, D0_P, D1_N; with `labelled`, each lane's
+    /// net is named, lane 0's by a label on a stub wire that meets it.
+    fn four_lanes(labelled: bool) -> SchDoc {
+        let lanes = [0.0, 100.0, 200.0, 300.0];
+        let mut doc = SchDoc {
+            wires: (lanes.iter())
+                .map(|&y| vec![Pt::new(0.0, y), Pt::new(1000.0, y)])
+                .collect(),
+            parameter_sets: lanes.iter().map(|&y| pair_set((500.0, y), None)).collect(),
+            ..Default::default()
+        };
+        if labelled {
+            doc.wires
+                .push(vec![Pt::new(800.0, 0.0), Pt::new(800.0, -50.0)]);
+            let names = [("D0_N", 800.0, -50.0), ("D1_P", 100.0, 100.0)];
+            let more = [("D0_P", 100.0, 200.0), ("D1_N", 100.0, 300.0)];
+            for (text, x, y) in names.into_iter().chain(more) {
+                doc.net_labels.push(Text {
+                    text: text.into(),
+                    location: Pt::new(x, y),
+                    ..Default::default()
+                });
+            }
+        }
+        doc
+    }
+
+    fn pair_places(out: &[SchDirective]) -> Vec<f64> {
+        (out.iter())
             .map(|d| match d {
-                SchDirective::DiffPair {
-                    position, class, ..
-                } => (position.y, class.as_deref()),
+                SchDirective::DiffPair { position, .. } => position.y,
                 other => panic!("{other:?}"),
             })
-            .collect();
-        // The first keeps its place and takes the other's class.
-        assert_eq!(positions, [(15.24, Some("USB0")), (-101.6, None)]);
-        assert_eq!(details(&report, "sch.diff_pair_merged").len(), 1);
+            .collect()
+    }
+
+    /// Review of #78: with no net names the halves cannot be told, so no
+    /// set is merged: four lanes give four pairs, each reported, and no
+    /// lane's pair is lost to a wrong merge.
+    #[test]
+    fn unnamed_pair_sets_each_stay_a_directive() {
+        let (out, report) = convert(&four_lanes(false));
+        assert_eq!(pair_places(&out), [25.4, 22.86, 20.32, 17.78]);
+        assert!(details(&report, "sch.diff_pair_merged").is_empty());
+        assert_eq!(details(&report, "sch.diff_pair_unmerged").len(), 4);
+    }
+
+    /// The same lanes named, lane 0 through a stub wire that meets it: two
+    /// pairs, each at its positive half's set (D1_P, D0_P).
+    #[test]
+    fn named_pair_sets_merge_by_their_connected_nets() {
+        let (out, report) = convert(&four_lanes(true));
+        assert_eq!(pair_places(&out), [22.86, 20.32]);
+        assert_eq!(details(&report, "sch.diff_pair_merged").len(), 2);
+        assert!(details(&report, "sch.diff_pair_unmerged").is_empty());
     }
 
     /// A class set on a wire is a Net Parameters directive; a pair set
@@ -419,17 +351,13 @@ mod tests {
         );
     }
 
-    /// A class set on a blanket's outline gives the blanket its class,
-    /// reported as inferred, and is no directive of its own.
-    #[test]
-    fn a_class_set_on_a_blanket_edge_classes_the_blanket() {
-        let mut d = doc(
-            &[],
-            vec![set(
-                (300.0, 800.0),
-                vec![child("ClassName", "CLASS_RAM", true)],
-            )],
-        );
+    /// A sheet with a blanket over (100, 600)-(500, 800) and class sets at
+    /// `sets`, each (x, y, class).
+    fn blanket_sheet(sets: &[(f64, f64, &str)]) -> SchDoc {
+        let sets = (sets.iter())
+            .map(|&(x, y, class)| set((x, y), vec![child("ClassName", class, true)]))
+            .collect();
+        let mut d = doc(&[], sets);
         let square = [
             (100.0, 800.0),
             (500.0, 800.0),
@@ -440,12 +368,55 @@ mod tests {
             outline: square.iter().map(|&(x, y)| Pt::new(x, y)).collect(),
             ..Default::default()
         });
-        let (out, report) = convert(&d);
+        d
+    }
+
+    /// A class set on a blanket's outline gives the blanket its class,
+    /// reported as inferred with the set's place and the blanket's box, and
+    /// is no directive of its own.
+    #[test]
+    fn a_class_set_on_a_blanket_edge_classes_the_blanket() {
+        let (out, report) = convert(&blanket_sheet(&[(300.0, 800.0, "CLASS_RAM")]));
         let [blanket] = out.as_slice() else {
             panic!("{out:?}")
         };
         assert_eq!(blanket.net_class(), Some("CLASS_RAM"));
         let inferred = details(&report, "sch.blanket_class_inferred");
-        assert_eq!(inferred, [serde_json::json!({ "class": "CLASS_RAM" })]);
+        let want = serde_json::json!({
+            "class": "CLASS_RAM",
+            "position": [7.62, 5.08],
+            "blanket": [[2.54, 5.08], [12.7, 10.16]],
+        });
+        assert_eq!(inferred, [want]);
+    }
+
+    /// Review of #78: a second class set on a blanket that has a class is
+    /// kept as a Net Parameters directive, not lost.
+    #[test]
+    fn a_second_class_set_on_a_classed_blanket_stays_a_directive() {
+        let sheet = blanket_sheet(&[(300.0, 800.0, "A"), (100.0, 700.0, "B")]);
+        let (out, report) = convert(&sheet);
+        let kinds: Vec<_> = out.iter().map(|d| (d.kind(), d.net_class())).collect();
+        use signex_types::schematic::DirectiveKind as K;
+        assert_eq!(
+            kinds,
+            [(K::Blanket, Some("A")), (K::NetParameters, Some("B"))]
+        );
+        assert_eq!(details(&report, "sch.blanket_class_inferred").len(), 1);
+    }
+
+    /// Review of #78: a class set on a blanket's outline that also stands
+    /// on a wire marks that wire's net: no inference.
+    #[test]
+    fn a_class_set_on_a_wire_does_not_class_the_blanket() {
+        let mut sheet = blanket_sheet(&[(300.0, 800.0, "A")]);
+        sheet
+            .wires
+            .push(vec![Pt::new(0.0, 800.0), Pt::new(1000.0, 800.0)]);
+        let (out, report) = convert(&sheet);
+        let kinds: Vec<_> = out.iter().map(|d| (d.kind(), d.net_class())).collect();
+        use signex_types::schematic::DirectiveKind as K;
+        assert_eq!(kinds, [(K::Blanket, None), (K::NetParameters, Some("A"))]);
+        assert!(details(&report, "sch.blanket_class_inferred").is_empty());
     }
 }

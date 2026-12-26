@@ -76,6 +76,10 @@ fn parameter_sets_own_their_parameters_and_notes_and_blankets_are_read() {
         "|RECORD=41|OwnerIndex=1|IndexInSheet=1|Name=DifferentialPairClassName|Text=USB0|IsHidden=T|",
         "|RECORD=41|OwnerIndex=0|Name=Orphan|Text=X|",
         "|RECORD=209|Location.X=10|Location.Y=10|Corner.X=50|Corner.Y=30|Text=Look~1here|Author=Author|",
+        "|RECORD=1|LibReference=X|",
+        "|RECORD=2|OwnerIndex=6|Name=A|",
+        "|RECORD=41|OwnerIndex=7|Name=PinUniqueId|Text=ABCDEFGH|",
+        "|RECORD=41|OwnerIndex=7|Name=Other|Text=Y|",
     ]);
     let extra = stream(&[
         "|RECORD=225|LocationCount=4|X1=10|Y1=10|X2=50|Y2=10|X3=50|Y3=40|X4=10|Y4=40|Location.X=10|Location.Y=10|Corner.X=50|Corner.Y=40|LineStyle=1|",
@@ -91,12 +95,17 @@ fn parameter_sets_own_their_parameters_and_notes_and_blankets_are_read() {
     assert!(set.is_diff_pair());
     let class = set.child("differentialpairclassname").expect("class");
     assert_eq!(class.text.text, "USB0");
-    assert_eq!(doc.skipped.get(&41), Some(&1));
+    // The sheet's parameter and the pin's second one are counted by their
+    // owner's type; a pin's PinUniqueId is its identity, not a loss.
+    let unowned = &doc.unowned_parameters;
+    assert_eq!((unowned.get(&31), unowned.get(&2)), (Some(&1), Some(&1)));
+    assert_eq!(unowned.len(), 2, "{unowned:?}");
+    assert!(!doc.skipped.contains_key(&41));
     assert_eq!(doc.notes[0].text, "Look\nhere");
     assert_eq!(doc.blankets[0].outline.len(), 4);
     assert_eq!(doc.blankets[0].line_style, 1);
-    assert!(doc.skipped.get(&43).is_none() && doc.skipped.get(&209).is_none());
-    assert!(doc.skipped.get(&225).is_none(), "{:?}", doc.skipped);
+    assert!(!doc.skipped.contains_key(&43) && !doc.skipped.contains_key(&209));
+    assert!(!doc.skipped.contains_key(&225), "{:?}", doc.skipped);
 }
 
 #[test]
