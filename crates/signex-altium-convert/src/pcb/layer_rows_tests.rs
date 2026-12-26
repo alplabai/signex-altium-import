@@ -1,7 +1,7 @@
 //! Signex #3133: a converted board lists its mechanical layers in its layer
 //! table, after the copper, so Signex counts them as the board's.
 
-use altium_format::pcb::{self as apcb, Layer, PcbDoc};
+use altium_format::pcb::{self as apcb, Layer, LayerKind, PcbDoc};
 use altium_format::sch::Pt;
 
 use crate::pcb::convert;
@@ -76,6 +76,28 @@ fn a_layer_named_by_its_user_is_listed_unused() {
     let doc = board_with(params, &[]);
     let names: Vec<String> = rows(&doc).into_iter().map(|r| r.1).collect();
     assert_eq!(names, ["TopCopper", "BottomCopper", "Mechanical10"]);
+}
+
+/// A layer named in its user's words is not listed when the layer-kind
+/// table makes it a courtyard or assembly layer: it is a technical layer
+/// here, as a layer named so is.
+#[test]
+fn the_kind_table_keeps_a_custom_named_layer_out() {
+    let params = "|LAYER66NAME=Glue Notes|LAYER67NAME=Paper Notes|LAYER68NAME=Kept Notes|";
+    let mut doc = board_with(params, &[]);
+    doc.layer_kinds.insert(Layer(66), LayerKind::CourtyardTop);
+    doc.layer_kinds.insert(Layer(67), LayerKind::AssemblyBottom);
+    let names: Vec<String> = rows(&doc).into_iter().map(|r| r.1).collect();
+    assert_eq!(names, ["TopCopper", "BottomCopper", "Mechanical12"]);
+}
+
+/// A layer named as an assembly layer is the board's fab layer, not a row.
+#[test]
+fn an_assembly_named_layer_is_not_listed() {
+    let params = "|LAYER59NAME=Top Assembly|LAYER61NAME=Bottom Assembly|";
+    let doc = board_with(params, &[]);
+    let names: Vec<String> = rows(&doc).into_iter().map(|r| r.1).collect();
+    assert_eq!(names, ["TopCopper", "BottomCopper"]);
 }
 
 /// A footprint graphic on a mechanical layer lists the layer too, so Signex
