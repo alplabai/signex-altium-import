@@ -568,16 +568,51 @@ leading `=` or a quoted `'All'` does not read).
   where the evaluation reaches it. A pad answers its net's name (a blank
   one is unknown), its component's designator and footprint name (a free
   pad has none; a blank designator never matches, a blank footprint name
-  is unknown), and its layer's copper class and position. `OnLayer`,
-  `InNetClass(x)`, `InComponentClass(x)`, `InPadClass(x)`, `IsTestpoint`,
-  `IsFabTestpoint` and `IsAssyTestpoint` are in the subset but no pad fact
-  answers them yet: they skip where reached. `InRegion`,
-  `InRegionAbsolute` and `WithinRoom` are outside the subset.
+  is unknown), its layer's copper class and position, and the classes
+  that hold its net, component and pad (#55, "Classes" below).
+  `OnLayer`, `IsTestpoint`, `IsFabTestpoint` and `IsAssyTestpoint` are in
+  the subset but no pad fact answers them yet: they skip where reached.
+  `InRegion`, `InRegionAbsolute` and `WithinRoom` are outside the subset.
+
+**Classes.** `Classes6/Data` holds the board's object classes (#55), as
+`[u32 len][params]` records (its `Header` holds their count). Keys
+compare case-insensitively and a repeated key keeps its first value.
+`NAME` is the class name, not trimmed; `KIND` the kind (0 net, the value
+when missing or not a number; 1 component; 3 pad; other codes are kept
+by number and not read); `M0`, `M1`, … the members in order, up to the
+first missing index (`MEMBERCOUNT` is not read): net names, designators,
+or `<designator>-<pad>` (`U1-1`). `SUPERCLASS`, trimmed, `TRUE` (any
+case) marks a built-in class (All Nets, All Components, All Pads, …),
+recognised by that flag, not by its name, which holds every object of
+its kind and has no members. `ENABLED` is not read: a disabled class
+counts. Members are object names, never other classes. A class with no
+name is left out (`pcb.class_unnamed`); a stream that does not read
+leaves every class fact unknown (`pcb.classes_unread`). The signal and
+net-group class families live in other streams and are not read.
+
+`InNetClass(x)`, `InComponentClass(x)` and `InPadClass(x)` take one
+quoted name, compared ASCII-folded and exact (no wildcards); a class
+the board does not have gives false. A net class holds a pad whose
+net is a member (a pad with no net, or a blank net name: false); a
+component class holds its component's designator (a free pad: false;
+a blank designator: unknown); a pad class holds `<designator>-<pad>`
+(a free pad or a blank designator: unknown; a via: false). A net or
+component the board does not list leaves its classes unknown.
+
+- **Open:** a component class with no members that is not built-in is
+  read as one whose members the original tool computes (the top-side,
+  bottom-side, inside- and outside-board classes); no marker key for
+  them was found. Its members are unknown: a rule it scopes is skipped.
+- **Open:** `InComponentClass` is evaluated by designator, our choice.
+- **Open:** how a free pad is named for a pad class was not found.
+- **Open:** the names of kind codes 5, 8 and 9.
+- **Open:** whether a disabled class should count (it does), and whether
+  names should be trimmed (they are not).
 
 - **Open:** which layer names a pad has for `OnLayer`; until known, every
   `OnLayer` skips.
-- **Open:** that the class predicates take one argument and the testpoint
-  ones none is the conversion's choice, not read from a sample.
+- **Open:** that the testpoint predicates take no argument is the
+  conversion's choice, not read from a sample.
 - **Open:** no file yet shows how `X and Net = 'GND'` is meant; it is read
   by the precedence above, so the rule is skipped.
 - **Open:** the paste default where no rule matches (0) is not confirmed.

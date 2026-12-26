@@ -520,7 +520,7 @@ mod tests {
             &[
                 "|SCOPE1EXPRESSION=All|PRIORITY=2|PERCENT=25",
                 // No pad fact answers it (#50): the pad's rule is not known.
-                "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=0mil",
+                "|SCOPE1EXPRESSION=IsTestpoint|PRIORITY=1|EXPANSION=0mil",
             ],
             false,
         );
@@ -571,7 +571,7 @@ mod tests {
             40.0,
             &[
                 "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=-99999mil",
-                "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=0mil",
+                "|SCOPE1EXPRESSION=IsTestpoint|PRIORITY=1|EXPANSION=0mil",
             ],
             false,
         );

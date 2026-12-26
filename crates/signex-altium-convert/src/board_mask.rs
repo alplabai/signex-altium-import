@@ -223,6 +223,8 @@ pub(crate) fn mask_rule(doc: &PcbDoc, report: &mut Report) -> BoardRules {
             serde_json::json!({ "error": doc.rules.error }),
         );
     }
+    // The classes the scopes read (#55).
+    crate::rule_scope::report_classes(doc, report);
     let rules = &doc.rules.rules;
     let mut read = BoardRules {
         solder: board_rule(
@@ -924,7 +926,7 @@ mod tests {
                 // A scope no pad fact answers (#50): the rule that covers
                 // each pad is not known, so the saved values are taken.
                 rule(
-                    "|RULEKIND=SolderMaskExpansion|SCOPE1EXPRESSION=InNetClass('X')\
+                    "|RULEKIND=SolderMaskExpansion|SCOPE1EXPRESSION=IsTestpoint\
                      |SCOPE2EXPRESSION=All|ENABLED=TRUE|PRIORITY=1|EXPANSION=1mil",
                 ),
             ],
@@ -1149,7 +1151,7 @@ mod tests {
                 )),
                 // A scope no pad fact answers (#50): the rule is not known.
                 rule(
-                    "|RULEKIND=PasteMaskExpansion|SCOPE1EXPRESSION=InNetClass('X')\
+                    "|RULEKIND=PasteMaskExpansion|SCOPE1EXPRESSION=IsTestpoint\
                      |SCOPE2EXPRESSION=All|ENABLED=TRUE|PRIORITY=1|EXPANSION=-2mil",
                 ),
             ],

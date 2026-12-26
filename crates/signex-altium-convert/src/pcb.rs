@@ -2147,7 +2147,7 @@ pub(crate) mod tests {
         doc.rules.rules = [
             "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil",
             // No pad fact answers it (#50): the pads' rule is not known.
-            "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=-20mil",
+            "|SCOPE1EXPRESSION=IsTestpoint|PRIORITY=1|EXPANSION=-20mil",
         ]
         .iter()
         .map(|r| altium_format::pcb_rules::Rule {
@@ -2223,7 +2223,7 @@ pub(crate) mod tests {
         doc.rules.rules = [
             "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=4mil",
             // No pad fact answers it (#50): the saved values are taken.
-            "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=-20mil",
+            "|SCOPE1EXPRESSION=IsTestpoint|PRIORITY=1|EXPANSION=-20mil",
         ]
         .iter()
         .map(|r| altium_format::pcb_rules::Rule {

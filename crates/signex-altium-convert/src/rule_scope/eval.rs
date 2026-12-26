@@ -12,6 +12,9 @@ pub(crate) struct PadFacts {
     /// not known (blank, or a net the board does not list).
     pub(crate) net: Option<Option<String>>,
     pub(crate) owner: Owner,
+    /// The net, component and pad classes the pad's objects are in, by
+    /// [`ClassKind`]; `None` where they cannot be known (#55).
+    pub(crate) classes: [Option<ClassFact>; 3],
     /// The copper class of the pad's layer; `None` when it cannot be classed.
     pub(crate) class: Option<LayerClass>,
     pub(crate) position: Position,
@@ -68,6 +71,24 @@ pub(crate) enum Bare {
     OnCopper,
 }
 
+/// The kind of a class predicate (#55), and its place in
+/// [`PadFacts::classes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClassKind {
+    Net = 0,
+    Component = 1,
+    Pad = 2,
+}
+
+/// The classes of one kind a pad's object is in: the folded names of the
+/// classes that hold it, and of those whose members are not known (a
+/// computed component class).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ClassFact {
+    pub(crate) holding: Vec<String>,
+    pub(crate) unknown: Vec<String>,
+}
+
 /// A predicate of one name argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Of {
@@ -90,9 +111,12 @@ pub(crate) enum Scope {
     Bare(Bare),
     /// Matches when any argument matches.
     Of(Of, Vec<Arg>),
-    /// A name in the subset that no pad fact answers here (`OnLayer`, the
-    /// classes, testpoints): it skips when reached.
+    /// A name in the subset that no pad fact answers here (`OnLayer`,
+    /// testpoints): it skips when reached.
     Unresolved(&'static str),
+    /// The pad's net, component or pad is in the class of this folded
+    /// name (#55).
+    Class(ClassKind, String),
     Not(Box<Scope>),
     And(Box<Scope>, Box<Scope>),
     Or(Box<Scope>, Box<Scope>),
@@ -126,7 +150,14 @@ const UNRESOLVED_BARE: [&str; 3] = ["istestpoint", "isfabtestpoint", "isassytest
 
 /// One-argument calls in the subset that no pad fact answers here. That
 /// each takes one argument is our reading, `docs/FORMAT_NOTES.md`.
-const UNRESOLVED_CALLS: [&str; 4] = ["onlayer", "innetclass", "incomponentclass", "inpadclass"];
+const UNRESOLVED_CALLS: [&str; 1] = ["onlayer"];
+
+/// The class calls (#55), each of one quoted argument.
+const CLASS_CALLS: [(&str, ClassKind); 3] = [
+    ("innetclass", ClassKind::Net),
+    ("incomponentclass", ClassKind::Component),
+    ("inpadclass", ClassKind::Pad),
+];
 
 /// Names a comparison reads; never an unquoted argument.
 const PROPERTIES: [&str; 5] = ["net", "layer", "component", "name", "objectkind"];
@@ -179,19 +210,23 @@ fn call(n: &str, args: &[Expr]) -> Result<Scope, Unsupported> {
         "incomponent" => Of::Component,
         "hasfootprint" => Of::Footprint,
         _ => {
-            if let Some(u) = UNRESOLVED_CALLS.iter().find(|u| **u == folded) {
-                if args.len() != 1 {
-                    return Err(format!("{n} with {} argument(s)", args.len()));
-                }
-                // Only InNet, InComponent and HasFootprint take an unquoted
-                // name; these take a quoted one.
-                if !matches!(args[0], Expr::Str { .. }) {
-                    return Err(format!("an unquoted argument of {n}"));
-                }
-                argument(n, &args[0])?;
-                return Ok(Scope::Unresolved(u));
+            let class = CLASS_CALLS.iter().find(|(c, _)| *c == folded);
+            let class = class.map(|(_, k)| *k);
+            let unresolved = UNRESOLVED_CALLS.iter().find(|u| **u == folded);
+            let make: Box<dyn Fn(String) -> Scope> = match (class, unresolved) {
+                (Some(kind), _) => Box::new(move |name| Scope::Class(kind, name)),
+                (None, Some(u)) => Box::new(move |_| Scope::Unresolved(u)),
+                (None, None) => return Err(format!("the call {n}")),
+            };
+            if args.len() != 1 {
+                return Err(format!("{n} with {} argument(s)", args.len()));
             }
-            return Err(format!("the call {n}"));
+            // Only InNet, InComponent and HasFootprint take an unquoted
+            // name; these take a quoted one.
+            let Arg::Quoted(name) = argument(n, &args[0])? else {
+                return Err(format!("an unquoted argument of {n}"));
+            };
+            return Ok(make(name.to_ascii_lowercase()));
         }
     };
     let args: Vec<Arg> = (args.iter())
@@ -214,6 +249,7 @@ fn argument(n: &str, a: &Expr) -> Result<Arg, Unsupported> {
             let reserved = bare(&f).is_some()
                 || UNRESOLVED_BARE.contains(&f.as_str())
                 || UNRESOLVED_CALLS.contains(&f.as_str())
+                || CLASS_CALLS.iter().any(|(c, _)| *c == f)
                 || calls.contains(&f.as_str())
                 || PROPERTIES.contains(&f.as_str());
             if reserved {
@@ -237,6 +273,14 @@ impl Scope {
             Scope::Bare(b) => bare_holds(*b, f),
             Scope::Of(of, args) => of_holds(*of, args, f),
             Scope::Unresolved(what) => Err(*what),
+            // A via is in no pad class.
+            Scope::Class(ClassKind::Pad, _) if f.via => Ok(false),
+            Scope::Class(kind, name) => match &f.classes[*kind as usize] {
+                None => Err("the pad's classes"),
+                Some(c) if c.holding.contains(name) => Ok(true),
+                Some(c) if c.unknown.contains(name) => Err("a computed class's members"),
+                Some(_) => Ok(false),
+            },
             Scope::Not(x) => Ok(!x.holds(f)?),
             Scope::And(l, r) => Ok(l.holds(f)? && r.holds(f)?),
             Scope::Or(l, r) => Ok(l.holds(f)? || r.holds(f)?),
@@ -356,6 +400,8 @@ mod tests {
             owner: Owner::Placed(Some("U1".into()), Some("SOT23".into())),
             class: Some(LayerClass::Signal),
             position: Position::Top,
+            // Not known unless a test says so.
+            classes: [None, None, None],
         }
     }
 
@@ -403,6 +449,23 @@ mod tests {
         assert_eq!(holds("IsFree", &free), Ok(true));
         assert_eq!(holds("InNet('GND') or InComponent('U1')", &free), Ok(false));
         assert_eq!(holds("HasFootprint('SOT23')", &free), Ok(false));
+    }
+
+    /// #55: a via is in no pad class, whatever the pad classes are known to
+    /// be; its net classes are read as a pad's.
+    #[test]
+    fn a_via_is_in_no_pad_class() {
+        let power = ClassFact {
+            holding: vec!["power".into()],
+            unknown: Vec::new(),
+        };
+        let via = PadFacts {
+            via: true,
+            classes: [Some(power), None, None],
+            ..pad()
+        };
+        assert_eq!(holds("InPadClass('All Pads')", &via), Ok(false));
+        assert_eq!(holds("InNetClass('Power')", &via), Ok(true));
     }
 
     #[test]

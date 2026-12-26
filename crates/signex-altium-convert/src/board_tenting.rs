@@ -292,7 +292,7 @@ mod tests {
             &[
                 "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil|ISTENTINGTOP=TRUE",
                 // No pad fact answers it (#50): the pad's rule is not known.
-                "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=FALSE",
+                "|SCOPE1EXPRESSION=IsTestpoint|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=FALSE",
             ],
             false,
         );
@@ -315,7 +315,7 @@ mod tests {
             tent_board(Layer::TOP, 1, [true, false], ""),
             &[
                 "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil",
-                "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=FALSE",
+                "|SCOPE1EXPRESSION=IsTestpoint|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=FALSE",
             ],
             false,
         );
@@ -366,7 +366,7 @@ mod tests {
             tent_board(Layer::TOP, 1, [false, false], ""),
             &[
                 "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil",
-                "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=maybe",
+                "|SCOPE1EXPRESSION=IsTestpoint|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=maybe",
             ],
             false,
         );

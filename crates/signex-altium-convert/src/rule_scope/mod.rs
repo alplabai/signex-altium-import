@@ -7,6 +7,7 @@
 //! Mapping and limits: `docs/CONVERSION.md`, "Solder mask and paste
 //! expansion rules"; grammar: `docs/FORMAT_NOTES.md`, "Scope expressions".
 
+mod class;
 mod eval;
 mod lex;
 mod parse;
@@ -203,9 +204,22 @@ pub(crate) fn board_facts(doc: &PcbDoc) -> Vec<PadFacts> {
     let owners: Vec<Owner> = (doc.components.iter().zip(&designators))
         .map(|(c, d)| Owner::Placed(named(d), named(&c.pattern)))
         .collect();
+    let maps = class::ClassMaps::of(&doc.classes);
     (doc.primitives.pads.iter())
-        .map(|p| pad_facts(doc, p, &owners))
+        .map(|p| {
+            let mut f = pad_facts(doc, p, &owners);
+            if let Some(m) = &maps {
+                f.classes = m.facts(doc, p, &f);
+            }
+            f
+        })
         .collect()
+}
+
+/// Report a class stream that does not read, and classes with no name,
+/// once each (#55).
+pub(crate) fn report_classes(doc: &PcbDoc, report: &mut Report) {
+    class::report_classes(&doc.classes, report);
 }
 
 /// What pad `p` of `doc` is, with `owners` the components' facts: a net
@@ -229,6 +243,7 @@ fn pad_facts(doc: &PcbDoc, p: &apcb::Pad, owners: &[Owner]) -> PadFacts {
         owner,
         class,
         position,
+        classes: [None, None, None],
     }
 }
 

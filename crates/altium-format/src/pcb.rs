@@ -526,6 +526,8 @@ pub struct PcbDoc {
     pub rules: crate::pcb_rules::Rules,
     /// The pads' custom mask shapes (`CustomMaskShapes/Data`, #45).
     pub mask_shapes: crate::pcb_mask_shapes::MaskShapes,
+    /// The object classes (`Classes6/Data`, #55).
+    pub classes: crate::pcb_classes::Classes,
 }
 
 impl PcbDoc {
@@ -575,6 +577,7 @@ impl PcbDoc {
             layer_kinds,
             rules,
             mask_shapes,
+            classes: crate::pcb_classes::classes_read(c.stream_opt("Classes6/Data")),
         })
     }
 

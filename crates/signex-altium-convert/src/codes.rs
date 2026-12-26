@@ -124,6 +124,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.mask_rule_narrower", I),
     ("pcb.rule_scope_chosen", I),
     ("pcb.rule_scope_skipped", A),
+    ("pcb.classes_unread", A),
+    ("pcb.class_unnamed", A),
     ("pcb.mask_rule_none", A),
     ("pcb.mask_rule_tenting", D),
     ("pcb.mask_rule_unread", D),

@@ -18,6 +18,7 @@ fn gnd_pad() -> PadFacts {
         owner: Owner::Placed(Some("U1".into()), Some("SOT23".into())),
         class: Some(LayerClass::Signal),
         position: Position::Top,
+        classes: [None, None, None],
     }
 }
 

@@ -546,4 +546,28 @@ mod tests {
         assert!(!c.contains(&"pcb.rule_scope_chosen"), "{c:?}");
         assert!(!c.contains(&"pcb.mask_rule_scoped"), "{c:?}");
     }
+
+    /// #55: a rule scoped by a net class decides: the pad whose net the
+    /// class holds takes it, the other the All rule.
+    #[test]
+    fn a_net_class_rule_decides_its_pads() {
+        let mut doc = two_pads(
+            SOLDER_MASK_EXPANSION,
+            &[
+                "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=4mil",
+                "|SCOPE1EXPRESSION=InNetClass('Power')|PRIORITY=1|EXPANSION=1mil",
+            ],
+        );
+        doc.classes.classes = vec![altium_format::pcb_classes::Class {
+            name: "Power".into(),
+            kind: altium_format::pcb_classes::NET_CLASS,
+            members: vec!["GND".into()],
+            superclass: false,
+        }];
+        let (board, report) = converted(&doc);
+        let pads = &board.footprints[0].pads;
+        let one = Some(MaskValue::Length { mm: mm(1.0) });
+        assert_eq!([pads[0].mask.solder, pads[1].mask.solder], [one, None]);
+        assert!(!codes(&report).contains(&"pcb.mask_rule_scoped"));
+    }
 }
