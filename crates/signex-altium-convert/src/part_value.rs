@@ -100,7 +100,9 @@ impl Seen {
             let shown = !p.text.hidden && !is_blank(&text);
             Some((text, shown, found.is_some()))
         };
-        let (value, comment) = (read("Value"), read("Comment"));
+        // A Comment of `=Value` that nothing answers counts as blank.
+        let unset = find(comp, "Comment").is_some_and(|p| params.comment_unset(&p.text.text, comp));
+        let (value, comment) = (read("Value"), read("Comment").filter(|_| !unset));
         Self {
             value_shown: value.as_ref().is_some_and(|v| v.1),
             comment_shown: comment.as_ref().is_some_and(|c| c.1),
@@ -152,9 +154,16 @@ impl<'a> PartValue<'a> {
         report: &mut Report,
     ) -> Self {
         let (value, comment) = (find(comp, "Value"), find(comp, "Comment"));
-        for p in [value, comment].into_iter().flatten() {
+        if let Some(p) = value {
             // For the report of a reference that nothing answers.
             params.resolve(&p.text.text, Some(comp), report);
+        }
+        if let Some(p) = comment {
+            if params.comment_unset(&p.text.text, comp) {
+                Params::report_comment_unset(comp, report);
+            } else {
+                params.resolve(&p.text.text, Some(comp), report);
+            }
         }
         let seen = Seen::of(comp, params);
         let part = key(comp).and_then(|key| parts.0.get(&key).cloned());

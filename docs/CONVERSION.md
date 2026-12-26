@@ -59,6 +59,10 @@ library part have only their own. A value that is a reference itself is
 followed. A reference nothing answers stays as it is written and is reported
 (`sch.reference_unresolved`, `symbol.reference_unresolved`,
 `part.reference_unresolved`); a title block field that holds one stays empty.
+A component `Comment` that refers to `Value` (directly or through a chain)
+when nothing it can look up answers that name is the source's "no value yet"
+marker: the symbol or part gets no value from it, and it is reported as info
+(`symbol.comment_value_unset`, `sch.comment_value_unset`), not as a loss.
 
 **Text on a sheet.**
 
@@ -69,7 +73,9 @@ followed. A reference nothing answers stays as it is written and is reported
   visible `Comment` that says something else than a hidden `Value` becomes
   the part's value, also in the BOM; the hidden value stays in the field
   `SourceValue` (`SourceValue_2` when the part has a field of that name), and
-  each such part is reported (`sch.value_from_comment`).
+  each such part is reported (`sch.value_from_comment`). A `Comment` that is
+  the "no value yet" marker (above) counts as blank when the value is chosen,
+  and no `Comment` field is written for it.
 - *Parts with several units* get one value, decided over all their units on
   all sheets of the project: a text counts as visible when one unit shows it.
   Units are one part when they have the same designator and library reference
@@ -593,6 +599,12 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **A Comment of `=Value` with no Value (#56).** It was kept as the text
+  `=Value`, which Signex reads as an expression on the part's own value, and
+  reported as an unresolved reference. A library symbol now keeps the default
+  comment and a placed part takes its value from the other rules, else none;
+  each is reported as info (`symbol.comment_value_unset`,
+  `sch.comment_value_unset`).
 - **`~n` part numbers.** A repeated key gets `~2`, `~3` in a fixed order that
   does not depend on the database's physical row order (a compacted
   database reorders rows): rows are ordered by key and then by every cell,
@@ -862,6 +874,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `symbol.pin_decoration_merged` | approximated | A pin with an inner and an outer edge symbol keeps both; placement shows the outer |
 | `symbol.text_sanitized` | approximated | Control characters or a triple apostrophe in a pin text replaced |
 | `symbol.reference_unresolved` | approximated | A parameter reference in a library symbol names none of its parameters; its text is kept (detail `reference`, `owner`) |
+| `symbol.comment_value_unset` | info | A library symbol's `Comment` refers to `Value` and it has no Value, the source's "no value yet"; the symbol keeps the default comment (detail `owner`) |
 | `footprint.text_sanitized` | approximated | Control characters or a triple apostrophe in a pad number replaced |
 | `part.pin_map_unread` | error | A footprint model has a pin map this reader cannot decode; part skipped |
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
@@ -869,6 +882,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.image_dropped` | dropped | Embedded image not imported |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
+| `sch.comment_value_unset` | info | A placed part's `Comment` refers to `Value` and nothing answers it, the source's "no value yet"; the Comment counts as blank (detail `owner`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
 | `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is only a field (detail `owner`, `parameter`) |

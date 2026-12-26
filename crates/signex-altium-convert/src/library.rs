@@ -23,7 +23,7 @@ use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
 use crate::pad_openings::{LIBRARY_CODES, Openings, decide, neither_opening, openings};
 use crate::pcb::{LayerNames, arc_polyline, is_full};
-use crate::refs::{resolve_in_library, resolve_shape};
+use crate::refs::{comment_unset_in_library, resolve_in_library, resolve_shape};
 use crate::report::Report;
 use crate::units::{MM_PER_PT, deg, mm};
 
@@ -122,7 +122,8 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
         .iter()
         .find(|p| p.name.eq_ignore_ascii_case("Comment"))
     {
-        if !p.text.text.is_empty() {
+        // A Comment of `=Value` with no Value keeps the default, as an empty one.
+        if !p.text.text.is_empty() && !comment_unset_in_library(&p.text.text, c, report) {
             s.comment = resolve(&p.text.text, report);
         }
         s.comment_pos = Some(xy(p.text.location));
