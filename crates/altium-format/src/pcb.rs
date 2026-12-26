@@ -222,8 +222,8 @@ pub struct Pad {
     pub mask_expansion: Option<f64>,
     /// The paste and mask mode bytes as stored (offsets 101 and 102), cache
     /// states: 2 the pad's own value, 1 the value computed from the rule,
-    /// 0 not yet computed (it follows the rule, as 1 does); `None` in a
-    /// block too short to hold them.
+    /// 0 read as following the rule, as 1 is (assumed,
+    /// `docs/FORMAT_NOTES.md`); `None` in a block too short to hold them.
     pub paste_mode: Option<u8>,
     pub mask_mode: Option<u8>,
     /// The paste and solder mask expansions in mils the board's rules gave
@@ -1255,7 +1255,7 @@ mod tests {
     }
 
     /// Mode byte 1 marks the stored expansions as the rule's value at the
-    /// last save; 0 (not yet computed) and 2 (the pad's own) do not.
+    /// last save; 0 (no trusted saved value) and 2 (the pad's own) do not.
     #[test]
     fn a_pad_in_the_rule_mode_keeps_the_rule_cache() {
         let mut main = vec![0u8; 194];

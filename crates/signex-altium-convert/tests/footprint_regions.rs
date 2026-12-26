@@ -485,7 +485,8 @@ fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_follows_the_rule_unreported
         "Four pads",
     );
     assert!(why.contains("mask mode byte 7"), "{why}");
-    // Mode 0 is "not yet computed" and converts exactly as 1 (the rule).
+    // Mode 0 is read as following the rule and converts exactly as 1
+    // (assumed, `docs/FORMAT_NOTES.md`).
     // The reader decides it: neither gives the pad a value of its own
     // (`altium-format`, `a_pad_in_the_rule_mode_keeps_the_rule_cache`).
     // Here the pads keep their expansions, one set on purpose, so the

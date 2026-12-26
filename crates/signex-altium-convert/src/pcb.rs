@@ -2101,7 +2101,8 @@ mod tests {
     /// Under a narrower paste rule, a pad that saved the rules' value takes
     /// it through the whole conversion: a saved value that closes the
     /// paste opening leaves the pad with no paste layer. A pad in mode 0
-    /// follows the board's rule, unreported.
+    /// follows the board's rule and, with no saved value to take, is
+    /// counted (`pcb.rule_cache_missing`).
     #[test]
     fn a_scoped_board_converts_pads_with_their_saved_values() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -2150,9 +2151,22 @@ mod tests {
             })
             .collect();
         let codes: Vec<&str> = items.iter().map(|i| i.code).collect();
-        assert_eq!(codes, ["pcb.rule_cache_used", "pcb.pad_paste_removed"]);
+        assert_eq!(
+            codes,
+            [
+                "pcb.rule_cache_used",
+                "pcb.rule_cache_missing",
+                "pcb.pad_paste_removed"
+            ]
+        );
+        assert_eq!(items[0].detail["pads"], 1);
+        // Pad "2", in mode 0, took the board's value with no saved one.
+        let missing = items[1];
+        assert_eq!(missing.detail["rule"], "paste");
+        assert_eq!(missing.detail["pads"], 1);
+        assert_eq!(missing.detail["why"], "scoped");
         // The value that closed the opening is the saved one, not the pad's.
-        let removed = items[1];
+        let removed = items[2];
         assert_eq!(
             removed.message,
             "pad 1 has no paste opening: the paste expansion it saved from the board's rules is -0.508 mm"
@@ -2161,8 +2175,9 @@ mod tests {
     }
 
     /// Under a narrower mask rule, a saved mask value that closes the mask
-    /// is reported as the saved value's: on a surface pad whose paste is
-    /// its own (mode 0, open), and on each face of a drilled pad.
+    /// is reported as the saved value's: on a surface pad whose paste
+    /// follows the board's rule (mode 0, open), and on each face of a
+    /// drilled pad.
     #[test]
     fn a_saved_mask_value_that_closes_the_mask_says_so_on_surface_and_drilled_pads() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);

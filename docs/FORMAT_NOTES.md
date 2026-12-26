@@ -263,9 +263,8 @@ block holds the paste expansion (`i32` coordinate at offset 86), the
 solder mask expansion (`i32` at 90), and two mode bytes at 101 and 102,
 paste then mask. Each mode byte is the state of a cache:
 
-- 0: not yet computed. The pad follows the design rule; the value at 86
-  or 90 is not to be trusted. The source tool treats 0 exactly as 1 and
-  saves it back as 1.
+- 0: read as following the design rule, as 1 is; the value at 86 or 90
+  is not trusted as the rule's.
 - 1: computed from the rule. The pad follows the design rule, and the
   value at 86 or 90 is the one the board's rules gave the pad at the last
   save (the rule cache).
@@ -274,7 +273,8 @@ paste then mask. Each mode byte is the state of a cache:
 The cache matters where the board has narrower mask or paste rules than
 its board-wide one, which the conversion does not evaluate: a pad in
 state 1 then takes its saved value as its own (`docs/CONVERSION.md`,
-"PCB").
+"PCB"). A pad in state 0, or in state 1 with no saved value that reads,
+has nothing to take and keeps the board's value; such pads are counted.
 
 - Proven by the source tool's own object-list export of `simple.PcbDoc`
   (`tests/samples/simple.csv`, four pads, the same record layout): 86 is
@@ -288,9 +288,14 @@ state 1 then takes its saved value as its own (`docs/CONVERSION.md`,
   checked so far, where a pad with 2 at 101 and 0 at 102 carries a paste
   value of its own at 86 (-1 mm, for example) beside the rule's 4 mil mask.
 - Mode value 0 is carried by most pads of the libraries checked so far.
-  A pad with it, in a library footprint or on a board, follows the rule
-  unreported. Any value above 2 refuses a library footprint; on a board it
-  is read as following the rule and reported pad by pad.
+  A pad with it, in a library footprint or on a board, is read as
+  following the rule, unreported pad by pad. Any value above 2 refuses a
+  library footprint; on a board it is read as following the rule and
+  reported pad by pad.
+- **Open:** that a pad in mode 0 follows the rule as one in mode 1 does is
+  assumed, not yet proven from a sample; a board saved with mode-0 pads
+  and its own fab outputs would settle it. `Simple.PcbLib`, saved by the
+  source tool, still holds a pad in mode 0.
 - The rule cache is shown by `simple.PcbDoc`: its two From Rule pads (mode
   1) hold 4 mil at 90 and 0 at 86, the board-wide rules' values.
 - **Open:** what byte 103 means (1 on every pad of the export, which
@@ -319,6 +324,11 @@ mask rule also has `ISTENTINGTOP`.
   Mask Expansion Rule (0mm), and the export's two From Rule pads report a
   0.1016 mm mask and 0 mm paste expansion. Its 35 records fill the
   16604-byte stream end to end (the export lists 34 rules).
+- **Open:** that only `SCOPE1EXPRESSION` decides what a solder mask or
+  paste expansion rule covers is assumed, not yet proven from a sample:
+  both rules of `simple.PcbDoc` have `All` in both scopes. A board with
+  such a rule whose second scope is narrower, and its own fab outputs,
+  would settle it.
 - **Open:** what the `u16` counts. It differs by kind in the sample (13 for
   the mask rule, 14 for paste, 62 for the first rule); the kind is read
   from `RULEKIND`, not from it.

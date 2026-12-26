@@ -117,10 +117,11 @@ fn opening_size(src: &apcb::Pad, pad: &Pad) -> Pt {
 }
 
 /// Report, for every surface pad on the board, each opening its own
-/// expansion took away. A pad left with neither lists its copper alone;
-/// fabrication then gives it both, each grown by the pad's own value, so
-/// it opens nothing, as in the source; the IPC-356 netlist still marks it
-/// open, also reported (`board_mask::report_netlist_open`).
+/// expansion, or the value it saved from the board's rules
+/// (`board_mask::with_rule_cache`), took away. A pad left with neither
+/// lists its copper alone; fabrication then gives it both, each grown by
+/// that value, so it opens nothing, as in the source; the IPC-356 netlist
+/// still marks it open, also reported (`board_mask::report_netlist_open`).
 pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, report: &mut Report) {
     for (i, (src, at)) in placed
         .doc
