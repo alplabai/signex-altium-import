@@ -68,12 +68,15 @@ struct Ready {
 }
 
 /// Place each sheet image of `doc` on `sheet`; the files to write come
-/// back.
+/// back. With `place` false (a caller that writes no image files), an
+/// image that would be placed is reported as not imported by its source
+/// name instead, and nothing is read, placed or said about placing it.
 pub(crate) fn add_images(
     doc: &SchDoc,
     frame: &Frame,
     sheet: &mut SchematicSheet,
     names: &mut ImageNames,
+    place: bool,
     report: &mut Report,
 ) -> Vec<ImageAsset> {
     let mut assets: Vec<ImageAsset> = Vec::new();
@@ -117,6 +120,10 @@ pub(crate) fn add_images(
             );
             continue;
         };
+        if !place {
+            dropped("image files are not written by this caller", report);
+            continue;
+        }
         let ready = rows.entry(picture.row).or_insert_with(|| {
             let (bytes, facts, preview_why) = placeable(picture)?;
             let path = names.path(&name, &facts);
@@ -221,7 +228,7 @@ fn placed(image: &SourceImage, frame: &Frame) -> (signex_types::schematic::Point
 }
 
 /// The file name a report shows: the stored path's last part.
-pub(super) fn shown_name(path: &str) -> String {
+fn shown_name(path: &str) -> String {
     let last = path.rsplit(['\\', '/']).next().unwrap_or(path).trim();
     if last.is_empty() {
         "(unnamed)".into()

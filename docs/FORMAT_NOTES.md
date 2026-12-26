@@ -188,8 +188,9 @@ row's own lengths add up to it.
 - The rows are indexed without inflating any. Only a row a sheet image
   names is inflated, once however many images name it: to at most
   16 MiB, and 64 MiB for all of a document's rows together.
-- A row in binary mode (a zero top byte in its length word), with another
-  tag, or whose name runs past it marks the stream damaged; fewer rows
+- Image rows are binary: the length word's top byte is 0x01. A row in
+  text mode (top byte 0x00), with another tag, or whose name runs past it
+  is not read and marks the stream damaged; fewer rows
   than `Weight` counts does too. An image then not found has "its stored
   bytes are damaged", not "no stored bytes are found".
 - A row is found by the image's key: `FileName`, plus

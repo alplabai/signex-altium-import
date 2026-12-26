@@ -35,9 +35,11 @@ fn zlib(data: &[u8]) -> Vec<u8> {
 }
 
 /// One Storage row: its length word, then tag, name, length, bytes.
+/// The name is stored in the ANSI code page, as the reader decodes it.
 fn row(name: &str, compressed: &[u8]) -> Vec<u8> {
-    let mut row = vec![0xD0, name.len() as u8];
-    row.extend(name.as_bytes());
+    let (ansi, _, _) = encoding_rs::WINDOWS_1252.encode(name);
+    let mut row = vec![0xD0, ansi.len() as u8];
+    row.extend(ansi.iter());
     row.extend((compressed.len() as i32).to_le_bytes());
     row.extend(compressed);
     let mut out = (0x0100_0000u32 | row.len() as u32).to_le_bytes().to_vec();
@@ -215,14 +217,15 @@ fn a_missing_or_damaged_row_gives_no_picture() {
     );
 }
 
-/// A row in binary mode, or with another tag: the stream is damaged.
+/// Image rows are binary (top byte 0x01 in the length word); a row in
+/// text mode (0x00), or with another tag, is not read.
 #[test]
-fn a_binary_or_foreign_row_is_damage() {
-    let mut binary = row("a.png", &zlib(PNG));
-    binary[3] = 0;
+fn a_text_mode_or_foreign_row_is_not_read() {
+    let mut text = row("a.png", &zlib(PNG));
+    text[3] = 0;
     let mut foreign = row("a.png", &zlib(PNG));
     foreign[4] = 0xD1;
-    for r in [binary, foreign] {
+    for r in [text, foreign] {
         let index = storage_rows(&stream("1", &[r]));
         assert!(index.damaged && index.rows.is_empty());
     }

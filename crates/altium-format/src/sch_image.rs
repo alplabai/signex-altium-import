@@ -371,8 +371,8 @@ pub fn storage_rows(data: &[u8]) -> StorageIndex {
             break;
         };
         at = body_at + len;
-        // A row in binary mode, or with another tag, is not one this
-        // reader knows.
+        // Image rows are binary (top byte 0x01); a row in text mode
+        // (0x00), or with another tag, is not one this reader knows.
         if word >> 24 == 0 || row.first() != Some(&0xD0) {
             index.damaged = true;
             continue;

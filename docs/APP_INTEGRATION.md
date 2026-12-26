@@ -41,7 +41,9 @@ Signex then opens the first entry of `files` (a `.snxsch`, `.snxpcb`,
 keep their meaning.
 
 `files` also lists the image files a sheet refers to, under
-`assets/images/` (#92), after the sheet. An image file that was already
+`assets/images/` (#92): after the sheet in a single-document run, so the
+sheet stays the first entry; before the sheets in a project run (where
+`project` is the file opened). An image file that was already
 there with the same bytes is left as it is; it is still in `files`, and
 also in `kept`, a list present only when there is one.
 

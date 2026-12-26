@@ -58,8 +58,40 @@ fn run_doc(doc: &SchDoc, names: &mut ImageNames) -> (SchematicSheet, Vec<ImageAs
     let frame = Frame { height: 8000.0 };
     let mut sheet = SchematicSheet::default();
     let mut report = Report::default();
-    let assets = add_images(doc, &frame, &mut sheet, names, &mut report);
+    let assets = add_images(doc, &frame, &mut sheet, names, true, &mut report);
     (sheet, assets, report)
+}
+
+/// A caller that writes no image files: each image that would be placed
+/// is reported once, by its source name, and nothing about placing it.
+#[test]
+fn not_placing_reports_the_source_name_only() {
+    let emf = [&[1u8, 0, 0, 0][..], &[0; 36], b" EMF"].concat();
+    let mut turned = image("Turned Logo.emf", stored(0, wrapper("TMetafile", &emf)));
+    turned.orientation = 1;
+    let mut linked = image("board.jpg", None);
+    linked.embedded = false;
+    let doc = SchDoc {
+        images: vec![turned, linked],
+        ..SchDoc::default()
+    };
+    let frame = Frame { height: 8000.0 };
+    let mut sheet = SchematicSheet::default();
+    let mut report = Report::default();
+    let assets = add_images(
+        &doc,
+        &frame,
+        &mut sheet,
+        &mut ImageNames::default(),
+        false,
+        &mut report,
+    );
+    assert!(assets.is_empty() && placed(&sheet).is_empty());
+    assert_eq!(codes(&report), ["sch.image_dropped", "sch.image_linked"]);
+    assert_eq!(
+        report.items()[0].message,
+        "image Turned Logo.emf not imported: image files are not written by this caller"
+    );
 }
 
 fn run(images: Vec<SourceImage>) -> (SchematicSheet, Vec<ImageAsset>, Report) {

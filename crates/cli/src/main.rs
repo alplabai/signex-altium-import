@@ -592,3 +592,7 @@ fn summary_json(s: &Summary, error: Option<&str>) -> String {
     }
     summary.to_string()
 }
+
+#[cfg(test)]
+#[path = "output_tests.rs"]
+mod output_tests;

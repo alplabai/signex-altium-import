@@ -75,23 +75,7 @@ pub struct SchOptions {
 /// are left out, each reported as not imported (`sch.image_dropped`). A
 /// caller that writes them uses [`convert_with_images`].
 pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> SchematicSheet {
-    let (mut sheet, _) = convert_with_images(doc, opts, &mut ImageNames::default(), report);
-    let mut left_out = Vec::new();
-    sheet.drawings.retain(|d| match d {
-        SchDrawing::Image(i) => {
-            left_out.push(images::shown_name(&i.file));
-            false
-        }
-        _ => true,
-    });
-    for name in left_out {
-        report.warn_detail(
-            "sch.image_dropped",
-            format!("image {name} not imported: image files are not written by this caller"),
-            serde_json::json!({ "file": name }),
-        );
-    }
-    sheet
+    convert_sheet(doc, opts, &mut ImageNames::default(), false, report).0
 }
 
 /// The sheet of `doc` and the image files it refers to (#92), each to be
@@ -101,6 +85,18 @@ pub fn convert_with_images(
     doc: &SchDoc,
     opts: &SchOptions,
     names: &mut ImageNames,
+    report: &mut Report,
+) -> (SchematicSheet, Vec<ImageAsset>) {
+    convert_sheet(doc, opts, names, true, report)
+}
+
+/// The sheet of `doc`; images placed (and their files returned) when
+/// `place_images`.
+fn convert_sheet(
+    doc: &SchDoc,
+    opts: &SchOptions,
+    names: &mut ImageNames,
+    place_images: bool,
     report: &mut Report,
 ) -> (SchematicSheet, Vec<ImageAsset>) {
     let size = doc.setup.size();
@@ -212,7 +208,7 @@ pub fn convert_with_images(
     notes::add_notes(&doc.notes, &doc.setup, &frame, &mut sheet, report);
     directives::add_directives(doc, &frame, &mut sheet.directives, report);
     // Images and the files they refer to (#92).
-    let assets = images::add_images(doc, &frame, &mut sheet, names, report);
+    let assets = images::add_images(doc, &frame, &mut sheet, names, place_images, report);
     for (kind, n) in &doc.skipped {
         for _ in 0..*n {
             report.warn_detail(
