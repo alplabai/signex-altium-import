@@ -120,6 +120,17 @@ fn body(b: &[u8], s: &str) -> Result<Body> {
     })
 }
 
+/// A region's keepout restriction mask (#3), from its properties: the
+/// `KEEPOUTRESTRICTIONS` key when present, else the truncated
+/// `KEEPOUTRESTRIC` some writers use. `None` when neither is present;
+/// `Err` with the text when the one present is no 32-bit mask (the reader
+/// then takes the mask of a region without one).
+pub fn region_restrictions(params: &Params) -> Option<std::result::Result<u32, String>> {
+    let keys = ["KEEPOUTRESTRICTIONS", "KEEPOUTRESTRIC"];
+    let raw = keys.iter().find_map(|k| params.get(k))?;
+    Some(raw.trim().parse::<u32>().map_err(|_| raw.to_string()))
+}
+
 /// Whether a track, arc, fill or region is a keepout (#3): its second flag
 /// byte is exactly 2 (a via's is a bit of it, read in [`common`]).
 fn is_keepout(b: &[u8]) -> bool {
@@ -416,13 +427,11 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
     let mut common = common(&mut r)?;
     r.skip(5, "region reserved")?;
     let params = Params::parse(r.block("region params")?);
-    // A region's mask is a property; some writers truncate its key.
     common.keepout = is_keepout(b);
-    let key = ["KEEPOUTRESTRICTIONS", "KEEPOUTRESTRIC"];
-    let stored = key.iter().find_map(|k| params.i64(k));
-    common.restrictions = stored
-        .and_then(|v| u32::try_from(v).ok())
-        .unwrap_or(unstored_mask(common.keepout));
+    common.restrictions = match region_restrictions(&params) {
+        Some(Ok(mask)) => mask,
+        _ => unstored_mask(common.keepout),
+    };
     let n = r.u32("region vertex count")? as usize;
     let mut outline = Vec::with_capacity(n.min(1 << 16));
     let mut outline_lossy = false;

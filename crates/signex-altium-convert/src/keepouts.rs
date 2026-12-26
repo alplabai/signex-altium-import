@@ -177,6 +177,38 @@ fn band(a: &Arc, to_board: &dyn Fn(Pt) -> Point) -> Option<Vec<Vec<Point>>> {
     Some(out)
 }
 
+const KEEPOUT_FLAG_UNEXPECTED: &str = "keepout flag byte with the keepout bit set but not the keepout value: \
+     imported as no keepout";
+
+const KEEPOUT_MASK_UNREAD: &str = "keepout region's restriction mask is no number: \
+     taken as keeping everything clear";
+
+/// Report a track, arc, fill or region of `kind` whose second flag byte
+/// has the keepout bit but is not exactly 2, the format's keepout (#3): it
+/// is read as no keepout, which an older reading took it for.
+pub(crate) fn report_odd_flag(kind: &str, c: &Common, report: &mut Report) {
+    if c.flags & 0x02 != 0 && !c.keepout {
+        let detail = serde_json::json!({ "kind": kind, "flags": c.flags });
+        report.warn_detail(
+            "pcb.keepout_flag_unexpected",
+            KEEPOUT_FLAG_UNEXPECTED,
+            detail,
+        );
+    }
+}
+
+/// Report a keepout region whose restriction property is no 32-bit mask
+/// (#3); the reader takes it as keeping everything clear.
+pub(crate) fn report_unread_mask(r: &altium_format::pcb::Region, report: &mut Report) {
+    let Some(Err(text)) = altium_format::pcb::region_restrictions(&r.params) else {
+        return;
+    };
+    if r.common.keepout {
+        let detail = serde_json::json!({ "value": text });
+        report.warn_detail("pcb.keepout_mask_unread", KEEPOUT_MASK_UNREAD, detail);
+    }
+}
+
 /// A void in an internal plane's pour: a keepout on that plane only.
 pub(crate) fn plane_void(layer: String, outline: Vec<Point>) -> Zone {
     keepout_zone(layer, outline)
@@ -206,12 +238,14 @@ fn keepout_layers(
         report.warn("pcb.footprint_keepout_moved", FOOTPRINT_KEEPOUT);
     }
     // A Signex keepout keeps all copper clear: say so only where the
-    // source keeps less, or bits no one reads (#3).
+    // source keeps less, or bits no one reads (#3). An item on the
+    // keep-out layer that is not flagged a keepout has no mask to merge.
     let (known, unknown) = (
         c.restrictions & ALL_RESTRICTIONS,
         c.restrictions & !ALL_RESTRICTIONS,
     );
-    if known != ALL_RESTRICTIONS || unknown != 0 {
+    let unflagged = !c.keepout && c.layer == Layer::KEEP_OUT;
+    if !unflagged && (known != ALL_RESTRICTIONS || unknown != 0) {
         let detail = serde_json::json!({ "restrictions": c.restrictions, "unknown_bits": unknown });
         report.warn_detail(
             "pcb.keepout_restrictions_merged",
@@ -597,6 +631,7 @@ mod tests {
             doc.primitives.regions.push(apcb::Region {
                 common: apcb::Common {
                     layer: Layer::KEEP_OUT,
+                    keepout: true,
                     restrictions: mask,
                     ..Default::default()
                 },
@@ -619,6 +654,72 @@ mod tests {
                 assert_eq!(i.detail["unknown_bits"], mask & !ALL_RESTRICTIONS);
             }
         }
+    }
+
+    fn codes_of(report: &Report, code: &str) -> Vec<serde_json::Value> {
+        let items = report.items().iter().filter(|i| i.code == code);
+        items.map(|i| i.detail.clone()).collect()
+    }
+
+    /// #3: a track whose flag byte has the keepout bit but is not 2 is no
+    /// keepout: copper, as the format stores it, and said.
+    #[test]
+    fn a_track_with_an_odd_keepout_flag_is_copper_and_reported() {
+        let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
+        doc.primitives.tracks.push(apcb::Track {
+            common: apcb::Common {
+                layer: Layer::TOP,
+                flags: 3,
+                ..Default::default()
+            },
+            a: Pt::new(0.0, 0.0),
+            b: Pt::new(100.0, 0.0),
+            width: 10.0,
+        });
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.segments.len(), 1);
+        assert!(board.zones.is_empty());
+        let odd = codes_of(&report, "pcb.keepout_flag_unexpected");
+        assert_eq!(odd, [serde_json::json!({ "kind": "track", "flags": 3 })]);
+    }
+
+    /// #3: a line on the keep-out layer that is not flagged a keepout has
+    /// no mask, so nothing is said of merging one.
+    #[test]
+    fn an_unflagged_keep_out_line_reports_no_merged_restrictions() {
+        let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
+        keepout_square(&mut doc, Layer::KEEP_OUT, false);
+        let mut report = Report::default();
+        convert(&doc, &mut report).expect("converts");
+        assert!(codes_of(&report, "pcb.keepout_restrictions_merged").is_empty());
+    }
+
+    /// #3: a keepout region whose restriction property is no number keeps
+    /// everything clear, and says which value it could not read.
+    #[test]
+    fn an_unread_region_mask_is_reported() {
+        let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer::TOP,
+                keepout: true,
+                restrictions: ALL_RESTRICTIONS,
+                ..Default::default()
+            },
+            outline: vec![
+                Pt::new(0.0, 0.0),
+                Pt::new(100.0, 0.0),
+                Pt::new(100.0, 100.0),
+            ],
+            params: altium_format::Params::parse(b"|KIND=0|KEEPOUTRESTRICTIONS=x|"),
+            ..Default::default()
+        });
+        let mut report = Report::default();
+        convert(&doc, &mut report).expect("converts");
+        let unread = codes_of(&report, "pcb.keepout_mask_unread");
+        assert_eq!(unread, [serde_json::json!({ "value": "x" })]);
+        assert!(codes_of(&report, "pcb.keepout_restrictions_merged").is_empty());
     }
 
     /// A keepout whose component index is past the board's list is no

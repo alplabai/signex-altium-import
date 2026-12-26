@@ -29,7 +29,9 @@ use crate::board_mask::{
 use crate::board_paste::apply_paste_percent;
 use crate::board_regions::{place_copper, place_free};
 use crate::board_tenting::surface_openings;
-use crate::keepouts::{keepout_arc, keepout_area, keepout_line};
+use crate::keepouts::{
+    keepout_arc, keepout_area, keepout_line, report_odd_flag, report_unread_mask,
+};
 use crate::multilayer;
 use crate::octagon::{board_shape, report_board_octagons};
 use crate::pad_layer_sizes::{pad_layer_sizes, report_block_unread};
@@ -51,8 +53,8 @@ pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
 pub(crate) use layers::LayerNames;
 use planes::{cut_planes, plane_pours};
-use zones::pour;
 pub(crate) use zones::zone;
+use zones::{pour, report_island_measure};
 
 /// The footprint id of the holder a free pad (one in no component) gets.
 const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
@@ -186,6 +188,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     // Planes with split lines, whose other nets' areas are lost.
     let mut split_planes: BTreeSet<u8> = BTreeSet::new();
     for t in &p.tracks {
+        report_odd_flag("track", &t.common, report);
         if is_keepout(&t.common) {
             let line = [frame.world(t.a), frame.world(t.b)];
             board.zones.extend(keepout_line(
@@ -246,6 +249,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     }
 
     for a in &p.arcs {
+        report_odd_flag("arc", &a.common, report);
         if is_keepout(&a.common) {
             let to_board = |p: Pt| frame.world(p);
             let zones = keepout_arc(doc, a, &to_board, &names, &copper, report);
@@ -384,6 +388,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     // plane voids, once every cutout is known (#3).
     let (mut pending, mut voids) = (Vec::new(), Vec::new());
     for f in &p.fills {
+        report_odd_flag("fill", &f.common, report);
         let pts: Vec<Point> = rect_corners(f.a, f.b, f.rotation)
             .into_iter()
             .map(|p| frame.world(p))
@@ -421,10 +426,16 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 "hatched polygon pour imported as a solid pour",
             );
         }
-        board
-            .zones
-            .push(pour(doc, poly, last_pour, names.of(poly.layer), pts));
+        board.zones.push(pour(
+            doc,
+            poly,
+            last_pour,
+            names.of(poly.layer),
+            pts,
+            report,
+        ));
     }
+    report_island_measure(&board.zones, report);
     board.zones.extend(plane_pours(
         doc,
         &names,
@@ -434,6 +445,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     ));
 
     for r in &p.regions {
+        report_odd_flag("region", &r.common, report);
+        report_unread_mask(r, report);
         // The route is shared with `board_drawn` (`draws_opening`).
         let route = region_route(r, doc);
         // Poured copper belongs to its polygon, imported above.

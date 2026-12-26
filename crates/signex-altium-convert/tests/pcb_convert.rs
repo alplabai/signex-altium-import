@@ -60,6 +60,16 @@ fn converted_board_round_trips_and_matches_the_object_list() {
         board.zones.iter().filter(|z| z.fill_type == "pour").count(),
         1
     );
+    // Its island removal round-trips (#3): the sample's pours set
+    // REMOVEDEAD=FALSE and remove islands under 2500 or 2790.1 mil².
+    let pour = board.zones.iter().find(|z| z.fill_type == "pour").unwrap();
+    assert!(!pour.remove_dead_islands);
+    let mm2 = [250_000_000_000.0, 279_010_000_000.000_384].map(|a| a * 6.4516e-12);
+    assert!(
+        mm2.iter().any(|a| (pour.min_island_area - a).abs() < 1e-9),
+        "{}",
+        pour.min_island_area
+    );
     let cutout = |z: &&signex_types::pcb::Zone| z.is_pour_cutout() && z.layer == "TopCopper";
     assert_eq!(board.zones.iter().filter(cutout).count(), 1);
     assert_eq!(

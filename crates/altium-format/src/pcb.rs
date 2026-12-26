@@ -22,7 +22,7 @@ use records::{
     manual_mask_from_hole, manual_paste_expansion, region, track,
 };
 use records::{board, component, polygon, wide_strings};
-pub use records::{parse_primitives, text_records};
+pub use records::{parse_primitives, region_restrictions, text_records};
 
 /// Altium's layer numbering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -112,9 +112,10 @@ pub struct Common {
     pub polygon: Option<u16>,
     pub component: Option<u16>,
     /// What a keepout blocks (#3): bits of [`ALL_RESTRICTIONS`], higher
-    /// bits kept as read. Read on tracks, arcs, fills and regions; 0 on
-    /// every other primitive.
+    /// bits as read; on tracks, arcs, fills and regions, else 0.
     pub restrictions: u32,
+    /// The second flag byte as read (a keepout is exactly 2 on those, #3).
+    pub flags: u8,
 }
 
 /// Every keepout restriction: vias (0x01), tracks (0x02), copper such as
@@ -145,6 +146,7 @@ fn common(r: &mut Reader) -> Result<Common> {
         polygon,
         component,
         restrictions: 0,
+        flags: f2,
     })
 }
 
@@ -1027,6 +1029,17 @@ mod tests {
         let both = b"|KIND=0|KEEPOUTRESTRIC=5|KEEPOUTRESTRICTIONS=6|";
         assert_eq!(mask(both), 6);
         assert_eq!(mask(b"|KIND=0|"), ALL_RESTRICTIONS);
+        // The key present decides, read or not: a full key that is no
+        // mask does not fall back to the truncated one.
+        let bad = b"|KEEPOUTRESTRIC=5|KEEPOUTRESTRICTIONS=x|";
+        assert_eq!(mask(bad), ALL_RESTRICTIONS);
+        let props = |raw: &[u8]| region_restrictions(&Params::parse(raw));
+        assert_eq!(props(bad), Some(Err("x".to_string())));
+        assert_eq!(
+            props(b"|KEEPOUTRESTRICTIONS=-3|"),
+            Some(Err("-3".to_string()))
+        );
+        assert_eq!(props(b"|KIND=0|"), None);
     }
 
     /// The per-layer block byte by byte, at the offsets FORMAT_NOTES gives:
