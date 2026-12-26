@@ -1092,7 +1092,7 @@ fn convert_pad(
         },
         slot: None,
     });
-    let out = Pad {
+    Pad {
         custom_outline: Vec::new(),
         layer_sizes: None,
         net_locked: false,
@@ -1120,8 +1120,7 @@ fn convert_pad(
         mask: pad_mask(pad),
         unknown: Default::default(),
         unknown_columns: Default::default(),
-    };
-    out
+    }
 }
 
 #[cfg(test)]
