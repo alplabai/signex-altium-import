@@ -217,7 +217,8 @@ mod tests {
         let src: Vec<Pt> = xy.iter().map(|&(x, y)| Pt::new(x, y)).collect();
         // Any affine board frame will do: here mm, y down.
         let world = src.iter().map(|p| Point::new(p.x * 0.0254, -p.y * 0.0254));
-        (src, world.collect())
+        let world: Vec<Point> = world.collect();
+        (src, world)
     }
 
     fn area(l: &[Corner]) -> f64 {
