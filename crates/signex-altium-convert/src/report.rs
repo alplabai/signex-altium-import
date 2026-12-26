@@ -363,4 +363,38 @@ mod tests {
         assert!(r.warnings().is_empty());
         assert_eq!(r.worst(), Some(Severity::Info));
     }
+
+    /// #91: a tag lands on every item from `from` on, turning a detail
+    /// that is no object into one, and leaves earlier items alone.
+    #[test]
+    fn a_tag_lands_only_on_items_from_the_mark_on() {
+        let mut r = Report::default();
+        r.warn_detail("pcb.pour_hatch_solid", "before", json!({ "a": 1 }));
+        let from = r.items().len();
+        r.warn_detail("pcb.pour_hatch_solid", "object", json!({ "a": 2 }));
+        r.warn("pcb.pour_hatch_solid", "no detail");
+        r.tag_since(from, "fp", json!("U1"));
+        assert_eq!(r.items()[0].detail, json!({ "a": 1 }));
+        assert_eq!(r.items()[1].detail, json!({ "a": 2, "fp": "U1" }));
+        assert_eq!(r.items()[2].detail, json!({ "fp": "U1" }));
+    }
+
+    /// #91: untagging removes only that key, only from `from` on, and
+    /// leaves a detail that is no object as it is.
+    #[test]
+    fn an_untag_removes_only_its_key_from_the_mark_on() {
+        let mut r = Report::default();
+        r.warn_detail("pcb.pour_hatch_solid", "before", json!({ "fp": "U0" }));
+        let from = r.items().len();
+        r.warn_detail(
+            "pcb.pour_hatch_solid",
+            "both",
+            json!({ "fp": "U1", "a": 2 }),
+        );
+        r.warn_detail("pcb.pour_hatch_solid", "not an object", json!(7));
+        r.untag_since(from, "fp");
+        assert_eq!(r.items()[0].detail, json!({ "fp": "U0" }));
+        assert_eq!(r.items()[1].detail, json!({ "a": 2 }));
+        assert_eq!(r.items()[2].detail, json!(7));
+    }
 }

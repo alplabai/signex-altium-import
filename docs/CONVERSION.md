@@ -172,8 +172,34 @@ so connectivity survives and the drawing stays exactly as it was. Signex
 joins points by whole micrometres. Two objects at one point can round to two
 of them, on a 2.5 mil grid for example; a wire one micrometre long joins those.
 
-**Not imported:** images, the sheet template's artwork (Signex draws its own
-title block), rounded-rectangle corner radii (imported square), and alternate
+**Images (#92).** An embedded image on a sheet becomes a Signex image, and
+its picture a file under the project's `assets/images/`, named by the
+source file's safe name (at most 48 characters before the hash) and the
+start of its content hash (`assets/images/Logo-56afb2229688.png`; the
+whole hash where another picture of the project has that name already).
+The CLI writes it beside the sheets. A file already there with the same
+bytes is kept, still listed in `files` and also in `kept`; one with other
+bytes stops the run unless `--force`; an `assets` or `assets/images`
+folder that is a symbolic link stops it always. The box, keep aspect and
+border are kept. Signex places PNG, JPEG, GIF and SVG: a BMP is written
+as a PNG when it is an uncompressed 24- or 32-bit one. Native bytes that
+do not read fall back to the stored preview. Each stored picture is read,
+checked and hashed once, however many images name it; a document's
+pictures may inflate to 64 MiB together. Reported: a linked image
+(`sch.image_linked`, the file it names is not read), an image with no
+usable picture (`sch.image_dropped`, saying why), one placed from its
+stored preview (`sch.image_preview`: a metafile, or native bytes that do
+not read), and a turned one, placed unturned
+(`sch.image_rotation_dropped`). An image inside a placed part is not
+placed (`sch.image_dropped`, "inside part U7's symbol"), and one in a
+library symbol is reported (`symbol.record_dropped`): a Signex symbol
+holds no images. The template's images are its artwork, not imported
+with the rest of it (below). `sch::convert`, for a caller that writes no
+image files, leaves the images out and reports each (`sch.image_dropped`);
+`sch::convert_with_images` returns the files.
+
+**Not imported:** the sheet template's artwork (Signex draws its own title
+block), rounded-rectangle corner radii (imported square), and alternate
 display modes other than the one in use.
 
 ### Signal harnesses
@@ -497,6 +523,7 @@ They have no form a board places today:
 |---|---|
 | Component | `Footprint`, rotation negated for the Y flip. Designator and comment come from its special strings. The footprint's id derives from the component's unique id and the board's document key (row "Ids from source ids"). |
 | Dimension | A board dimension in the board's free items (#97), on its layer: the first of `LAYER_V7`, `DIMENSIONLAYER_V7`, `V7_LAYER`, `DIMENSIONLAYER`, `LAYER` that names one, so a dimension on Mechanical 17 and up lands there in either form the format stores (#83); keys that name different layers are said (`pcb.dimension_layer_disagrees`, info), a layer none names is not guessed (`pcb.dimension_dropped`). `MECHANICAL16` beside a layer past 16 is the exact-layer form, not a disagreement, only where `LAYER_V7`, `DIMENSIONLAYER_V7` or `V7_LAYER` names that layer. Mechanical 1 to 32 are `MechanicalN`, past 32 a layer of its own (`layer.mechanical_beyond`), as other board items. A dimension on any other layer than a mechanical one, an overlay or the drill drawing (copper, the multi-layer, the drill guide, a keep-out, mask or paste layer) is never placed as board artwork: it is reported with its layer (`pcb.dimension_dropped`, detail `layer`). A **linear** one along 0/180 degrees is horizontal, along 90/270 vertical, along its own two points or their reverse aligned, its line through the stored text point (`offset`); along another slant it is not held (`pcb.dimension_dropped`). A **radial** one runs from its arc's or pad's centre to its edge toward the leader's kink; a circle whose index does not resolve has no size and is not imported. A measured point with no x or y (a linear one's either point, a radial one's centre where its index does not resolve) is never read as (0, 0): the dimension is reported (`pcb.dimension_dropped`); a radial one's kink with no x or y is passed over for the text point. A `TEXT<n>` place with no x or y is skipped. The reader takes no more references than `REFERENCES_COUNT`, than the record has pairs, or than run up to the first index with neither x nor y. A dimension storage that does not read keeps the board and is reported once ("dimension storage not read", `pcb.dimension_dropped`), as is one cut short by a length past its end or by the reader's limit of 100 000 records, the records before the cut kept (detail `bytes_unread`, `record_limit`). Signex holds no angular, datum, baseline, centre-mark or diameter dimension yet, and the leader's and the older kind's layouts are unknown: each is reported (`pcb.dimension_dropped`), never imported half-drawn. Mapped look: text height, line width (the arrow line width, else the line width), decimals (0 to 6), open arrows (length `ARROWSIZE`, width two thirds of it), text gap, extension gap, overshoot and width, unit (mm, mil, inch), unit shown, prefix and suffix, bold, italic, locked, a manual text place. Lost look is said once per kind per import (`pcb.dimension_look`): another unit, a unit in brackets, a TrueType face (drawn in Signex's sans face), arrows outside, a stored text or value, a text placement Signex has no setting for, turned or mirrored text, a manual text place with no x or y (placed beside the line), a stroke font other than the default (`SANSSERIF`, `SERIF`), a text stroke width (`TEXTLINEWIDTH`, which Signex has no setting for). A radial dimension does not follow its arc after the import (it names no circle), said once per import where its arc or pad resolves. |
+| Link to the schematic part | In a project import, a footprint's `schematic_link` (the part's sheet occurrence and the symbols of all its units) comes from the component's saved part path, `SOURCEUNIQUEID`: the sheet-symbol ids from the top sheet down, then the part's own id (#94). It is matched in three passes over the board: the whole path (case ignored); else the part's own id alone; else the saved designator, `SOURCEDESIGNATOR` only (the board's own designator text is no key), never one with `?`. In each pass a key that names several parts binds none, a part two footprints claim binds neither, and a part bound or contested in an earlier pass refuses later claimants: all are `pcb.part_link_ambiguous`. A path that names no part is said (`pcb.part_link_path_broken`), even when a later pass binds the footprint. A path through a repeated channel (a segment with the channel number before the sheet-symbol id) is not bound, as Signex has no repeated sheets (`pcb.part_link_channel`); `CHANNELOFFSET` is not read. A component with neither key was never synced (`pcb.part_link_missing`). The units of a multi-unit part (one designator and library part, part count above 1, on one sheet occurrence) are one part. Sheets are walked from each sheet no sheet symbol names (by lower-case file name). An occurrence with no whole path (below a sheet symbol with no id, or one whose designator is a `Repeat(` form) still counts toward the own ids and designators, so they stay ambiguous, but none of its parts is bound. Past 100 000 occurrences, 1 000 000 indexed parts, 32 levels, or a sheet that places itself, the index is incomplete: only whole paths bind, and the rest is `pcb.part_link_missing`. The links name the same symbol and child-sheet ids the sheets are written with. A single-file board import sets no links and reports nothing about them. |
 | Ids from source ids | A footprint's, a placed symbol's, a power port's and a child sheet's id is a v5 uuid of the document's key and the item's own source id (`UniqueID`, and a symbol's unit), so a re-import of the same document gives the same ids, and so do the sheet instance paths through its child sheets. The key is the document's path relative to the project (`/`-separated, lower case, `.` and `..` resolved), or its file name when it is converted alone: a single-file import of a document at the project's root and a project import agree, but a document in a sub-folder of the project gets other ids when it is converted alone than in its project (`sheets/main.schdoc` against `main.schdoc`). Renaming or moving a document gives new ids. An item with no source id, or one already used in the document, takes an id from its place in the file instead, and the document reports how many did once (`pcb.source_id_fallback`, `sch.source_id_fallback`); a free pad's holder footprint, which has no source id, takes its pad's place in the file. Other items keep fresh ids. |
 | Pad | `Pad`. Plated and drilled → thru, unplated → np-thru, otherwise SMD. A pad's turn against its footprint is its own (`rotation`, #3), counted as a footprint text's is: the other way on the board's Y-down frame, and the other way again on a bottom-side part; its sizes by layer stay in the pad's own frame. Rounded-rectangle radius → `roundrect_ratio` = percent / 200, the percent of the face the pad keeps (#54): a surface pad's own face (the bottom one on the bottom), a drilled pad's top; a drilled pad whose bottom corner differs is reported (`pcb.pad_layer_size_dropped`, `shape_differs`). Shape code 4 is a rounded rectangle with its face's percent, else round; code 5, an arc, is reported, naming the shape the pad keeps: that of the face it keeps, a circle or an oval for its size where that face is the arc (`pcb.pad_shape_arc`; a library pad `footprint.pad_shape_arc`). **Open:** the corner indices and the meanings of codes 4 and 5 (`docs/FORMAT_NOTES.md`, "Pad shapes and corners"). A surface pad lists its paste and mask layers unless its own expansion removes that opening, decided as for a library pad ("Pad paste and paste windows"), against its custom outline once a region gives it one (judged against its outline's box, so an opening can be kept where the source has none), and reported. One left with neither lists its copper alone. A drilled pad lists no mask layer, so fabrication opens solder mask on both faces, each grown by its own value (next row); each face on which that value removes the opening is reported (`pcb.pad_mask_removed`, detail `face`). Each face is judged on the imported pad's copper on that face (its per-layer size there, next row). |
 | Pad copper sizes by layer | A drilled pad whose bottom size, or whose mid size on a board with inner copper, differs from its top size gets `layer_sizes` in top/middle/bottom form: the top size, the main block's mid size on every inner layer, and the bottom size, turned as the pad's size is. A pad whose layers all take the top size gets none; a 2-layer board has no inner copper, so its mid sizes are not read. A surface pad has copper on one layer and gets none. The conversion assumes a Simple-mode pad stores its top size in its mid and bottom fields, which no drilled pad read so far proves (`docs/FORMAT_NOTES.md`). The per-layer block's mid sizes are not placed one by one, because which inner layer each is for is not proven: a pad whose per-layer mid sizes differ from its mid size, or whose per-layer block does not read, keeps the mid size on every inner layer. Every listed size, the top one included, must be a positive whole nm: a middle or bottom size the file cannot store takes the top size, and a top size it cannot store leaves the pad one size. A Signex pad has one shape on every layer, the top one: a drilled pad whose bottom copper, or inner copper on a board that has it, has another shape or corner loses it. Each of these is reported pad by pad (`pcb.pad_layer_size_dropped`). |
@@ -725,7 +752,30 @@ requires parameters the part lacks, one `info` item lists them
   dimension storage that does not read no longer fails the board: it is
   reported once, as is one cut short. The legacy goldens do not change:
   the sample board has no dimensions.
-
+- **Footprints linked to their schematic parts (#94).** A project
+  import's footprints had no `schematic_link`. Each now gets one from its
+  saved part path, else the part's own id, else its saved designator (row
+  "Link to the schematic part"). What is not linked is reported, one line
+  per reason with the footprints named: `pcb.part_link_ambiguous`,
+  `pcb.part_link_channel`, `pcb.part_link_missing`; a saved path that
+  names no part is said too (`pcb.part_link_path_broken`); a link found by the
+  part's own id or designator alone is said too (`pcb.part_link_by_leaf`,
+  `pcb.part_link_by_designator`, info). Single-file imports and the
+  legacy goldens do not change. Symbol and child-sheet ids are now given
+  by `sch::symbol_ids` and `sch::child_sheet_ids`, the same ids as
+  before.
+- **Schematic images (#92).** An embedded image on a sheet was dropped
+  ("embedded image not imported"). It is now placed, with its picture
+  written under `assets/images/` (see "Images" above); what cannot be
+  carried is reported under the new codes `sch.image_linked`,
+  `sch.image_preview` and `sch.image_rotation_dropped`, and
+  `sch.image_dropped` now says why. An image of the sheet template is its
+  artwork and is no longer reported, as the rest of the template is not.
+  `sch::convert` keeps its signature and leaves the images out, each
+  reported; `sch::convert_with_images` returns the files. The CLI's JSON
+  summary has a `kept` list when an image file was already there.
+  Legacy golden: `simple.SchDoc.json` loses its one warning ("embedded
+  image not imported"): the sample's logo is owned by its template.
 - **One report line per footprint for repeated pad lines (#91).** A pad
   whose own paste expansion removes its paste opening, and a library
   pad's own solder mask or paste expansion that a board does not use,
@@ -1267,7 +1317,10 @@ rule; a free pad names none.
 | `part.pin_map_unread` | error | A footprint model has a pin map this reader cannot decode; part skipped |
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
 | `sch.bezier_polygon` | approximated | Sheet bezier imported as its control polygon |
-| `sch.image_dropped` | dropped | Embedded image not imported |
+| `sch.image_dropped` | dropped | An embedded image not imported: no stored bytes, bytes that do not inflate or read, or a picture Signex does not place (#92; detail `file`) |
+| `sch.image_linked` | dropped | A linked image not imported: the file it names is not read (#92; detail `file`) |
+| `sch.image_preview` | approximated | An image placed from its stored preview, at the preview's size: a metafile, or native bytes that do not read (#92; detail `file`) |
+| `sch.image_rotation_dropped` | approximated | A turned image placed unturned: a Signex image does not turn (#92; detail `file`, `orientation`, `rotation`) |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) whose owner keeps none, "parameter of a record of type N" (#78; detail `record`, `owner_record`) |
 | `sch.note_not_carried` | approximated | A note imported as a framed text note without its author, collapsed state, own colours, folded corner, shadow, or word-wrap and clip switches (#78; detail `author`, `collapsed`, `fill`, `border`, `text_color` as `#RRGGBB`, `word_wrap`, `clip`) |
 | `sch.note_tabs` | approximated | A note's text has tabs, each imported as a space: tab stops are not kept (#78) |
@@ -1338,6 +1391,12 @@ rule; a free pad names none.
 | `pcb.keepout_flag_unexpected` | approximated | A track, arc, fill or region whose keepout flag byte has the keepout bit but is not exactly 2 is imported as no keepout (#3; detail `kind`, `flags`); not said on the keep-out layer, where it is a keepout all the same |
 | `pcb.keepout_mask_unread` | approximated | A keepout region's restriction property is no 32-bit mask: taken as keeping everything clear (#3; detail `value`) |
 | `pcb.source_id_fallback` | info | Footprints with no source id of their own, or a repeated one, take their id from their place in the file; once per board (detail `kind`, `count`). Was `pcb.component_uid_dropped`, once per component |
+| `pcb.part_link_by_leaf` | info | Footprints linked to their schematic part by the part's own id alone: the sheet path saved on the board no longer matches (#94; detail `footprints`) |
+| `pcb.part_link_by_designator` | info | Footprints linked to their schematic part by their saved designator alone (#94; detail `footprints`) |
+| `pcb.part_link_path_broken` | dropped | Footprints whose saved part path names no part on the project's sheets, said even when a later pass links them (#94; detail `footprints`) |
+| `pcb.part_link_ambiguous` | dropped | Footprints not linked: their saved path, own id or designator names more than one part, or a part another footprint claims (#94; detail `footprints`) |
+| `pcb.part_link_channel` | dropped | Footprints in a repeated channel not linked: Signex has no repeated sheets (#94; detail `footprints`) |
+| `pcb.part_link_missing` | dropped | Footprints not linked: never synced, no part has their keys, or the sheets are too many or too deep to match by own id or designator (#94; detail `footprints`) |
 | `sch.source_id_fallback` | info | Symbols or child sheets with no source id of their own, or a repeated one, take their id from their place in the file; once per sheet and kind (detail `kind`, `count`) |
 | `pcb.free_pad_holder` | approximated | Free pad imported into its own footprint |
 | `pcb.plane_split_line_dropped` | dropped | Plane split line not imported |
@@ -1487,7 +1546,7 @@ rule; a free pad names none.
 | `row.symbol_library_unreadable` | error | A row's symbol library exists but could not be read; skipped |
 | `row.footprint_library_unreadable` | error | A row's footprint library exists but could not be read; skipped |
 | `symbol.unreadable` | error | A component of a schematic library could not be read; not written |
-| `symbol.record_dropped` | dropped | A note, parameter set or blanket in a library symbol, or a parameter of another record there, not imported (#78; detail `record`) |
+| `symbol.record_dropped` | dropped | A note, parameter set, blanket or image (#92) in a library symbol, or a parameter of another record there, not imported (#78; detail `record`) |
 | `part.symbol_unreadable` | error | The part of a component that could not be read; not written |
 | `library.difat_repaired` | info | A library's compound file had stale sector-table entries past the declared count; read with them freed |
 | `library.storage_skipped` | info | A footprint library's root storage with data is not in its footprint list (for example its version info); skipped |

@@ -25,16 +25,19 @@ use crate::port_end::Contacts;
 use crate::refs::{Params, resolve_shape};
 use crate::report::Report;
 use crate::sheet_text;
+use crate::source_ids::SourceIds;
 use crate::units::{MM_PER_PT, deg, mm};
 
 mod blankets;
 mod diff_pairs;
 mod directives;
 mod graphics;
+mod images;
 mod notes;
 mod sheets;
 
 use graphics::lib_graphic;
+pub use images::{ImageAsset, ImageNames};
 pub use sheets::{base_name, snx_sheet_name};
 use sheets::{child_sheet, sheet_shape};
 
@@ -74,7 +77,34 @@ pub struct SchOptions {
     pub document: String,
 }
 
+/// The sheet of `doc` for a caller that writes no image files: its images
+/// are left out, each reported as not imported (`sch.image_dropped`). A
+/// caller that writes them uses [`convert_with_images`].
 pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> SchematicSheet {
+    convert_sheet(doc, opts, &mut ImageNames::default(), false, report).0
+}
+
+/// The sheet of `doc` and the image files it refers to (#92), each to be
+/// written at its `path` under the project root. `names` holds the paths
+/// given out for the project so far, so two pictures never share one.
+pub fn convert_with_images(
+    doc: &SchDoc,
+    opts: &SchOptions,
+    names: &mut ImageNames,
+    report: &mut Report,
+) -> (SchematicSheet, Vec<ImageAsset>) {
+    convert_sheet(doc, opts, names, true, report)
+}
+
+/// The sheet of `doc`; images placed (and their files returned) when
+/// `place_images`.
+fn convert_sheet(
+    doc: &SchDoc,
+    opts: &SchOptions,
+    names: &mut ImageNames,
+    place_images: bool,
+    report: &mut Report,
+) -> (SchematicSheet, Vec<ImageAsset>) {
     let size = doc.setup.size();
     let frame = Frame { height: size.y };
     let mut sheet = SchematicSheet {
@@ -95,11 +125,10 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     let mut libs = LibTable::default();
     // Symbol ids derive from each part's source id and unit, so a
     // re-import keeps them (`crate::source_ids`).
-    let mut ids = crate::source_ids::SourceIds::new(&opts.document, "symbol");
-    for (i, comp) in doc.components.iter().enumerate() {
+    let (symbol_uuids, ids) = symbol_ids(doc, &opts.document);
+    for (comp, uuid) in doc.components.iter().zip(symbol_uuids) {
         let mut symbol = component(comp, &frame, &doc.setup, &params, &parts, &mut libs, report);
-        let unit = comp.current_part_id.to_string();
-        symbol.uuid = ids.id(&comp.unique_id, &unit, i);
+        symbol.uuid = uuid;
         sheet.symbols.push(symbol);
     }
     ids.report("sch.source_id_fallback", "symbol", report);
@@ -187,10 +216,10 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
             .push(NoErcDirective::new(Uuid::new_v4(), frame.world(*p)));
     }
     // Child sheet ids too, so the instance paths through them are kept.
-    let mut sheet_ids = crate::source_ids::SourceIds::new(&opts.document, "sheet");
-    for (i, s) in doc.sheet_symbols.iter().enumerate() {
+    let (child_uuids, sheet_ids) = child_sheet_ids(doc, &opts.document);
+    for (s, uuid) in doc.sheet_symbols.iter().zip(child_uuids) {
         let mut child = child_sheet(s, &frame, opts);
-        child.uuid = sheet_ids.id(&s.unique_id, "", i);
+        child.uuid = uuid;
         sheet.child_sheets.push(child);
     }
     sheet_ids.report("sch.source_id_fallback", "child sheet", report);
@@ -203,15 +232,13 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     // Notes, blankets and parameter sets (#78).
     notes::add_notes(&doc.notes, &doc.setup, &frame, &mut sheet, report);
     directives::add_directives(doc, &frame, &mut sheet.directives, report);
+    // Images and the files they refer to (#92).
+    let assets = images::add_images(doc, &frame, &mut sheet, names, place_images, report);
     for (kind, n) in &doc.skipped {
-        let (code, what) = match *kind {
-            altium_format::sch::kind::IMAGE => ("sch.image_dropped", "embedded image".to_string()),
-            k => ("sch.record_dropped", format!("schematic record type {k}")),
-        };
         for _ in 0..*n {
             report.warn_detail(
-                code,
-                format!("{what} not imported"),
+                "sch.record_dropped",
+                format!("schematic record type {kind} not imported"),
                 serde_json::json!({ "record": kind }),
             );
         }
@@ -224,7 +251,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
             report.warn_detail("sch.record_dropped", message.clone(), detail.clone());
         }
     }
-    sheet
+    (sheet, assets)
 }
 
 pub(crate) fn junction(position: Point) -> Junction {
@@ -236,6 +263,26 @@ pub(crate) fn junction(position: Point) -> Junction {
         minted: false,
         unknown_columns: Default::default(),
     }
+}
+
+/// The symbol id of each component of `doc`, by index, from its source id
+/// and unit (`crate::source_ids`); the ids keep the count of fallbacks.
+/// Board links (#94) take the same ids from here.
+pub(crate) fn symbol_ids(doc: &SchDoc, document: &str) -> (Vec<Uuid>, SourceIds) {
+    let mut ids = SourceIds::new(document, "symbol");
+    let uuids = (doc.components.iter().enumerate())
+        .map(|(i, c)| ids.id(&c.unique_id, &c.current_part_id.to_string(), i))
+        .collect();
+    (uuids, ids)
+}
+
+/// The child sheet id of each sheet symbol of `doc`, by index.
+pub(crate) fn child_sheet_ids(doc: &SchDoc, document: &str) -> (Vec<Uuid>, SourceIds) {
+    let mut ids = SourceIds::new(document, "sheet");
+    let uuids = (doc.sheet_symbols.iter().enumerate())
+        .map(|(i, s)| ids.id(&s.unique_id, "", i))
+        .collect();
+    (uuids, ids)
 }
 
 /// Altium sheet -> Signex sheet coordinates.
