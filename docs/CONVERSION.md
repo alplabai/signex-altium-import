@@ -110,7 +110,9 @@ marker: the symbol or part gets no value from it, and it is reported as info
   a box from its anchor by its alignment, so the anchor is the top's left
   end, middle or right end. A note that clips its text is a fixed box of
   the frame; one that does not is a fixed width whose height grows with the
-  text, so nothing it shows is cut off. A plain note ignores its frame and
+  text, so nothing it shows is cut off. Its height then comes from the
+  text, so its frame can be shorter than the source's (or taller). A plain
+  note ignores its frame and
   box, so the note is a rich (Typst) note: its text is escaped for Typst
   (each markup character behind a backslash, each line break a forced
   break, and each space Typst would collapse, a line's leading ones and

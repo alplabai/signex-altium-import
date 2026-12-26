@@ -12,7 +12,7 @@ use crate::container::Container;
 use crate::error::{Error, Result};
 use crate::params::Params;
 use crate::sch_directives::{
-    Blanket, Note, ParameterSet, blankets, note, parameter_set, unowned_parameter,
+    Blanket, Note, ParameterSet, SymbolRecords, blankets, note, parameter_set, unowned_parameter,
 };
 use crate::sch_harness::{Harnesses, distance_from_top, harness_type, is_harness_record};
 use crate::sch_shape::shape;
@@ -874,12 +874,11 @@ fn section_keys(c: &mut Container) -> Result<HashMap<String, String>> {
 pub fn parse_symbol_stream(data: &[u8]) -> Result<Component> {
     let mut comp: Option<Component> = None;
     let mut in_impl_list = false;
-    // Records of a library symbol this model does not lift (#78), by frame
-    // index: a parameter one of them owns is its, not the symbol's.
-    let mut unlifted: Vec<usize> = Vec::new();
-    for (index, frame) in frames(data, "symbol Data")?.into_iter().enumerate() {
+    let mut records = SymbolRecords::default();
+    for frame in frames(data, "symbol Data")? {
         match frame {
             Frame::Binary(b) => {
+                records.push(kind::PIN);
                 let pin = Pin::from_binary(&b)?;
                 if let Some(c) = comp.as_mut() {
                     c.pins.push(pin);
@@ -887,30 +886,21 @@ pub fn parse_symbol_stream(data: &[u8]) -> Result<Component> {
             }
             Frame::Text(p) => {
                 let rec = p.i64("RECORD").unwrap_or(-1);
+                records.push(rec);
                 if rec == kind::COMPONENT {
                     comp = Some(Component::from_params(&p));
                     continue;
                 }
                 let Some(c) = comp.as_mut() else { continue };
+                if !records.symbol_reads(rec, &p, &mut c.skipped) {
+                    continue;
+                }
                 c.ansi_pipe_assumed += usize::from(p.ansi_pipe_assumed());
                 let part = p.i32_or("OwnerPartId", -1);
                 let mode = p.i32_or("OwnerPartDisplayMode", 0);
                 match rec {
                     kind::PIN => c.pins.push(Pin::from_params(&p)),
                     kind::DESIGNATOR => c.designator = Some(Text::from_params(&p)),
-                    kind::PARAMETER_SET | kind::NOTE | kind::BLANKET => {
-                        unlifted.push(index);
-                        *c.skipped.entry(rec).or_default() += 1;
-                    }
-                    // The symbol's own parameters name no owner (or 0). One
-                    // that names another record is that record's: dropped
-                    // with it, or counted when that record is not one.
-                    kind::PARAMETER if p.i64("OwnerIndex").is_some_and(|o| o > 0) => {
-                        let owner = p.i64("OwnerIndex").and_then(|o| usize::try_from(o).ok());
-                        if !owner.is_some_and(|o| unlifted.contains(&o)) {
-                            *c.skipped.entry(rec).or_default() += 1;
-                        }
-                    }
                     kind::PARAMETER => c.parameters.push(Parameter {
                         name: p.string("Name"),
                         text: Text::from_params(&p),
