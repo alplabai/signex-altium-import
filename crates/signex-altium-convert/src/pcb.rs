@@ -451,8 +451,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             continue;
         }
         // A footprint's region, or a free one that shapes its pad (#48).
-        if let Some(copper) = place_linked(route, r, &pts, &placed, &mut board, &names, report) {
-            pending.extend(copper);
+        if let Some(owed) = place_linked(route, r, &pts, &placed, &mut board, &names, report) {
+            pending.extend(owed);
             continue;
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
@@ -467,8 +467,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             place_free(r, pts, doc, &mut board, &names, report);
         }
     }
-    for copper in pending {
-        place_copper(copper, &placed, &mut board, report);
+    for owed in pending {
+        place_copper(owed, &placed, &mut board, report);
     }
     // Openings regions and custom mask shapes draw replace the computed
     // ones (#45), before any opening is reported.
