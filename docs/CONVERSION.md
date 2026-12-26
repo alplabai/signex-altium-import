@@ -598,7 +598,10 @@ requires parameters the part lacks, one `info` item lists them
 - **Overlined names (#30).** A name with backslashes (`E\N\`) was written
   with them, so Signex showed them. It is now written in overbar markup
   (`_~EN~_`), on every kind of name that makes a net and on pin names, so
-  both ends of a net keep one name.
+  both ends of a net keep one name. Board net names, and the pads and pours
+  on them, are written the same way, so `E\N\` becomes `_~EN~_` also on a
+  board converted on its own; a rule's `InNet` scope still matches the
+  source name.
 - **Grouped pin numbers (#30).** A pin whose designator lists pads (`1,10`)
   was written with that number, which no pad has, so the netlist named an
   unknown pin and the pads got no net. It is now one stacked pin per pad,
@@ -924,7 +927,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
 | `sch.pin_numbers_split` | approximated | A placed part's pin listing several pads written as one stacked pin per pad, the first drawn (detail `designator`, `pin`, `pads`) |
-| `sch.overline_names_joined` | approximated | Two source names written as one overlined name on a sheet, so Signex joins nets the source keeps apart (detail `written`, `names`) |
+| `sch.overline_names_joined` | approximated | Two source names written as one overlined name on a sheet, so Signex joins nets the source keeps apart: net names together, and the entries of one harness together (detail `written`, `names`, and `harness` for entries) |
 | `sch.overline_kept` | approximated | An overlined name kept with its backslashes: without them only spaces are left (detail `text`) |
 | `sch.pin_number_duplicate` | approximated | A pad of a split pin is also another pin's number in its unit and mode (detail `pin`, `number`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
@@ -1024,6 +1027,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.rules_unread` | dropped | The board's design rules do not read whole: the stream does not read, or ends in a record that does not; the rules not read are not imported, board pads in mode 1 take their saved mask and paste values (`pcb.rule_cache_used`), and the board still converts (detail `error`: the fault's text) |
 | `pcb.opening_fill_outline` | dropped | A fill on a mask or paste layer outside a footprint is drawn as an outline (detail `layer`) |
 | `pcb.board_fill_outline` | dropped | A fill on another non-copper layer outside a footprint is drawn as an outline (detail `layer`) |
+| `pcb.overline_names_joined` | approximated | Two board net names written as one overlined name (`N\`, `N\\`), so Signex joins nets the source keeps apart (#30; detail `written`, `names`) |
 | `pcb.region_cutout_dropped` | dropped | Cutout or non-copper region not imported |
 | `pcb.body_dropped` | dropped | 3D component body not imported |
 | `pcb.primitive_dropped` | dropped | Other PCB primitive type not imported (detail `primitive`) |

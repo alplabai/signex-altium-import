@@ -83,6 +83,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.region_too_few_points", D),
     ("pcb.footprint_region_dropped", D),
     ("pcb.region_cutout_dropped", D),
+    ("pcb.overline_names_joined", A),
     ("pcb.body_dropped", D),
     ("pcb.primitive_dropped", D),
     ("pcb.plane_no_outline", D),

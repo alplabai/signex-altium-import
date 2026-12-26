@@ -45,3 +45,19 @@ fn two_entries_written_as_one_are_reported() {
         .filter(|i| i.code == "sch.overline_names_joined");
     assert_eq!(joined.count(), 1);
 }
+
+/// A net label `N\` and a harness entry `N\\` name different things: a
+/// net, and a signal of the harness. No report.
+#[test]
+fn a_net_label_and_a_harness_entry_are_not_compared() {
+    let connector = [
+        CONNECTOR[0],
+        "|RECORD=216|OwnerIndexAdditionalList=T|DistanceFromTop_Frac1=500000|Name=N\\\\|",
+        CONNECTOR[3],
+    ];
+    let label = "|RECORD=25|Location.X=300|Location.Y=300|Text=N\\|";
+    let d = doc(&[PORT, WIRE_A, label], &[&connector[..], &[LINE]].concat());
+    let (_, report) = run(&d, &flat());
+    let codes = codes(&report);
+    assert!(!codes.contains(&"sch.overline_names_joined"), "{codes:?}");
+}

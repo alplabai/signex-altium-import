@@ -191,3 +191,20 @@ fn board_nets_are_written_as_the_schematic_writes_them() {
     assert_eq!(board.nets[0].name, out.labels[0].text);
     assert_eq!(board.nets[0].name, "_~EN~_");
 }
+
+/// Board nets `N\` and `N\\` are one name when written: reported once.
+#[test]
+fn two_board_nets_written_as_one_are_reported() {
+    let doc = altium_format::pcb::PcbDoc {
+        nets: vec!["N\\".into(), "N\\\\".into(), "M".into()],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    signex_altium_convert::pcb::convert(&doc, &mut report).expect("converts");
+    let items = report.items().iter();
+    let joined: Vec<_> = items
+        .filter(|i| i.code == "pcb.overline_names_joined")
+        .collect();
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].detail["written"], "_~N~_");
+}

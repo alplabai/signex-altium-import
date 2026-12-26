@@ -153,16 +153,18 @@ pub(crate) fn report(doc: &SchDoc, report: &mut Report) {
     let power = doc.power_ports.iter().map(|p| p.text.as_str());
     let entries = doc.sheet_symbols.iter().flat_map(|s| &s.entries);
     let entries = entries.map(|e| e.name.as_str());
-    let harness = doc.harness.connectors.iter().flat_map(|c| &c.entries);
-    let harness = harness.map(|e| e.name.as_str());
-    let all = labels
-        .chain(ports)
-        .chain(power)
-        .chain(entries)
-        .chain(harness);
-    let mut by_written: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    for source in all {
-        let source = source.trim();
+    let nets = labels.chain(ports).chain(power).chain(entries);
+    let nets: Vec<&str> = nets.map(str::trim).collect();
+    // Harness entries name signals of their own harness only.
+    let mut harnesses: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for c in &doc.harness.connectors {
+        let names = c.entries.iter().map(|e| e.name.trim());
+        harnesses
+            .entry(c.harness_type.as_str())
+            .or_default()
+            .extend(names);
+    }
+    for &source in nets.iter().chain(harnesses.values().flatten()) {
         if source.contains('\\') && convert(source).is_none() {
             report.warn_detail(
                 "sch.overline_kept",
@@ -172,17 +174,45 @@ pub(crate) fn report(doc: &SchDoc, report: &mut Report) {
                 serde_json::json!({ "text": source }),
             );
         }
+    }
+    report_joined("sch.overline_names_joined", None, nets, report);
+    for (harness, names) in harnesses {
+        report_joined("sch.overline_names_joined", Some(harness), names, report);
+    }
+}
+
+/// Report the nets of board `doc` whose names are one name when written.
+pub(crate) fn report_board(doc: &altium_format::pcb::PcbDoc, report: &mut Report) {
+    let nets = doc.nets.iter().map(|n| n.as_str());
+    report_joined("pcb.overline_names_joined", None, nets, report);
+}
+
+/// Report under `code` each group of `names` (source names) that are one
+/// name when written, so Signex joins what the source keeps apart;
+/// `harness` names the harness when the names are its entries.
+pub(crate) fn report_joined<'a>(
+    code: &'static str,
+    harness: Option<&str>,
+    names: impl IntoIterator<Item = &'a str>,
+    report: &mut Report,
+) {
+    let mut by_written: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for source in names {
         by_written.entry(name(source)).or_default().insert(source);
     }
     for (as_written, names) in by_written.iter().filter(|(_, n)| n.len() > 1) {
         let names: Vec<&str> = names.iter().copied().collect();
+        let mut detail = serde_json::json!({ "written": as_written, "names": names });
+        if let Some(h) = harness {
+            detail["harness"] = h.into();
+        }
         report.warn_detail(
-            "sch.overline_names_joined",
+            code,
             format!(
                 "names {} are all written {as_written}, so Signex joins nets the source keeps apart",
                 names.join(", ")
             ),
-            serde_json::json!({ "written": as_written, "names": names }),
+            detail,
         );
     }
 }

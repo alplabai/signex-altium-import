@@ -56,6 +56,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     let frame = Frame::for_doc(doc);
     let names = LayerNames::for_doc(doc)?;
     let copper = names.copper_tokens();
+    crate::overline::report_board(doc, report);
     let mut board = PcbBoard {
         free: Default::default(),
         options: Default::default(),
