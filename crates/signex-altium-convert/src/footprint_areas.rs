@@ -553,8 +553,8 @@ pub(crate) fn open_ring(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     points
 }
 
-/// Whether `pad` has copper on the outer layer `layer`: a drilled pad on
-/// both, a surface pad on its own.
-fn has_copper_on(pad: &apcb::Pad, layer: Layer) -> bool {
+/// Whether `pad` has copper on the copper layer `layer`: a drilled pad on
+/// every one, a surface pad on its own.
+pub(crate) fn has_copper_on(pad: &apcb::Pad, layer: Layer) -> bool {
     pad.hole > 0.0 || pad.common.layer == layer || pad.common.layer == Layer::MULTI_LAYER
 }

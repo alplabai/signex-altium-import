@@ -28,6 +28,7 @@ use crate::board_mask::{
     mask_rule, pad_mask, report_drilled_mask_drawn, report_modes, with_rule_cache,
 };
 use crate::board_paste::apply_paste_percent;
+use crate::board_regions::place_free;
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
 use crate::octagon::{board_shape, report_board_octagons};
@@ -458,10 +459,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
                 .zones
                 .push(zone(doc, r.common.net, names.of(r.common.layer), pts));
         } else {
-            report.warn(
-                "pcb.region_cutout_dropped",
-                "cutout or non-copper region not imported",
-            );
+            place_free(r, pts, doc, &mut board, &names, report);
         }
     }
     // Openings regions and custom mask shapes draw replace the computed
@@ -598,7 +596,7 @@ fn net_number(n: Option<u16>) -> u32 {
     n.map_or(0, |n| u32::from(n) + 1)
 }
 
-fn pad_net(doc: &PcbDoc, n: Option<u16>) -> Option<PadNet> {
+pub(crate) fn pad_net(doc: &PcbDoc, n: Option<u16>) -> Option<PadNet> {
     let i = n?;
     let name = doc.nets.get(usize::from(i))?;
     Some(PadNet {
@@ -1275,8 +1273,8 @@ pub(crate) mod tests {
             ..Default::default()
         });
         // Copper whose outline crosses itself is no simple path, so it is
-        // not made board copper; silkscreen inside a footprint is not
-        // carried either.
+        // not made board copper; silkscreen inside a footprint is its
+        // filled drawing (#58), whatever its outline.
         for layer in [Layer::TOP, Layer::TOP_OVERLAY] {
             doc.primitives.regions.push(apcb::Region {
                 common: apcb::Common {
@@ -1308,10 +1306,17 @@ pub(crate) mod tests {
             ],
             ..Default::default()
         });
+        // Silkscreen whose outline was not read whole is still dropped.
+        let mut lossy = doc.primitives.regions[3].clone();
+        lossy.common.layer = Layer::TOP_OVERLAY;
+        lossy.params = altium_format::Params::parse(b"|KIND=0|");
+        lossy.outline_lossy = true;
+        doc.primitives.regions.push(lossy);
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
         assert!(board.zones.is_empty());
-        assert!(board.footprints[0].graphics.is_empty());
+        assert_eq!(board.footprints[0].graphics.len(), 1);
+        assert_eq!(board.footprints[0].graphics[0].layer, "TopSilkscreen");
         let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
         assert!(messages.contains(&"region with fewer than 3 points not imported"));
         assert!(messages.contains(&"region inside a placed footprint not imported"));
@@ -1330,8 +1335,8 @@ pub(crate) mod tests {
             reasons,
             [
                 "its copper outline is not a simple polygon",
-                "a region on this layer is not carried",
                 "it does not state kind 0 (copper or an opening)",
+                "its outline was not read whole (holes, or data after its corners)",
             ]
         );
     }
@@ -1400,6 +1405,24 @@ pub(crate) mod tests {
         pad.size_bottom = Pt::new(1.0, 1.0);
         pad.shape_top = APadShape::Round;
         pad.shape_bottom = APadShape::Round;
+    }
+
+    /// Where source point `p` of `doc` lands on the board.
+    pub(crate) fn world_of(doc: &PcbDoc, p: Pt) -> Point {
+        Frame::for_doc(doc).world(p)
+    }
+
+    /// Assert that each of `points` (board frame) lands on the corner of
+    /// `outline` (source frame of `doc`); `what` names the case.
+    pub(crate) fn assert_lands_on(doc: &PcbDoc, points: &[Point], outline: &[Pt], what: &str) {
+        assert_eq!(points.len(), outline.len(), "{what}");
+        for (drawn, source) in points.iter().zip(outline) {
+            let want = world_of(doc, *source);
+            assert!(
+                (drawn.x - want.x).abs() < 1e-4 && (drawn.y - want.y).abs() < 1e-4,
+                "{what}: corner at {drawn:?}, region at {want:?}"
+            );
+        }
     }
 
     /// Assert that each corner of `pad`'s custom outline, placed the way
@@ -2011,15 +2034,18 @@ pub(crate) mod tests {
         assert!(board.zones.is_empty());
     }
 
-    /// Copper a placed footprint's fill draws is board copper, which does
-    /// not move with the footprint: said so.
+    /// Copper a placed footprint's fill draws on a net none of its pads
+    /// has is board copper, which does not move with the footprint: said
+    /// so (#58: a footprint copper drawing would take its pads' net).
     #[test]
     fn a_footprint_copper_fill_is_board_copper_and_reported() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.nets = vec!["GND".into()];
         doc.primitives.fills.push(apcb::Fill {
             common: apcb::Common {
                 layer: Layer::TOP,
                 component: Some(0),
+                net: Some(0),
                 ..Default::default()
             },
             a: Pt::new(1080.0, 2040.0),
