@@ -15,7 +15,7 @@ use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask};
 
 use crate::board_tenting::{DRILLED_KEEPS_OPEN, report_tenting_lost, tented_on};
-use crate::pad_openings::{BOARD_CODES, Saved, decide, report_removed};
+use crate::pad_openings::{BOARD_CODES, Openings, Saved, decide, report_removed};
 use crate::report::Report;
 use crate::units::{MM_PER_MIL, mm};
 
@@ -63,20 +63,40 @@ pub(crate) fn report_modes(doc: &PcbDoc, report: &mut Report) {
 /// lists no mask layer: fabrication opens mask on both faces, each grown
 /// by the value on that face's copper ([`Pad::size_on`]).
 pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, saved: Saved, report: &mut Report) {
-    for (face, layer) in [("top", CopperLayer::Top), ("bottom", CopperLayer::Bottom)] {
-        let copper = out.size_on(layer);
-        let open = decide(
-            src,
-            Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL),
-            false,
-        );
+    for DrilledFace { face, open, tented } in drilled_faces(src, out) {
         report_removed(src, open, false, Some(face), saved, &BOARD_CODES, report);
         if !open.mask {
             report_netlist_open(src, face, report);
-        } else if tented_on(src, matches!(layer, CopperLayer::Bottom)) {
+        } else if tented {
             report_tenting_lost(src, face, DRILLED_KEEPS_OPEN, report);
         }
     }
+}
+
+/// One face of a drilled pad as the board's mask judgement sees it.
+pub(crate) struct DrilledFace {
+    pub(crate) face: &'static str,
+    /// The openings its own value leaves on that face's copper.
+    pub(crate) open: Openings,
+    /// Tented there: an opening kept is one the board cannot close.
+    pub(crate) tented: bool,
+}
+
+/// The top and bottom faces of drilled pad `src`, which became `out`, each
+/// judged on its own copper ([`Pad::size_on`]).
+pub(crate) fn drilled_faces(src: &apcb::Pad, out: &Pad) -> [DrilledFace; 2] {
+    [("top", CopperLayer::Top), ("bottom", CopperLayer::Bottom)].map(|(face, layer)| {
+        let copper = out.size_on(layer);
+        DrilledFace {
+            face,
+            open: decide(
+                src,
+                Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL),
+                false,
+            ),
+            tented: tented_on(src, matches!(layer, CopperLayer::Bottom)),
+        }
+    })
 }
 
 /// Report a pad that lists no solder mask layer on `face` and opens no

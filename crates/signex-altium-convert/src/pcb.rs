@@ -16,7 +16,6 @@ use signex_types::pcb::{
     BoardGraphic, BoardText, DrillDef, Footprint, FpGraphic, LayerDef, NetDef, Pad, PadNet,
     PadShape, PadType, PcbBoard, PcbSetup, Point, Segment, Via, ViaType, Zone,
 };
-use signex_types::pcb_pad_shape::outline_fault;
 use signex_types::property::PcbProperty;
 use uuid::Uuid;
 
@@ -26,7 +25,7 @@ use crate::board_areas::{
 use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
-use crate::octagon::{board_outline, report_board_octagons};
+use crate::octagon::{board_shape, report_board_octagons};
 use crate::pad_layer_sizes::pad_layer_sizes;
 use crate::pad_openings::decide;
 use crate::report::Report;
@@ -1067,30 +1066,13 @@ fn convert_pad(
     } else {
         (size.x, size.y)
     };
-    let shape = match shape {
-        APadShape::Round if (sx - sy).abs() < 1e-6 => PadShape::Circle,
-        APadShape::Round => PadShape::Oval,
-        APadShape::Rect => PadShape::Rect,
-        APadShape::RoundedRect => PadShape::RoundRect,
-        // Cut as every octagon is (`octagon`), reported once regions are
-        // placed (`report_board_octagons`). A size that gives no outline
-        // the board can hold stays a rectangle, which the board saves.
-        APadShape::Octagonal => {
-            let outline = board_outline(Point::new(mm(sx), mm(sy)));
-            if outline_fault(&outline).is_none() {
-                PadShape::Custom
-            } else {
-                report.warn_detail(
-                    "pcb.pad_octagon_rect",
-                    format!(
-                        "octagonal pad {} imported as a rectangle: its size gives no octagon outline the board can hold",
-                        pad.name
-                    ),
-                    serde_json::json!({ "pad": pad.name }),
-                );
-                PadShape::Rect
-            }
-        }
+    let copper = Point::new(mm(sx), mm(sy));
+    let (shape, custom_outline) = match shape {
+        APadShape::Round if (sx - sy).abs() < 1e-6 => (PadShape::Circle, Vec::new()),
+        APadShape::Round => (PadShape::Oval, Vec::new()),
+        APadShape::Rect => (PadShape::Rect, Vec::new()),
+        APadShape::RoundedRect => (PadShape::RoundRect, Vec::new()),
+        APadShape::Octagonal => board_shape(copper, &pad.name, report),
     };
     let layers: Vec<String> = match pad_type {
         // A drilled pad lists no mask layer: fabrication opens mask on both
@@ -1121,10 +1103,6 @@ fn convert_pad(
     } else {
         None
     };
-    let custom_outline = match shape {
-        PadShape::Custom => board_outline(Point::new(mm(sx), mm(sy))),
-        _ => Vec::new(),
-    };
     Pad {
         custom_outline,
         layer_sizes,
@@ -1136,7 +1114,7 @@ fn convert_pad(
         pad_type,
         shape,
         position: fp_local(fp, frame.world(pad.position)),
-        size: Point::new(mm(sx), mm(sy)),
+        size: copper,
         drill,
         layers,
         net,

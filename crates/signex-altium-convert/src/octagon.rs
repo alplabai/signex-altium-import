@@ -4,15 +4,14 @@
 //! from the file (`docs/FORMAT_NOTES.md`, "Pad shapes").
 
 use altium_format::pcb::{self as apcb, Layer, PadShape as APadShape};
-use altium_format::sch::Pt;
 use signex_types::pcb::{Pad, PadShape, PcbBoard, Point};
-use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::{MaskKind, MaskValue};
+use signex_types::pcb_pad_shape::outline_fault;
 
 use crate::board_areas::PlacedPads;
-use crate::pad_openings::decide;
+use crate::board_mask::drilled_faces;
+use crate::board_tenting::surface_tented;
 use crate::report::Report;
-use crate::units::MM_PER_MIL;
 
 /// How deep each corner is cut, on both legs, as a share of the shorter
 /// side.
@@ -46,6 +45,25 @@ pub(crate) fn board_outline(size: Point) -> Vec<Point> {
         .to_vec()
 }
 
+/// The shape and custom outline of a board octagon `name` of copper `size`
+/// (mm), reported once regions are placed ([`report_board_octagons`]). A
+/// size that gives no outline the board can hold stays a rectangle, which
+/// the board saves, reported here.
+pub(crate) fn board_shape(size: Point, name: &str, report: &mut Report) -> (PadShape, Vec<Point>) {
+    let outline = board_outline(size);
+    if outline_fault(&outline).is_none() {
+        return (PadShape::Custom, outline);
+    }
+    report.warn_detail(
+        "pcb.pad_octagon_rect",
+        format!(
+            "octagonal pad {name} imported as a rectangle: its size gives no octagon outline the board can hold"
+        ),
+        serde_json::json!({ "pad": name }),
+    );
+    (PadShape::Rect, Vec::new())
+}
+
 /// Whether board pad `pad` is still the octagon [`board_outline`] gave it:
 /// no linked region has given it another outline.
 pub(crate) fn is_board_octagon(pad: &Pad) -> bool {
@@ -63,7 +81,9 @@ fn is_zero(value: MaskValue) -> bool {
 /// The faces on which pad `pad` (from `src`) keeps its `kind` opening: a
 /// surface pad's face when it lists that layer; each face of a drilled
 /// pad (solder mask only) whose own value does not close it on that
-/// face's copper, as `board_mask::report_drilled_mask` judges it.
+/// face's copper ([`drilled_faces`]). A tented face keeps its solder mask
+/// opening only because the board cannot close it, already reported as
+/// `pcb.pad_tenting_lost`, so it is left out.
 fn open_faces(src: &apcb::Pad, pad: &Pad, kind: MaskKind) -> Vec<&'static str> {
     let face = || {
         if src.common.layer == Layer::BOTTOM {
@@ -74,21 +94,16 @@ fn open_faces(src: &apcb::Pad, pad: &Pad, kind: MaskKind) -> Vec<&'static str> {
     };
     let lists = |what: &str| pad.layers.iter().any(|l| l.ends_with(what));
     match (src.hole > 0.0, kind) {
-        (false, MaskKind::Solder) => lists("SolderMask").then(face).into_iter().collect(),
+        (false, MaskKind::Solder) => (lists("SolderMask") && !surface_tented(src))
+            .then(face)
+            .into_iter()
+            .collect(),
         (false, MaskKind::Paste) => lists("Paste").then(face).into_iter().collect(),
         (true, MaskKind::Paste) => Vec::new(),
-        (true, MaskKind::Solder) => [("top", CopperLayer::Top), ("bottom", CopperLayer::Bottom)]
+        (true, MaskKind::Solder) => drilled_faces(src, pad)
             .into_iter()
-            .filter(|(_, layer)| {
-                let copper = pad.size_on(*layer);
-                decide(
-                    src,
-                    Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL),
-                    false,
-                )
-                .mask
-            })
-            .map(|(face, _)| face)
+            .filter(|f| f.open.mask && !f.tented)
+            .map(|f| f.face)
             .collect(),
     }
 }
@@ -113,9 +128,13 @@ pub(crate) fn report_board_octagons(
         if !octagonal || !is_board_octagon(pad) {
             continue;
         }
-        report.warn(
+        report.warn_detail(
             "pcb.pad_octagon_custom",
-            "octagonal pad written as a custom outline with each corner cut by a quarter of its shorter side",
+            format!(
+                "octagonal pad {} written as a custom outline with each corner cut by a quarter of its shorter side",
+                src.name
+            ),
+            serde_json::json!({ "pad": src.name }),
         );
         for (kind, name) in [
             (MaskKind::Solder, "solder mask"),
@@ -268,12 +287,11 @@ mod tests {
             ])
         );
         assert!(pad_shape_fault(&pad).is_none());
-        let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
-        assert!(
-            messages
-                .iter()
-                .any(|m| m.starts_with("octagonal pad written"))
-        );
+        let custom: Vec<&crate::report::Item> = (report.items().iter())
+            .filter(|i| i.code == "pcb.pad_octagon_custom")
+            .collect();
+        assert_eq!(custom.len(), 1, "{:?}", codes(&report));
+        assert_eq!(custom[0].detail["pad"], "1");
         assert!(!codes(&report).contains(&"pcb.pad_octagon_opening"));
     }
 
@@ -378,6 +396,48 @@ mod tests {
             .map(|i| i.detail["opening"].as_str().unwrap_or_default())
             .collect();
         assert_eq!(got, ["solder mask"]);
+    }
+
+    /// The faces of `code` items in `report`.
+    fn faces<'r>(report: &'r Report, code: &str) -> Vec<&'r str> {
+        (report.items().iter())
+            .filter(|i| i.code == code)
+            .map(|i| i.detail["face"].as_str().unwrap_or_default())
+            .collect()
+    }
+
+    /// A drilled octagon tented on top keeps that face's opening only
+    /// because the board cannot close it: that is said as lost tenting,
+    /// not as an opening the expansion would grow. Its bottom face is
+    /// still reported.
+    #[test]
+    fn a_tented_drilled_octagon_face_says_only_its_tenting_is_lost() {
+        let mut doc = shaped_board(APadShape::Octagonal, 20.0, 40.0);
+        let pad = &mut doc.primitives.pads[0];
+        pad.common.layer = Layer::MULTI_LAYER;
+        (pad.hole, pad.plated) = (10.0, true);
+        (pad.mask_mode, pad.mask_expansion) = (Some(2), Some(2.0));
+        (pad.common.tent_top, pad.common.tent_bottom) = (true, false);
+        let (_, report) = converted(&doc);
+        assert_eq!(faces(&report, "pcb.pad_tenting_lost"), ["top"]);
+        assert_eq!(faces(&report, "pcb.pad_octagon_opening"), ["bottom"]);
+    }
+
+    /// A surface octagon whose paste is removed and that is tented keeps
+    /// its mask opening only because the board cannot close it: said as
+    /// lost tenting, not as an octagon opening.
+    #[test]
+    fn a_tented_surface_octagon_without_paste_says_only_its_tenting_is_lost() {
+        let mut doc = shaped_board(APadShape::Octagonal, 20.0, 40.0);
+        let pad = &mut doc.primitives.pads[0];
+        (pad.mask_mode, pad.mask_expansion) = (Some(2), Some(2.0));
+        // -10 mil takes the 20 mil side's paste away.
+        (pad.paste_mode, pad.paste_expansion) = (Some(2), Some(-10.0));
+        pad.common.tent_top = true;
+        let (pad, report) = converted(&doc);
+        assert!(pad.layers.iter().any(|l| l == "TopSolderMask"));
+        assert_eq!(faces(&report, "pcb.pad_tenting_lost"), ["top"]);
+        assert!(faces(&report, "pcb.pad_octagon_opening").is_empty());
     }
 
     /// A drilled octagon with another bottom size keeps its per-layer
