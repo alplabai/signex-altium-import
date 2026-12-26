@@ -25,7 +25,7 @@ use crate::footprint_areas::{self, ProveJoin};
 use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
 use crate::pad_openings::{LIBRARY_CODES, Openings, decide, neither_opening, openings};
-use crate::pcb::{LayerNames, arc_polyline, is_full};
+use crate::pcb::{LayerNames, UNHELD_PREFIX, arc_polyline, is_full, report_layer_ids};
 use crate::refs::{comment_unset_in_library, resolve_in_library, resolve_shape};
 use crate::report::Report;
 use crate::units::{MM_PER_PT, deg, mm};
@@ -67,6 +67,7 @@ pub fn footprint_file(lib: &PcbLib, name: &str, report: &mut Report) -> Option<F
         .filter_map(|f| footprint(f, &names, &|_| None, report))
         .collect::<Vec<_>>()
         .into_iter();
+    names.report_mechanical(true, report);
     let first = match fps.next() {
         Some(fp) => fp,
         None if lib.footprints.is_empty() => Footprint::empty(name.to_string()),
@@ -105,6 +106,7 @@ pub fn footprints_scoped(
         })
         .collect();
     report.set_scope("");
+    names.report_mechanical(true, report);
     out
 }
 
@@ -143,7 +145,13 @@ fn slot(layer: Layer, names: &LayerNames) -> Option<Slot> {
 /// `Err` says why a graphic there is dropped.
 fn other_layer(layer: Layer, names: &LayerNames) -> Result<PcbLayer, &'static str> {
     use TechnicalLayer as T;
-    let board = parse_pcb_layer(&names.of(layer)).ok_or("no such layer")?;
+    let token = names.of(layer);
+    // Past Signex's mechanical layers, with no technical role: refused,
+    // never moved (#80).
+    if token.starts_with(UNHELD_PREFIX) {
+        return Err("Signex holds mechanical layers 1 to 32 only");
+    }
+    let board = parse_pcb_layer(&token).ok_or("no such layer")?;
     match board {
         PcbLayer::Technical(T::EdgeCuts | T::Margin) => {
             Err("a footprint does not draw the board's edge")
@@ -183,6 +191,7 @@ fn footprint(
     }
     let mut fp = Footprint::empty(f.name.clone());
     let p = &f.primitives;
+    report_layer_ids(p, report);
     fp.pads = p
         .pads
         .iter()
@@ -247,11 +256,9 @@ fn footprint(
         found
     };
 
+    // A courtyard layer is no copper, so the copper check may come first;
+    // a keepout line joins no courtyard outline.
     for t in &p.tracks {
-        if matches!(slot(t.common.layer, names), Some(Slot::Courtyard)) {
-            courtyard.push((fxy(t.a), fxy(t.b)));
-            continue;
-        }
         // Copper drawn as a line has no place in a library footprint: the
         // land it adds would be lost.
         if t.common.layer.is_copper() || t.common.layer == Layer::MULTI_LAYER {
@@ -259,6 +266,10 @@ fn footprint(
             continue;
         }
         if keepout(&t.common, "track", report) {
+            continue;
+        }
+        if matches!(slot(t.common.layer, names), Some(Slot::Courtyard)) {
+            courtyard.push((fxy(t.a), fxy(t.b)));
             continue;
         }
         let g = FpGraphic {
@@ -273,16 +284,16 @@ fn footprint(
         push(&mut fp, t.common.layer, g, report);
     }
     for a in &p.arcs {
-        if matches!(slot(a.common.layer, names), Some(Slot::Courtyard)) {
-            let pts = arc_polyline(a.center, a.radius, a.start, a.end);
-            courtyard.extend(pts.windows(2).map(|w| (fxy(w[0]), fxy(w[1]))));
-            continue;
-        }
         if a.common.layer.is_copper() || a.common.layer == Layer::MULTI_LAYER {
             copper_lines += 1;
             continue;
         }
         if keepout(&a.common, "arc", report) {
+            continue;
+        }
+        if matches!(slot(a.common.layer, names), Some(Slot::Courtyard)) {
+            let pts = arc_polyline(a.center, a.radius, a.start, a.end);
+            courtyard.extend(pts.windows(2).map(|w| (fxy(w[0]), fxy(w[1]))));
             continue;
         }
         let kind = if is_full(a.start, a.end) {

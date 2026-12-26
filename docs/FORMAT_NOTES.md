@@ -795,6 +795,40 @@ kinds, by matching them against layer names:
 | 26 | 3D body top |
 | 27 | 3D body bottom |
 
+**Mechanical layers past 16** (#80). The layer byte has no value past
+Mechanical 16. A mechanical layer is also named by a 32-bit saved id,
+`0x01000000 + (family << 16) + number`: family 0 signal, 1 plane, 2
+mechanical (number 1 and up, not capped at 32), 3 system, 4 dielectric.
+A primitive on Mechanical 17 and up stores byte 72 (Mechanical 16's) and
+its saved id in a side field, read at these offsets of the main subrecord
+(of a pad, the fifth subrecord, its main block):
+
+| Primitive | Side field | Present when the subrecord is |
+|---|---|---|
+| track | `u32` at 41 | 49 bytes (the older 45-byte form has none) |
+| arc | `u32` at 52 | 60 bytes |
+| fill | `u32` at 42 | 50 bytes |
+| text | `u32` at 226 | 230 bytes or more |
+| pad | `u32` at 114 | 118 bytes or more |
+
+The importer lets a side id for Mechanical 17 and up decide the layer
+only on byte 72 (the pad offset is not proven by a sample on those
+layers, and a copper pad must not move). Zero, missing, of another family
+or on another byte: the byte stays. One really on Mechanical 16 also
+stores 72, with id `0x01020010`. Component bodies and regions name such a layer
+in a `V7_LAYER` property (`MECHANICAL24`), polygons in `LAYER_V7`.
+
+The header names Mechanical 1..16 in `LAYER<57..72>NAME` and
+`MECHENABLED`, and every mechanical layer of 17 and up in a
+`LAYERV7_<i>` row group (`LAYERID`, `NAME`, `MECHENABLED`, `MECHKIND`),
+read by its `LAYERID`, not by `i`. A group past the sixteenth counts only
+with a name; one in the first sixteen with none reads `Mechanical <17+i>`.
+The `V9_CACHE_LAYER<N>_` copy is read only when no `LAYERV7_` rows exist.
+Numbers 32767 (route guide) and 64530 and up (coverlay) are system
+layers, left out. In `LayerKindMapping` a layer of 17 and up is
+`0x04000000 + n`; the stream's kind wins over a `MECHKIND` text that
+differs.
+
 **Library footprints.** Each footprint is a storage whose `Data` stream
 starts with `[u32 len][length-prefixed name]` and is followed by
 primitive records of any type. The name block holds exactly the string:

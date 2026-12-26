@@ -13,8 +13,13 @@ use crate::error::Result;
 use crate::params::Params;
 use crate::sch::Pt;
 
+mod layer_ids;
 mod records;
 
+pub use layer_ids::{
+    LayerKind, MECH_PLACEHOLDER, MECH_SAVED_BASE, MechRow, is_known_saved_id, layer_id_disagrees,
+    layer_kinds, mechanical_of_saved_id, mechanical_rows,
+};
 #[cfg(test)]
 use records::{
     MASK_MODE_AT, MASK_VALUE_AT, MODE_RULE, PASTE_MODE_AT, PASTE_VALUE_AT, apply_size_and_shape,
@@ -24,9 +29,10 @@ use records::{
 use records::{board, component, polygon, wide_strings};
 pub use records::{parse_primitives, region_restrictions, text_records};
 
-/// Altium's layer numbering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Layer(pub u8);
+/// Altium's layer numbering: the legacy byte, or the saved id of a
+/// mechanical layer the byte cannot name (17 and up, #80).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+pub struct Layer(pub u32);
 
 impl Layer {
     pub const TOP: Layer = Layer(1);
@@ -44,56 +50,23 @@ impl Layer {
 
     /// Mid layer `n` (1-based) for 1..=30.
     pub fn mid(self) -> Option<u8> {
-        (2..=31).contains(&self.0).then(|| self.0 - 1)
+        (2..=31).contains(&self.0).then(|| (self.0 - 1) as u8)
     }
     /// Internal plane `n` (1-based) for 1..=16.
     pub fn plane(self) -> Option<u8> {
-        (39..=54).contains(&self.0).then(|| self.0 - 38)
+        (39..=54).contains(&self.0).then(|| (self.0 - 38) as u8)
     }
-    /// Mechanical layer `n` (1-based) for 1..=16.
-    pub fn mechanical(self) -> Option<u8> {
-        (57..=72).contains(&self.0).then(|| self.0 - 56)
+    /// Mechanical layer `n` (1-based): 1..=16 by the legacy byte, 17 and
+    /// up by the saved id (#80).
+    pub fn mechanical(self) -> Option<u16> {
+        match self.0 {
+            57..=72 => Some((self.0 - 56) as u16),
+            id => layer_ids::mechanical_of_saved_id(id).filter(|&n| n > 16),
+        }
     }
 
     pub fn is_copper(self) -> bool {
         self == Self::TOP || self == Self::BOTTOM || self.mid().is_some() || self.plane().is_some()
-    }
-
-    /// Parse the text-record spelling (`TOP`, `MID3`, `MECHANICAL1`, ...).
-    pub fn from_name(name: &str) -> Option<Layer> {
-        let n = name
-            .trim()
-            .to_ascii_uppercase()
-            .replace([' ', '-', '_'], "");
-        let num = |prefix: &str| n.strip_prefix(prefix).and_then(|r| r.parse::<u8>().ok());
-        Some(match n.as_str() {
-            "TOP" | "TOPLAYER" => Self::TOP,
-            "BOTTOM" | "BOTTOMLAYER" => Self::BOTTOM,
-            "TOPOVERLAY" => Self::TOP_OVERLAY,
-            "BOTTOMOVERLAY" => Self::BOTTOM_OVERLAY,
-            "TOPPASTE" => Self::TOP_PASTE,
-            "BOTTOMPASTE" => Self::BOTTOM_PASTE,
-            "TOPSOLDER" => Self::TOP_SOLDER,
-            "BOTTOMSOLDER" => Self::BOTTOM_SOLDER,
-            "DRILLGUIDE" => Self::DRILL_GUIDE,
-            "KEEPOUT" | "KEEPOUTLAYER" => Self::KEEP_OUT,
-            "DRILLDRAWING" => Self::DRILL_DRAWING,
-            "MULTILAYER" => Self::MULTI_LAYER,
-            _ => {
-                let mid = num("MIDLAYER")
-                    .or_else(|| num("MID"))
-                    .filter(|m| (1..=30).contains(m));
-                let plane = num("INTERNALPLANE")
-                    .or_else(|| num("PLANE"))
-                    .filter(|m| (1..=16).contains(m));
-                let mech = num("MECHANICAL")
-                    .or_else(|| num("MECH"))
-                    .filter(|m| (1..=16).contains(m));
-                mid.map(|m| Layer(m + 1))
-                    .or(plane.map(|m| Layer(m + 38)))
-                    .or(mech.map(|m| Layer(m + 56)))?
-            }
-        })
     }
 }
 
@@ -116,6 +89,9 @@ pub struct Common {
     pub restrictions: u32,
     /// The second flag byte as read (a keepout is exactly 2 on those, #3).
     pub flags: u8,
+    /// The saved layer id of the record's side field, 0 when it has none
+    /// (#80; `layer_ids::apply_side_id`).
+    pub layer_id: u32,
 }
 
 /// Every keepout restriction: vias (0x01), tracks (0x02), copper such as
@@ -128,7 +104,7 @@ fn index(raw: u16) -> Option<u16> {
 }
 
 fn common(r: &mut Reader) -> Result<Common> {
-    let layer = Layer(r.u8("layer")?);
+    let layer = Layer(u32::from(r.u8("layer")?));
     let f1 = r.u8("flags")?;
     let f2 = r.u8("flags")?;
     let net = index(r.u16("net")?);
@@ -147,6 +123,7 @@ fn common(r: &mut Reader) -> Result<Common> {
         component,
         restrictions: 0,
         flags: f2,
+        layer_id: 0,
     })
 }
 
@@ -427,57 +404,6 @@ pub struct Component {
     pub params: Params,
 }
 
-/// Mechanical-layer roles from `LayerKindMapping`: layer -> kind.
-///
-/// Layout: a length-prefixed UTF-16 version string, a `u32` checksum, a
-/// `u32` count, then `count` pairs of `u32` (layer id, kind).
-pub fn layer_kinds(data: Option<&[u8]>) -> HashMap<u8, LayerKind> {
-    let mut map = HashMap::new();
-    let Some(data) = data else { return map };
-    let mut r = Reader::new(data, "LayerKindMapping");
-    let header = |r: &mut Reader| -> Result<u32> {
-        r.block("version")?;
-        r.skip(4, "checksum")?;
-        r.u32("count")
-    };
-    let Ok(n) = header(&mut r) else { return map };
-    for _ in 0..n.min(256) {
-        let (Ok(layer), Ok(kind)) = (r.u32("layer"), r.u32("kind")) else {
-            break;
-        };
-        if let (Ok(layer), Some(kind)) = (u8::try_from(layer), LayerKind::from_code(kind)) {
-            map.insert(layer, kind);
-        }
-    }
-    map
-}
-
-/// The mechanical-layer roles this importer acts on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LayerKind {
-    AssemblyTop,
-    AssemblyBottom,
-    CourtyardTop,
-    CourtyardBottom,
-    BodyTop,
-    BodyBottom,
-}
-
-impl LayerKind {
-    /// Codes confirmed against layer names in the samples.
-    fn from_code(code: u32) -> Option<Self> {
-        Some(match code {
-            1 => Self::AssemblyTop,
-            2 => Self::AssemblyBottom,
-            11 => Self::CourtyardTop,
-            12 => Self::CourtyardBottom,
-            26 => Self::BodyTop,
-            27 => Self::BodyBottom,
-            _ => return None,
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Board {
     pub origin: Pt,
@@ -547,7 +473,7 @@ pub struct PcbDoc {
     pub components: Vec<Component>,
     pub polygons: Vec<Polygon>,
     pub primitives: Primitives,
-    pub layer_kinds: HashMap<u8, LayerKind>,
+    pub layer_kinds: HashMap<Layer, LayerKind>,
     pub rules: crate::pcb_rules::Rules,
     /// The pads' custom mask shapes (`CustomMaskShapes/Data`, #45).
     pub mask_shapes: crate::pcb_mask_shapes::MaskShapes,
@@ -625,7 +551,7 @@ pub struct PcbLib {
     pub footprints: Vec<Footprint>,
     /// The library header (`Library/Data`): layer names and stack.
     pub params: Params,
-    pub layer_kinds: HashMap<u8, LayerKind>,
+    pub layer_kinds: HashMap<Layer, LayerKind>,
     /// The container's root-entry modified time, if it records one.
     pub modified: Option<std::time::SystemTime>,
     /// The embedded model table (`Library/Models`), in stream order.
@@ -807,7 +733,13 @@ mod tests {
         assert_eq!(Layer::from_name("Mechanical 13"), Some(Layer(69)));
         assert_eq!(Layer::from_name("PLANE2"), Some(Layer(40)));
         assert!(Layer(40).is_copper() && !Layer::TOP_OVERLAY.is_copper());
-        assert_eq!(Layer::from_name("MECHANICAL250"), None);
+        // #80: a mechanical layer of any number is a name (Mechanical 250
+        // was refused before); Mechanical 0 is none.
+        assert_eq!(
+            Layer::from_name("MECHANICAL250"),
+            Some(Layer::mechanical_n(250))
+        );
+        assert_eq!(Layer::from_name("MECHANICAL0"), None);
         assert_eq!(Layer::from_name("MID31"), None);
     }
 

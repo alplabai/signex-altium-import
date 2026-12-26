@@ -1,0 +1,156 @@
+//! #80: a board's mechanical layers past 16.
+
+use altium_format::pcb::{self as apcb, Layer, LayerKind, PcbDoc};
+use altium_format::sch::Pt;
+
+use crate::pcb::convert;
+use crate::pcb::tests::one_pad_board;
+use crate::report::Report;
+
+/// The one-pad board with a two-layer stack, `params` in its board header
+/// and a free line per (legacy layer, side id) of `lines`.
+fn board_with(params: &str, lines: &[(Layer, u32)]) -> PcbDoc {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let stack = [Layer::TOP, Layer::BOTTOM];
+    doc.board.copper_stack = stack.iter().map(|l| (*l, String::new())).collect();
+    doc.board.params = altium_format::Params::parse(params.as_bytes());
+    for (i, (layer, id)) in lines.iter().enumerate() {
+        let y = 100.0 * i as f64;
+        doc.primitives.tracks.push(apcb::Track {
+            common: apcb::Common {
+                layer: *layer,
+                layer_id: *id,
+                ..Default::default()
+            },
+            a: Pt::new(0.0, y),
+            b: Pt::new(50.0, y),
+            width: 5.0,
+        });
+    }
+    doc
+}
+
+fn graphic_layers(doc: &PcbDoc) -> (Vec<String>, Vec<String>, Report) {
+    let mut report = Report::default();
+    let board = convert(doc, &mut report).expect("converts");
+    let graphics = board.graphics.iter().map(|g| g.layer.clone()).collect();
+    let rows = (board.layers.iter())
+        .map(|l| format!("{}={}", l.name, l.display_name))
+        .collect();
+    (graphics, rows, report)
+}
+
+fn codes(report: &Report) -> Vec<&'static str> {
+    report.items().iter().map(|i| i.code).collect()
+}
+
+/// Mechanical 16 (byte 72, its own id) and Mechanical 24 (byte 72 in the
+/// file; the reader holds it by side id) come out on separate layers,
+/// each listed with the header's name.
+#[test]
+fn mechanical_16_and_24_stay_apart_with_their_names() {
+    let params = "|LAYER72NAME=Sixteen|LAYER72MECHENABLED=TRUE|\
+                  LAYERV7_7LAYERID=16908312|LAYERV7_7NAME=Glue|LAYERV7_7MECHENABLED=TRUE|";
+    let doc = board_with(
+        params,
+        &[
+            (Layer(72), 0x0102_0010),
+            (Layer::mechanical_n(24), 0x0102_0018),
+        ],
+    );
+    let (graphics, rows, report) = graphic_layers(&doc);
+    assert_eq!(graphics, ["Mechanical16", "Mechanical24"]);
+    assert!(
+        rows.contains(&"Mechanical16=Sixteen".to_string()),
+        "{rows:?}"
+    );
+    assert!(rows.contains(&"Mechanical24=Glue".to_string()), "{rows:?}");
+    assert!(!codes(&report).contains(&"layer.mechanical_undefined"));
+}
+
+/// Mechanical 33 has no Signex layer: its items keep a layer of their
+/// own, `UnmappedMechanical33`, and the layer is reported once.
+#[test]
+fn mechanical_33_is_reported_and_not_moved() {
+    let m33 = Layer::mechanical_n(33);
+    let doc = board_with("", &[(m33, 0x0102_0021), (m33, 0x0102_0021)]);
+    let (graphics, rows, report) = graphic_layers(&doc);
+    assert_eq!(graphics, ["UnmappedMechanical33", "UnmappedMechanical33"]);
+    assert!(
+        !rows.iter().any(|r| r.starts_with("Mechanical")),
+        "{rows:?}"
+    );
+    let beyond = codes(&report)
+        .into_iter()
+        .filter(|c| *c == "layer.mechanical_beyond")
+        .count();
+    assert_eq!(beyond, 1);
+}
+
+/// Role before the cap: a layer past 32 that its name or the kind table
+/// makes an assembly or courtyard layer is that technical layer.
+#[test]
+fn a_role_past_32_wins_over_the_cap() {
+    let params = "|LAYERV7_23LAYERID=16908328|LAYERV7_23NAME=Top Assembly|\
+                  LAYERV7_23MECHENABLED=TRUE|";
+    let m40 = Layer::mechanical_n(40);
+    let m41 = Layer::mechanical_n(41);
+    let mut doc = board_with(params, &[(m40, 0x0102_0028), (m41, 0x0102_0029)]);
+    doc.layer_kinds.insert(m41, LayerKind::CourtyardBottom);
+    let (graphics, _, report) = graphic_layers(&doc);
+    assert_eq!(graphics, ["TopFab", "BottomCourtyard"]);
+    assert!(!codes(&report).contains(&"layer.mechanical_beyond"));
+}
+
+/// Items on a layer past 16 the header does not enable are reported; the
+/// items stay on that layer.
+#[test]
+fn an_undefined_layer_past_16_is_reported() {
+    let params = "|LAYERV7_8LAYERID=16908313|LAYERV7_8NAME=Off|LAYERV7_8MECHENABLED=FALSE|";
+    let doc = board_with(
+        params,
+        &[
+            (Layer::mechanical_n(25), 0x0102_0019),
+            (Layer::mechanical_n(26), 0),
+        ],
+    );
+    let (graphics, _, report) = graphic_layers(&doc);
+    assert_eq!(graphics, ["Mechanical25", "Mechanical26"]);
+    let undefined: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "layer.mechanical_undefined")
+        .map(|i| i.detail["mechanical"].clone())
+        .collect();
+    assert_eq!(undefined, [serde_json::json!(25), serde_json::json!(26)]);
+}
+
+/// The kind table decides a layer past 16; a header kind text fills in a
+/// layer the table leaves out, and one the table contradicts is reported.
+#[test]
+fn kinds_past_16_from_the_table_and_the_header() {
+    let params = "|LAYERV7_3LAYERID=16908308|LAYERV7_3NAME=Mechanical 20|\
+                  LAYERV7_3MECHENABLED=TRUE|LAYERV7_3MECHKIND=CourtyardTop|\
+                  LAYERV7_4LAYERID=16908309|LAYERV7_4NAME=Mechanical 21|\
+                  LAYERV7_4MECHENABLED=TRUE|LAYERV7_4MECHKIND=CourtyardBottom|";
+    let mut doc = board_with(
+        params,
+        &[
+            (Layer::mechanical_n(20), 0x0102_0014),
+            (Layer::mechanical_n(21), 0x0102_0015),
+        ],
+    );
+    doc.layer_kinds
+        .insert(Layer::mechanical_n(20), LayerKind::AssemblyTop);
+    let (graphics, _, report) = graphic_layers(&doc);
+    assert_eq!(graphics, ["TopFab", "BottomCourtyard"]);
+    assert!(codes(&report).contains(&"layer.kind_conflict"));
+}
+
+/// A side id outside the format's families is reported; the legacy byte
+/// places the item.
+#[test]
+fn an_unknown_side_id_is_reported() {
+    let doc = board_with("", &[(Layer(57), 0x0700_0001)]);
+    let (graphics, _, report) = graphic_layers(&doc);
+    assert_eq!(graphics, ["Mechanical1"]);
+    assert!(codes(&report).contains(&"layer.id_unknown"));
+}

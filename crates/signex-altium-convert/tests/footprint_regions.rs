@@ -1576,6 +1576,35 @@ fn a_keepout_line_on_silkscreen_is_not_drawn() {
     assert!(codes(&report).contains(&"footprint.keepout_line_dropped"));
 }
 
+/// A keepout-flagged line or arc on a courtyard layer (Mechanical 15 in
+/// the sample) is a rule: it does not join the courtyard outline.
+#[test]
+fn a_keepout_line_on_a_courtyard_layer_joins_no_courtyard() {
+    let before = written(convert_with("Four pads", |_| {})).0.courtyard;
+    let got = convert_with("Four pads", |f| {
+        f.primitives.tracks.push(track_on(Layer(71), true));
+        f.primitives.arcs.push(apcb::Arc {
+            common: Common {
+                layer: Layer(71),
+                keepout: true,
+                ..Default::default()
+            },
+            center: Pt::new(0.0, -80.0),
+            radius: 10.0,
+            start: 0.0,
+            end: 90.0,
+            width: 5.0,
+        });
+    });
+    let (fp, report) = written(got);
+    assert_eq!(fp.courtyard.points, before.points);
+    let dropped = codes(&report)
+        .into_iter()
+        .filter(|c| *c == "footprint.keepout_line_dropped")
+        .count();
+    assert_eq!(dropped, 2);
+}
+
 #[test]
 fn a_region_whose_outline_was_not_read_whole_is_not_written() {
     let mut r = region(Layer::TOP_OVERLAY, "|KIND=0|", &square(0.0, 0.0, 30.0));
@@ -1744,4 +1773,89 @@ fn a_library_keepout_region_refuses_its_footprint_whatever_its_mask() {
     );
     let why = refused(got, "Four pads");
     assert!(why.contains("keepout region(s) or fill(s)"), "{why}");
+}
+
+/// #80: a line on Mechanical 24 (read from its side id) is a layer graphic
+/// on Signex's Mechanical24, not on Mechanical16.
+#[test]
+fn a_line_on_mechanical_24_keeps_its_layer() {
+    let got = convert_with("Four pads", |f| {
+        f.primitives.tracks.push(apcb::Track {
+            common: Common {
+                layer: Layer::mechanical_n(24),
+                ..Default::default()
+            },
+            a: Pt::new(0.0, 80.0),
+            b: Pt::new(40.0, 80.0),
+            width: 5.0,
+        });
+    });
+    let (fp, _) = written(got);
+    let on = |name: &str| {
+        (fp.layer_graphics.iter())
+            .filter(|g| g.layer.as_str() == name)
+            .count()
+    };
+    assert_eq!(on("Mechanical24"), 1, "{:?}", fp.layer_graphics);
+    assert_eq!(on("Mechanical16"), 0);
+}
+
+/// #80: a line on Mechanical 33, past what Signex holds, is dropped with
+/// its reason and the layer reported; it lands on no other layer.
+#[test]
+fn a_line_past_mechanical_32_is_dropped_not_moved() {
+    let before = written(convert_with("Four pads", |_| {})).0.layer_graphics;
+    let got = convert_with("Four pads", |f| {
+        f.primitives.tracks.push(apcb::Track {
+            common: Common {
+                layer: Layer::mechanical_n(33),
+                ..Default::default()
+            },
+            a: Pt::new(0.0, 80.0),
+            b: Pt::new(40.0, 80.0),
+            width: 5.0,
+        });
+    });
+    let (fp, report) = written(got);
+    assert_eq!(fp.layer_graphics, before);
+    let codes = codes(&report);
+    assert!(
+        codes.contains(&"footprint.graphic_layer_unmapped"),
+        "{codes:?}"
+    );
+    assert!(codes.contains(&"footprint.mechanical_beyond"), "{codes:?}");
+    assert!(!codes.contains(&"layer.mechanical_beyond"), "{codes:?}");
+}
+
+/// #80 review: role before the cap. A layer past 32 the kind table makes
+/// a courtyard is the footprint's courtyard, as Mechanical 1..32 are.
+#[test]
+fn a_courtyard_role_past_mechanical_32_is_the_courtyard() {
+    let m40 = Layer::mechanical_n(40);
+    let line = |y: f64| apcb::Track {
+        common: Common {
+            layer: m40,
+            ..Default::default()
+        },
+        a: Pt::new(-50.0, y),
+        b: Pt::new(50.0, y),
+        width: 5.0,
+    };
+    let mut lib = sample_lib();
+    lib.layer_kinds.insert(m40, apcb::LayerKind::CourtyardTop);
+    let f = lib
+        .footprints
+        .iter_mut()
+        .find(|f| f.name == "Four pads")
+        .unwrap();
+    f.primitives.tracks.push(line(500.0));
+    let before = written(convert_lib(&sample_lib(), "Four pads")).0;
+    let (fp, report) = written(convert_lib(&lib, "Four pads"));
+    let codes = codes(&report);
+    assert!(!codes.contains(&"footprint.mechanical_beyond"), "{codes:?}");
+    assert!(
+        !codes.contains(&"footprint.graphic_layer_unmapped"),
+        "{codes:?}"
+    );
+    assert_eq!(fp.layer_graphics, before.layer_graphics);
 }

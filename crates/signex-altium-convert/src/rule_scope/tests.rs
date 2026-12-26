@@ -141,6 +141,8 @@ fn a_pad_s_layer_facts() {
         (Layer::TOP_OVERLAY, Some(NonCopper), Position::Silkscreen),
         (Layer::TOP_PASTE, Some(NonCopper), Position::Other),
         (Layer(200), None, Position::Other),
+        // #80: Mechanical 24 by saved id.
+        (Layer::mechanical_n(24), Some(NonCopper), Position::Other),
     ] {
         assert_eq!(layer_facts(layer), (class, position), "{layer:?}");
     }

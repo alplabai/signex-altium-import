@@ -254,6 +254,24 @@ fn a_version_record_shaped_like_a_name_is_skipped_and_listed() {
     assert_eq!(lib.skipped[0].data_len, 129);
 }
 
+/// #80: the side layer id sits at offset 114 of a pad's main block (its
+/// fifth subrecord): the sample's top pads hold Top's saved id there. The
+/// sample's Mechanical 1 tracks hold theirs at 41 and stay on byte 57.
+#[test]
+fn sample_side_ids_name_the_layers_their_bytes_do() {
+    let doc = PcbDoc::open(sample("simple.PcbDoc")).unwrap();
+    let top: Vec<_> = (doc.primitives.pads.iter())
+        .filter(|p| p.common.layer == Layer::TOP)
+        .collect();
+    assert!(!top.is_empty());
+    assert!(top.iter().all(|p| p.common.layer_id == 0x0100_0001));
+    let mech1: Vec<_> = (doc.primitives.tracks.iter())
+        .filter(|t| t.common.layer_id == 0x0102_0001)
+        .collect();
+    assert!(!mech1.is_empty());
+    assert!(mech1.iter().all(|t| t.common.layer == Layer(57)));
+}
+
 #[test]
 fn prjpcb_lists_documents() {
     let prj = Project::open(sample("simple-proj.prjpcb")).unwrap();

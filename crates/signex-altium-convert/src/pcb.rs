@@ -53,7 +53,7 @@ use footprints::{convert_pad, footprint, free_pad_holder};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
 pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
-pub(crate) use layers::LayerNames;
+pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids};
 use planes::{cut_planes, plane_pours};
 pub(crate) use zones::zone;
 use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
@@ -504,6 +504,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
     }
     names.report_unmapped(report);
+    report_layer_ids(&doc.primitives, report);
     // Its mechanical layers, after the copper (signex #3133).
     let mechanical = names.mechanical_rows(&board);
     board.layers.extend(mechanical);
@@ -791,8 +792,8 @@ pub(crate) mod tests {
     #[test]
     fn a_stack_past_the_signex_limit_is_refused() {
         let mut stack = vec![Layer::TOP];
-        stack.extend((2..=31u8).map(Layer));
-        stack.extend((39..=41u8).map(Layer));
+        stack.extend((2..=31u32).map(Layer));
+        stack.extend((39..=41u32).map(Layer));
         stack.push(Layer::BOTTOM);
         assert_eq!(stack.len(), 35);
         let err = convert(&stacked(&stack), &mut Report::default()).unwrap_err();
@@ -801,7 +802,7 @@ pub(crate) mod tests {
             ConvertError::TooManyCopperLayers { count: 35, max: 32 }
         ));
         let mut fits = vec![Layer::TOP];
-        fits.extend((2..=31u8).map(Layer));
+        fits.extend((2..=31u32).map(Layer));
         fits.push(Layer::BOTTOM);
         let board = convert(&stacked(&fits), &mut Report::default()).expect("32 layers fit");
         assert_eq!(board.layers[30].name, "Inner30Copper");

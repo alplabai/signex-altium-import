@@ -132,7 +132,8 @@ mod tests {
     /// component 0, with main shape codes `codes`, a per-layer block with
     /// no per-layer shapes and top corner `pct`.
     fn read_pad(codes: [u8; 3], pct: u8) -> apcb::Pad {
-        let mut main = vec![Layer::TOP.0, 0, 0];
+        // The file's layer is one byte (Top is 1).
+        let mut main = vec![u8::try_from(Layer::TOP.0).unwrap(), 0, 0];
         // Net and polygon none, component 0, then 4 reserved bytes.
         main.extend([u16::MAX, u16::MAX, 0].iter().flat_map(|v| v.to_le_bytes()));
         main.extend([0; 4]);

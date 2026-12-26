@@ -227,7 +227,7 @@ mod tests {
     fn drilled_pad_board(inner: u8) -> PcbDoc {
         let mut doc = one_pad_board(Layer::MULTI_LAYER, 0.0);
         let mut stack = vec![Layer::TOP];
-        stack.extend((2..2 + inner).map(Layer));
+        stack.extend((2..2 + u32::from(inner)).map(Layer));
         stack.push(Layer::BOTTOM);
         doc.board.copper_stack = stack.into_iter().map(|l| (l, String::new())).collect();
         let pad = &mut doc.primitives.pads[0];
