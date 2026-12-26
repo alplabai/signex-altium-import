@@ -36,6 +36,15 @@ use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
 
+mod footprints;
+mod layers;
+
+#[cfg(test)]
+use footprints::rotate;
+use footprints::{convert_pad, footprint, free_pad_holder};
+pub(crate) use footprints::{fp_graphic_defaults, fp_local};
+pub(crate) use layers::LayerNames;
+
 /// Arcs flattened to chords of at most this many degrees.
 const ARC_STEP_DEG: f64 = 10.0;
 
@@ -56,6 +65,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     let frame = Frame::for_doc(doc);
     let names = LayerNames::for_doc(doc)?;
     let copper = names.copper_tokens();
+    crate::overline::report_board(doc, report);
     let mut board = PcbBoard {
         free: Default::default(),
         options: Default::default(),
@@ -97,7 +107,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             .enumerate()
             .map(|(i, n)| NetDef {
                 number: i as u32 + 1,
-                name: n.clone(),
+                name: crate::overline::name(n),
             })
             .collect(),
         footprints: Vec::new(),
@@ -594,7 +604,7 @@ fn pad_net(doc: &PcbDoc, n: Option<u16>) -> Option<PadNet> {
     let name = doc.nets.get(usize::from(i))?;
     Some(PadNet {
         number: u32::from(i) + 1,
-        name: name.clone(),
+        name: crate::overline::name(name),
     })
 }
 
@@ -639,158 +649,6 @@ impl Frame {
 
     fn world(&self, p: Pt) -> Point {
         Point::new(mm(p.x - self.min_x), mm(self.max_y - p.y))
-    }
-}
-
-/// Altium layer -> the layer name `.snxpcb` files use.
-pub(crate) struct LayerNames {
-    mech_names: HashMap<u8, String>,
-    kinds: HashMap<u8, LayerKind>,
-    /// A board's copper layers by Altium id: top, the inner layers in stack
-    /// order (mid and plane layers alike) and bottom. Empty for a library.
-    copper: HashMap<u8, String>,
-    /// The copper stack top to bottom: token and whether it is a plane.
-    pub(crate) stack: Vec<(String, bool)>,
-    /// The internal planes in the stack: plane number and token.
-    pub(crate) planes: Vec<(u8, String)>,
-    /// Source layers with no Signex layer that items used, for the report.
-    unmapped: RefCell<BTreeSet<u8>>,
-}
-
-impl LayerNames {
-    /// A board's names: its copper stack numbered top to bottom as Signex
-    /// numbers it (`TopCopper`, `Inner1Copper`, .., `BottomCopper`), planes
-    /// in their stack place. A stack Signex cannot hold is refused.
-    fn for_doc(doc: &PcbDoc) -> Result<Self, ConvertError> {
-        let mut names = Self::from_params(&doc.board.params, &doc.layer_kinds);
-        let mut stack: Vec<Layer> = doc.board.copper_stack.iter().map(|(l, _)| *l).collect();
-        if stack.is_empty() {
-            stack = vec![Layer::TOP, Layer::BOTTOM];
-        }
-        if stack.len() > MAX_COPPER_LAYERS {
-            return Err(ConvertError::TooManyCopperLayers {
-                count: stack.len(),
-                max: MAX_COPPER_LAYERS,
-            });
-        }
-        let last = stack.len() - 1;
-        for (i, layer) in stack.iter().enumerate() {
-            let token = match i {
-                0 => "TopCopper".to_string(),
-                i if i == last => "BottomCopper".to_string(),
-                i => format!("Inner{i}Copper"),
-            };
-            names.copper.insert(layer.0, token.clone());
-            if let Some(n) = layer.plane() {
-                names.planes.push((n, token.clone()));
-            }
-            names.stack.push((token, layer.plane().is_some()));
-        }
-        Ok(names)
-    }
-
-    /// The board's copper tokens, top to bottom.
-    pub(crate) fn copper_tokens(&self) -> Vec<String> {
-        self.stack.iter().map(|(token, _)| token.clone()).collect()
-    }
-
-    /// From a header carrying `LAYERnNAME` (`Board6`, or a PcbLib's
-    /// `Library/Data`) and the file's layer-kind table.
-    pub(crate) fn from_params(
-        params: &altium_format::Params,
-        kinds: &HashMap<u8, LayerKind>,
-    ) -> Self {
-        let mech_names = (1..=16u8)
-            .filter_map(|n| {
-                let name = params.string(&format!("LAYER{}NAME", n + 56));
-                (!name.is_empty()).then_some((n, name))
-            })
-            .collect();
-        Self {
-            mech_names,
-            kinds: kinds.clone(),
-            copper: HashMap::new(),
-            stack: Vec::new(),
-            planes: Vec::new(),
-            unmapped: RefCell::new(BTreeSet::new()),
-        }
-    }
-
-    /// One report line per source layer that had no Signex layer.
-    pub(crate) fn report_unmapped(&self, report: &mut Report) {
-        for n in self.unmapped.borrow().iter() {
-            report.warn_detail(
-                "pcb.layer_unmapped",
-                format!("source layer {n} has no Signex layer; its items are on Unmapped{n}"),
-                serde_json::json!({ "layer": n }),
-            );
-        }
-    }
-
-    /// The token for `l`. Keepout items do not come here: they become
-    /// keepout zones (`crate::keepouts`), so the keep-out layer itself,
-    /// like any layer Signex has no name for, is reported as unmapped. On
-    /// a board, a mid or plane layer outside the copper stack is unmapped
-    /// too: its raw number could name a stack layer.
-    pub(crate) fn of(&self, l: Layer) -> String {
-        if let Some(token) = self.copper.get(&l.0) {
-            return token.clone();
-        }
-        match l {
-            Layer::TOP => "TopCopper".into(),
-            Layer::BOTTOM => "BottomCopper".into(),
-            Layer::TOP_OVERLAY => "TopSilkscreen".into(),
-            Layer::BOTTOM_OVERLAY => "BottomSilkscreen".into(),
-            Layer::TOP_SOLDER => "TopSolderMask".into(),
-            Layer::BOTTOM_SOLDER => "BottomSolderMask".into(),
-            Layer::TOP_PASTE => "TopPaste".into(),
-            Layer::BOTTOM_PASTE => "BottomPaste".into(),
-            Layer::MULTI_LAYER => "TopCopper".into(),
-            Layer::DRILL_DRAWING => "DrillDrawing".into(),
-            Layer::DRILL_GUIDE => "Notes".into(),
-            _ => {
-                if let Some(n) = l.mid().filter(|_| self.copper.is_empty()) {
-                    // A library has no stack: the mid number is all there is.
-                    format!("Inner{n}Copper")
-                } else if let Some(n) = l.mechanical() {
-                    self.mechanical(n)
-                } else {
-                    self.unmapped.borrow_mut().insert(l.0);
-                    format!("Unmapped{}", l.0)
-                }
-            }
-        }
-    }
-
-    /// A mechanical layer's role: the kind table first, else its name.
-    fn mechanical(&self, n: u8) -> String {
-        match self.kinds.get(&(n + 56)) {
-            Some(LayerKind::CourtyardTop) => return "TopCourtyard".into(),
-            Some(LayerKind::CourtyardBottom) => return "BottomCourtyard".into(),
-            Some(LayerKind::AssemblyTop) => return "TopFab".into(),
-            Some(LayerKind::AssemblyBottom) => return "BottomFab".into(),
-            Some(LayerKind::BodyTop | LayerKind::BodyBottom) | None => {}
-        }
-        let name = self
-            .mech_names
-            .get(&n)
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        let bottom = name.contains("bottom");
-        if name.contains("courtyard") {
-            if bottom {
-                "BottomCourtyard"
-            } else {
-                "TopCourtyard"
-            }
-            .into()
-        } else if name.contains("assembly") {
-            if bottom { "BottomFab" } else { "TopFab" }.into()
-        } else if name.contains("outline") || name.contains("board shape") {
-            "EdgeCuts".into()
-        } else {
-            format!("Mechanical{n}")
-        }
     }
 }
 
@@ -915,233 +773,6 @@ pub(crate) fn zone(doc: &PcbDoc, net: Option<u16>, layer: String, outline: Vec<P
         blanket: None,
         locked: false,
         unknown: Default::default(),
-    }
-}
-
-/// Rotate `v` by `deg` degrees with the plain matrix, as the renderer does.
-fn rotate(v: Point, deg: f64) -> Point {
-    let (s, c) = deg.to_radians().sin_cos();
-    Point::new(v.x * c - v.y * s, v.x * s + v.y * c)
-}
-
-/// World -> footprint-local, inverting Signex's placement
-/// `world = origin + R(rotation) * M * local`, where `M` mirrors x on a
-/// bottom-side footprint and is the identity on top.
-pub(crate) fn fp_local(fp: &Footprint, world: Point) -> Point {
-    let d = Point::new(world.x - fp.position.x, world.y - fp.position.y);
-    let l = rotate(d, -fp.rotation);
-    let l = if fp.layer == "BottomCopper" {
-        Point::new(-l.x, l.y)
-    } else {
-        l
-    };
-    Point::new((l.x * 1e6).round() / 1e6, (l.y * 1e6).round() / 1e6)
-}
-
-pub(crate) fn fp_graphic_defaults() -> FpGraphic {
-    FpGraphic {
-        graphic_type: String::new(),
-        layer: String::new(),
-        width: 0.0,
-        start: None,
-        end: None,
-        center: None,
-        mid: None,
-        radius: 0.0,
-        points: Vec::new(),
-        text: String::new(),
-        font_size: 0.0,
-        position: None,
-        rotation: 0.0,
-        fill: String::new(),
-    }
-}
-
-fn property(key: &str, value: &str) -> PcbProperty {
-    PcbProperty {
-        key: key.into(),
-        value: value.into(),
-        hidden: true,
-        ..Default::default()
-    }
-}
-
-fn footprint(index: u16, c: &apcb::Component, doc: &PcbDoc, frame: &Frame) -> Footprint {
-    let texts: Vec<&apcb::Text> = doc
-        .primitives
-        .texts
-        .iter()
-        .filter(|t| t.common.component == Some(index))
-        .collect();
-    let non_empty = |s: String| (!s.is_empty()).then_some(s);
-    let designator = crate::component_names::designator(doc, index);
-    let comment = texts
-        .iter()
-        .find(|t| t.is_comment)
-        .and_then(|t| non_empty(t.text.clone()))
-        .or_else(|| non_empty(c.params.string("COMMENT")))
-        .unwrap_or_default();
-    let properties = [
-        ("Description", c.description.as_str()),
-        ("Source Library", c.source_library.as_str()),
-    ]
-    .into_iter()
-    .filter(|(_, v)| !v.is_empty())
-    .map(|(k, v)| property(k, v))
-    .collect();
-    Footprint {
-        component: Default::default(),
-        library_ref: None,
-        schematic_link: None,
-        uuid: Uuid::new_v4(),
-        reference: designator,
-        value: comment,
-        footprint_id: c.pattern.clone(),
-        position: frame.world(c.position),
-        // Altium turns counter-clockwise with Y up; on the Y-down board the
-        // same visual turn is negative under the renderer's rotation matrix.
-        rotation: deg(-c.rotation),
-        layer: if c.layer == Layer::BOTTOM {
-            "BottomCopper"
-        } else {
-            "TopCopper"
-        }
-        .into(),
-        locked: c.locked,
-        pads: Vec::new(),
-        graphics: Vec::new(),
-        cutouts: Vec::new(),
-        properties,
-        unknown: Default::default(),
-        unknown_columns: Default::default(),
-    }
-}
-
-fn free_pad_holder(pad: &apcb::Pad, frame: &Frame) -> Footprint {
-    Footprint {
-        component: Default::default(),
-        library_ref: None,
-        schematic_link: None,
-        uuid: Uuid::new_v4(),
-        reference: String::new(),
-        value: String::new(),
-        footprint_id: FREE_PAD_FOOTPRINT.into(),
-        position: frame.world(pad.position),
-        rotation: 0.0,
-        layer: "TopCopper".into(),
-        locked: false,
-        pads: Vec::new(),
-        graphics: Vec::new(),
-        cutouts: Vec::new(),
-        properties: Vec::new(),
-        unknown: Default::default(),
-        unknown_columns: Default::default(),
-    }
-}
-
-fn convert_pad(
-    pad: &apcb::Pad,
-    fp: &Footprint,
-    comp_rotation: f64,
-    frame: &Frame,
-    names: &LayerNames,
-    net: Option<PadNet>,
-    report: &mut Report,
-) -> Pad {
-    let drilled = pad.hole > 0.0;
-    let pad_type = match (drilled, pad.plated) {
-        (true, true) => PadType::Thru,
-        (true, false) => PadType::NpThru,
-        _ => PadType::Smd,
-    };
-    let bottom = pad.common.layer == Layer::BOTTOM;
-    let (size, shape) = if bottom {
-        (pad.size_bottom, pad.shape_bottom)
-    } else {
-        (pad.size_top, pad.shape_top)
-    };
-
-    // A Signex pad takes its footprint's rotation; a pad turned against
-    // its footprint survives only as a quarter turn (width/height swap).
-    let rel = deg(pad.rotation - comp_rotation) % 180.0;
-    let swap = (rel - 90.0).abs() < 0.01;
-    if !swap && rel > 0.01 && rel < 179.99 {
-        report.warn(
-            "pcb.pad_rotation_dropped",
-            "pad rotated off a quarter turn from its footprint imported unrotated",
-        );
-    }
-    let (sx, sy) = if swap {
-        (size.y, size.x)
-    } else {
-        (size.x, size.y)
-    };
-    let copper = Point::new(mm(sx), mm(sy));
-    let (shape, custom_outline) = match shape {
-        APadShape::Round if (sx - sy).abs() < 1e-6 => (PadShape::Circle, Vec::new()),
-        APadShape::Round => (PadShape::Oval, Vec::new()),
-        APadShape::Rect => (PadShape::Rect, Vec::new()),
-        APadShape::RoundedRect => (PadShape::RoundRect, Vec::new()),
-        APadShape::Octagonal => board_shape(copper, &pad.name, report),
-    };
-    let layers: Vec<String> = match pad_type {
-        // A drilled pad lists no mask layer: fabrication opens mask on both
-        // faces, each grown by the pad's own value (`board_mask::pad_mask`),
-        // reported per face once the pad is built (`report_drilled_mask`).
-        PadType::Thru | PadType::NpThru => vec!["TopCopper".into(), "BottomCopper".into()],
-        // Reported once the pad's shape is final (`report_pad_openings`).
-        // A face tented (#41) opens no mask where it keeps its paste.
-        _ => surface_layers(
-            names.of(pad.common.layer),
-            bottom,
-            surface_openings(pad, decide(pad, size, true)),
-        ),
-    };
-    let drill = drilled.then(|| DrillDef {
-        diameter: mm(pad.hole),
-        shape: match pad.hole_shape {
-            apcb::HoleShape::Slot => "oval".into(),
-            apcb::HoleShape::Square => "square".into(),
-            apcb::HoleShape::Round => String::new(),
-        },
-        slot: None,
-    });
-    // Only a drilled pad has copper on more than one layer.
-    let inner = names.stack.len() > 2;
-    report_block_unread(pad, report);
-    let layer_sizes = if drilled {
-        pad_layer_sizes(pad, swap, inner, report)
-    } else {
-        None
-    };
-    Pad {
-        custom_outline,
-        layer_sizes,
-        net_locked: false,
-        rotation: 0.0,
-        trapezoid_delta: Point::new(0.0, 0.0),
-        uuid: Uuid::new_v4(),
-        number: pad.name.clone(),
-        pad_type,
-        shape,
-        position: fp_local(fp, frame.world(pad.position)),
-        size: copper,
-        drill,
-        layers,
-        net,
-        // Altium: radius as a percentage of half the short side.
-        // Signex: radius as a fraction of the short side.
-        roundrect_ratio: if shape == PadShape::RoundRect {
-            f64::from(pad.corner_pct(bottom).min(100)) / 200.0
-        } else {
-            0.0
-        },
-        thermal: Default::default(),
-        // A value that removes an opening is carried too: a layer it
-        // dropped stays dropped, and a default opening shrinks to nothing.
-        mask: pad_mask(pad),
-        unknown: Default::default(),
-        unknown_columns: Default::default(),
     }
 }
 

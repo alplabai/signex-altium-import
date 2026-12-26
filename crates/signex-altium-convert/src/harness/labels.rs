@@ -235,7 +235,8 @@ impl<'a> Placer<'a> {
     /// Signex does not give it to got a global label of the same name.
     pub(super) fn label_crossings(&self, report: &mut Report) {
         for l in &self.doc.net_labels {
-            let name = l.text.trim();
+            // As written (#30), as the added names are.
+            let name = crate::overline::name(l.text.trim());
             if !self.wiring.crossing(l.location) {
                 continue;
             }
@@ -283,7 +284,8 @@ impl<'a> Placer<'a> {
         sources.sort_unstable();
         for i in sources {
             let source = &self.doc.net_labels[i];
-            if source.text.trim() != text {
+            // Signal names are as written (#30), the labels' too.
+            if crate::overline::name(source.text.trim()) != text {
                 continue;
             }
             let key = self.frame.world(source.location).um_key();

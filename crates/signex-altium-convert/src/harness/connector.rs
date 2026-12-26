@@ -130,7 +130,7 @@ pub(super) fn convert(
             .iter()
             .map(|e| HarnessEntry {
                 uuid: Uuid::new_v4(),
-                name: e.name.clone(),
+                name: crate::overline::name(&e.name),
             })
             .collect();
         if backwards {

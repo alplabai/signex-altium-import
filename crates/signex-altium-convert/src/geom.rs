@@ -47,6 +47,21 @@ pub(crate) fn directions(segments: impl IntoIterator<Item = Segment>) -> usize {
     seen.len()
 }
 
+/// How many directions `segments` run in; segments along one line count
+/// once.
+pub(crate) fn directions(segments: impl IntoIterator<Item = Segment>) -> usize {
+    let mut seen: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in segments {
+        let length = (b.x - a.x).hypot(b.y - a.y);
+        let d = ((b.x - a.x) / length, (b.y - a.y) / length);
+        let along = |o: &(f64, f64)| (o.0 * d.1 - o.1 * d.0).abs() < 1e-6;
+        if !seen.iter().any(along) {
+            seen.push(d);
+        }
+    }
+    seen.len()
+}
+
 /// The segments of every run, each with the place of its run.
 pub(crate) fn segments(runs: &[Vec<Pt>]) -> impl Iterator<Item = (usize, Segment)> {
     let runs = runs.iter().enumerate();
