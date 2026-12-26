@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::part_value::{PartValue, keep_source_value, report_undrawn};
 pub use crate::part_value::{PartValues, part_values};
+use crate::pin_numbers;
 use crate::port_end::Contacts;
 use crate::refs::{Params, resolve_shape};
 use crate::report::Report;
@@ -359,16 +360,12 @@ fn component(
             });
         }
     }
-    let pins: Vec<LibPin> = comp
-        .pins
-        .iter()
-        .filter(|p| in_mode(p.display_mode))
-        .map(|p| LibPin {
-            unit: unit_of(p.owner_part_id),
-            body_style: 1,
-            pin: lib_pin(p, &place),
-        })
-        .collect();
+    let write = |p: &APin| LibPin {
+        unit: unit_of(p.owner_part_id),
+        body_style: 1,
+        pin: lib_pin(p, &place),
+    };
+    let pins = pin_numbers::sheet_pins(comp, write, report);
 
     let designator = comp
         .designator

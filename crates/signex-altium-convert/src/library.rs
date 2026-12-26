@@ -23,6 +23,7 @@ use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
 use crate::pad_openings::{LIBRARY_CODES, Openings, decide, neither_opening, openings};
 use crate::pcb::{LayerNames, arc_polyline, is_full};
+use crate::pin_numbers;
 use crate::refs::{resolve_in_library, resolve_shape};
 use crate::report::Report;
 use crate::units::{MM_PER_PT, deg, mm};
@@ -151,11 +152,14 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
             Some(style) => {
                 let mut sp = pin(p, report);
                 sp.body_style = style;
-                s.pins.push(sp);
+                // A grouped designator is one stacked pin per pad (#30).
+                let stacked = pin_numbers::stack(sp, p, None, &pin_numbers::LIBRARY, report);
+                s.pins.extend(stacked);
             }
             None => dropped_mode(p.display_mode, "pin", report),
         }
     }
+    pin_numbers::report_duplicates(&c.pins, &pin_numbers::LIBRARY, report);
     for (part, mode, shape) in &c.shapes {
         match body_style(*mode) {
             Some(style) => {

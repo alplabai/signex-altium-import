@@ -16,6 +16,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("symbol.pin_decoration_merged", A),
     ("symbol.text_sanitized", A),
     ("symbol.reference_unresolved", A),
+    ("symbol.pin_numbers_split", A),
+    ("symbol.pin_number_duplicate", A),
     ("footprint.text_sanitized", A),
     // Schematic sheets.
     ("sch.rounded_rect_square", A),
@@ -23,6 +25,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("sch.image_dropped", D),
     ("sch.record_dropped", D),
     ("sch.reference_unresolved", A),
+    ("sch.pin_numbers_split", A),
+    ("sch.pin_number_duplicate", A),
     ("sch.value_from_comment", A),
     ("sch.unit_value_replaced", A),
     ("sch.parameter_not_drawn", A),

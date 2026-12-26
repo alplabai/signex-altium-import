@@ -39,6 +39,7 @@ mod part_value;
 mod paste_percent;
 pub mod paths;
 pub mod pcb;
+mod pin_numbers;
 mod port_end;
 mod refs;
 pub mod report;

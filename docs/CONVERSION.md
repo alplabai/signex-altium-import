@@ -37,6 +37,7 @@ Each approximation is also counted in the run's report.
 | Component | `Symbol` and an embedded `LibSymbol`. Designator → reference, `Value` (else resolved `Comment`) → value, current PCB footprint model → footprint, the other parameters → fields. |
 | Part *n* of a multi-part component | `unit` *n*. Graphics with `OwnerPartId` -1 are shared (unit 0). |
 | Pin | Pin at its electrical end, rotated to point at the body. Electrical type → `PinDirection`; clock and dot → `PinShapeStyle`. |
+| Grouped pin numbers (a designator listing pads, `1,10`) | The board gives the pin's net to each pad it lists, and a Signex pin has one number, so the pin is written once per pad, stacked at one point (#30): split at every comma, each part trimmed, empty parts and repeats left out (`A4B9`, with no comma, is one pad). The first pin is drawn as the source shows it, the others are hidden, so the drawn number shows the first pad. Same on a sheet and in a library symbol (`sch.pin_numbers_split`, `symbol.pin_numbers_split`); a pad number another pin of the same unit and mode also has is reported (`sch.pin_number_duplicate`, `symbol.pin_number_duplicate`). The pads-joined-by-copper check takes one pin per pad, and the whole text for a pad that has that very name. |
 | Wire, bus, bus entry, junction | the same object |
 | Net label | `Label` (net) |
 | Power port | Power `Symbol` with `lib_id` `power:<style>` and the net name as value. |
@@ -593,6 +594,11 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Grouped pin numbers (#30).** A pin whose designator lists pads (`1,10`)
+  was written with that number, which no pad has, so the netlist named an
+  unknown pin and the pads got no net. It is now one stacked pin per pad,
+  the first drawn, reported (`sch.pin_numbers_split`,
+  `symbol.pin_numbers_split`).
 - **`~n` part numbers.** A repeated key gets `~2`, `~3` in a fixed order that
   does not depend on the database's physical row order (a compacted
   database reorders rows): rows are ordered by key and then by every cell,
@@ -903,6 +909,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `symbol.pin_decoration_merged` | approximated | A pin with an inner and an outer edge symbol keeps both; placement shows the outer |
 | `symbol.text_sanitized` | approximated | Control characters or a triple apostrophe in a pin text replaced |
 | `symbol.reference_unresolved` | approximated | A parameter reference in a library symbol names none of its parameters; its text is kept (detail `reference`, `owner`) |
+| `symbol.pin_numbers_split` | approximated | A library pin listing several pads written as one stacked pin per pad, the first drawn (detail `pin`, `pads`) |
+| `symbol.pin_number_duplicate` | approximated | A pad of a split library pin is also another pin's number in its unit and mode (detail `pin`, `number`) |
 | `footprint.text_sanitized` | approximated | Control characters or a triple apostrophe in a pad number replaced |
 | `part.pin_map_unread` | error | A footprint model has a pin map this reader cannot decode; part skipped |
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
@@ -910,6 +918,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.image_dropped` | dropped | Embedded image not imported |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
+| `sch.pin_numbers_split` | approximated | A placed part's pin listing several pads written as one stacked pin per pad, the first drawn (detail `designator`, `pin`, `pads`) |
+| `sch.pin_number_duplicate` | approximated | A pad of a split pin is also another pin's number in its unit and mode (detail `pin`, `number`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
 | `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is only a field (detail `owner`, `parameter`) |
