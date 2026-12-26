@@ -64,6 +64,50 @@ fn a_main_record_owned_by_the_additional_list_stays_off_the_component() {
     assert_eq!(doc.skipped.get(&41), Some(&1));
 }
 
+/// #78: a parameter set's parameters are its children; a parameter owned
+/// by a record this model does not lift is counted, not dropped silently;
+/// notes and blankets (the blanket in the additional list) are read.
+#[test]
+fn parameter_sets_own_their_parameters_and_notes_and_blankets_are_read() {
+    let main = stream(&[
+        "|RECORD=31|",
+        "|RECORD=43|Location.X=100|Location.Y=200|Name=DIFFPAIR|Orientation=3|Color=255|",
+        "|RECORD=41|OwnerIndex=1|Name=DifferentialPair|Text=True|IsHidden=T|",
+        "|RECORD=41|OwnerIndex=1|IndexInSheet=1|Name=DifferentialPairClassName|Text=USB0|IsHidden=T|",
+        "|RECORD=41|OwnerIndex=0|Name=Orphan|Text=X|",
+        "|RECORD=209|Location.X=10|Location.Y=10|Corner.X=50|Corner.Y=30|Text=Look~1here|Author=Author|",
+        "|RECORD=1|LibReference=X|",
+        "|RECORD=2|OwnerIndex=6|Name=A|",
+        "|RECORD=41|OwnerIndex=7|Name=PinUniqueId|Text=ABCDEFGH|",
+        "|RECORD=41|OwnerIndex=7|Name=Other|Text=Y|",
+    ]);
+    let extra = stream(&[
+        "|RECORD=225|LocationCount=4|X1=10|Y1=10|X2=50|Y2=10|X3=50|Y3=40|X4=10|Y4=40|Location.X=10|Location.Y=10|Corner.X=50|Corner.Y=40|LineStyle=1|",
+    ]);
+    let doc = SchDoc::from_streams(&main, Some(&extra)).unwrap();
+    let [set] = doc.parameter_sets.as_slice() else {
+        panic!("{:?}", doc.parameter_sets)
+    };
+    assert_eq!(
+        (set.location, set.orientation),
+        (Pt::new(1000.0, 2000.0), 3)
+    );
+    assert!(set.is_diff_pair());
+    let class = set.child("differentialpairclassname").expect("class");
+    assert_eq!(class.text.text, "USB0");
+    // The sheet's parameter and the pin's second one are counted by their
+    // owner's type; a pin's PinUniqueId is its identity, not a loss.
+    let unowned = &doc.unowned_parameters;
+    assert_eq!((unowned.get(&31), unowned.get(&2)), (Some(&1), Some(&1)));
+    assert_eq!(unowned.len(), 2, "{unowned:?}");
+    assert!(!doc.skipped.contains_key(&41));
+    assert_eq!(doc.notes[0].text, "Look\nhere");
+    assert_eq!(doc.blankets[0].outline.len(), 4);
+    assert_eq!(doc.blankets[0].line_style, 1);
+    assert!(!doc.skipped.contains_key(&43) && !doc.skipped.contains_key(&209));
+    assert!(!doc.skipped.contains_key(&225), "{:?}", doc.skipped);
+}
+
 #[test]
 fn types_and_half_steps_of_ports_and_sheet_entries() {
     let main = stream(&[
@@ -101,7 +145,11 @@ fn malformed_records_are_counted_and_never_panic() {
     assert_eq!(doc.skipped.get(&216), Some(&3));
     assert_eq!(doc.skipped.get(&217), Some(&1));
     assert_eq!(doc.skipped.get(&218), Some(&1));
-    assert_eq!(doc.skipped.get(&225), Some(&1));
+    // A blanket is read now (#78): one with no vertices, which the
+    // converter reports and skips.
+    assert_eq!(doc.skipped.get(&225), None);
+    assert_eq!(doc.blankets.len(), 1);
+    assert!(doc.blankets[0].outline.is_empty());
 
     // A cut stream costs the harnesses, not the sheet.
     let cut = &extra[..extra.len() - 3];

@@ -108,10 +108,56 @@ like `FileHeader`, header frame first. The tests use synthetic records.
   and 3 bottom, which follow the sheet-entry numbering.
 - A port that carries a harness has `HarnessType`. The same key is read on
   sheet entries and on 216, where it has not been observed.
-- Record 225 also occurs in `Additional`. It is not decoded.
+- Record 225, a blanket, also occurs in `Additional` ("Notes, parameter
+  sets and blankets" below).
 
 A `<sheet>.Harness` file beside the sheet holds its types, one
 `TYPE=ENTRY1,ENTRY2` per line.
+
+### Notes, parameter sets and blankets
+
+From the clean-side spec of #78, graded there: **H** known and seen in the
+test corpus, **M** known and not seen, **L** inferred. Coordinates are
+whole 10-mil units with an optional `_Frac` of 1/100000 unit, Y up; colours
+are BGR integers (`255` is red), black when absent.
+
+**Note (209).** The text frame's keys (28) plus `Author` and `Collapsed`.
+
+- `Location` and `Corner` are two opposite corners, in any order (H).
+- `Text`: `~1` and a CR, LF or CRLF are line breaks, `~2` is `|`, `~~` is
+  `~` (H; `~2` and `~~` not seen).
+- `TextMargin` is a coordinate; zero or absent is 5 units, 50 mil (H). The
+  text frame's rule for an absent margin differs.
+- `Alignment`: 0 centred, 1 left, 2 right; absent 0 (M). One description
+  of the format numbers 0 left and 1 centre; the source draws by the first
+  table, and a test holds that a stored 1 is left.
+- `WordWrap`, `ClipToRect`, `Collapsed`: `T`/`F`, absent false.
+- `IsSolid`, `ShowBorder`, `LineWidth` are ignored: a note is always
+  filled, bordered and drawn at the smallest width (M).
+- `UniqueID` may be missing (H). `OwnerPartId=-1`, no `OwnerIndex`.
+
+**Parameter set (43).** A directive flag whose foot is `Location`. It owns
+parameter records (41) by `OwnerIndex`, counted as for a component's.
+
+- `Orientation`: quarter turns counter-clockwise, 0 along +X (H). `Style`:
+  0 large, 1 tiny (M). `Name` is the flag's caption only (H).
+- Children by name, case ignored (H): `ClassName` (a net class),
+  `DifferentialPair` (`True` marks a pair), `DifferentialPairClassName`
+  (a pair class). `Rule` and `CompClassName` are directive names too (M).
+- The first `DifferentialPair` child decides the pair, hidden or not (H).
+  The source puts one pair set on each wire of a pair, 100 mil apart (H).
+- Hidden children are not drawn; visible ones are drawn as text (M).
+- A set on a blanket's outline carries the blanket's class (L: in 3 of 3
+  corpus cases; nothing in the file links them).
+
+**Blanket (225).** In the `Additional` stream; a sheet object.
+
+- `LocationCount`, `X<i>`, `Y<i>`, then `EXTRALOCATIONCOUNT`, `EX<i>`,
+  `EY<i>` numbered on: a closed outline (H, the extra vertices M).
+  `Location` and `Corner` are its bounding box (H).
+- Line style: the larger of `LineStyle` and `LineStyleExt`; 0 solid, 1
+  dashed, 2 dotted, 3 dash-dot (H).
+- A blanket with no vertices is degenerate (M).
 
 ### Integrated library (`.IntLib`)
 

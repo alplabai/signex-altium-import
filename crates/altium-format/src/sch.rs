@@ -11,7 +11,11 @@ use crate::bin::Reader;
 use crate::container::Container;
 use crate::error::{Error, Result};
 use crate::params::Params;
+use crate::sch_directives::{
+    Blanket, Note, ParameterSet, SymbolRecords, blankets, note, parameter_set, unowned_parameter,
+};
 use crate::sch_harness::{Harnesses, distance_from_top, harness_type, is_harness_record};
+use crate::sch_shape::shape;
 use crate::sch_stream::{Frame, frames};
 
 /// A point in mils, Y up.
@@ -59,6 +63,7 @@ pub mod kind {
     pub const DESIGNATOR: i64 = 34;
     pub const BUS_ENTRY: i64 = 37;
     pub const PARAMETER: i64 = 41;
+    pub const PARAMETER_SET: i64 = 43;
     pub const IMPLEMENTATION_LIST: i64 = 44;
     pub const IMPLEMENTATION: i64 = 45;
     pub const MAP_DEFINER_LIST: i64 = 46;
@@ -67,6 +72,8 @@ pub mod kind {
     pub const HARNESS_ENTRY: i64 = 216;
     pub const HARNESS_TYPE: i64 = 217;
     pub const HARNESS_WIRE: i64 = 218;
+    pub const NOTE: i64 = 209;
+    pub const BLANKET: i64 = 225;
 }
 
 /// Pin electrical type, as stored.
@@ -257,7 +264,7 @@ pub struct Text {
 }
 
 impl Text {
-    fn from_params(p: &Params) -> Self {
+    pub(crate) fn from_params(p: &Params) -> Self {
         Self {
             text: p.string("Text"),
             location: loc(p, "Location"),
@@ -388,6 +395,9 @@ pub struct Component {
     pub params: Params,
     /// Records of a library symbol read with [`Params::ansi_pipe_assumed`].
     pub ansi_pipe_assumed: usize,
+    /// Records of a library symbol this model does not lift, by `RECORD=`
+    /// number: notes, parameter sets and blankets (#78).
+    pub skipped: HashMap<i64, usize>,
 }
 
 impl Component {
@@ -483,6 +493,8 @@ pub struct SheetSetup {
     pub fonts: HashMap<i64, f64>,
     /// The sheet shows metric units (`Display_Unit` odd); missing is imperial.
     pub metric: bool,
+    /// The paper colour (`AreaColor`, BGR); `None` when not stored.
+    pub paper: Option<u32>,
 }
 
 impl SheetSetup {
@@ -533,11 +545,18 @@ pub struct SchDoc {
     /// Graphics owned by the sheet template (title block artwork).
     pub template_shapes: Vec<Shape>,
     pub parameters: Vec<Parameter>,
+    /// Notes, parameter sets with their parameters, and blankets (#78).
+    pub notes: Vec<Note>,
+    pub parameter_sets: Vec<ParameterSet>,
+    pub blankets: Vec<Blanket>,
     pub harness: Harnesses,
     /// Why the `Additional` stream (harnesses) could not be read.
     pub additional_unreadable: Option<String>,
     /// Records this model does not lift, by `RECORD=` number.
     pub skipped: HashMap<i64, usize>,
+    /// Parameters (41) whose owner keeps none, by the owner's `RECORD=`
+    /// number (-1 when the owner index names no record), #78.
+    pub unowned_parameters: HashMap<i64, usize>,
 }
 
 impl SchDoc {
@@ -572,8 +591,11 @@ impl SchDoc {
             }
         };
         doc.harness = crate::sch_harness::lift(&records, &extra, &mut doc.skipped);
-        // Owner index -> slot in `doc.components` / `doc.sheet_symbols`.
+        doc.blankets = blankets(&records, &extra);
+        // Owner index -> slot in `doc.components` / `doc.sheet_symbols` /
+        // `doc.parameter_sets`.
         let mut comp_slot: HashMap<usize, usize> = HashMap::new();
+        let mut set_slot: HashMap<usize, usize> = HashMap::new();
         let mut sheet_slot: HashMap<usize, usize> = HashMap::new();
         // Implementation lists sit between a component and its models.
         let mut impl_list_owner: HashMap<usize, usize> = HashMap::new();
@@ -597,7 +619,9 @@ impl SchDoc {
             if is_harness_record(rec) {
                 continue; // read by `sch_harness::lift`
             }
-            if p.bool("OwnerIndexAdditionalList") {
+            // A blanket is read by `sch_directives::blankets`, whatever list
+            // its owner is in: counted once.
+            if p.bool("OwnerIndexAdditionalList") && rec != kind::BLANKET {
                 // The owner is in the other list; here its index names an
                 // unrelated record.
                 *doc.skipped.entry(rec).or_default() += 1;
@@ -628,12 +652,25 @@ impl SchDoc {
                         name: p.string("Name"),
                         text: Text::from_params(p),
                     };
-                    match owner_comp {
-                        Some(slot) => doc.components[slot].parameters.push(param),
-                        None if owner.is_none() => doc.parameters.push(param),
-                        None => {}
+                    let owner_set = owner.and_then(|o| set_slot.get(&o).copied());
+                    match (owner_comp, owner_set) {
+                        (Some(slot), _) => doc.components[slot].parameters.push(param),
+                        (None, Some(slot)) => doc.parameter_sets[slot].children.push(param),
+                        _ if owner.is_none() => doc.parameters.push(param),
+                        _ => {
+                            let lost = unowned_parameter(&records, owner, &param.name);
+                            if let Some(kind) = lost {
+                                *doc.unowned_parameters.entry(kind).or_default() += 1;
+                            }
+                        }
                     }
                 }
+                kind::PARAMETER_SET => {
+                    set_slot.insert(index, doc.parameter_sets.len());
+                    doc.parameter_sets.push(parameter_set(p));
+                }
+                kind::NOTE => doc.notes.push(note(p)),
+                kind::BLANKET => {} // read by `sch_directives::blankets`
                 kind::IMPLEMENTATION_LIST => {
                     if let Some(slot) = owner_comp {
                         impl_list_owner.insert(index, slot);
@@ -837,9 +874,11 @@ fn section_keys(c: &mut Container) -> Result<HashMap<String, String>> {
 pub fn parse_symbol_stream(data: &[u8]) -> Result<Component> {
     let mut comp: Option<Component> = None;
     let mut in_impl_list = false;
+    let mut records = SymbolRecords::default();
     for frame in frames(data, "symbol Data")? {
         match frame {
             Frame::Binary(b) => {
+                records.push(kind::PIN);
                 let pin = Pin::from_binary(&b)?;
                 if let Some(c) = comp.as_mut() {
                     c.pins.push(pin);
@@ -847,11 +886,15 @@ pub fn parse_symbol_stream(data: &[u8]) -> Result<Component> {
             }
             Frame::Text(p) => {
                 let rec = p.i64("RECORD").unwrap_or(-1);
+                records.push(rec);
                 if rec == kind::COMPONENT {
                     comp = Some(Component::from_params(&p));
                     continue;
                 }
                 let Some(c) = comp.as_mut() else { continue };
+                if !records.symbol_reads(rec, &p, &mut c.skipped) {
+                    continue;
+                }
                 c.ansi_pipe_assumed += usize::from(p.ansi_pipe_assumed());
                 let part = p.i32_or("OwnerPartId", -1);
                 let mode = p.i32_or("OwnerPartDisplayMode", 0);
@@ -955,6 +998,7 @@ fn sheet_setup(p: &Params) -> SheetSetup {
         custom,
         fonts,
         metric: p.i64("Display_Unit").is_some_and(|u| u % 2 != 0),
+        paper: p.i64("AreaColor").and_then(|c| u32::try_from(c).ok()),
     }
 }
 
@@ -973,85 +1017,6 @@ pub(crate) fn points(p: &Params) -> Vec<Pt> {
     (1..=n)
         .map(|i| Pt::new(p.sch_mils(&format!("X{i}")), p.sch_mils(&format!("Y{i}"))))
         .collect()
-}
-
-/// Line width codes: smallest, small, medium, large.
-fn line_width(p: &Params) -> f64 {
-    match p.i64("LineWidth").unwrap_or(0) {
-        0 => 0.0,
-        1 => 10.0,
-        2 => 30.0,
-        _ => 50.0,
-    }
-}
-
-fn shape(rec: i64, p: &Params) -> Option<Shape> {
-    let w = line_width(p);
-    let filled = p.bool("IsSolid");
-    Some(match rec {
-        kind::LINE => Shape::Line {
-            a: loc(p, "Location"),
-            b: loc(p, "Corner"),
-            width: w,
-        },
-        kind::POLYLINE => Shape::Polyline {
-            points: points(p),
-            width: w,
-        },
-        kind::POLYGON => Shape::Polygon {
-            points: points(p),
-            width: w,
-            filled,
-        },
-        kind::RECTANGLE => Shape::Rectangle {
-            a: loc(p, "Location"),
-            b: loc(p, "Corner"),
-            width: w,
-            filled,
-        },
-        kind::ROUND_RECT => Shape::RoundRect {
-            a: loc(p, "Location"),
-            b: loc(p, "Corner"),
-            rx: p.sch_mils("CornerXRadius"),
-            ry: p.sch_mils("CornerYRadius"),
-            width: w,
-            filled,
-        },
-        kind::ARC | kind::ELLIPTICAL_ARC | kind::PIE => Shape::Arc {
-            center: loc(p, "Location"),
-            radius: p.sch_mils("Radius"),
-            start: p.f64_or("StartAngle", 0.0),
-            end: p.f64_or("EndAngle", 360.0),
-            width: w,
-        },
-        kind::ELLIPSE => {
-            let rx = p.sch_mils("Radius");
-            let ry = if p.get("SecondaryRadius").is_some() {
-                p.sch_mils("SecondaryRadius")
-            } else {
-                rx
-            };
-            Shape::Ellipse {
-                center: loc(p, "Location"),
-                rx,
-                ry,
-                width: w,
-                filled,
-            }
-        }
-        kind::BEZIER => Shape::Bezier {
-            points: points(p),
-            width: w,
-        },
-        kind::LABEL => Shape::Label(Text::from_params(p)),
-        kind::TEXT_FRAME => Shape::TextFrame {
-            a: loc(p, "Location"),
-            b: loc(p, "Corner"),
-            text: p.string("Text").replace("~1", "\n"),
-            filled,
-        },
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

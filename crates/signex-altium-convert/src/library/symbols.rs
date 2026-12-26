@@ -69,6 +69,15 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
     let resolve = |text: &str, report: &mut Report| {
         resolve_in_library(text, c, "symbol.reference_unresolved", report)
     };
+    // Notes, parameter sets and blankets in a symbol (#78), and parameters
+    // of another record: not imported.
+    for (kind, n) in &c.skipped {
+        let detail = serde_json::json!({ "record": kind });
+        for _ in 0..*n {
+            let message = format!("symbol record type {kind} not imported");
+            report.warn_detail("symbol.record_dropped", message, detail.clone());
+        }
+    }
     let mut s = Symbol::empty(c.lib_reference.clone());
     s.description = c.description.clone();
     s.part_count = u8::try_from(c.part_count).unwrap_or(u8::MAX).max(1);

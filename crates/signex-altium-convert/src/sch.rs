@@ -27,7 +27,11 @@ use crate::report::Report;
 use crate::sheet_text;
 use crate::units::{MM_PER_PT, deg, mm};
 
+mod blankets;
+mod diff_pairs;
+mod directives;
 mod graphics;
+mod notes;
 mod sheets;
 
 use graphics::lib_graphic;
@@ -171,6 +175,9 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     for shape in &doc.shapes {
         sheet_shape(shape, &frame, &doc.setup, &params, &mut sheet, report);
     }
+    // Notes, blankets and parameter sets (#78).
+    notes::add_notes(&doc.notes, &doc.setup, &frame, &mut sheet, report);
+    directives::add_directives(doc, &frame, &mut sheet.directives, report);
     for (kind, n) in &doc.skipped {
         let (code, what) = match *kind {
             altium_format::sch::kind::IMAGE => ("sch.image_dropped", "embedded image".to_string()),
@@ -182,6 +189,14 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
                 format!("{what} not imported"),
                 serde_json::json!({ "record": kind }),
             );
+        }
+    }
+    // Parameters whose owner keeps none (#78), by the owner's type.
+    for (owner, n) in &doc.unowned_parameters {
+        let detail = serde_json::json!({ "record": 41, "owner_record": owner });
+        let message = format!("parameter of a record of type {owner} not imported");
+        for _ in 0..*n {
+            report.warn_detail("sch.record_dropped", message.clone(), detail.clone());
         }
     }
     sheet

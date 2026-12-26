@@ -50,6 +50,9 @@ Each approximation is also counted in the run's report.
 | Harness type of a port or sheet entry | the type of the harness it lies on; a sheet entry's is also stored in `entry_types` |
 | `.Harness` files of a project | `harness_definitions` in the `.snxprj` |
 | No ERC | no-ERC directive |
+| Note | a framed rich text note ("Notes, parameter sets and blankets" below; #78) |
+| Parameter set | a Differential Pair or Net Parameters directive at its foot, or its class on a blanket (below; #78) |
+| Blanket | a Net Blanket directive (below; #78) |
 | Lines, polylines, polygons, rectangles, arcs, ellipses, text | drawings and text notes |
 | Sheet parameters | title block (`title`, `rev`, `date`, `company`, …), and the source for parameter references |
 
@@ -95,6 +98,71 @@ marker: the symbol or part gets no value from it, and it is reported as info
   body undo that. Text covers the source's box in all 8 placements. A part's
   vertical text always reads down in Signex; one that reads up in the source
   covers the same box but reads down. Upside-down text is written upright.
+
+**Notes, parameter sets and blankets (#78).** Format notes:
+`docs/FORMAT_NOTES.md`, same title.
+
+- *Note.* A text note at the frame's top, sized to the frame's width, with
+  the margin as padding (50 mil when none is stored), the text at the top,
+  the font size of its `FontID`. `Alignment` 0 is centred, 1 left and 2
+  right; one description of the format numbers 0 left and 1 centre, so
+  this is graded M, and a test holds that a stored 1 is left. Signex moves
+  a box from its anchor by its alignment, so the anchor is the top's left
+  end, middle or right end. A note that clips its text is a fixed box of
+  the frame; one that does not is a fixed width whose height grows with the
+  text, so nothing it shows is cut off. Its height then comes from the
+  text, so its frame can be shorter than the source's (or taller). A plain
+  note ignores its frame and
+  box, so the note is a rich (Typst) note: its text is escaped for Typst
+  (each markup character behind a backslash, each line break a forced
+  break, and each space Typst would collapse, a line's leading ones and
+  each after the first of a run, a non-breaking space) so it reads as
+  written. That escaping is the importer's choice. A tab is a space; a note
+  with tabs is reported (`sch.note_tabs`), as tab stops are not kept. The
+  frame is filled in the paper's tone, or a border alone when the note's
+  fill is the paper's colour (the sheet's `AreaColor`, white when none is
+  stored: the importer's call). Every note is reported
+  (`sch.note_not_carried`): its author, its collapsed state, its own fill,
+  border and text colours, its folded corner and shadow, and its word-wrap
+  and clip switches have no place.
+- *Parameter set.* One directive per set at its foot: a set with
+  `ClassName` becomes a Net Parameters directive with that net class, and a
+  `DifferentialPairClassName` without a pair becomes its diff-pair class. A
+  pair set (`DifferentialPair=True`) becomes a Differential Pair of its
+  pair class. The source puts one pair set on each half; Signex lists a
+  pair once per directive, so two sets become one, at the positive half's
+  set (`_P`, `DP`, `+`), but only when both nets are named (by a net label
+  anywhere on the wires that meet the set's wire, or on a junction with
+  it) and are the two halves of one pair. The other set is reported
+  (`sch.diff_pair_merged`, both places). Any other pair set stays a
+  directive of its own, reported (`sch.diff_pair_unmerged`): a pair listed
+  twice is harmless, a lost pair is not. Two pair classes that differ keep
+  the positive half's (`sch.diff_pair_class_mismatch`, both names); a set
+  with none takes the other's. A pair set with a `ClassName` also gives a
+  Net Parameters directive. Every set is reported for its flag's
+  orientation, style (large, tiny), colour and label
+  (`sch.directive_not_carried`); a `Rule` child (`sch.directive_rule_dropped`),
+  a `CompClassName` or a child no directive reads
+  (`sch.directive_child_dropped`), and a visible child's text
+  (`sch.directive_text_dropped`) are reported too.
+- *Parameters of other records.* A parameter whose owner keeps none (a
+  pin, the sheet record) is reported by the owner's record type
+  (`sch.record_dropped`, "parameter of a record of type N"), no longer
+  dropped silently. A pin's `PinUniqueId` is its identity in the source,
+  as a record's `UniqueID` is: not reported.
+- *Blanket.* A Net Blanket over its outline's bounding box: exact for a
+  rectangle, reported for any other outline (`sch.blanket_bounding_box`).
+  Its outline colour, fill, line style and collapsed state are reported
+  (`sch.blanket_style_not_carried`); one with no vertices is not imported
+  (`sch.blanket_no_outline`). A `ClassName` set on its outline (on a
+  vertex or an edge), and on no wire, gives the blanket its net class and
+  is no directive of its own; nothing in the file links them, so it is
+  reported as inferred (`sch.blanket_class_inferred`, graded L, with the
+  set's place and the blanket's box). A set on a wire, or a second class
+  set on a blanket that has a class, stays a Net Parameters directive.
+- *In a library symbol* notes, parameter sets and blankets are not
+  imported and are reported (`symbol.record_dropped`); a set's parameters
+  never become the symbol's.
 
 **Contact connections.** Altium connects objects that merely touch: a
 power port dropped on a pin, two pins tip to tip, a label on a pin.
@@ -619,6 +687,16 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Notes, parameter sets and blankets (#78).** Notes (209), parameter
+  sets (43) and blankets (225) were each reported as "schematic record
+  type N not imported", and the parameters a set owns were dropped with no
+  report. Notes are now framed rich text notes, sets Differential Pair or
+  Net Parameters directives (a pair's two sets one directive when their
+  nets name the two halves), and blankets Net Blankets; what each loses is
+  reported. A parameter whose owner keeps none (a pin's, other than its
+  `PinUniqueId`; the sheet record's) is now reported by the owner's type. In
+  a library symbol these records are now reported, and a set's parameters
+  no longer become the symbol's.
 - **Copper arcs (#76).** A copper arc was cut into straight track
   segments, 10° per chord, always reported (`pcb.copper_arc_flattened`).
   It is now a Signex board arc of its net and width, a full circle two
@@ -1046,7 +1124,20 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
 | `sch.bezier_polygon` | approximated | Sheet bezier imported as its control polygon |
 | `sch.image_dropped` | dropped | Embedded image not imported |
-| `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
+| `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) whose owner keeps none, "parameter of a record of type N" (#78; detail `record`, `owner_record`) |
+| `sch.note_not_carried` | approximated | A note imported as a framed text note without its author, collapsed state, own colours, folded corner, shadow, or word-wrap and clip switches (#78; detail `author`, `collapsed`, `fill`, `border`, `text_color` as `#RRGGBB`, `word_wrap`, `clip`) |
+| `sch.note_tabs` | approximated | A note's text has tabs, each imported as a space: tab stops are not kept (#78) |
+| `sch.directive_not_carried` | approximated | A parameter set imported without its flag's orientation, style, colour or label (#78; detail `name`, `orientation`, `style`, `color` as `#RRGGBB`) |
+| `sch.directive_rule_dropped` | dropped | A `Rule` parameter of a parameter set not imported (#78; detail `name`, `text`) |
+| `sch.directive_child_dropped` | dropped | A `CompClassName` parameter, or one no directive reads, of a parameter set not imported (#78; detail `name`, `text`) |
+| `sch.directive_text_dropped` | dropped | A visible parameter of a parameter set whose text is not drawn (#78; detail `name`, `text`) |
+| `sch.diff_pair_merged` | approximated | The pair set on the other half of a pair merged into the pair's one directive (#78; detail `kept`, `merged`: positions in mm) |
+| `sch.diff_pair_class_mismatch` | approximated | The two sets of a pair name different pair classes; the positive half's is kept (#78; detail `kept`, `dropped`) |
+| `sch.diff_pair_unmerged` | approximated | A pair set whose net's name does not match it with the other half's set, kept as a directive of its own: Signex may list the pair twice (#78; detail `position` in mm) |
+| `sch.blanket_bounding_box` | approximated | A blanket outline that is not a rectangle imported as its bounding box (#78; detail `vertices`) |
+| `sch.blanket_style_not_carried` | approximated | A blanket imported without its outline colour, fill, line style or collapsed state (#78; detail `color` and `fill` as `#RRGGBB`, `line_style`, `collapsed`) |
+| `sch.blanket_no_outline` | dropped | A blanket with no outline vertices not imported (#78) |
+| `sch.blanket_class_inferred` | approximated | A blanket's net class taken from a parameter set on its outline, inferred from where the set stands, on no wire (#78; detail `class`, `position` and `blanket` corners in mm) |
 | `sch.junction_added` | info | A junction added where a wire end, bend point, pin end or power port lies on the middle of a wire, which the source joins there (detail `x`, `y` in mm, `objects`, `wires`: the directions through the point, `crossing`: two or more, so all are one net) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
 | `sch.harness_label_stub` | info | A harness signal's global label placed at the end of an added 100 mil stub: its net has no loose end (detail `name`, `x`, `y` in mm) |
@@ -1230,6 +1321,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `row.symbol_library_unreadable` | error | A row's symbol library exists but could not be read; skipped |
 | `row.footprint_library_unreadable` | error | A row's footprint library exists but could not be read; skipped |
 | `symbol.unreadable` | error | A component of a schematic library could not be read; not written |
+| `symbol.record_dropped` | dropped | A note, parameter set or blanket in a library symbol, or a parameter of another record there, not imported (#78; detail `record`) |
 | `part.symbol_unreadable` | error | The part of a component that could not be read; not written |
 | `library.difat_repaired` | info | A library's compound file had stale sector-table entries past the declared count; read with them freed |
 | `library.storage_skipped` | info | A footprint library's root storage with data is not in its footprint list (for example its version info); skipped |
