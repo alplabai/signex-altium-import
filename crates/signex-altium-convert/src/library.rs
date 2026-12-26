@@ -1152,6 +1152,22 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
         "solder mask",
         "footprint.pad_mask_margin_board_rule",
     );
+    // A footprint pad has one solder mask margin: a separate bottom value
+    // that differs from the top one is not carried (#44).
+    if let (Some(top), Some(bottom)) = (p.mask_expansion, p.mask_expansion_bottom)
+        && top != bottom
+    {
+        report.warn_detail(
+            "footprint.pad_mask_bottom_unheld",
+            format!(
+                "pad {}: its bottom solder mask expansion ({} mm) differs from its top one ({} mm); the footprint pad has one margin, the top one",
+                p.name,
+                mm(bottom),
+                mm(top)
+            ),
+            serde_json::json!({ "pad": p.name, "top": mm(top), "bottom": mm(bottom) }),
+        );
+    }
     let slotted = drilled && p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole;
     let drill = drilled.then(|| Drill {
         diameter: mm(p.hole),

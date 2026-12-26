@@ -399,10 +399,13 @@ value.
   they mean something else, a pad whose byte at 120 is nonzero has its
   bottom opening sized by four unrelated bytes, or a real bottom value is
   missed and the bottom is sized from the top value.
-- **Open:** a solder mask rule's own separate bottom value is not read:
-  no fact gives its field names (`EXPANSIONBOTTOM` is read only to choose
-  the bottom tenting, "Design rules"). A pad that follows such a rule has
-  its bottom opening sized from the rule's top value.
+- **Open:** a solder mask rule's own separate bottom value is assumed to
+  be its `EXPANSIONBOTTOM` when `USESEPARATEEXPANSIONS` is set (the
+  fields that choose the bottom tenting, "Design rules"). It is read only
+  to report that it differs from the top value
+  (`pcb.mask_rule_bottom_unheld`); it is not applied, so a pad that
+  follows such a rule has its bottom opening sized from the rule's top
+  value.
 
 **Design rules.** `Rules6/Data` holds one record per rule: a `u16`, a
 `u32` length, then that many bytes of `|KEY=VALUE` text ending in a NUL.

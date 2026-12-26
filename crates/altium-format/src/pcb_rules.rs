@@ -105,6 +105,16 @@ impl Rule {
         keys
     }
 
+    /// A solder mask rule's separate bottom value in mils (#44): its
+    /// `EXPANSIONBOTTOM` when it keeps separate values; `None` when it does
+    /// not or the value does not read.
+    pub fn bottom_expansion_mils(&self) -> Option<f64> {
+        self.separate_bottom()
+            .then(|| self.params.pcb_mils("EXPANSIONBOTTOM"))
+            .flatten()
+            .filter(|v| v.is_finite())
+    }
+
     /// Whether the rule keeps a separate bottom value: the bottom face
     /// copies the top otherwise.
     fn separate_bottom(&self) -> bool {
@@ -212,6 +222,22 @@ mod tests {
         b.extend_from_slice(&(body.len() as u32).to_le_bytes());
         b.extend_from_slice(&body);
         b
+    }
+
+    /// #44: a solder mask rule's separate bottom value, only when it keeps
+    /// separate values.
+    #[test]
+    fn a_mask_rule_reads_its_separate_bottom_value() {
+        let rule = |text: &str| Rule {
+            number: 13,
+            params: Params::parse(text.as_bytes()),
+        };
+        let separate = rule("|EXPANSION=4mil|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=2mil");
+        assert_eq!(separate.bottom_expansion_mils(), Some(2.0));
+        let off = rule("|EXPANSION=4mil|USESEPARATEEXPANSIONS=FALSE|EXPANSIONBOTTOM=2mil");
+        assert_eq!(off.bottom_expansion_mils(), None);
+        let empty = rule("|EXPANSION=4mil|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=");
+        assert_eq!(empty.bottom_expansion_mils(), None);
     }
 
     /// #43: a paste rule's USEPASTE and PERCENT; empty is none, a value

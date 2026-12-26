@@ -459,6 +459,23 @@ fn a_pad_mask_expansion_of_its_own_is_kept_and_reported() {
     assert!(codes(&report).contains(&"footprint.pad_mask_margin_board_rule"));
 }
 
+/// #44: a footprint pad has one solder mask margin, the top one; a
+/// separate bottom value that differs is reported, an equal one is not.
+#[test]
+fn a_pad_separate_bottom_mask_value_is_reported_not_carried() {
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        f.primitives.pads[1].mask_expansion = Some(2.0);
+        f.primitives.pads[1].mask_expansion_bottom = Some(-3.0);
+    }));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(0.0508));
+    assert!(codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
+    let (_, report) = written(convert_with("Four pads", |f| {
+        f.primitives.pads[1].mask_expansion = Some(2.0);
+        f.primitives.pads[1].mask_expansion_bottom = Some(2.0);
+    }));
+    assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
+}
+
 #[test]
 fn a_pad_whose_own_mask_expansion_removes_its_mask_lists_no_mask() {
     let (fp, report) = written(convert_with("Four pads", |f| {
