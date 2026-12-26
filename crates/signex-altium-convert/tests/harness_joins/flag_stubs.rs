@@ -252,9 +252,13 @@ fn a_stub_does_not_cross_a_stub_placed_before_it() {
     d.components
         .push(boxed("R2", Pt::new(450.0, 4600.0), body, pin));
     d.no_ercs.push(Pt::new(950.0, 4850.0));
-    let (out, _) = run(&d, &flat());
+    let (out, report) = run(&d, &flat());
     let a = flag(&out, "P.A").position.um_key();
     assert_eq!(a, at(400.0, 4850.0).um_key());
     let b = flag(&out, "P.B").position.um_key();
     assert_ne!(b, at(350.0, 4900.0).um_key());
+    // B's others: down along its pin, up across A's wire, right along its
+    // own wire. It falls back to its entry.
+    assert_eq!(b, entry(&out, "B").um_key());
+    assert_eq!(count(&report, "sch.harness_label_on_wire"), 1);
 }
