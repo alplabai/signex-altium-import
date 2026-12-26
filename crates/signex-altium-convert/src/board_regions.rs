@@ -531,6 +531,34 @@ mod tests {
         }
     }
 
+    /// #60: a fill on the multi-layer, free or a footprint's, puts no copper
+    /// on the top layer alone: not imported, reported.
+    #[test]
+    fn a_multilayer_fill_is_dropped_not_put_on_top_copper() {
+        for owned in [false, true] {
+            let mut doc = netted(Layer::TOP, 0.0, 4);
+            doc.primitives.fills.push(apcb::Fill {
+                common: apcb::Common {
+                    layer: Layer::MULTI_LAYER,
+                    component: owned.then_some(0),
+                    net: Some(4),
+                    ..Default::default()
+                },
+                a: Pt::new(500.0, 500.0),
+                b: Pt::new(540.0, 520.0),
+                rotation: 0.0,
+            });
+            let (board, report) = converted(&doc);
+            assert!(board.footprints[0].graphics.is_empty(), "owned {owned}");
+            assert!(board.graphics.is_empty(), "owned {owned}");
+            assert!(board.zones.is_empty(), "owned {owned}");
+            let code = "pcb.multilayer_fill_dropped";
+            let dropped: Vec<_> = report.items().iter().filter(|i| i.code == code).collect();
+            assert_eq!(dropped.len(), 1, "owned {owned}");
+            assert_eq!(dropped[0].detail["in_footprint"], owned);
+        }
+    }
+
     /// A footprint's board cutout (kind 1 or 0, flagged) is its own through
     /// cutout, placed back on the region's corners on either side.
     #[test]

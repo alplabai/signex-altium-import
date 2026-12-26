@@ -409,6 +409,7 @@ They have no form a board places today:
 | Copper layers | The board's stack top to bottom: `TopCopper`, `Inner1Copper` .. in stack order (mid layers and internal planes alike), `BottomCopper`; planes are typed `plane`. A board of more than 32 copper layers is refused. A mid or plane layer outside the stack is `Unmapped<n>` (reported); only a library, which has no stack, names a mid layer `Inner<n>Copper` by its number. |
 | Internal plane | A pour (`fill_type = "pour"`) over the board outline, pulled back from the edge by `PLANEnPULLBACK`, on the plane's net (`PLANEnNETNAME`); a plane with no net is written without one (reported). Split lines on a plane are reported, not imported: a split plane is one pour on its plane net, and the plane areas of its other nets are lost (reported). |
 | Fill or free region on an internal plane | A void in the plane's pour: a keepout zone on that plane (reported) |
+| Fill on the multi-layer, free or of a placed footprint (not a keepout) | Not imported, reported (`pcb.multilayer_fill_dropped`, detail `in_footprint`), as a plain region there: written on the multi-layer's token it would be top copper alone (#60). **Open:** which copper layers such a fill means is not known. |
 | Track on copper | `Segment`. Tracks on other layers become board or footprint graphics. |
 | Arc on copper | Straight segments, 10° per chord (reported). Other arcs become graphics. |
 | Via | `Via`. Blind or buried when it does not span top to bottom. |
@@ -602,6 +603,10 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Fills on the multi-layer (#60).** A free one became a board outline on
+  the top copper, a footprint's a filled drawing there: top-side copper the
+  source does not have, with no report. Both are now not imported and
+  reported (`pcb.multilayer_fill_dropped`), as plain regions there are.
 - **A Comment of `=Value` with no Value (#56).** It was kept as the text
   `=Value`, which Signex reads as an expression on the part's own value, and
   reported as an unresolved reference. A library symbol now keeps the default
@@ -1037,6 +1042,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.rules_unread` | dropped | The board's design rules do not read whole: the stream does not read, or ends in a record that does not; the rules not read are not imported, board pads in mode 1 take their saved mask and paste values (`pcb.rule_cache_used`), and the board still converts (detail `error`: the fault's text) |
 | `pcb.opening_fill_outline` | dropped | A fill on a mask or paste layer outside a footprint is drawn as an outline (detail `layer`) |
 | `pcb.board_fill_outline` | dropped | A fill on another non-copper layer outside a footprint is drawn as an outline (detail `layer`) |
+| `pcb.multilayer_fill_dropped` | dropped | A fill on the multi-layer not imported, rather than written as top copper alone (detail `in_footprint`) |
 | `pcb.region_cutout_dropped` | dropped | A free region not imported: a board cutout, a cavity, a polygon cutout on a plane or not read whole, a plain region off copper not read whole, a plain region on the multi-layer, a region flagged a board cutout on another kind than 0 or 1, or a kind not known (detail `layer`, `reason`) |
 | `pcb.body_dropped` | dropped | 3D component body not imported |
 | `pcb.primitive_dropped` | dropped | Other PCB primitive type not imported (detail `primitive`) |

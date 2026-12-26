@@ -63,6 +63,9 @@ pub(crate) const OPENING_FILL_OUTLINE: &str =
 
 const BOARD_FILL_OUTLINE: &str = "a filled shape outside a footprint is drawn as an outline";
 
+const MULTILAYER_FILL: &str =
+    "fill on the multi-layer not imported: which copper layers it means is not known";
+
 /// The source document and where each of its pads landed: footprint slot
 /// and place in that footprint's pads, by source pad index.
 pub(crate) struct PlacedPads<'a> {
@@ -225,6 +228,12 @@ pub(crate) fn place_fill(
     let layer = f.common.layer;
     let token = names.of(layer);
     let slot = placed.owner(f.common.component);
+    // The multi-layer would be written as the top copper alone (#60); as a
+    // plain region there (#58), it is not imported.
+    if layer == Layer::MULTI_LAYER {
+        let detail = serde_json::json!({ "in_footprint": slot.is_some() });
+        return report.warn_detail("pcb.multilayer_fill_dropped", MULTILAYER_FILL, detail);
+    }
     if layer.is_copper() {
         if let Some(slot) = slot {
             // The same rule as a footprint's copper region (#58).
