@@ -274,6 +274,29 @@ fn apply_surface_mask(
 /// One face's drawn solder mask on a drilled pad, which lists no mask
 /// layer: a slot on both faces is held by a value that closes both, a slot
 /// on one face where the board's own value closes it anyway.
+/// Whether the board holds drilled pad `src`'s slotted mask face (`bottom`
+/// or top) closed, as board pad `pad`: both faces are slotted (the pad's
+/// value closes them), or its own value already closes that face on the
+/// copper it keeps there. Shared by the change and its reports.
+pub(crate) fn drilled_slot_held(
+    src: &apcb::Pad,
+    pad: &Pad,
+    faces: &DrawnFaces,
+    bottom: bool,
+) -> bool {
+    if faces.mask_slots_both() {
+        return true;
+    }
+    let layer = if bottom {
+        CopperLayer::Bottom
+    } else {
+        CopperLayer::Top
+    };
+    let copper = pad.size_on(layer);
+    let size = Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL);
+    !decide(src, size, false).mask
+}
+
 fn apply_drilled_mask(
     src: &apcb::Pad,
     pad: &mut Pad,
@@ -297,14 +320,7 @@ fn apply_drilled_mask(
         return;
     }
     let both = faces.mask_slots_both();
-    let layer = if bottom {
-        CopperLayer::Bottom
-    } else {
-        CopperLayer::Top
-    };
-    let copper = pad.size_on(layer);
-    let size = Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL);
-    let held = both || !decide(src, size, false).mask;
+    let held = drilled_slot_held(src, pad, faces, bottom);
     if both {
         pad.mask.solder = Some(closed());
     }
@@ -672,6 +688,25 @@ mod tests {
         assert_eq!(faces(&report, "pcb.pad_tenting_lost"), ["top"]);
         assert!(of(&report, "pcb.pad_mask_bottom_lost").is_empty());
         assert!(of(&report, "pcb.pad_mask_bottom_unheld").is_empty());
+    }
+
+    /// One face only, held: the pad's own -12 mil closes its 20 x 40 mil
+    /// bottom copper but not its 60 mil top. The slotted bottom is held
+    /// closed, so the netlist line is said there (the Gerber covers it),
+    /// and the open top says nothing.
+    #[test]
+    fn a_slotted_face_its_own_value_closes_keeps_its_netlist_line() {
+        let mut doc = drilled(-12.0);
+        let p = &mut doc.primitives.pads[0];
+        (p.size_top, p.size_bottom) = (Pt::new(60.0, 60.0), Pt::new(20.0, 40.0));
+        with_slots(&mut doc, &[Layer::BOTTOM_SOLDER]);
+        let (_, report) = converted(&doc);
+        let held = of(&report, "pcb.pad_mask_shape_no_region");
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].detail["layer"], "bottom solder mask");
+        assert!(of(&report, "pcb.pad_mask_shape_open").is_empty());
+        assert_eq!(faces(&report, "pcb.pad_netlist_mask_open"), ["bottom"]);
+        assert!(faces(&report, "pcb.pad_mask_removed").is_empty());
     }
 
     /// A percent paste rule does not size a pad whose paste is drawn, and

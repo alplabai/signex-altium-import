@@ -89,9 +89,9 @@ pub(crate) fn report_drilled_mask_drawn(
     let faces = drilled_faces(src, out).into_iter().zip([false, true]);
     for (DrilledFace { face, open, tented }, bottom) in faces {
         if drawn.owns_mask(bottom) {
-            // Held closed on both faces: the Gerber covers it, the netlist
-            // still marks it open.
-            if drawn.mask_slots_both() {
+            // Held closed: the Gerber covers it, the netlist still marks
+            // it open.
+            if crate::board_drawn::drilled_slot_held(src, out, &drawn, bottom) {
                 report_netlist_open(src, face, report);
             }
             continue;

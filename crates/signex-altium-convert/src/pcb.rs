@@ -20,7 +20,8 @@ use signex_types::property::PcbProperty;
 use uuid::Uuid;
 
 use crate::board_areas::{
-    PlacedPads, place_fill, place_region, report_pad_openings, surface_layers,
+    PlacedPads, RegionRoute, place_fill, place_region, region_route, report_pad_openings,
+    surface_layers,
 };
 use crate::board_drawn::{apply_drawn, drawn_openings};
 use crate::board_mask::{
@@ -414,13 +415,14 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     ));
 
     for r in &p.regions {
-        let keepout = is_keepout(&r.common);
+        // The route is shared with `board_drawn` (`draws_opening`).
+        let route = region_route(r);
         // Poured copper belongs to its polygon, imported above.
-        if r.common.polygon.is_some() && !keepout {
+        if route == RegionRoute::Pour {
             continue;
         }
         let pts: Vec<Point> = r.outline.iter().map(|p| frame.world(*p)).collect();
-        if pts.len() < 3 {
+        if route == RegionRoute::TooFewPoints {
             report.warn(
                 "pcb.region_too_few_points",
                 "region with fewer than 3 points not imported",
@@ -428,13 +430,13 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             continue;
         }
         // A keepout region is a rule, also inside a footprint.
-        if keepout {
+        if route == RegionRoute::Keepout {
             board
                 .zones
                 .extend(keepout_area(&r.common, &pts, &names, &copper, report));
             continue;
         }
-        if r.common.component.is_some() {
+        if route == RegionRoute::Footprint {
             place_region(r, &pts, &placed, &mut board, &names, report);
             continue;
         }
