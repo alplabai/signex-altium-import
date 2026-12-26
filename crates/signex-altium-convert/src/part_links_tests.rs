@@ -243,6 +243,51 @@ fn two_claimants_of_one_part_bind_neither() {
         assert_eq!(ambiguous.len(), 1, "{keys:?}");
         assert_eq!(ambiguous[0].as_array().unwrap().len(), 2, "{keys:?}");
     }
+    // A part contested by whole path stays refused: a third footprint by
+    // a stale path's own id and a fourth by designator alone bind neither.
+    let pcb = board(&[
+        "|SOURCEUNIQUEID=\\WCJFFTBL|SOURCEDESIGNATOR=A|",
+        "|SOURCEUNIQUEID=\\WCJFFTBL|SOURCEDESIGNATOR=B|",
+        "|SOURCEUNIQUEID=\\X\\WCJFFTBL|SOURCEDESIGNATOR=C|",
+        "|SOURCEDESIGNATOR=R1|",
+    ]);
+    let mut report = Report::default();
+    assert_eq!(links(&pcb, &index, &mut report), [None, None, None, None]);
+    assert_eq!(
+        named(&report, "pcb.part_link_ambiguous"),
+        [json!(["A", "B", "C", "R1"])]
+    );
+}
+
+/// Past the parts cap the index is incomplete: whole paths still bind,
+/// own ids and designators do not.
+#[test]
+fn the_parts_cap_makes_the_index_incomplete() {
+    let docs = [
+        (
+            "Top.SchDoc",
+            sheet(
+                vec![part("TOPPART1", "R1")],
+                vec![symbol("Ch.SchDoc", "AAAAAAAA")],
+            ),
+        ),
+        (
+            "Ch.SchDoc",
+            sheet(vec![part("CHILDPRT", "R2"), part("CHILD2", "R3")], vec![]),
+        ),
+    ];
+    let limits = Limits {
+        occurrences: MAX_OCCURRENCES,
+        parts: 2,
+    };
+    let index = PartIndex::build_within(&sources(&docs), limits);
+    assert!(index.incomplete);
+    assert_eq!(index.parts.len(), 1, "the child sheet would pass the cap");
+    let mut report = Report::default();
+    let pcb = board(&["|SOURCEUNIQUEID=\\TOPPART1|", "|SOURCEDESIGNATOR=R1|"]);
+    let got = links(&pcb, &index, &mut report);
+    assert!(got[0].is_some());
+    assert_eq!(got[1], None);
 }
 
 #[test]

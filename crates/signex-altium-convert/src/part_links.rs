@@ -31,6 +31,16 @@ const MAX_DEPTH: usize = 32;
 /// The most sheet occurrences indexed; past it the index is incomplete.
 pub const MAX_OCCURRENCES: usize = 100_000;
 
+/// The most parts indexed; past it the index is incomplete.
+pub const MAX_PARTS: usize = 1_000_000;
+
+/// How far an index is built.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    occurrences: usize,
+    parts: usize,
+}
+
 /// Footprint names a report line lists before "and N more".
 const NAMED: usize = 8;
 
@@ -62,7 +72,7 @@ pub struct PartIndex {
     by_leaf: HashMap<String, Vec<usize>>,
     by_designator: HashMap<String, Vec<usize>>,
     occurrences: usize,
-    /// Occurrences were left out (the cap, the depth limit, a cycle): an
+    /// Occurrences were left out (a cap, the depth limit, a cycle): an
     /// own id or designator may not be unique, so only whole paths bind.
     incomplete: bool,
 }
@@ -73,6 +83,7 @@ struct Walk<'s, 'a> {
     by_file: HashMap<String, usize>,
     /// Per sheet: its symbol ids and its child-sheet ids, by index.
     ids: Vec<(Vec<Uuid>, Vec<Uuid>)>,
+    limits: Limits,
     index: PartIndex,
 }
 
@@ -82,6 +93,14 @@ impl PartIndex {
     /// file name, a later one of a name winning, as the sheets' own child
     /// links are; a sheet whose name a symbol names is never a root.
     pub fn build(sheets: &[SheetSource]) -> Self {
+        let limits = Limits {
+            occurrences: MAX_OCCURRENCES,
+            parts: MAX_PARTS,
+        };
+        Self::build_within(sheets, limits)
+    }
+
+    fn build_within(sheets: &[SheetSource], limits: Limits) -> Self {
         let lower = |s: &str| s.to_ascii_lowercase();
         let by_file: HashMap<String, usize> = (sheets.iter().enumerate())
             .map(|(i, s)| (lower(&s.file_name), i))
@@ -100,6 +119,7 @@ impl PartIndex {
             sheets,
             by_file,
             ids,
+            limits,
             index: Self::default(),
         };
         for (root, sheet) in sheets.iter().enumerate() {
@@ -125,16 +145,18 @@ impl Walk<'_, '_> {
         sheet: InstancePath,
         stack: &mut Vec<usize>,
     ) {
-        if self.index.occurrences >= MAX_OCCURRENCES {
+        let doc = self.sheets[at].doc;
+        let parts_after = self.index.parts.len() + doc.components.len();
+        if self.index.occurrences >= self.limits.occurrences || parts_after > self.limits.parts {
             self.index.incomplete = true;
             return;
         }
         self.index.occurrences += 1;
-        let doc = self.sheets[at].doc;
-        let symbols = self.ids[at].0.clone();
-        self.index.add_parts(doc, &symbols, prefix, &sheet);
-        let children = self.ids[at].1.clone();
-        for (s, child) in doc.sheet_symbols.iter().zip(children) {
+        self.index.add_parts(doc, &self.ids[at].0, prefix, &sheet);
+        for (j, s) in doc.sheet_symbols.iter().enumerate() {
+            let Some(&child) = self.ids[at].1.get(j) else {
+                continue;
+            };
             let file = crate::sch::base_name(&s.file_name).to_ascii_lowercase();
             let Some(&next) = self.by_file.get(&file) else {
                 continue;
@@ -214,8 +236,9 @@ impl PartIndex {
     }
 }
 
-/// Add `slot` under `key`. The units of one part come one after another,
-/// so a repeat is always the last entry.
+/// Add `slot` under `key`, skipping it when it is the last entry already.
+/// A repeat further back means another slot sits in between, so the key
+/// names several parts either way and the claim is the same.
 fn add(map: &mut HashMap<String, Vec<usize>>, key: String, slot: usize) {
     let list = map.entry(key).or_default();
     if list.last() != Some(&slot) {
@@ -272,9 +295,10 @@ pub fn link_parts(doc: &PcbDoc, board: &mut PcbBoard, index: &PartIndex, report:
     }
 }
 
-/// Bind the claims of one pass: a part claimed once, and not bound
-/// before, is bound; every claimant of a part claimed twice or bound
-/// before is ambiguous. The footprints bound come back.
+/// Bind the claims of one pass: a part claimed once, and not bound or
+/// contested before, is bound; every claimant of a part claimed twice, or
+/// bound or contested before, is ambiguous. A part bound or contested
+/// here is taken for the later passes too. The footprints bound come back.
 fn settle(
     claims: Vec<(usize, usize)>,
     bound: &mut [Option<usize>],
@@ -294,6 +318,13 @@ fn settle(
             won.push(i);
         }
     }
+    // A contested part stays refused: a later, weaker claim is a guess.
+    taken.extend(
+        count
+            .into_iter()
+            .filter(|&(_, n)| n > 1)
+            .map(|(slot, _)| slot),
+    );
     taken.extend(won.iter().filter_map(|&i| bound[i]));
     won
 }
