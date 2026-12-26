@@ -32,6 +32,8 @@ fn component(list: &[(&str, &str)]) -> Component {
         lib_reference: "PART".into(),
         designator: Some(text("U1")),
         parameters: parameters(list),
+        // A source id, as every placed part has (#89).
+        unique_id: "U1".into(),
         ..Default::default()
     }
 }
@@ -200,6 +202,7 @@ fn placed(designator: &str, parameters: Vec<Parameter>) -> Component {
     Component {
         designator: Some(text(designator)),
         parameters,
+        unique_id: designator.into(),
         ..component(&[])
     }
 }

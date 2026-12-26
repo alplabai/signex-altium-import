@@ -28,7 +28,7 @@ fn a_contact_under_a_harness_line_stays_connected() {
 
 #[test]
 fn harness_contacts_get_no_signal_wire() {
-    let symbol = "|RECORD=15|Location.X=170|Location.Y=500|XSize=50|YSize=50|";
+    let symbol = "|RECORD=15|UniqueID=SH1|Location.X=170|Location.Y=500|XSize=50|YSize=50|";
     let pin = "|RECORD=16|OwnerIndex=2|Name=P|DistanceFromTop=1|HarnessType=BUS|";
     // Port and sheet entry on the end of the line, and a nested connector
     // whose entry goes on as the harness.

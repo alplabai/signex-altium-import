@@ -51,6 +51,7 @@ pub mod report;
 mod rule_scope;
 pub mod sch;
 mod sheet_text;
+pub mod source_ids;
 mod text;
 mod units;
 mod wire_joins;

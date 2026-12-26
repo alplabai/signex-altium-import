@@ -100,7 +100,9 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.keepout_restrictions_merged", A),
     ("pcb.keepout_flag_unexpected", A),
     ("pcb.keepout_mask_unread", A),
-    ("pcb.component_uid_dropped", D),
+    // Ids from the source's own ids; `pcb.component_uid_dropped` before.
+    ("pcb.source_id_fallback", I),
+    ("sch.source_id_fallback", I),
     ("pcb.free_pad_holder", A),
     ("pcb.plane_split_line_dropped", D),
     ("pcb.copper_arc_flattened", A),
@@ -133,6 +135,13 @@ pub const CODES: &[(&str, Severity)] = &[
     ("layer.id_unknown", A),
     ("layer.id_disagrees", A),
     ("pcb.copper_layer_unheld", A),
+    // The layer stack (#86).
+    ("pcb.stack_read", I),
+    ("pcb.stack_note", A),
+    ("pcb.stack_refused", A),
+    ("pcb.via_span_provisional", A),
+    ("pcb.via_span_ambiguous", A),
+    ("pcb.plane_not_poured", D),
     // Mechanical layer pairs (#84).
     ("layer.mechanical_pairs_not_carried", I),
     ("layer.mechanical_pair_unread", I),

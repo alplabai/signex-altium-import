@@ -458,6 +458,8 @@ pub struct SheetSymbol {
     pub name: String,
     pub file_name: String,
     pub entries: Vec<SheetEntry>,
+    /// The record's `UniqueID`, the source's id for this placement.
+    pub unique_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -469,6 +471,8 @@ pub struct PowerPort {
     pub show_net_name: bool,
     /// An off-sheet connector: joins same-named nets across sheets.
     pub cross_sheet: bool,
+    /// The record's `UniqueID`, the source's id for this port.
+    pub unique_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -715,6 +719,7 @@ impl SchDoc {
                     style: p.i64("Style").unwrap_or(0),
                     show_net_name: p.bool("ShowNetName"),
                     cross_sheet: p.bool("IsCrossSheetConnector"),
+                    unique_id: p.string("UniqueID"),
                 }),
                 kind::PORT => doc.ports.push(Port {
                     name: p.string("Name"),
@@ -730,6 +735,7 @@ impl SchDoc {
                     doc.sheet_symbols.push(SheetSymbol {
                         location: loc(p, "Location"),
                         size: Pt::new(p.sch_mils("XSize"), p.sch_mils("YSize")),
+                        unique_id: p.string("UniqueID"),
                         ..Default::default()
                     });
                 }

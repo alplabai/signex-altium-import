@@ -16,6 +16,7 @@ fn part(name: &str, hot: Pt, turns: u8, orientation: u8, mirrored: bool) -> Comp
         lib_reference: name.into(),
         part_count: 1,
         current_part_id: 1,
+        unique_id: name.into(),
         location: Pt::new(hot.x - 300.0 * dx + 70.0, hot.y - 300.0 * dy - 30.0),
         orientation,
         mirrored,
@@ -157,6 +158,7 @@ fn pins_tip_to_tip_and_a_label_on_a_pin_are_joined_on_every_grid() {
             d.power_ports.push(PowerPort {
                 text: "S".into(),
                 location: p,
+                unique_id: "PWR1".into(),
                 ..Default::default()
             });
             if apart(&d) {

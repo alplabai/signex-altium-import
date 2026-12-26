@@ -35,6 +35,7 @@ fn part(parameters: Vec<Parameter>) -> (Symbol, Report) {
                 ..Default::default()
             }),
             parameters,
+            unique_id: "U1".into(),
             ..Default::default()
         }],
         ..Default::default()
@@ -110,6 +111,8 @@ fn unit(id: i32, designator: &str, parameters: Vec<Parameter>) -> Component {
             ..Default::default()
         }),
         parameters,
+        // The part's source id; its units share it (#89).
+        unique_id: designator.into(),
         ..Default::default()
     }
 }
@@ -269,6 +272,7 @@ fn level_text_is_level_in_all_eight_placements() {
                     mirrored,
                     designator: Some(text("U1")),
                     shapes: vec![(-1, 0, Shape::Label(text("body")))],
+                    unique_id: "U1".into(),
                     ..Default::default()
                 }],
                 ..Default::default()

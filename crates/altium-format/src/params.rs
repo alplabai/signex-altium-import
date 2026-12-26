@@ -198,11 +198,14 @@ impl Params {
     }
 }
 
-/// Parse `"12.5mil"`, `"0.3mm"`, `"0.1in"` or a bare number (mils).
+/// Parse `"12.5mil"`, `"0.3mm"`, `"35um"`, `"0.1in"` or a bare number
+/// (mils).
 pub fn parse_length_mils(raw: &str) -> Option<f64> {
     let s = raw.trim().to_ascii_lowercase();
     let (num, scale) = if let Some(n) = s.strip_suffix("mil") {
         (n, 1.0)
+    } else if let Some(n) = s.strip_suffix("um") {
+        (n, 1.0 / 25.4)
     } else if let Some(n) = s.strip_suffix("mm") {
         (n, 1.0 / 0.0254)
     } else if let Some(n) = s.strip_suffix("in") {
@@ -332,6 +335,8 @@ mod tests {
         assert_eq!(parse_length_mils("10mil"), Some(10.0));
         assert!((parse_length_mils("0.254mm").unwrap() - 10.0).abs() < 1e-9);
         assert_eq!(parse_length_mils("x"), None);
+        // #86: micrometres, as stack rows may give them.
+        assert!((parse_length_mils("35um").unwrap() - 35.0 / 25.4).abs() < 1e-9);
     }
 
     #[test]

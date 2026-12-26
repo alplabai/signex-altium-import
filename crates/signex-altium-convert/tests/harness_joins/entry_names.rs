@@ -128,7 +128,7 @@ fn parent(name: &str) -> SchDoc {
     let up = up.iter().map(|r| r.replace("Name=A|", &name));
     let up: Vec<String> = up.map(|r| r.replace("Text=BUS", "Text=UP")).collect();
     let up: Vec<&str> = up.iter().map(String::as_str).collect();
-    let symbol = "|RECORD=15|Location.X=170|Location.Y=500|XSize=50|YSize=50|";
+    let symbol = "|RECORD=15|UniqueID=SH1|Location.X=170|Location.Y=500|XSize=50|YSize=50|";
     let pin = "|RECORD=16|OwnerIndex=1|Name=P|DistanceFromTop=1|HarnessType=UP|";
     doc(&[symbol, pin, WIRE_A], &up)
 }
