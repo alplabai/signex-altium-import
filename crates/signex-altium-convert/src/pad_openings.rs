@@ -99,7 +99,9 @@ pub(crate) fn report_removed(
             codes.paste_removed,
         ),
         (
-            !mask,
+            // A held mask measured from the hole is said from the file's
+            // values (`board_hole_mask`, #47).
+            !mask && !p.mask_from_hole,
             p.mask_expansion,
             saved.mask,
             "solder mask",

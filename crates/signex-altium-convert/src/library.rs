@@ -1054,9 +1054,9 @@ fn bounding_box(segs: &[([f64; 2], [f64; 2])]) -> Vec<[f64; 2]> {
 }
 
 fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
-    // A surface pad on the bottom takes its separate bottom value (#44).
-    // A mask measured from the hole edge, held as own values (#47).
+    // A mask measured from the hole edge, held as an own value (#47).
     let held = library_hole_mask(p, report);
+    // A surface pad on the bottom takes its separate bottom value (#44).
     let own = with_bottom_value(&held);
     let p: &apcb::Pad = &own;
     let drilled = p.hole > 0.0;

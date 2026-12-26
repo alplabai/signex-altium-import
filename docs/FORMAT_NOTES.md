@@ -399,6 +399,12 @@ the byte reads as clear.
   a disk the source does not open (or other pads are reported for
   nothing), and a pad that does measure from its hole keeps its copper's
   opening.
+- **Open:** a slot or a square hole measured from its edge is taken to open
+  the hole's own shape grown by the expansion, not a disk; no read shows
+  it. Such a pad is not held, and is reported.
+- **Open:** a separate bottom value (#44) on such a pad is taken to grow
+  the bottom face's disk, as the top value grows the top one; no read
+  shows it.
 
 A pad on its own mask settings (mode 2) may keep a separate bottom solder
 mask expansion (#44): a flag byte at offset 120 (nonzero = set) and the
