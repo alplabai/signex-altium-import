@@ -185,27 +185,30 @@ const KEEPOUT_MASK_UNREAD: &str = "keepout region's restriction mask is no numbe
 
 /// Report a track, arc, fill or region of `kind` whose second flag byte
 /// has the keepout bit but is not exactly 2, the format's keepout (#3): it
-/// is read as no keepout, which an older reading took it for.
-pub(crate) fn report_odd_flag(kind: &str, c: &Common, report: &mut Report) {
-    if c.flags & 0x02 != 0 && !c.keepout {
+/// is read as no keepout, which an older reading took it for. On the
+/// keep-out layer it is a keepout all the same, so nothing is said. `code`
+/// is the board's or the library's.
+pub(crate) fn report_odd_flag(code: &'static str, kind: &str, c: &Common, report: &mut Report) {
+    if c.flags & 0x02 != 0 && !c.keepout && c.layer != Layer::KEEP_OUT {
         let detail = serde_json::json!({ "kind": kind, "flags": c.flags });
-        report.warn_detail(
-            "pcb.keepout_flag_unexpected",
-            KEEPOUT_FLAG_UNEXPECTED,
-            detail,
-        );
+        report.warn_detail(code, KEEPOUT_FLAG_UNEXPECTED, detail);
     }
 }
 
 /// Report a keepout region whose restriction property is no 32-bit mask
-/// (#3); the reader takes it as keeping everything clear.
-pub(crate) fn report_unread_mask(r: &altium_format::pcb::Region, report: &mut Report) {
+/// (#3); the reader takes it as keeping everything clear. `code` is the
+/// board's or the library's.
+pub(crate) fn report_unread_mask(
+    code: &'static str,
+    r: &altium_format::pcb::Region,
+    report: &mut Report,
+) {
     let Some(Err(text)) = altium_format::pcb::region_restrictions(&r.params) else {
         return;
     };
     if r.common.keepout {
         let detail = serde_json::json!({ "value": text });
-        report.warn_detail("pcb.keepout_mask_unread", KEEPOUT_MASK_UNREAD, detail);
+        report.warn_detail(code, KEEPOUT_MASK_UNREAD, detail);
     }
 }
 

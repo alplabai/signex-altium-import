@@ -60,6 +60,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("footprint.region_pad_copper", A),
     ("footprint.region_pads_joined", A),
     ("footprint.cutout", I),
+    ("footprint.keepout_flag_unexpected", A),
+    ("footprint.keepout_mask_unread", A),
     ("footprint.not_written", E),
     ("footprint.via_dropped", D),
     ("footprint.courtyard_segments_dropped", D),

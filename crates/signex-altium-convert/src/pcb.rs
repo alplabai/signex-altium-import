@@ -188,7 +188,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     // Planes with split lines, whose other nets' areas are lost.
     let mut split_planes: BTreeSet<u8> = BTreeSet::new();
     for t in &p.tracks {
-        report_odd_flag("track", &t.common, report);
+        report_odd_flag(ODD_FLAG, "track", &t.common, report);
         if is_keepout(&t.common) {
             let line = [frame.world(t.a), frame.world(t.b)];
             board.zones.extend(keepout_line(
@@ -249,7 +249,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     }
 
     for a in &p.arcs {
-        report_odd_flag("arc", &a.common, report);
+        report_odd_flag(ODD_FLAG, "arc", &a.common, report);
         if is_keepout(&a.common) {
             let to_board = |p: Pt| frame.world(p);
             let zones = keepout_arc(doc, a, &to_board, &names, &copper, report);
@@ -388,7 +388,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     // plane voids, once every cutout is known (#3).
     let (mut pending, mut voids) = (Vec::new(), Vec::new());
     for f in &p.fills {
-        report_odd_flag("fill", &f.common, report);
+        report_odd_flag(ODD_FLAG, "fill", &f.common, report);
         let pts: Vec<Point> = rect_corners(f.a, f.b, f.rotation)
             .into_iter()
             .map(|p| frame.world(p))
@@ -445,8 +445,8 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     ));
 
     for r in &p.regions {
-        report_odd_flag("region", &r.common, report);
-        report_unread_mask(r, report);
+        report_odd_flag(ODD_FLAG, "region", &r.common, report);
+        report_unread_mask("pcb.keepout_mask_unread", r, report);
         // The route is shared with `board_drawn` (`draws_opening`).
         let route = region_route(r, doc);
         // Poured copper belongs to its polygon, imported above.
@@ -519,6 +519,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
 }
 
 const SPLIT_LINE_DROPPED: &str = "plane split line not imported: the plane is one pour on its net";
+
+/// The board's code for a keepout flag byte that is not the keepout value.
+const ODD_FLAG: &str = "pcb.keepout_flag_unexpected";
 
 const PLANE_VOID: &str =
     "fill or region on an internal plane imported as a void (keepout) in the plane's pour";

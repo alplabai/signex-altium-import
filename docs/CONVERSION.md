@@ -1074,6 +1074,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `footprint.region_pad_copper` | approximated | A copper region or fill of one pad number written as a pad of that number, copper and mask, no paste (detail `pad`, `layer`, `region`) |
 | `footprint.region_pads_joined` | approximated | Copper joining pads of different numbers that every database row lands on one pin, counted one net; the next item says how it is written (detail `footprint`, `pads`, `pin`, `rows`, `layer`) |
 | `footprint.cutout` | info | A board cutout region written as a cutout (detail `region`) |
+| `footprint.keepout_flag_unexpected` | approximated | A library region or fill whose keepout flag byte has the keepout bit but is not exactly 2 is read as no keepout (#3; detail `kind`, `flags`); not said on the keep-out layer |
+| `footprint.keepout_mask_unread` | approximated | A library keepout region's restriction property is no 32-bit mask (#3; detail `value`) |
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
 | `footprint.pad_paste_removed` | approximated | A pad's own paste expansion takes its paste opening away (detail `pad`, `expansion_mm`) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away, once per pad with no face, a drilled one included; for a mask measured from the hole (#47), the disk of no size, with the file's value (detail `pad`, `expansion_mm`; `disk_mm`, `from_hole` then) |
@@ -1088,7 +1090,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.keepout_non_copper` | dropped | Keepout on a non-copper layer (not the keep-out layer or the multi-layer) not imported |
 | `pcb.footprint_keepout_moved` | approximated | Footprint keepout becomes a board keepout that does not move with the footprint |
 | `pcb.keepout_restrictions_merged` | approximated | A keepout whose source restriction mask keeps less than everything clear (not all of vias, tracks, copper, SMD and through-hole pads), or carries unknown bits, becomes a keepout of all copper (#3; detail `restrictions`: the mask as read, `unknown_bits`). Not said for an item on the keep-out layer that is not flagged a keepout. |
-| `pcb.keepout_flag_unexpected` | approximated | A track, arc, fill or region whose keepout flag byte has the keepout bit but is not exactly 2 is imported as no keepout (#3; detail `kind`, `flags`) |
+| `pcb.keepout_flag_unexpected` | approximated | A track, arc, fill or region whose keepout flag byte has the keepout bit but is not exactly 2 is imported as no keepout (#3; detail `kind`, `flags`); not said on the keep-out layer, where it is a keepout all the same |
 | `pcb.keepout_mask_unread` | approximated | A keepout region's restriction property is no 32-bit mask: taken as keeping everything clear (#3; detail `value`) |
 | `pcb.component_uid_dropped` | dropped | Source-tool component unique id dropped |
 | `pcb.free_pad_holder` | approximated | Free pad imported into its own footprint |
