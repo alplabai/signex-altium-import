@@ -74,8 +74,10 @@ pub(crate) fn pad_layer_sizes(
 /// hole. The inner sizes and shapes it holds, on a board with inner
 /// copper, are `pcb.pad_layer_size_dropped`'s (`report_inner_unknown`),
 /// not said twice. Layout: `docs/FORMAT_NOTES.md`, "The pad
-/// size-and-shape block".
+/// size-and-shape block". Every board pad passes here, so a face whose
+/// shape code is an arc is reported here first (`pad_arc`, #54).
 pub(crate) fn report_block_unread(pad: &apcb::Pad, report: &mut Report) {
+    crate::pad_arc::report_arc(pad, "pcb.pad_shape_arc", report);
     if !pad.size_and_shape_unread {
         return;
     }
@@ -116,8 +118,9 @@ fn report_shapes(pad: &apcb::Pad, inner: bool, report: &mut Report) {
             shapes.get(i) != shapes.first() || radii.get(i) != radii.first()
         })
     };
+    // Each face's own corner (#54), also where no per-layer shape says so.
     let mut layers = Vec::new();
-    if pad.shape_codes[2] != top_code || alt_differs(31) {
+    if pad.shape_codes[2] != top_code || alt_differs(31) || pad.corners_differ() {
         layers.push("bottom");
     }
     let mid_shapes_differ = pad
@@ -475,5 +478,18 @@ mod tests {
         layers.corner_radii = vec![50; 32];
         layers.corner_radii[31] = 20;
         assert_eq!(shape_drops(&doc), [serde_json::json!(["bottom"])]);
+
+        // #54: each face's own corner, with no per-layer shape saying so
+        // (a code 4 face); equal corners say nothing.
+        let corners = |top: u8, bottom: u8| {
+            let mut doc = drilled_pad_board(0);
+            let p = &mut doc.primitives.pads[0];
+            let rounded = apcb::PadShape::RoundedRect;
+            (p.shape_top, p.shape_bottom) = (rounded, rounded);
+            (p.corner_radius_pct, p.corner_radius_pct_bottom) = (top, bottom);
+            shape_drops(&doc)
+        };
+        assert_eq!(corners(50, 20), [serde_json::json!(["bottom"])]);
+        assert!(corners(50, 50).is_empty());
     }
 }
