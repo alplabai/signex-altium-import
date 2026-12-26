@@ -30,7 +30,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("sch.image_rotation_dropped", A),
     ("sch.record_dropped", D),
     ("sch.note_not_carried", A),
-    ("sch.directive_not_carried", A),
+    ("sch.directive_look_not_carried", A),
     ("sch.directive_rule_dropped", D),
     ("sch.directive_child_dropped", D),
     ("sch.directive_text_dropped", D),
