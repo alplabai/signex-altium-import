@@ -1014,7 +1014,11 @@ fn embedded_step_models_attach_with_the_hash_of_their_inflated_bytes() {
         let digits: String = digits.chars().take_while(char::is_ascii_digit).collect();
         digits.parse::<u32>().unwrap_or(0)
     };
-    assert!(files.iter().any(|f| minor(f) >= 4));
+    let with_model: Vec<&FootprintFile> = (files.iter())
+        .filter(|f| f.footprints[0].step_attachment.is_some())
+        .collect();
+    assert_eq!(with_model.len(), 2);
+    assert!(with_model.iter().all(|f| minor(f) >= 4));
 }
 
 fn completeness_models(b: &Built, r: &Report) {
