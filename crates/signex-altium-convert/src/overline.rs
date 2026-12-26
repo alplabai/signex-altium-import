@@ -181,6 +181,54 @@ pub(crate) fn report(doc: &SchDoc, report: &mut Report) {
     }
 }
 
+/// For sheets converted together (`sheets`: each one's name and document),
+/// report the global names that are one name when written but not in the
+/// source, across sheets (#65): power ports and off-sheet connectors, and
+/// ports when `ports_global`. A group one sheet holds whole is that
+/// sheet's own report ([`report`]). Harness signal names need no check
+/// here: a clash among them is numbered (`sch.harness_name_changed`).
+pub fn report_project_joins<'a>(
+    sheets: impl IntoIterator<Item = (&'a str, &'a SchDoc)>,
+    ports_global: bool,
+    report: &mut Report,
+) {
+    // Written name, then each source name with the sheets it is on.
+    let mut groups: BTreeMap<String, BTreeMap<&str, BTreeSet<&str>>> = BTreeMap::new();
+    for (sheet, doc) in sheets {
+        let power = doc.power_ports.iter().map(|p| p.text.as_str());
+        let ports = doc.ports.iter().filter(|_| ports_global);
+        let names = power.chain(ports.map(|p| p.name.as_str())).map(str::trim);
+        for source in names {
+            let on = groups.entry(name(source)).or_default();
+            on.entry(source).or_default().insert(sheet);
+        }
+    }
+    for (as_written, names) in groups.iter().filter(|(_, n)| n.len() > 1) {
+        let mut sheet_sets = names.values();
+        let first = sheet_sets.next().cloned().unwrap_or_default();
+        let shared = sheet_sets.fold(first, |a, b| &a & b);
+        if !shared.is_empty() {
+            continue;
+        }
+        let on = |sheets: &BTreeSet<&str>| sheets.iter().copied().collect::<Vec<_>>().join(", ");
+        let shown: Vec<String> = (names.iter())
+            .map(|(n, sheets)| format!("{n} ({})", on(sheets)))
+            .collect();
+        report.warn_detail(
+            "sch.overline_names_joined",
+            format!(
+                "names {} are all written {as_written} across sheets, so Signex joins nets the source keeps apart",
+                shown.join(", ")
+            ),
+            serde_json::json!({
+                "written": as_written,
+                "names": names.keys().collect::<Vec<_>>(),
+                "sheets": names,
+            }),
+        );
+    }
+}
+
 /// Report the nets of board `doc` whose names are one name when written.
 pub(crate) fn report_board(doc: &altium_format::pcb::PcbDoc, report: &mut Report) {
     let nets = doc.nets.iter().map(|n| n.as_str());
@@ -297,5 +345,57 @@ mod tests {
         assert_eq!(read(&joined), want, "{joined}");
         assert_eq!(join(&["B\\U\\S\\", "D\\0\\"]), "_~BUS~_._~D0~_");
         assert_eq!(join(&["P", "A*"]), "P.A*");
+    }
+
+    /// A sheet with power ports `power` and ports `ports`.
+    fn sheet(power: &[&str], ports: &[&str]) -> SchDoc {
+        let power = power.iter().map(|t| altium_format::sch::PowerPort {
+            text: (*t).into(),
+            ..Default::default()
+        });
+        let ports = ports.iter().map(|n| altium_format::sch::Port {
+            name: (*n).into(),
+            ..Default::default()
+        });
+        SchDoc {
+            power_ports: power.collect(),
+            ports: ports.collect(),
+            ..Default::default()
+        }
+    }
+
+    fn joins(sheets: &[(&str, &SchDoc)], ports_global: bool) -> Vec<serde_json::Value> {
+        let mut report = Report::default();
+        report_project_joins(sheets.iter().copied(), ports_global, &mut report);
+        let items = report.items().iter();
+        let joined = items.filter(|i| i.code == "sch.overline_names_joined");
+        joined.map(|i| i.detail.clone()).collect()
+    }
+
+    /// #65: `N\` on sheet A and `N\\` on sheet B are both `_~N~_`: one
+    /// report naming both sheets.
+    #[test]
+    fn names_written_alike_across_sheets_are_reported_once() {
+        let (a, b) = (sheet(&["N\\"], &[]), sheet(&["N\\\\"], &[]));
+        let found = joins(&[("A", &a), ("B", &b)], false);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["written"], "_~N~_");
+        assert_eq!(found[0]["names"], serde_json::json!(["N\\", "N\\\\"]));
+        let sheets = serde_json::json!({ "N\\": ["A"], "N\\\\": ["B"] });
+        assert_eq!(found[0]["sheets"], sheets);
+    }
+
+    /// Ports join by name only when they are global; one name on two
+    /// sheets is one net in the source too; a group one sheet holds whole
+    /// is that sheet's own report.
+    #[test]
+    fn only_new_joins_of_global_names_are_reported() {
+        let (a, b) = (sheet(&[], &["P\\"]), sheet(&[], &["P\\\\"]));
+        assert!(joins(&[("A", &a), ("B", &b)], false).is_empty());
+        assert_eq!(joins(&[("A", &a), ("B", &b)], true).len(), 1);
+        let (c, d) = (sheet(&["N\\"], &[]), sheet(&["N\\"], &[]));
+        assert!(joins(&[("C", &c), ("D", &d)], true).is_empty());
+        let (e, f) = (sheet(&["N\\", "N\\\\"], &[]), sheet(&["N\\"], &[]));
+        assert!(joins(&[("E", &e), ("F", &f)], true).is_empty());
     }
 }
