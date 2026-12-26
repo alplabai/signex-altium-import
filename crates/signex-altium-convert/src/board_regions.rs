@@ -5,16 +5,18 @@
 
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 use altium_format::sch::Pt;
-use signex_types::pcb::{PcbBoard, Point, Zone};
+use signex_types::pcb::{PadShape, PcbBoard, Point, Zone};
 use signex_types::pcb_sketch::PcbCutout;
 use signex_types::zone_cutout::POUR_CUTOUT_FILL;
 use uuid::Uuid;
 
 use crate::area_geom::{EDGE_MILS, meet, pad_outline};
 use crate::board_areas::{PlacedPads, board_outline, filled_poly};
+use crate::check::signex_world;
 use crate::footprint_areas::has_copper_on;
 use crate::pcb::{LayerNames, fp_local, pad_net, zone};
 use crate::report::Report;
+use crate::units::MM_PER_MIL;
 
 /// Why a region whose outline was not read whole is not imported.
 pub(crate) const OUTLINE_NOT_WHOLE: &str =
@@ -69,6 +71,38 @@ impl RegionKind {
     }
 }
 
+/// The copper of source pad `p`, placed at `at` (footprint slot, pad), on
+/// `layer` as the placed Signex pad has it (#61): the custom outline a
+/// region gave it, mapped back to the source frame about the pad, else its
+/// own copper ([`copper_outline`]). A board octagon's outline is its top
+/// or bottom shape only, so an octagon keeps its own copper per layer.
+fn signex_copper(
+    p: &apcb::Pad,
+    at: Option<(usize, usize)>,
+    layer: Layer,
+    board: &PcbBoard,
+) -> Vec<Pt> {
+    let Some((slot, k)) = at else {
+        return copper_outline(p, layer);
+    };
+    let fp = &board.footprints[slot];
+    let pad = &fp.pads[k];
+    let shaped = pad.shape == PadShape::Custom && !pad.custom_outline.is_empty();
+    if !shaped || crate::octagon::is_board_octagon(pad) {
+        return copper_outline(p, layer);
+    }
+    // `pad.rotation` is not applied: `convert_pad` writes every board pad
+    // at 0, turning with its footprint, which `signex_world` applies.
+    let middle = signex_world(fp, pad.position);
+    let corner = |c: &Point| {
+        let w = signex_world(fp, Point::new(pad.position.x + c.x, pad.position.y + c.y));
+        // The sheet's y runs down, the source's up.
+        let (dx, dy) = ((w.x - middle.x) / MM_PER_MIL, (middle.y - w.y) / MM_PER_MIL);
+        Pt::new(p.position.x + dx, p.position.y + dy)
+    };
+    pad.custom_outline.iter().map(corner).collect()
+}
+
 /// The copper of board pad `p` on copper layer `layer`, grown by
 /// [`EDGE_MILS`] as the library path tests a touch: on an inner layer its
 /// mid size, which every inner layer of the board pad takes
@@ -84,29 +118,27 @@ fn copper_outline(p: &apcb::Pad, layer: Layer) -> Vec<Pt> {
     pad_outline(&inner, layer, EDGE_MILS)
 }
 
-/// Why a copper drawing of footprint `slot` over `outline` (source frame)
-/// on `layer` would not be on `net`, the region's or fill's own; `None`
-/// when it would. Signex gives a footprint copper drawing the net of the
+/// Why a copper drawing of `c` would not be on its own net; `None` when it
+/// would. Signex gives a footprint copper drawing the net of the
 /// footprint's own pads with a net and copper on its layer that it
-/// touches, and none when it touches none.
+/// touches, as `board` has them ([`signex_copper`]), and none when it
+/// touches none.
 pub(crate) fn drawing_net_differs(
-    slot: usize,
-    outline: &[Pt],
-    layer: Layer,
-    net: Option<u16>,
+    c: &FootprintCopper,
     placed: &PlacedPads<'_>,
+    board: &PcbBoard,
 ) -> Option<&'static str> {
     let doc = placed.doc;
     let number = |n: Option<u16>| pad_net(doc, n).map_or(0, |n| n.number);
-    let own = number(net);
+    let own = number(c.net);
     let mut touched: Vec<u32> = Vec::new();
     for (i, p) in doc.primitives.pads.iter().enumerate() {
-        let mine = placed.at.get(i).copied().flatten().map(|(s, _)| s) == Some(slot);
+        let at = placed.at.get(i).copied().flatten();
         let n = number(p.common.net);
-        if !mine || n == 0 || !has_copper_on(p, layer) {
+        if at.map(|(s, _)| s) != Some(c.slot) || n == 0 || !has_copper_on(p, c.layer) {
             continue;
         }
-        if meet(outline, &copper_outline(p, layer)) {
+        if meet(&c.outline, &signex_copper(p, at, c.layer, board)) {
             touched.push(n);
         }
     }
@@ -123,12 +155,12 @@ pub(crate) fn drawing_net_differs(
 
 /// Copper of a placed footprint: a region or a fill that is neither a
 /// keepout nor on a plane, whose outline is simple.
-pub(crate) struct FootprintCopper<'a> {
+pub(crate) struct FootprintCopper {
     pub(crate) slot: usize,
     pub(crate) layer: Layer,
     pub(crate) net: Option<u16>,
     /// The outline in the source frame, for the pads it touches.
-    pub(crate) outline: &'a [Pt],
+    pub(crate) outline: Vec<Pt>,
     /// The outline in the board frame, without its closing corner.
     pub(crate) world: Vec<Point>,
     pub(crate) token: String,
@@ -141,12 +173,12 @@ pub(crate) struct FootprintCopper<'a> {
 /// ([`drawing_net_differs`]); otherwise board copper on its net, which
 /// does not move with the footprint, reported with the reason.
 pub(crate) fn place_copper(
-    c: FootprintCopper<'_>,
+    c: FootprintCopper,
     placed: &PlacedPads<'_>,
     board: &mut PcbBoard,
     report: &mut Report,
 ) {
-    let Some(why) = drawing_net_differs(c.slot, c.outline, c.layer, c.net, placed) else {
+    let Some(why) = drawing_net_differs(&c, placed, board) else {
         let fp = &mut board.footprints[c.slot];
         let g = filled_poly(fp, c.token, &c.world);
         fp.graphics.push(g);
@@ -531,6 +563,34 @@ mod tests {
         }
     }
 
+    /// #60: a fill on the multi-layer, free or a footprint's, puts no copper
+    /// on the top layer alone: not imported, reported.
+    #[test]
+    fn a_multilayer_fill_is_dropped_not_put_on_top_copper() {
+        for owned in [false, true] {
+            let mut doc = netted(Layer::TOP, 0.0, 4);
+            doc.primitives.fills.push(apcb::Fill {
+                common: apcb::Common {
+                    layer: Layer::MULTI_LAYER,
+                    component: owned.then_some(0),
+                    net: Some(4),
+                    ..Default::default()
+                },
+                a: Pt::new(500.0, 500.0),
+                b: Pt::new(540.0, 520.0),
+                rotation: 0.0,
+            });
+            let (board, report) = converted(&doc);
+            assert!(board.footprints[0].graphics.is_empty(), "owned {owned}");
+            assert!(board.graphics.is_empty(), "owned {owned}");
+            assert!(board.zones.is_empty(), "owned {owned}");
+            let code = "pcb.multilayer_fill_dropped";
+            let dropped: Vec<_> = report.items().iter().filter(|i| i.code == code).collect();
+            assert_eq!(dropped.len(), 1, "owned {owned}");
+            assert_eq!(dropped[0].detail["in_footprint"], owned);
+        }
+    }
+
     /// A footprint's board cutout (kind 1 or 0, flagged) is its own through
     /// cutout, placed back on the region's corners on either side.
     #[test]
@@ -867,29 +927,136 @@ mod tests {
         no_loss(&report, "inner");
     }
 
-    /// Pinned (Open): a pad a linked region shaped is tested on its source
-    /// copper, not on the custom outline Signex writes, so copper that
-    /// meets only the outline touches no pad and stays board copper.
-    #[test]
-    fn a_region_shaped_pad_is_touched_on_its_source_copper() {
-        let mut doc = netted(Layer::TOP, 0.0, 4);
+    /// Every footprint side and turn, with the copper read before or after
+    /// the region that shapes the pad.
+    fn shaped_cases() -> impl Iterator<Item = (Layer, f64, bool)> {
+        let sides = [Layer::TOP, Layer::BOTTOM].into_iter();
+        let turns = sides.flat_map(|l| [0.0, 90.0, 180.0, 270.0].map(|r| (l, r)));
+        turns.flat_map(|(l, r)| [false, true].map(|first| (l, r, first)))
+    }
+
+    /// The one pad's board on `layer` turned by `rotation`, the pad a 1 mil
+    /// placeholder on net 4 that an L region shapes, and copper on `net`
+    /// over the L's foot, 15 mil from the pad's middle; the copper is read
+    /// before the L when `copper_first`.
+    fn foot_on_shaped_pad(case: (Layer, f64, bool), net: Option<u16>) -> PcbDoc {
+        let (layer, rotation, copper_first) = case;
+        let mut doc = netted(layer, rotation, 4);
         crate::pcb::tests::placeholder_pad(&mut doc);
         let at = doc.primitives.pads[0].position;
         doc.primitives.pads[0].record = 1;
-        let shape = linked_region(Layer::TOP, crate::pcb::tests::l_around(at));
-        doc.primitives.regions.push(shape);
-        // Over the L's foot, 15 mil from the pad's middle.
+        let shape = linked_region(layer, crate::pcb::tests::l_around(at));
         let foot = square(Pt::new(at.x + 15.0, at.y - 5.0), 3.0);
-        let mut r = region(Layer::TOP, "|KIND=0|", foot, true);
-        r.common.net = Some(4);
-        doc.primitives.regions.push(r);
+        let mut copper = region(layer, "|KIND=0|", foot, true);
+        copper.common.net = net;
+        let regions = if copper_first {
+            [copper, shape]
+        } else {
+            [shape, copper]
+        };
+        doc.primitives.regions.extend(regions);
+        doc
+    }
+
+    /// The footprint's copper drawings of `board`.
+    fn copper_drawings(board: &PcbBoard) -> usize {
+        let graphics = board.footprints[0].graphics.iter();
+        graphics.filter(|g| g.layer.ends_with("Copper")).count()
+    }
+
+    /// #61: a pad a linked region shaped is touched on the custom outline
+    /// Signex writes, on either side, at every turn, whichever region is
+    /// read first: copper on its net that meets only the outline is the
+    /// footprint's copper drawing.
+    #[test]
+    fn a_region_shaped_pad_is_touched_on_its_custom_outline() {
+        for case in shaped_cases() {
+            let (board, report) = converted(&foot_on_shaped_pad(case, Some(4)));
+            let what = format!("{case:?}");
+            let pads = &board.footprints[0].pads;
+            assert_eq!(pads[0].shape, signex_types::pcb::PadShape::Custom, "{what}");
+            assert_eq!(copper_drawings(&board), 1, "{what}");
+            assert!(board.zones.is_empty(), "{what}");
+            no_loss(&report, &what);
+        }
+    }
+
+    /// #61: copper with no net that meets only a shaped pad's outline would
+    /// take the pad's net as a drawing, so it stays board copper with no
+    /// net, said with why.
+    #[test]
+    fn netless_copper_on_a_shaped_pad_stays_board_copper() {
+        for case in shaped_cases() {
+            let (board, report) = converted(&foot_on_shaped_pad(case, None));
+            let what = format!("{case:?}");
+            let why = reasons(&report, "pcb.footprint_region_zone");
+            let want = "its net is not the net of the pads it touches";
+            assert_eq!(why, [want], "{what}");
+            assert_eq!(board.zones.len(), 1, "{what}");
+            assert_eq!(board.zones[0].net, 0, "{what}");
+        }
+    }
+
+    /// #61: a footprint fill, read before every region, is decided once the
+    /// pad has its shape too: on the pad's net over the L's foot, it is the
+    /// footprint's drawing.
+    #[test]
+    fn a_fill_on_a_region_shaped_pad_is_touched_on_its_outline() {
+        for (layer, rotation, _) in shaped_cases().filter(|c| !c.2) {
+            let mut doc = foot_on_shaped_pad((layer, rotation, false), Some(4));
+            let at = doc.primitives.pads[0].position;
+            doc.primitives.regions.pop();
+            doc.primitives.fills.push(apcb::Fill {
+                common: apcb::Common {
+                    layer,
+                    component: Some(0),
+                    net: Some(4),
+                    ..Default::default()
+                },
+                a: Pt::new(at.x + 12.0, at.y - 8.0),
+                b: Pt::new(at.x + 18.0, at.y - 2.0),
+                rotation: 0.0,
+            });
+            let (board, report) = converted(&doc);
+            let what = format!("{layer:?} at {rotation}");
+            assert_eq!(copper_drawings(&board), 1, "{what}");
+            assert!(board.zones.is_empty(), "{what}");
+            let why = reasons(&report, "pcb.footprint_fill_zone");
+            assert!(why.is_empty(), "{what}: {why:?}");
+        }
+    }
+
+    /// A board octagon keeps its own copper per layer: its custom outline is
+    /// its top shape only. A drilled octagon, 80 mil on top and 40 mil
+    /// inside, and a netless footprint fill on Inner1 30 mil from its
+    /// middle: the fill misses the 40 mil copper, so it is a drawing.
+    #[test]
+    fn an_octagon_on_an_inner_layer_is_touched_on_its_mid_size() {
+        let mut doc = netted(Layer::TOP, 0.0, 4);
+        let inner = Layer(2);
+        let stack = [Layer::TOP, inner, Layer::BOTTOM];
+        doc.board.copper_stack = stack.iter().map(|l| (*l, String::new())).collect();
+        let pad = &mut doc.primitives.pads[0];
+        pad.common.layer = Layer::MULTI_LAYER;
+        (pad.hole, pad.plated) = (20.0, true);
+        (pad.shape_top, pad.shape_bottom) = (apcb::PadShape::Octagonal, apcb::PadShape::Octagonal);
+        (pad.size_top, pad.size_bottom) = (Pt::new(80.0, 80.0), Pt::new(80.0, 80.0));
+        pad.size_mid = Pt::new(40.0, 40.0);
+        let at = pad.position;
+        doc.primitives.fills.push(apcb::Fill {
+            common: apcb::Common {
+                layer: inner,
+                component: Some(0),
+                ..Default::default()
+            },
+            a: Pt::new(at.x + 30.0, at.y - 3.0),
+            b: Pt::new(at.x + 36.0, at.y + 3.0),
+            rotation: 0.0,
+        });
         let (board, report) = converted(&doc);
-        assert_eq!(
-            board.footprints[0].pads[0].shape,
-            signex_types::pcb::PadShape::Custom
-        );
-        let why = reasons(&report, "pcb.footprint_region_zone");
-        assert_eq!(why, ["it touches no pad of its footprint"]);
-        assert_eq!(board.zones.len(), 1);
+        assert_eq!(board.footprints[0].pads[0].shape, PadShape::Custom);
+        assert_eq!(copper_drawings(&board), 1);
+        assert!(board.zones.is_empty());
+        assert!(reasons(&report, "pcb.footprint_fill_zone").is_empty());
     }
 }
