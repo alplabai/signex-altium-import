@@ -12,10 +12,14 @@ use signex_types::pcb_layer::BoardSide;
 use signex_types::pcb_pad_shape::outline_fault;
 use uuid::Uuid;
 
-use crate::area_geom::shapes_pad;
+use crate::area_geom::{fill_outline, shapes_pad};
 use crate::board_drawn::DrawnFaces;
 use crate::board_mask::{CachedPads, report_netlist_open};
 use crate::board_paste::report_no_paste_by_rule;
+use crate::board_regions::{
+    CAVITY, FLAGGED_OTHER, FootprintCopper, OUTLINE_NOT_WHOLE, RegionKind, not_drawn, place_copper,
+    place_cutout, place_pour_cutouts,
+};
 use crate::board_tenting::{
     NO_PASTE_KEEPS_OPEN, report_tenting_lost, surface_openings, surface_tented,
 };
@@ -79,7 +83,7 @@ impl PlacedPads<'_> {
 }
 
 /// The footprint of component `c` on `doc`, when the board has it.
-fn component_slot(doc: &PcbDoc, c: Option<u16>) -> Option<usize> {
+pub(crate) fn component_slot(doc: &PcbDoc, c: Option<u16>) -> Option<usize> {
     c.map(usize::from).filter(|&i| i < doc.components.len())
 }
 
@@ -222,12 +226,20 @@ pub(crate) fn place_fill(
     let token = names.of(layer);
     let slot = placed.owner(f.common.component);
     if layer.is_copper() {
-        if slot.is_some() {
-            report.warn_detail(
-                "pcb.footprint_fill_zone",
-                FOOTPRINT_FILL_ZONE,
-                serde_json::json!({ "layer": token }),
-            );
+        if let Some(slot) = slot {
+            // The same rule as a footprint's copper region (#58).
+            let outline = fill_outline(f);
+            let copper = FootprintCopper {
+                slot,
+                layer,
+                net: f.common.net,
+                outline: &outline,
+                world,
+                token,
+                code: "pcb.footprint_fill_zone",
+                message: FOOTPRINT_FILL_ZONE,
+            };
+            return place_copper(copper, placed, board, report);
         }
         board
             .zones
@@ -240,6 +252,19 @@ pub(crate) fn place_fill(
         fp.graphics.push(g);
         return;
     }
+    board_outline(layer, token, world, board, report);
+}
+
+/// A filled shape outside a footprint on `layer` (not copper), outline
+/// `world` (board frame): a board outline, as the format has no filled
+/// board drawing, reported.
+pub(crate) fn board_outline(
+    layer: Layer,
+    token: String,
+    world: Vec<Point>,
+    board: &mut PcbBoard,
+    report: &mut Report,
+) {
     let (code, what) = if is_opening_layer(layer) {
         ("pcb.opening_fill_outline", OPENING_FILL_OUTLINE)
     } else {
@@ -303,8 +328,9 @@ pub(crate) enum RegionRoute {
     Free,
 }
 
-/// Where the board's region loop sends region `r`.
-pub(crate) fn region_route(r: &apcb::Region) -> RegionRoute {
+/// Where the board's region loop sends region `r` of `doc`. A component
+/// index past the board's list is no owner.
+pub(crate) fn region_route(r: &apcb::Region, doc: &PcbDoc) -> RegionRoute {
     let keepout = is_keepout(&r.common);
     if r.common.polygon.is_some() && !keepout {
         RegionRoute::Pour
@@ -312,7 +338,7 @@ pub(crate) fn region_route(r: &apcb::Region) -> RegionRoute {
         RegionRoute::TooFewPoints
     } else if keepout {
         RegionRoute::Keepout
-    } else if r.common.component.is_some() {
+    } else if component_slot(doc, r.common.component).is_some() {
         RegionRoute::Footprint
     } else if matches!(r.common.layer, Layer::TOP | Layer::BOTTOM)
         && unconfirmed(r).is_none()
@@ -336,8 +362,18 @@ pub(crate) enum FootprintRoute {
     /// A paste or solder mask region naming a pad the board does not have:
     /// the source draws it nowhere (#45).
     NoPad,
-    /// Any other layer: a copper zone, or dropped there.
-    Other,
+    /// A filled drawing of footprint `slot` on a layer that is neither
+    /// copper nor an opening layer (#58).
+    Drawing(usize),
+    /// Copper of footprint `slot` not linked to a pad: its copper drawing,
+    /// or board copper where Signex would give the drawing another net.
+    CopperDrawing(usize),
+    /// A board cutout: one of footprint `slot`'s own cutouts.
+    Cutout(usize),
+    /// A polygon cutout: board pour cutouts.
+    PourCutout,
+    /// A kind the source's outputs never draw.
+    NotDrawn(&'static str),
 }
 
 /// What [`place_region`] does with footprint region `r` of `doc`.
@@ -346,8 +382,19 @@ pub(crate) fn footprint_route(r: &apcb::Region, doc: &PcbDoc) -> FootprintRoute 
     let Some(slot) = component_slot(doc, r.common.component) else {
         return FootprintRoute::Dropped("its component is not on the board");
     };
-    if let Some(why) = unconfirmed(r) {
-        return FootprintRoute::Dropped(why);
+    // The kind decides the route; an outline not read whole is not taken.
+    let kind = RegionKind::of(r);
+    match kind {
+        RegionKind::Unknown => {
+            return FootprintRoute::Dropped("it does not state kind 0 (copper or an opening)");
+        }
+        RegionKind::FlaggedOther => return FootprintRoute::Dropped(FLAGGED_OTHER),
+        RegionKind::Cavity => return FootprintRoute::Dropped(CAVITY),
+        RegionKind::NamedOutline => return FootprintRoute::NotDrawn("named outline"),
+        _ if r.outline_lossy => return FootprintRoute::Dropped(OUTLINE_NOT_WHOLE),
+        RegionKind::BoardCutout => return FootprintRoute::Cutout(slot),
+        RegionKind::PolygonCutout => return FootprintRoute::PourCutout,
+        RegionKind::Plain => {}
     }
     let linked = match r.pad_record() {
         Ok(link) => link.is_some(),
@@ -355,8 +402,12 @@ pub(crate) fn footprint_route(r: &apcb::Region, doc: &PcbDoc) -> FootprintRoute 
     };
     if linked && (layer == Layer::TOP || layer == Layer::BOTTOM) {
         FootprintRoute::PadShape(slot)
+    } else if layer.plane().is_some() || layer == Layer::MULTI_LAYER {
+        FootprintRoute::Dropped("a region on this layer is not carried")
+    } else if layer.is_copper() {
+        FootprintRoute::CopperDrawing(slot)
     } else if !is_opening_layer(layer) {
-        FootprintRoute::Other
+        FootprintRoute::Drawing(slot)
     } else if names_no_pad(r, doc) {
         FootprintRoute::NoPad
     } else {
@@ -368,7 +419,7 @@ pub(crate) fn footprint_route(r: &apcb::Region, doc: &PcbDoc) -> FootprintRoute 
 /// of its footprint: the routes the region loop and [`place_region`]
 /// take. Only such a region can be a pad's drawn opening (`board_drawn`).
 pub(crate) fn draws_opening(r: &apcb::Region, doc: &PcbDoc) -> bool {
-    region_route(r) == RegionRoute::Footprint
+    region_route(r, doc) == RegionRoute::Footprint
         && matches!(footprint_route(r, doc), FootprintRoute::Opening(_))
 }
 
@@ -410,7 +461,8 @@ pub(crate) fn place_region(
     let layer = r.common.layer;
     let token = names.of(layer);
     // The route is shared with `board_drawn` (`draws_opening`).
-    match footprint_route(r, placed.doc) {
+    let route = footprint_route(r, placed.doc);
+    let slot = match route {
         FootprintRoute::Dropped(why) => return dropped(token, why, report),
         FootprintRoute::PadShape(slot) => {
             return shape_pad(r, slot, world, placed, board, token, report);
@@ -423,29 +475,43 @@ pub(crate) fn place_region(
             );
             return;
         }
-        FootprintRoute::Opening(slot) => {
+        FootprintRoute::Opening(slot) | FootprintRoute::Drawing(slot) => {
             let fp = &mut board.footprints[slot];
             let g = filled_poly(fp, token, world);
             fp.graphics.push(g);
             return;
         }
-        FootprintRoute::Other => {}
-    }
-    if !layer.is_copper() || layer.plane().is_some() {
-        return dropped(token, "a region on this layer is not carried", report);
-    }
+        FootprintRoute::NotDrawn(kind) => return not_drawn(kind, token, report),
+        FootprintRoute::PourCutout => {
+            let doc = placed.doc;
+            if let Err(why) = place_pour_cutouts(r, world, true, doc, board, names, report) {
+                dropped(token, why, report);
+            }
+            return;
+        }
+        FootprintRoute::Cutout(slot) | FootprintRoute::CopperDrawing(slot) => slot,
+    };
     let ring = points(open_ring(world.iter().map(|p| [p.x, p.y]).collect()));
+    if route == FootprintRoute::Cutout(slot) {
+        if let Err(why) = place_cutout(slot, &ring, board, token.clone(), report) {
+            dropped(token, why, report);
+        }
+        return;
+    }
     if outline_fault(&ring).is_some() {
         return dropped(token, "its copper outline is not a simple polygon", report);
     }
-    report.warn_detail(
-        "pcb.footprint_region_zone",
-        FOOTPRINT_COPPER_ZONE,
-        serde_json::json!({ "layer": token }),
-    );
-    board
-        .zones
-        .push(zone(placed.doc, r.common.net, token, ring));
+    let copper = FootprintCopper {
+        slot,
+        layer,
+        net: r.common.net,
+        outline: &r.outline,
+        world: ring,
+        token,
+        code: "pcb.footprint_region_zone",
+        message: FOOTPRINT_COPPER_ZONE,
+    };
+    place_copper(copper, placed, board, report);
 }
 
 fn dropped(layer: String, reason: &str, report: &mut Report) {

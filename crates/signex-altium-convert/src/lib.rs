@@ -17,6 +17,7 @@ mod board_drawn;
 mod board_hole_mask;
 mod board_mask;
 mod board_paste;
+mod board_regions;
 mod board_scoped_rules;
 mod board_tenting;
 pub mod check;
