@@ -426,6 +426,8 @@ fn footprint(
         );
     }
     if refusals.is_empty() {
+        // One line per footprint for its pads' repeated lines (#91).
+        crate::pad_lines::merge_pad_lines(report, mark, Some(&fp.name));
         return Some(fp);
     }
     report.truncate(mark);
