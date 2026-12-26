@@ -311,6 +311,25 @@ mod tests {
         assert_eq!(lost[0].detail["outcome"], "closed");
     }
 
+    /// The source's bottom is judged on its own bottom copper, the board
+    /// pad on the bottom copper it keeps. A bottom size the file cannot
+    /// store (below 1 nm) takes the top size, 20 x 40 mil. The source's
+    /// bottom, +3 mil on that speck, is open; the board's -5 mil on 20 x 40
+    /// is open too: grown by other values. Judged on the speck alone, -5
+    /// would close the board's bottom and read as lost.
+    #[test]
+    fn a_bottom_value_is_judged_on_the_bottom_copper_each_side_has() {
+        let mut doc = board(Layer::TOP, true, 2, -5.0, 3.0);
+        doc.primitives.pads[0].size_bottom = Pt::new(1e-9, 1e-9);
+        let (pad, report) = converted(&doc);
+        assert_eq!(pad.mask.solder, Some(MaskValue::Length { mm: -0.127 }));
+        assert!(!of(&report, "pcb.pad_layer_size_dropped").is_empty());
+        let items = unheld(&report);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].detail["outcome"], "grown");
+        assert!(of(&report, "pcb.pad_mask_bottom_lost").is_empty());
+    }
+
     /// Both open, grown by different values: approximated.
     #[test]
     fn a_differing_bottom_value_on_a_drilled_pad_is_reported() {
