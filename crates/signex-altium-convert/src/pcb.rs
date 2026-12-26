@@ -16,6 +16,7 @@ use signex_types::pcb::{
     BoardGraphic, BoardText, DrillDef, Footprint, FpGraphic, LayerDef, NetDef, Pad, PadNet,
     PadShape, PadType, PcbBoard, PcbSetup, Point, Segment, Via, ViaType, Zone,
 };
+use signex_types::pcb_pad_shape::outline_fault;
 use signex_types::property::PcbProperty;
 use uuid::Uuid;
 
@@ -1071,14 +1072,20 @@ fn convert_pad(
         APadShape::Round => PadShape::Oval,
         APadShape::Rect => PadShape::Rect,
         APadShape::RoundedRect => PadShape::RoundRect,
-        // Cut as every octagon is (`octagon`); what the board cannot hold
-        // of it is reported once regions are placed (`report_board_octagons`).
+        // Cut as every octagon is (`octagon`), reported once regions are
+        // placed (`report_board_octagons`). A size that gives no outline
+        // the board can hold stays a rectangle, which the board saves.
         APadShape::Octagonal => {
-            report.warn(
-                "pcb.pad_octagon_custom",
-                "octagonal pad written as a custom outline with each corner cut by a quarter of its shorter side",
-            );
-            PadShape::Custom
+            let outline = board_outline(Point::new(mm(sx), mm(sy)));
+            if outline_fault(&outline).is_none() {
+                PadShape::Custom
+            } else {
+                report.warn(
+                    "pcb.pad_octagon_rect",
+                    "octagonal pad imported as a rectangle: its size gives no octagon outline the board can hold",
+                );
+                PadShape::Rect
+            }
         }
     };
     let layers: Vec<String> = match pad_type {

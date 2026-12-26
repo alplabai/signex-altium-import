@@ -3,12 +3,16 @@
 //! 45 degrees, each leg a quarter of the shorter side. The cut is not read
 //! from the file (`docs/FORMAT_NOTES.md`, "Pad shapes").
 
-use altium_format::pcb::PadShape as APadShape;
-use signex_types::pcb::{PadShape, PcbBoard, Point};
-use signex_types::pcb_pad_mask::{MaskKind, MaskValue, resolve};
+use altium_format::pcb::{self as apcb, Layer, PadShape as APadShape};
+use altium_format::sch::Pt;
+use signex_types::pcb::{Pad, PadShape, PcbBoard, Point};
+use signex_types::pcb_layer::CopperLayer;
+use signex_types::pcb_pad_mask::{MaskKind, MaskValue};
 
 use crate::board_areas::PlacedPads;
+use crate::pad_openings::decide;
 use crate::report::Report;
+use crate::units::MM_PER_MIL;
 
 /// How deep each corner is cut, on both legs, as a share of the shorter
 /// side.
@@ -44,7 +48,7 @@ pub(crate) fn board_outline(size: Point) -> Vec<Point> {
 
 /// Whether board pad `pad` is still the octagon [`board_outline`] gave it:
 /// no linked region has given it another outline.
-pub(crate) fn is_board_octagon(pad: &signex_types::pcb::Pad) -> bool {
+pub(crate) fn is_board_octagon(pad: &Pad) -> bool {
     pad.shape == PadShape::Custom && pad.custom_outline == board_outline(pad.size)
 }
 
@@ -56,12 +60,46 @@ fn is_zero(value: MaskValue) -> bool {
     }
 }
 
+/// The faces on which pad `pad` (from `src`) keeps its `kind` opening: a
+/// surface pad's face when it lists that layer; each face of a drilled
+/// pad (solder mask only) whose own value does not close it on that
+/// face's copper, as `board_mask::report_drilled_mask` judges it.
+fn open_faces(src: &apcb::Pad, pad: &Pad, kind: MaskKind) -> Vec<&'static str> {
+    let face = || {
+        if src.common.layer == Layer::BOTTOM {
+            "bottom"
+        } else {
+            "top"
+        }
+    };
+    let lists = |what: &str| pad.layers.iter().any(|l| l.ends_with(what));
+    match (src.hole > 0.0, kind) {
+        (false, MaskKind::Solder) => lists("SolderMask").then(face).into_iter().collect(),
+        (false, MaskKind::Paste) => lists("Paste").then(face).into_iter().collect(),
+        (true, MaskKind::Paste) => Vec::new(),
+        (true, MaskKind::Solder) => [("top", CopperLayer::Top), ("bottom", CopperLayer::Bottom)]
+            .into_iter()
+            .filter(|(_, layer)| {
+                let copper = pad.size_on(*layer);
+                decide(
+                    src,
+                    Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL),
+                    false,
+                )
+                .mask
+            })
+            .map(|(face, _)| face)
+            .collect(),
+    }
+}
+
 /// Report, for every board pad that is still the octagon its source shape
-/// gave it (a linked region may have given it another outline), what the
-/// board cannot hold exactly. A custom pad's openings are its copper
-/// outline: an opening its resolved expansion grows or shrinks (but keeps)
-/// is reported, once per pad and kind. A drilled pad with per-layer sizes
-/// has the top size's octagon on every layer, also reported.
+/// gave it (a linked region may have given it another outline), that it
+/// is one, and what the board cannot hold exactly. A custom pad's openings
+/// are its copper outline: an opening its resolved expansion grows or
+/// shrinks (but keeps) is reported, once per pad, kind and face. A drilled
+/// pad with per-layer sizes has the top size's octagon on every layer,
+/// also reported.
 pub(crate) fn report_board_octagons(
     placed: &PlacedPads<'_>,
     board: &PcbBoard,
@@ -75,25 +113,25 @@ pub(crate) fn report_board_octagons(
         if !octagonal || !is_board_octagon(pad) {
             continue;
         }
-        let drilled = src.hole > 0.0;
-        let lists = |what: &str| pad.layers.iter().any(|l| l.ends_with(what));
-        for (kind, name, open) in [
-            (
-                MaskKind::Solder,
-                "solder mask",
-                drilled || lists("SolderMask"),
-            ),
-            (MaskKind::Paste, "paste", !drilled && lists("Paste")),
+        report.warn(
+            "pcb.pad_octagon_custom",
+            "octagonal pad written as a custom outline with each corner cut by a quarter of its shorter side",
+        );
+        for (kind, name) in [
+            (MaskKind::Solder, "solder mask"),
+            (MaskKind::Paste, "paste"),
         ] {
-            let value = resolve(&board.options.mask_expansion, &pad.mask, kind);
-            if open && !is_zero(value) {
+            if is_zero(board.pad_mask_value(pad, kind)) {
+                continue;
+            }
+            for face in open_faces(src, pad, kind) {
                 report.warn_detail(
                     "pcb.pad_octagon_opening",
                     format!(
-                        "octagonal pad {}: its {name} opening is its copper outline; the expansion that grows or shrinks it is not carried",
+                        "octagonal pad {}: its {name} opening on its {face} face is its copper outline; the expansion that grows or shrinks it is not carried",
                         src.name
                     ),
-                    serde_json::json!({ "pad": src.name, "opening": name }),
+                    serde_json::json!({ "pad": src.name, "opening": name, "face": face }),
                 );
             }
         }
@@ -282,6 +320,41 @@ mod tests {
         assert!(!pad.layers.iter().any(|l| l == "TopSolderMask"));
         assert!(codes(&report).contains(&"pcb.pad_mask_removed"));
         assert!(!codes(&report).contains(&"pcb.pad_octagon_opening"));
+
+        // A drilled octagon judges each face on its copper: -12 mil closes
+        // both 20 x 40 mil faces, so nothing is kept to report.
+        let mut doc = shaped_board(APadShape::Octagonal, 20.0, 40.0);
+        doc.primitives.pads[0].common.layer = Layer::MULTI_LAYER;
+        doc.primitives.pads[0].hole = 10.0;
+        doc.primitives.pads[0].plated = true;
+        doc.primitives.pads[0].mask_mode = Some(2);
+        doc.primitives.pads[0].mask_expansion = Some(-12.0);
+        let (_, report) = converted(&doc);
+        let removed: Vec<&str> = (report.items().iter())
+            .filter(|i| i.code == "pcb.pad_mask_removed")
+            .map(|i| i.detail["face"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(removed, ["top", "bottom"]);
+        assert!(!codes(&report).contains(&"pcb.pad_octagon_opening"));
+        // +2 mil keeps both faces open: each is reported.
+        doc.primitives.pads[0].mask_expansion = Some(2.0);
+        let (_, report) = converted(&doc);
+        let kept: Vec<&str> = (report.items().iter())
+            .filter(|i| i.code == "pcb.pad_octagon_opening")
+            .map(|i| i.detail["face"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(kept, ["top", "bottom"]);
+    }
+
+    /// A size that gives no outline the board can hold (here no width)
+    /// stays a rectangle, reported, so the board still saves.
+    #[test]
+    fn an_octagon_with_no_outline_stays_a_rectangle() {
+        let (pad, report) = converted(&shaped_board(APadShape::Octagonal, 0.0, 40.0));
+        assert_eq!(pad.shape, PadShape::Rect);
+        assert!(pad.custom_outline.is_empty());
+        assert!(codes(&report).contains(&"pcb.pad_octagon_rect"));
+        assert!(!codes(&report).contains(&"pcb.pad_octagon_custom"));
     }
 
     /// A drilled octagon with another bottom size keeps its per-layer
@@ -345,6 +418,7 @@ mod tests {
         let (pad, report) = converted(&doc);
         assert_eq!(pad.custom_outline.len(), 6);
         assert!(!codes(&report).contains(&"pcb.pad_octagon_opening"));
+        assert!(!codes(&report).contains(&"pcb.pad_octagon_custom"));
         assert!(!codes(&report).contains(&"pcb.region_pad_not_shaped"));
     }
 
@@ -356,9 +430,12 @@ mod tests {
         let (hw, hh, e) = (10.0, 2.0, 1.0);
         let grown = octagon_corners(hw + e, hh + e);
         // min(22, 6) / 4 = 1.5.
-        assert_eq!(grown[0], (-11.0 + 1.5, -3.0));
-        // The copper cut (1) moved out by e would leave 1 on each leg.
+        assert_eq!(grown[0], (-9.5, -3.0));
+        assert_eq!(grown[2], (11.0, -1.5));
+        // The copper's own leg is min(20, 4) / 4 = 1: the grown outline's
+        // 1.5 is cut again from the grown box.
         let copper = octagon_corners(hw, hh);
-        assert_ne!(grown[0].0, copper[0].0 - e);
+        assert_eq!(copper[0], (-9.0, -2.0));
+        assert_eq!(copper[2], (10.0, -1.0));
     }
 }

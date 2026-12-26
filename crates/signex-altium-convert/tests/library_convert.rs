@@ -338,6 +338,7 @@ fn an_octagonal_pad_is_a_placeable_custom_outline() {
     // which refuses the footprint: plate it, so the footprint is written.
     fp.primitives.pads[3].plated = true;
     fp.primitives.pads[0].shape_top = altium_format::pcb::PadShape::Octagonal;
+    let size = fp.primitives.pads[0].size_top;
     let mut report = Report::default();
     let file = footprint_file(&lib, "Simple", &mut report).unwrap();
     let back = FootprintFile::from_toml_str(&file.to_toml_string().unwrap()).unwrap();
@@ -350,6 +351,15 @@ fn an_octagonal_pad_is_a_placeable_custom_outline() {
         panic!("{:?}", four.pads[0].shape)
     };
     assert_eq!(poly.points.len(), 8);
+    // #42: the first corner is the bottom edge's left end, cut by a
+    // quarter of the shorter side (not the regular octagon's 0.293).
+    let (w, h) = (size.x * 0.0254, size.y * 0.0254);
+    let want = [-w / 2.0 + 0.25 * w.min(h), -h / 2.0];
+    let first = poly.points[0];
+    assert!(
+        (first[0] - want[0]).abs() < 2e-5 && (first[1] - want[1]).abs() < 2e-5,
+        "{first:?} against {want:?}"
+    );
     let held = signex_library::drawn_board_footprint(four, &mut UuidV7Ids);
     assert!(held.unheld_pads.is_empty(), "{:?}", held.unheld_pads);
     assert!(

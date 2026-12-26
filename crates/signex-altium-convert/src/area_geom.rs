@@ -154,6 +154,35 @@ fn point_to_segment(p: Pt, (a, b): (Pt, Pt)) -> f64 {
 mod tests {
     use super::*;
 
+    /// #42: an octagonal pad's outline grown by 2 mil is the grown box cut
+    /// again: 24 x 44 mil, each leg a quarter of 24.
+    #[test]
+    fn a_grown_octagon_outline_is_cut_from_the_grown_box() {
+        let pad = apcb::Pad {
+            position: Pt::new(100.0, 50.0),
+            size_top: Pt::new(20.0, 40.0),
+            shape_top: PadShape::Octagonal,
+            ..Default::default()
+        };
+        let got: Vec<(f64, f64)> = pad_outline(&pad, Layer::TOP, 2.0)
+            .iter()
+            .map(|p| (p.x - 100.0, p.y - 50.0))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (-6.0, -22.0),
+                (6.0, -22.0),
+                (12.0, -16.0),
+                (12.0, 16.0),
+                (6.0, 22.0),
+                (-6.0, 22.0),
+                (-12.0, 16.0),
+                (-12.0, -16.0),
+            ]
+        );
+    }
+
     fn square(x: f64, y: f64, half: f64) -> Vec<Pt> {
         vec![
             Pt::new(x - half, y - half),

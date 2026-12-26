@@ -319,16 +319,21 @@ pad).
 
 **Pad shapes.** Shape code 3 is an octagon. The file stores no cut: the
 conversion cuts each corner at 45 degrees, both legs a quarter of the
-shorter side (`min(w, h) / 4`), and an opening grown by an expansion `e`
-is cut again from the grown box (`min(w + 2e, h + 2e) / 4`), the same in
-library footprints and on boards (#42). Such an octagon's area is
-`short * long - short^2 / 8`.
+shorter side (`min(w, h) / 4`), the same in library footprints and on
+boards (#42). Such an octagon's area is `short * long - short^2 / 8`. The
+source's opening for an expansion `e` is the grown box cut again
+(`min(w + 2e, h + 2e) / 4`); the region-cover tests use that outline, but
+a Signex board pad's openings are its copper outline, so the board keeps
+the copper octagon as the opening (`docs/CONVERSION.md`, "Pad octagon").
 
 - **Open:** the quarter-of-shorter cut is taken from the issue's
   description, not measured from a file or its fab outputs. If the source
   cuts otherwise (a regular octagon cuts about 0.293 of the shorter side),
   octagon copper and mask are off by up to (0.293 - 0.25) times the
-  shorter side on each corner leg: the corners too full or too cut.
+  shorter side on each corner leg: the corners too full or too cut. The
+  region cover and touch tests use the same outline, so a region drawn on
+  a source octagon cut at about 0.293 may no longer cover the 0.25
+  octagon: its link to the pad, or the join it makes, is then lost.
 - **Open:** which octagon each layer of a pad with per-layer sizes has is
   not found. The conversion keeps each layer's size (`layer_sizes`, as
   for any pad) and the top size's octagon as the one outline; if the
