@@ -512,7 +512,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     Ok(board)
 }
 
-const SPLIT_LINE_DROPPED: &str = "plane split line not imported: the plane is one pour on its net";
+const SPLIT_LINE_DROPPED: &str = "plane split line not imported: a plane is one pour on its net, or none for a plane outside the stack";
 
 /// The board's code for a keepout flag byte that is not the keepout value.
 const ODD_FLAG: &str = "pcb.keepout_flag_unexpected";

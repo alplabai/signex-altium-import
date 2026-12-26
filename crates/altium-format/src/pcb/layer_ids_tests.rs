@@ -313,3 +313,21 @@ fn a_copper_id_moves_only_its_own_placeholder() {
     let top = track(&track_bytes(1, 0x0100_0001, 49), "t").unwrap();
     assert!(!layer_id_disagrees(&top.common));
 }
+
+/// Every layer with a saved id comes back from it: the byte's copper and
+/// mechanical layers, and those past the byte.
+#[test]
+fn a_saved_id_round_trips_to_its_layer() {
+    let bytes = (1..=32u32).chain(39..=54).chain(57..=72).map(Layer);
+    let past = [
+        Layer(0x0100_0020),
+        Layer(0x0101_0011),
+        Layer::mechanical_n(24),
+    ];
+    for l in bytes.chain(past) {
+        let id = l
+            .saved_id()
+            .unwrap_or_else(|| panic!("{l:?} has a saved id"));
+        assert_eq!(Layer::of_saved_id(id), Some(l), "{l:?} {id:#010x}");
+    }
+}

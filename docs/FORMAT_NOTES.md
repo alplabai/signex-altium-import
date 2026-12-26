@@ -814,7 +814,7 @@ its saved id in a side field, read at these offsets of the main subrecord
 The importer lets a side id decide the layer only on a placeholder byte
 and only into that byte's own family past what the byte names: 72 to
 Mechanical 17 and up, 31 to Mid 31 and up, 54 to Plane 17 and up (next
-section). An item off its placeholder never moves, so a wrong id can not
+section). An item off its placeholder never moves, so a wrong id cannot
 take copper off its layer. The pad offset is proven only by the
 samples' pads, none of them past the byte: it is unproven for Mechanical
 17+, Mid 31+ and Plane 17+. Zero, missing, of another family or on

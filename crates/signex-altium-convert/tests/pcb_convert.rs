@@ -36,8 +36,8 @@ fn close(a: Point, b: Point) -> bool {
 }
 
 /// #82: every side layer id of the sample board names the layer its byte
-/// does, so a wrong reading of the signal, Bottom, plane or mechanical
-/// ids fails here.
+/// does, so a wrong reading of the signal, Bottom or mechanical ids fails
+/// here. The sample has nothing on a plane: it does not prove plane ids.
 #[test]
 fn the_sample_board_s_side_ids_agree_with_their_bytes() {
     let doc = PcbDoc::open(sample("simple.PcbDoc")).unwrap();
