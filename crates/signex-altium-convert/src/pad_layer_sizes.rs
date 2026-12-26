@@ -66,6 +66,38 @@ pub(crate) fn pad_layer_sizes(
     })
 }
 
+/// Report, on any board, a pad whose per-layer block does not read whole
+/// (#39), with the kinds of data that block holds which the pad then
+/// cannot carry: its per-layer shapes and corner radii (a rounded-rectangle
+/// corner, a bottom shape) on every pad; on a drilled pad also the hole
+/// shape, slot length and hole rotation, and the copper offsets from the
+/// hole; and on a board with inner copper (`inner`) the inner sizes and
+/// shapes. Layout: `docs/FORMAT_NOTES.md`, "The pad size-and-shape block".
+pub(crate) fn report_block_unread(pad: &apcb::Pad, inner: bool, report: &mut Report) {
+    if !pad.size_and_shape_unread {
+        return;
+    }
+    let drilled = pad.hole > 0.0;
+    let mut holds = Vec::new();
+    if drilled && inner {
+        holds.push("inner sizes and shapes");
+    }
+    if drilled {
+        holds.push("hole shape, slot length and hole rotation");
+        holds.push("copper offsets from the hole");
+    }
+    holds.push("per-layer shapes and corner radii");
+    report.warn_detail(
+        "pcb.pad_layer_block_unread",
+        format!(
+            "pad {}: its per-layer size and shape block does not read whole, so what it holds is not carried ({}); the pad takes its main block's values",
+            pad.name,
+            holds.join("; ")
+        ),
+        serde_json::json!({ "pad": pad.name, "holds": holds }),
+    );
+}
+
 /// Whether the file can store `size` as a per-layer size.
 fn storable(size: Point) -> bool {
     size_storable(size.x) && size_storable(size.y)
@@ -373,6 +405,45 @@ mod tests {
         let board = convert(&doc, &mut report).expect("converts");
         assert_eq!(board.footprints[0].pads[0].layer_sizes, None);
         assert_eq!(layer_size_drops(&report), ["unread"]);
+    }
+
+    /// #39: an unread per-layer block is reported on a 2-layer board too,
+    /// with what it holds; inner sizes and shapes are named only where the
+    /// board has inner copper, and a surface pad names its layer shapes
+    /// alone.
+    #[test]
+    fn an_unread_per_layer_block_is_reported_on_any_board() {
+        let holds = |inner: u8, drilled: bool| {
+            let mut doc = drilled_pad_board(inner);
+            let pad = &mut doc.primitives.pads[0];
+            pad.layers = None;
+            pad.size_and_shape_unread = true;
+            if !drilled {
+                pad.hole = 0.0;
+                pad.common.layer = Layer::TOP;
+            }
+            let mut report = Report::default();
+            convert(&doc, &mut report).expect("converts");
+            let items: Vec<Vec<String>> = (report.items().iter())
+                .filter(|i| i.code == "pcb.pad_layer_block_unread")
+                .map(|i| {
+                    (i.detail["holds"].as_array().into_iter().flatten())
+                        .map(|v| v.as_str().unwrap_or_default().to_string())
+                        .collect()
+                })
+                .collect();
+            items
+        };
+        let hole = "hole shape, slot length and hole rotation".to_string();
+        let offsets = "copper offsets from the hole".to_string();
+        let shapes = "per-layer shapes and corner radii".to_string();
+        let inner = "inner sizes and shapes".to_string();
+        assert_eq!(
+            holds(0, true),
+            [vec![hole.clone(), offsets.clone(), shapes.clone()]]
+        );
+        assert_eq!(holds(2, true), [vec![inner, hole, offsets, shapes.clone()]]);
+        assert_eq!(holds(0, false), [vec![shapes]]);
     }
 
     /// A bottom or inner shape other than the top one is reported pad by

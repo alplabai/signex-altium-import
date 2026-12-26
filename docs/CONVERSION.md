@@ -685,6 +685,12 @@ requires parameters the part lacks, one `info` item lists them
     The single-file `--json` summary of `simple.PcbDoc` is unchanged: its
     two rules cover the whole board, its pads' modes are 1 or 2, and its
     two pads in mode 1 saved the board's values (4 mil mask, 0 paste).
+- Unread per-layer blocks (#39): a board pad whose per-layer size and
+  shape block does not read whole is now reported on every board, with
+  the kinds of data the block holds that the pad cannot carry
+  (`pcb.pad_layer_block_unread`, new). Before, it was reported only on a
+  board with inner copper, as inner sizes lost. A library footprint with
+  such a pad was already refused, naming the pad.
 - Board pad sizes by layer (#37): a drilled pad whose bottom or inner
   copper differs from its top keeps those sizes as its `layer_sizes`
   (top, middle and bottom). Before, every layer took the top size without
@@ -947,6 +953,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.pad_octagon_opening` | approximated | An octagonal board pad's solder mask or paste opening is its copper outline: the nonzero expansion that grows or shrinks it, keeping it open, is not carried. Once per pad, opening and face that keeps it; a tented face is reported only as `pcb.pad_tenting_lost` (detail `pad`, `opening`, `face`) |
 | `pcb.pad_octagon_layer_shape` | approximated | A drilled octagonal board pad with per-layer sizes keeps them, but its copper is the top size's octagon on every layer (detail `pad`) |
 | `pcb.pad_octagon_rect` | approximated | An octagonal board pad whose size gives no outline the board can hold (a side of zero) is imported as a rectangle (detail `pad`) |
+| `pcb.pad_layer_block_unread` | dropped | A board pad's per-layer size and shape block does not read whole, on any board (#39); the pad takes its main block's values, and what the block holds is not carried, named in detail `holds`: per-layer shapes and corner radii (a rounded-rectangle corner, a bottom shape) on every pad; on a drilled pad also the hole shape, slot length and hole rotation, and the copper offsets from the hole; on a board with inner copper also the inner sizes and shapes (detail `pad`, `holds`) |
 | `pcb.pad_layer_size_dropped` | dropped | A drilled board pad's copper size or shape on some layers is not carried: per-layer inner sizes other than its mid size (which inner layer each is for is not proven; every inner layer takes the mid size, detail `differing`: how many of the 29 stored slots, which may include mid layers the board does not have), a per-layer block that does not read (every inner layer takes the mid size), a middle or bottom size the file cannot store (that layer takes the top size, detail `size_mm`), a top size it cannot store (the pad keeps one size, detail `size_mm`), or bottom or inner copper of another shape or corner than the top (every layer takes the top shape, detail `layers`: `bottom`, `inner` or both). Once per pad and cause (detail `pad`; `layer`: `inner`, `top`, `middle` or `bottom` for a size; `why`: `inner_sizes_differ`, `unread`, `not_storable` or `shape_differs`) |
 | `project.several_boards` | info | Project has several PCB documents; the first is the project's board |
 | `project.harness_definition_merged` | approximated | Several `.Harness` files define a type with different entries; merged (detail `harness`) |

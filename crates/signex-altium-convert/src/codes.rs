@@ -88,6 +88,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pad_octagon_opening", A),
     ("pcb.pad_octagon_layer_shape", A),
     ("pcb.pad_layer_size_dropped", D),
+    ("pcb.pad_layer_block_unread", D),
     ("pcb.pad_paste_removed", A),
     ("pcb.pad_mask_removed", A),
     ("pcb.pad_mode_unknown", A),

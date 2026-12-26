@@ -31,7 +31,7 @@ use crate::board_paste::apply_paste_percent;
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
 use crate::octagon::{board_shape, report_board_octagons};
-use crate::pad_layer_sizes::pad_layer_sizes;
+use crate::pad_layer_sizes::{pad_layer_sizes, report_block_unread};
 use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
@@ -1115,6 +1115,7 @@ fn convert_pad(
     });
     // Only a drilled pad has copper on more than one layer.
     let inner = names.stack.len() > 2;
+    report_block_unread(pad, inner, report);
     let layer_sizes = if drilled {
         pad_layer_sizes(pad, swap, inner, report)
     } else {
