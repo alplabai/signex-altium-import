@@ -461,9 +461,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     // Once regions have given pads their shapes: the openings each pad's
     // own expansion took away.
     report_pad_openings(&placed, &board, report);
-    // A percent paste rule sizes each pad on its final shape (#43), where
-    // the board-wide rule is the one that applies.
-    if rules.paste.cache_reason().is_none() {
+    // A percent paste rule sizes each pad on its final shape (#43), by the
+    // rule that covers it (#50); not where the rules do not read.
+    if !rules.paste.unread {
         apply_paste_percent(&placed, &mut board, rules.paste.sizing, report);
     }
     report_board_octagons(&placed, &board, report);
@@ -974,14 +974,7 @@ fn footprint(index: u16, c: &apcb::Component, doc: &PcbDoc, frame: &Frame) -> Fo
         .filter(|t| t.common.component == Some(index))
         .collect();
     let non_empty = |s: String| (!s.is_empty()).then_some(s);
-    let designator = non_empty(c.params.string("SOURCEDESIGNATOR"))
-        .or_else(|| {
-            texts
-                .iter()
-                .find(|t| t.is_designator)
-                .and_then(|t| non_empty(t.text.clone()))
-        })
-        .unwrap_or_default();
+    let designator = crate::component_names::designator(doc, index);
     let comment = texts
         .iter()
         .find(|t| t.is_comment)
@@ -2153,7 +2146,8 @@ pub(crate) mod tests {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
         doc.rules.rules = [
             "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil",
-            "|SCOPE1EXPRESSION=InComponent('U1')|PRIORITY=1|EXPANSION=-20mil",
+            // No pad fact answers it (#50): the pads' rule is not known.
+            "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=-20mil",
         ]
         .iter()
         .map(|r| altium_format::pcb_rules::Rule {
@@ -2228,7 +2222,8 @@ pub(crate) mod tests {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
         doc.rules.rules = [
             "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=4mil",
-            "|SCOPE1EXPRESSION=InNet('GND')|PRIORITY=1|EXPANSION=-20mil",
+            // No pad fact answers it (#50): the saved values are taken.
+            "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=-20mil",
         ]
         .iter()
         .map(|r| altium_format::pcb_rules::Rule {

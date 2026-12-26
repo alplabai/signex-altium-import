@@ -524,6 +524,66 @@ and `SOLDERMASKFROMHOLE` are not.
   the pads that follow the rule (#41). The paste rule's `PERCENT` and
   `USEPASTE` are read too (below).
 
+**Scope expressions.** A rule's `SCOPE1EXPRESSION` is a small expression
+language, read by the conversion for the solder mask and paste rules
+(#50; `docs/CONVERSION.md`, "Solder mask and paste expansion rules").
+Text that, trimmed and case-folded, is `all` covers everything without
+being parsed; anything else is parsed with no other normalisation (a
+leading `=` or a quoted `'All'` does not read).
+
+- Whitespace is any Unicode whitespace; `{…}`, `(*…*)` and `//` to the
+  end of the line are comments (an unclosed one does not read). Names
+  start with an ASCII letter or `_`, then letters, digits or `_`, case
+  ignored; `true` and `false` not followed by `(` are constants. Reserved,
+  any case: and, or, xor, not, div, mod, shl, shr, like, between, nil,
+  in, is (`in` and `is` never read). Symbols: `( ) , = < > + - * / ] & | ;`
+  and `<= >= <> && ||`; a single `&` or `|` is the double one; `[`, `"`
+  and any other character do not read. Strings take single quotes only,
+  `''` for a quote, no backslash escapes; a control character other than
+  tab ends the text badly; `#nnn` is a character code, and touching parts
+  join (`'a'#13'b'`). Numbers: integers, reals, `$FF` hex.
+- Precedence, lowest first, all left-associative: `&&` `||`; one
+  comparison (`= <> < <= > >=`, not chained); `+ - or xor`;
+  `* / div mod and like shl shr` and `x between a and b`; then unary
+  `not - +`, parentheses, literals, `nil`, names and calls. So
+  `IsPad and Net = 'GND'` is `(IsPad and Net) = 'GND'`, which is not read.
+  `InNet`, `OnLayer` and `HasFootprint` take one argument, `InComponent`
+  one or more; another count does not read. A trailing `;` is allowed.
+  Limits, each past which the text does not read: 8192 characters, 2048
+  tokens, 512 nodes, nesting 64.
+- The supported subset: `and`/`&&`, `or`/`||`, `xor`, `not`, the
+  constants, and the predicates `All`, `IsPad`, `IsVia`, `InNet(x)`,
+  `InAnyNet`, `InComponent(x, …)`, `InAnyComponent`, `IsFree`,
+  `HasFootprint(x)`, `IsSMTPin`, `IsThruPin`, `OnLayer(x)`, `OnTop`/
+  `OnTopLayer`, `OnBottom`/`OnBottomLayer`, `OnMultiLayer`, `OnCopper`.
+  An argument is a quoted name (compared ASCII case-folded, else as an
+  anchored `*`/`?` pattern; not trimmed; `''` and codes-only strings are
+  refused) or, except for `OnLayer`, an unquoted name that is not a
+  predicate or a property (compared case-folded). Anything else (a
+  comparison, arithmetic, `nil`, `between`, another name or call, a bare
+  predicate that needs an argument, arguments on one that takes none)
+  puts the rule outside the subset.
+- Evaluation is two-valued and short-circuit (AND stops on false, OR on
+  true, XOR reads both): a fact a pad cannot answer skips the rule only
+  where the evaluation reaches it. A pad answers its net's name (a blank
+  one is unknown), its component's designator and footprint name (a free
+  pad has none; a blank designator never matches, a blank footprint name
+  is unknown), and its layer's copper class and position. `OnLayer`,
+  `InNetClass(x)`, `InComponentClass(x)`, `InPadClass(x)`, `IsTestpoint`,
+  `IsFabTestpoint` and `IsAssyTestpoint` are in the subset but no pad fact
+  answers them yet: they skip where reached. `InRegion`,
+  `InRegionAbsolute` and `WithinRoom` are outside the subset.
+
+- **Open:** which layer names a pad has for `OnLayer`; until known, every
+  `OnLayer` skips.
+- **Open:** that the class predicates take one argument and the testpoint
+  ones none is the conversion's choice, not read from a sample.
+- **Open:** no file yet shows how `X and Net = 'GND'` is meant; it is read
+  by the precedence above, so the rule is skipped.
+- **Open:** the paste default where no rule matches (0) is not confirmed.
+- **Open:** no older scope field was found; a rule with none has an empty
+  first scope, which does not read.
+
 The paste rule's fields are `EXPANSION`, `PERCENT` and `USEPASTE` (#43).
 `USEPASTE` false gives the pads it covers no paste; so does an
 `EXPANSION` at or below -1000 mm (-39370.0787 mil, within 1e-3 mil, as a

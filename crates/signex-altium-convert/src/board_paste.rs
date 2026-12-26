@@ -44,7 +44,7 @@ const NO_PASTE_AT_MILS: f64 = -1000.0 / MM_PER_MIL;
 const NO_PASTE_TOLERANCE_MILS: f64 = 1e-3;
 
 /// Whether a rule expansion of `mils` gives no paste.
-fn is_no_paste(mils: f64) -> bool {
+pub(crate) fn is_no_paste(mils: f64) -> bool {
     mils <= NO_PASTE_AT_MILS + NO_PASTE_TOLERANCE_MILS
 }
 
@@ -105,7 +105,7 @@ pub(crate) fn take_no_paste(pads: &mut [apcb::Pad], sizing: PasteSizing) -> Vec<
 /// no-paste rule, or a percent rule whose shrink closes its copper once
 /// rounded (judged on its source shape, before the conversion's reports
 /// see it).
-fn closes(p: &apcb::Pad, sizing: PasteSizing) -> bool {
+pub(crate) fn closes(p: &apcb::Pad, sizing: PasteSizing) -> bool {
     if !follows(p) {
         return false;
     }
@@ -144,9 +144,17 @@ pub(crate) fn report_no_paste_by_rule(p: &apcb::Pad, report: &mut Report) {
 /// can matter: with a rules stream that does not read whole, whenever a
 /// pad follows the rule (the rules cut off are not seen); otherwise (a
 /// narrower rule, or a value that does not read) when an enabled paste
-/// rule of `doc` sizes otherwise than by its expansion.
-pub(crate) fn report_paste_rule_unused(doc: &PcbDoc, why: &str, report: &mut Report) {
-    let count = doc.primitives.pads.iter().filter(|p| follows(p)).count();
+/// rule of `doc` sizes otherwise than by its expansion. Only the pads
+/// `only` names are counted: with narrower rules, those whose rule is not
+/// known (#50).
+pub(crate) fn report_paste_rule_unused(
+    doc: &PcbDoc,
+    why: &str,
+    only: &dyn Fn(usize) -> bool,
+    report: &mut Report,
+) {
+    let pads = doc.primitives.pads.iter().enumerate();
+    let count = pads.filter(|(i, p)| only(*i) && follows(p)).count();
     let sized = (doc.rules.rules.iter()).any(|r| {
         r.is_kind(PASTE_MASK_EXPANSION)
             && r.enabled()
@@ -219,18 +227,20 @@ fn percent_side_mils(land: Land, w: f64, h: f64, p: f64) -> Option<f64> {
 /// as its custom outline (other than an octagon, which `octagon` reports)
 /// cannot take it, and a trapezoid is not read: each is reported. A shrink
 /// that closes the opening once rounded takes the paste layer away, said
-/// as the rule's.
+/// as the rule's. Where narrower paste rules apply, each pad is sized by
+/// the rule that covers it (#50).
 pub(crate) fn apply_paste_percent(
     placed: &PlacedPads<'_>,
     board: &mut PcbBoard,
     sizing: PasteSizing,
     report: &mut Report,
 ) {
-    let PasteSizing::Percent(p) = sizing else {
-        return;
-    };
     let pads = &placed.doc.primitives.pads;
-    for (src, at) in pads.iter().zip(&placed.at) {
+    for (i, (src, at)) in pads.iter().zip(&placed.at).enumerate() {
+        // Each pad's own rule where narrower rules apply (#50).
+        let PasteSizing::Percent(p) = placed.cache.paste_sizing(i, sizing) else {
+            continue;
+        };
         let Some((slot, k)) = *at else { continue };
         let pad = &mut board.footprints[slot].pads[k];
         if !follows(src) || !pad.layers.iter().any(|l| l.ends_with("Paste")) {
@@ -509,7 +519,8 @@ mod tests {
             40.0,
             &[
                 "|SCOPE1EXPRESSION=All|PRIORITY=2|PERCENT=25",
-                "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil",
+                // No pad fact answers it (#50): the pad's rule is not known.
+                "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=0mil",
             ],
             false,
         );
@@ -560,7 +571,7 @@ mod tests {
             40.0,
             &[
                 "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=-99999mil",
-                "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil",
+                "|SCOPE1EXPRESSION=InNetClass('X')|PRIORITY=1|EXPANSION=0mil",
             ],
             false,
         );
