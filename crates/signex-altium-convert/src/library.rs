@@ -17,6 +17,7 @@ use signex_library::primitive::symbol::{
 };
 
 use crate::footprint_areas::{self, ProveJoin};
+use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
 use crate::pad_openings::{LIBRARY_CODES, Openings, neither_opening, openings};
 use crate::pcb::{LayerNames, arc_polyline, is_full};
@@ -1070,31 +1071,19 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
         APadShape::RoundedRect => PadShape::RoundRect {
             radius_ratio: f64::from(p.corner_radius_pct.min(100)) / 200.0,
         },
-        // A regular octagon as a custom outline (the board refuses chamfered
-        // pads): each corner cut at 45 degrees by (1 - 1/sqrt(2)) / 2 of the
-        // shorter side. The cut is the regular one, not read from the file
-        // (no sample records it), so the shape is reported as approximated.
+        // An octagon as a custom outline (the board refuses chamfered
+        // pads), cut as every octagon is (`octagon`). The cut is not read
+        // from the file (no sample records it), so the shape is reported as
+        // approximated.
         APadShape::Octagonal => {
             report.warn(
                 "footprint.pad_octagon_custom",
-                "octagonal pad written as a custom outline with regular-octagon corner cuts",
+                "octagonal pad written as a custom outline with each corner cut by a quarter of its shorter side",
             );
             let (hw, hh) = (mm(size.x) / 2.0, mm(size.y) / 2.0);
-            let c = 0.292_893 * hw.min(hh) * 2.0;
             let r = |v: f64| (v * 1e5).round() / 1e5;
             PadShape::Custom(Polygon::new(
-                [
-                    [-hw + c, -hh],
-                    [hw - c, -hh],
-                    [hw, -hh + c],
-                    [hw, hh - c],
-                    [hw - c, hh],
-                    [-hw + c, hh],
-                    [-hw, hh - c],
-                    [-hw, -hh + c],
-                ]
-                .map(|[x, y]| [r(x), r(y)])
-                .to_vec(),
+                octagon_corners(hw, hh).map(|(x, y)| [r(x), r(y)]).to_vec(),
             ))
         }
     };

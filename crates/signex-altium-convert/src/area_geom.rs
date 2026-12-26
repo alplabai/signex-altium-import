@@ -6,6 +6,7 @@ use std::f64::consts::PI;
 use altium_format::pcb::{self as apcb, Layer, PadShape};
 use altium_format::sch::Pt;
 
+use crate::octagon::octagon_corners;
 use crate::pcb::rect_corners;
 
 /// How far (mils) two outlines may be apart and still count as touching,
@@ -35,21 +36,8 @@ pub(crate) fn pad_outline(pad: &apcb::Pad, layer: Layer, grow: f64) -> Vec<Pt> {
             let r = short * f64::from(pad.corner_radius_pct.min(100)) / 100.0;
             rounded(hw + grow, hh + grow, r + grow)
         }
-        PadShape::Octagonal => {
-            // The regular cut the library writes for an octagonal pad.
-            let (w, h) = (hw + grow, hh + grow);
-            let c = 0.292_893 * 2.0 * w.min(h);
-            vec![
-                (-w + c, -h),
-                (w - c, -h),
-                (w, -h + c),
-                (w, h - c),
-                (w - c, h),
-                (-w + c, h),
-                (-w, h - c),
-                (-w, -h + c),
-            ]
-        }
+        // Cut again from the grown box, as every octagon is written.
+        PadShape::Octagonal => octagon_corners(hw + grow, hh + grow).to_vec(),
     };
     let (s, c) = pad.rotation.to_radians().sin_cos();
     local
@@ -165,6 +153,35 @@ fn point_to_segment(p: Pt, (a, b): (Pt, Pt)) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #42: an octagonal pad's outline grown by 2 mil is the grown box cut
+    /// again: 24 x 44 mil, each leg a quarter of 24.
+    #[test]
+    fn a_grown_octagon_outline_is_cut_from_the_grown_box() {
+        let pad = apcb::Pad {
+            position: Pt::new(100.0, 50.0),
+            size_top: Pt::new(20.0, 40.0),
+            shape_top: PadShape::Octagonal,
+            ..Default::default()
+        };
+        let got: Vec<(f64, f64)> = pad_outline(&pad, Layer::TOP, 2.0)
+            .iter()
+            .map(|p| (p.x - 100.0, p.y - 50.0))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (-6.0, -22.0),
+                (6.0, -22.0),
+                (12.0, -16.0),
+                (12.0, 16.0),
+                (6.0, 22.0),
+                (-6.0, 22.0),
+                (-12.0, 16.0),
+                (-12.0, -16.0),
+            ]
+        );
+    }
 
     fn square(x: f64, y: f64, half: f64) -> Vec<Pt> {
         vec![

@@ -25,6 +25,7 @@ use crate::board_areas::{
 use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
+use crate::octagon::{board_shape, report_board_octagons};
 use crate::pad_layer_sizes::pad_layer_sizes;
 use crate::pad_openings::decide;
 use crate::report::Report;
@@ -448,6 +449,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     // Once regions have given pads their shapes: the openings each pad's
     // own expansion took away.
     report_pad_openings(&placed, &board, report);
+    report_board_octagons(&placed, &board, report);
 
     for (ty, n) in &p.skipped {
         let (code, what) = match ty {
@@ -1064,18 +1066,13 @@ fn convert_pad(
     } else {
         (size.x, size.y)
     };
-    let shape = match shape {
-        APadShape::Round if (sx - sy).abs() < 1e-6 => PadShape::Circle,
-        APadShape::Round => PadShape::Oval,
-        APadShape::Rect => PadShape::Rect,
-        APadShape::RoundedRect => PadShape::RoundRect,
-        APadShape::Octagonal => {
-            report.warn(
-                "pcb.pad_octagon_rect",
-                "octagonal pad imported as a rectangle",
-            );
-            PadShape::Rect
-        }
+    let copper = Point::new(mm(sx), mm(sy));
+    let (shape, custom_outline) = match shape {
+        APadShape::Round if (sx - sy).abs() < 1e-6 => (PadShape::Circle, Vec::new()),
+        APadShape::Round => (PadShape::Oval, Vec::new()),
+        APadShape::Rect => (PadShape::Rect, Vec::new()),
+        APadShape::RoundedRect => (PadShape::RoundRect, Vec::new()),
+        APadShape::Octagonal => board_shape(copper, &pad.name, report),
     };
     let layers: Vec<String> = match pad_type {
         // A drilled pad lists no mask layer: fabrication opens mask on both
@@ -1107,7 +1104,7 @@ fn convert_pad(
         None
     };
     Pad {
-        custom_outline: Vec::new(),
+        custom_outline,
         layer_sizes,
         net_locked: false,
         rotation: 0.0,
@@ -1117,7 +1114,7 @@ fn convert_pad(
         pad_type,
         shape,
         position: fp_local(fp, frame.world(pad.position)),
-        size: Point::new(mm(sx), mm(sy)),
+        size: copper,
         drill,
         layers,
         net,
