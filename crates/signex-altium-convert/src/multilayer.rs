@@ -31,13 +31,16 @@ pub(crate) fn dropped(
     true
 }
 
-/// As [`dropped`], for text `t`. A placed footprint's designator or comment
-/// string is its reference or value whatever its layer, and an empty text
-/// draws nothing, so neither is dropped or reported; a designator or
-/// comment string of no placed footprint is a text like any other.
+/// As [`dropped`], for text `t`. An empty text on the multi-layer draws
+/// nothing: dropped, not reported. A placed footprint's designator or
+/// comment string is its reference or value whatever its layer: kept; one
+/// of no placed footprint is a text like any other.
 pub(crate) fn text_dropped(doc: &PcbDoc, t: &apcb::Text, report: &mut Report) -> bool {
+    if t.text.is_empty() {
+        return t.common.layer == Layer::MULTI_LAYER;
+    }
     let owned = crate::board_areas::component_slot(doc, t.common.component).is_some();
-    if t.text.is_empty() || (owned && (t.is_designator || t.is_comment)) {
+    if owned && (t.is_designator || t.is_comment) {
         return false;
     }
     dropped(doc, t.common.layer, t.common.component, "text", report)
@@ -180,18 +183,22 @@ mod tests {
         }
     }
 
-    /// An empty text draws nothing: no report.
+    /// An empty text draws nothing: dropped, free or a footprint's, with
+    /// no report.
     #[test]
     fn an_empty_text_on_the_multi_layer_is_not_reported() {
-        let mut doc = one_pad_board(apcb::Layer::TOP, 0.0);
-        doc.primitives.texts.push(apcb::Text {
-            common: on_multi(false),
-            ..Default::default()
-        });
-        let mut report = Report::default();
-        let board = convert(&doc, &mut report).expect("converts");
-        assert!(board.texts.is_empty());
-        assert!(dropped(&report).is_empty());
+        for owned in [false, true] {
+            let mut doc = one_pad_board(apcb::Layer::TOP, 0.0);
+            doc.primitives.texts.push(apcb::Text {
+                common: on_multi(owned),
+                ..Default::default()
+            });
+            let mut report = Report::default();
+            let board = convert(&doc, &mut report).expect("converts");
+            assert!(board.texts.is_empty(), "owned {owned}");
+            assert!(board.footprints[0].graphics.is_empty(), "owned {owned}");
+            assert!(dropped(&report).is_empty(), "owned {owned}");
+        }
     }
 
     /// A keepout on the multi-layer keeps its own path, checked first.
