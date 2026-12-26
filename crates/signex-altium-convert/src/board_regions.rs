@@ -1064,10 +1064,19 @@ mod tests {
     /// a footprint copper region on `net` over `outline`, offset from the
     /// pad's middle.
     fn self_crossing(net: u16, outline: &[(f64, f64)]) -> (PcbBoard, Report) {
-        let mut doc = netted(Layer::TOP, 0.0, 4);
+        self_crossing_on((Layer::TOP, 0.0), net, outline)
+    }
+
+    /// As [`self_crossing`], the footprint on `side` turned by its angle.
+    fn self_crossing_on(
+        (layer, rotation): (Layer, f64),
+        net: u16,
+        outline: &[(f64, f64)],
+    ) -> (PcbBoard, Report) {
+        let mut doc = netted(layer, rotation, 4);
         let at = doc.primitives.pads[0].position;
         let outline = outline.iter().map(|&(x, y)| Pt::new(at.x + x, at.y + y));
-        let mut r = region(Layer::TOP, "|KIND=0|", outline.collect(), true);
+        let mut r = region(layer, "|KIND=0|", outline.collect(), true);
         r.common.net = Some(net);
         doc.primitives.regions.push(r);
         converted(&doc)
@@ -1168,5 +1177,85 @@ mod tests {
         let why = reasons(&report, "pcb.footprint_region_dropped");
         assert_eq!(why, [crate::outline_loops::OVERLAPS]);
         assert!(split_pieces(&report).is_empty());
+    }
+
+    /// The copper drawings' placed area, mm².
+    fn drawn_area(board: &PcbBoard) -> f64 {
+        let fp = &board.footprints[0];
+        let copper = fp.graphics.iter().filter(|g| g.layer.ends_with("Copper"));
+        copper.map(|g| area_mm2(&placed(fp, g))).sum()
+    }
+
+    /// #63: a figure eight whose waist is a corner the outline passes twice
+    /// is its two lobes too.
+    #[test]
+    fn a_figure_eight_with_a_corner_waist_is_both_its_lobes() {
+        let eight = [
+            (-10.0, -10.0),
+            (0.0, 0.0),
+            (10.0, -10.0),
+            (10.0, 10.0),
+            (0.0, 0.0),
+            (-10.0, 10.0),
+        ];
+        let (board, report) = self_crossing(4, &eight);
+        assert_eq!(copper_drawings(&board), 2);
+        assert!(board.zones.is_empty());
+        no_loss(&report, "waist");
+        assert_eq!(split_pieces(&report), [(2, 0)]);
+        let want = 200.0 * MM_PER_MIL * MM_PER_MIL;
+        assert!((drawn_area(&board) - want).abs() < 1e-9);
+    }
+
+    /// #63: each lobe takes the net rule on its own: one over the pad is a
+    /// drawing, one beside it, on the pad's net but touching no pad, board
+    /// copper said with why.
+    #[test]
+    fn a_lobe_off_the_pad_is_board_copper() {
+        let eight = [(5.0, -10.0), (25.0, 10.0), (25.0, -10.0), (5.0, 10.0)];
+        let (board, report) = self_crossing(4, &eight);
+        assert_eq!(copper_drawings(&board), 1);
+        assert_eq!(board.zones.len(), 1);
+        let why = reasons(&report, "pcb.footprint_region_zone");
+        assert_eq!(why, ["it touches no pad of its footprint"]);
+    }
+
+    /// #63: on a turned and on a mirrored footprint each lobe is tested on
+    /// its source corners and drawn on its board ones: both lobes over the
+    /// pad are drawings of the source's area.
+    #[test]
+    fn the_lobes_of_a_turned_or_mirrored_footprint_keep_their_corners() {
+        for side in [
+            (Layer::TOP, 90.0),
+            (Layer::BOTTOM, 0.0),
+            (Layer::BOTTOM, 270.0),
+        ] {
+            let (board, report) = self_crossing_on(side, 4, &EIGHT);
+            assert_eq!(copper_drawings(&board), 2, "{side:?}");
+            assert!(board.zones.is_empty(), "{side:?}");
+            no_loss(&report, &format!("{side:?}"));
+            let want = 200.0 * MM_PER_MIL * MM_PER_MIL;
+            assert!((drawn_area(&board) - want).abs() < 1e-9, "{side:?}");
+        }
+    }
+
+    /// #63: an outline whose edges run along each other runs back along
+    /// itself: dropped, as not a simple polygon.
+    #[test]
+    fn footprint_copper_running_back_along_itself_is_dropped() {
+        let back = [
+            (-15.0, -5.0),
+            (15.0, -5.0),
+            (15.0, 5.0),
+            (5.0, 5.0),
+            (5.0, -5.0),
+            (-5.0, -5.0),
+            (-5.0, 5.0),
+            (-15.0, 5.0),
+        ];
+        let (board, report) = self_crossing(4, &back);
+        assert_eq!(copper_drawings(&board), 0);
+        let why = reasons(&report, "pcb.footprint_region_dropped");
+        assert_eq!(why, [crate::outline_loops::NOT_SIMPLE]);
     }
 }

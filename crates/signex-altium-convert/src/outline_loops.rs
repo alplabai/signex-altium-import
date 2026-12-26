@@ -1,212 +1,339 @@
 //! A footprint copper outline that is not a simple polygon, as simple
-//! loops (#63). Corners closer than [`GRID_MIL`], and corners on the line
-//! through their neighbours (a zero-width spike included), are dropped
-//! first: that changes the copper by less than the board stores. What
-//! still crosses itself is cut at each crossing into loops. Loops that
-//! only meet at their crossings (a figure eight) are the same copper under
-//! any fill rule, so each becomes copper of its own. Loops that share area
-//! would need the source's fill rule, which is not known: the outline is
-//! not kept (Open, `docs/CONVERSION.md`).
+//! loops (#63). All geometry is on the board points as stored (whole nm):
+//! corners stored as one point are one, and corners on the line through
+//! their neighbours, a zero-width spike included, are dropped first, which
+//! changes the copper by less than the board stores. What still crosses or
+//! touches itself is cut at each crossing and each contact into loops.
+//! Where no part of the outline is wound twice the fill rules agree, so
+//! each loop becomes copper of its own; where one is (an outline curling
+//! over itself), which part the source fills is not known and the outline
+//! is not kept (Open, `docs/CONVERSION.md`).
 
 use altium_format::sch::Pt;
+use signex_types::format::mm_as_stored_nm;
 use signex_types::pcb::Point;
 use signex_types::pcb_pad_shape::outline_fault;
 
-/// Mils: corners closer than this are one, and a corner this near the line
-/// through its neighbours is on it. Far below what the board stores.
-const GRID_MIL: f64 = 0.0001;
+/// Nanometres: a corner this near an edge, or an edge this near another,
+/// touches it.
+const TOUCH_NM: f64 = 0.5;
+
+/// Nanometres: a corner this near the line through its neighbours is on it.
+const ON_LINE_NM: f64 = 1.0;
+
+/// Nanometres: how far from a point the windings around it are read.
+const PROBE_NM: f64 = 1e-3;
 
 /// A corner in the source frame and on the board.
 pub(crate) type Corner = (Pt, Point);
 
-/// Why an outline is not kept: it does not come apart into simple loops.
+/// Why an outline is not kept: it does not come apart into simple loops,
+/// or runs back along itself.
 pub(crate) const NOT_SIMPLE: &str = "its copper outline is not a simple polygon";
 
-/// Why an outline is not kept: its loops share area.
+/// Why an outline is not kept: part of it is wound twice.
 pub(crate) const OVERLAPS: &str =
     "its copper outline crosses itself over its own area: which part the source fills is not known";
 
+type Xy = (f64, f64);
+
+/// A corner with its stored board point, and that point in nm from the
+/// outline's first corner.
+#[derive(Clone, Copy)]
+struct Node {
+    corner: Corner,
+    key: (i64, i64),
+    at: Xy,
+}
+
 /// The simple loops of the outline `source` (on the board, `world`, point
 /// for point), each without its closing corner, and how many corners were
-/// dropped as degenerate; `Err` with the reason it is not kept.
+/// dropped (repeated or on a line; not the closing copy of the first);
+/// `Err` with the reason it is not kept.
 pub(crate) fn simple_loops(
     source: &[Pt],
     world: &[Point],
 ) -> Result<(Vec<Vec<Corner>>, usize), &'static str> {
-    let mut corners: Vec<Corner> = source.iter().copied().zip(world.iter().copied()).collect();
-    corners.dedup_by(|a, b| same(a.0, b.0));
-    while corners.len() > 1 && same(corners[0].0, corners[corners.len() - 1].0) {
-        corners.pop();
+    let mut nodes = Vec::with_capacity(source.len());
+    for (s, w) in source.iter().zip(world) {
+        nodes.push(node((*s, *w))?);
     }
-    if simple(&corners) {
-        return Ok((vec![corners], 0));
+    if nodes.len() > 1 && nodes[0].key == nodes[nodes.len() - 1].key {
+        nodes.pop();
     }
-    let before = corners.len();
-    let corners = cleaned(corners);
-    let dropped = before - corners.len();
-    if simple(&corners) {
-        return Ok((vec![corners], dropped));
+    let before = nodes.len();
+    nodes.dedup_by(|a, b| a.key == b.key);
+    while nodes.len() > 1 && nodes[0].key == nodes[nodes.len() - 1].key {
+        nodes.pop();
     }
-    let loops = split(&corners)?;
-    if !loops.iter().all(|l| simple(l)) {
+    let origin = nodes.first().map_or((0, 0), |n| n.key);
+    for n in &mut nodes {
+        n.at = ((n.key.0 - origin.0) as f64, (n.key.1 - origin.1) as f64);
+    }
+    if !simple(&nodes) {
+        nodes = cleaned(nodes);
+    }
+    let dropped = before - nodes.len();
+    if nodes.len() < 3 {
         return Err(NOT_SIMPLE);
     }
-    if overlapping(&loops) {
-        return Err(OVERLAPS);
+    let loops = if simple(&nodes) {
+        vec![nodes]
+    } else {
+        split(&nodes)?
+    };
+    let corners = |l: Vec<Node>| -> Vec<Corner> { l.into_iter().map(|n| n.corner).collect() };
+    Ok((loops.into_iter().map(corners).collect(), dropped))
+}
+
+fn node(corner: Corner) -> Result<Node, &'static str> {
+    let w = corner.1;
+    match (mm_as_stored_nm(w.x), mm_as_stored_nm(w.y)) {
+        (Some(x), Some(y)) => Ok(Node {
+            corner,
+            key: (x, y),
+            at: (0.0, 0.0),
+        }),
+        _ => Err(NOT_SIMPLE),
     }
-    Ok((loops, dropped))
 }
 
-fn same(a: Pt, b: Pt) -> bool {
-    (a.x - b.x).hypot(a.y - b.y) < GRID_MIL
-}
-
-fn simple(corners: &[Corner]) -> bool {
-    let ring: Vec<Point> = corners.iter().map(|c| c.1).collect();
+fn simple(nodes: &[Node]) -> bool {
+    let ring: Vec<Point> = nodes.iter().map(|n| n.corner.1).collect();
     ring.len() >= 3 && outline_fault(&ring).is_none()
 }
 
-/// How far `c` is from the line through `a` and `b` (from `a` when they
-/// are one point).
-fn off_line(c: Pt, a: Pt, b: Pt) -> f64 {
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let len = dx.hypot(dy);
-    if len < GRID_MIL {
-        return (c.x - a.x).hypot(c.y - a.y);
-    }
-    ((c.x - a.x) * dy - (c.y - a.y) * dx).abs() / len
+fn sub(a: Xy, b: Xy) -> Xy {
+    (a.0 - b.0, a.1 - b.1)
 }
 
-/// `corners` without repeated corners and corners on the line through
-/// their neighbours, until none is left to drop.
-fn cleaned(mut corners: Vec<Corner>) -> Vec<Corner> {
+fn cross(a: Xy, b: Xy) -> f64 {
+    a.0 * b.1 - a.1 * b.0
+}
+
+fn dot(a: Xy, b: Xy) -> f64 {
+    a.0 * b.0 + a.1 * b.1
+}
+
+fn length(a: Xy) -> f64 {
+    a.0.hypot(a.1)
+}
+
+/// How far `c` is from the line through `a` and `b`, two points apart.
+fn off_line(c: Xy, a: Xy, b: Xy) -> f64 {
+    cross(sub(b, a), sub(c, a)).abs() / length(sub(b, a))
+}
+
+/// `nodes` without corners on the line through their neighbours (a spike's
+/// tip, whose neighbours are one point, included) and the repeats that
+/// leaves, until none is left to drop.
+fn cleaned(mut nodes: Vec<Node>) -> Vec<Node> {
     loop {
-        let n = corners.len();
+        let n = nodes.len();
         if n < 3 {
-            return corners;
+            return nodes;
         }
         let drop = (0..n).find(|&i| {
-            let (prev, next) = (corners[(i + n - 1) % n].0, corners[(i + 1) % n].0);
-            same(corners[i].0, next) || off_line(corners[i].0, prev, next) < GRID_MIL
+            let (prev, next) = (nodes[(i + n - 1) % n], nodes[(i + 1) % n]);
+            prev.key == next.key
+                || nodes[i].key == next.key
+                || off_line(nodes[i].at, prev.at, next.at) < ON_LINE_NM
         });
         match drop {
             Some(i) => {
-                corners.remove(i);
+                nodes.remove(i);
             }
-            None => return corners,
+            None => return nodes,
         }
     }
 }
 
-/// Where the edges `a`..`b` and `c`..`d` cross inside both: the share of
-/// the way along the first.
-fn crossing(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<f64> {
-    let (rx, ry) = (b.x - a.x, b.y - a.y);
-    let (sx, sy) = (d.x - c.x, d.y - c.y);
-    let den = rx * sy - ry * sx;
-    if den.abs() < f64::EPSILON {
-        return None;
+/// How two edges meet away from their corners.
+enum Meeting {
+    /// Their middles cross: the share of the way along each.
+    At(f64, f64),
+    /// They run along each other.
+    Along,
+    None,
+}
+
+/// How the edges `a`..`b` and `c`..`d` meet, from one solve.
+fn crossing(a: Xy, b: Xy, c: Xy, d: Xy) -> Meeting {
+    let (r, s) = (sub(b, a), sub(d, c));
+    let (lr, ls) = (length(r), length(s));
+    let den = cross(r, s);
+    if den.abs() <= 1e-12 * lr * ls {
+        let (tc, td) = (dot(sub(c, a), r) / lr, dot(sub(d, a), r) / lr);
+        let overlap = lr.min(tc.max(td)) - 0.0_f64.max(tc.min(td));
+        let along = off_line(c, a, b) < TOUCH_NM && overlap > TOUCH_NM;
+        return if along { Meeting::Along } else { Meeting::None };
     }
-    let t = ((c.x - a.x) * sy - (c.y - a.y) * sx) / den;
-    let u = ((c.x - a.x) * ry - (c.y - a.y) * rx) / den;
-    let inside = |v: f64| v > 1e-9 && v < 1.0 - 1e-9;
-    (inside(t) && inside(u)).then_some(t)
+    let (t, u) = (cross(sub(c, a), s) / den, cross(sub(c, a), r) / den);
+    let middle = |v: f64, len: f64| v * len > TOUCH_NM && (1.0 - v) * len > TOUCH_NM;
+    if middle(t, lr) && middle(u, ls) {
+        Meeting::At(t, u)
+    } else {
+        Meeting::None
+    }
 }
 
-fn lerp(a: Corner, b: Corner, t: f64) -> Corner {
-    let src = Pt::new(a.0.x + (b.0.x - a.0.x) * t, a.0.y + (b.0.y - a.0.y) * t);
-    let world = Point::new(a.1.x + (b.1.x - a.1.x) * t, a.1.y + (b.1.y - a.1.y) * t);
-    (src, world)
+/// Where corner `c` lies on the middle of edge `a`..`b`: the share of the
+/// way along it.
+fn on_middle(c: Xy, a: Xy, b: Xy) -> Option<f64> {
+    let r = sub(b, a);
+    let len = length(r);
+    let t = dot(sub(c, a), r) / (len * len);
+    let middle = t * len > TOUCH_NM && (1.0 - t) * len > TOUCH_NM;
+    (middle && off_line(c, a, b) < TOUCH_NM).then_some(t)
 }
 
-/// `corners` cut at each crossing of two of its edges into loops: the
-/// ring is walked once, each crossing a corner it passes twice, and the
-/// stretch between the two passes is a loop.
-fn split(corners: &[Corner]) -> Result<Vec<Vec<Corner>>, &'static str> {
-    let n = corners.len();
-    let edge = |i: usize| (corners[i], corners[(i + 1) % n]);
-    // The crossings on each edge: share along it, and the crossing's place.
-    let mut on_edge: Vec<Vec<(f64, usize)>> = vec![Vec::new(); n];
-    let mut points: Vec<Corner> = Vec::new();
-    for i in 0..n {
-        for j in i + 2..n {
-            if i == 0 && j == n - 1 {
+fn lerp(a: Node, b: Node, t: f64) -> Result<Node, &'static str> {
+    let ((sa, wa), (sb, wb)) = (a.corner, b.corner);
+    let src = Pt::new(sa.x + (sb.x - sa.x) * t, sa.y + (sb.y - sa.y) * t);
+    let world = Point::new(wa.x + (wb.x - wa.x) * t, wa.y + (wb.y - wa.y) * t);
+    let mut out = node((src, world))?;
+    out.at = (
+        a.at.0 + (b.at.0 - a.at.0) * t,
+        a.at.1 + (b.at.1 - a.at.1) * t,
+    );
+    Ok(out)
+}
+
+/// The ring of `nodes` with every point it passes twice in its place, by
+/// number: corners at one point share one; a corner on another edge's
+/// middle is on that edge too; two crossing middles get one of their own.
+fn ring(nodes: &[Node]) -> Result<Vec<(Node, usize)>, &'static str> {
+    let n = nodes.len();
+    let id: Vec<usize> = (0..n)
+        .map(|k| (0..k).find(|&i| nodes[i].key == nodes[k].key).unwrap_or(k))
+        .collect();
+    let mut on_edge: Vec<Vec<(f64, Node, usize)>> = vec![Vec::new(); n];
+    let mut fresh = n;
+    for j in 0..n {
+        let (a, b) = (nodes[j], nodes[(j + 1) % n]);
+        for (k, c) in nodes.iter().enumerate() {
+            if c.key == a.key || c.key == b.key {
                 continue;
             }
-            let ((a, b), (c, d)) = (edge(i), edge(j));
-            let Some(t) = crossing(a.0, b.0, c.0, d.0) else {
-                continue;
-            };
-            let u = crossing(c.0, d.0, a.0, b.0).ok_or(NOT_SIMPLE)?;
-            on_edge[i].push((t, points.len()));
-            on_edge[j].push((u, points.len()));
-            points.push(lerp(a, b, t));
+            if let Some(t) = on_middle(c.at, a.at, b.at) {
+                on_edge[j].push((t, *c, id[k]));
+            }
+        }
+        for i in (0..j).filter(|&i| i + 1 != j && !(i == 0 && j == n - 1)) {
+            let (c, d) = (nodes[i], nodes[i + 1]);
+            match crossing(c.at, d.at, a.at, b.at) {
+                Meeting::Along => return Err(NOT_SIMPLE),
+                Meeting::At(t, u) => {
+                    let x = lerp(c, d, t)?;
+                    on_edge[i].push((t, x, fresh));
+                    on_edge[j].push((u, x, fresh));
+                    fresh += 1;
+                }
+                Meeting::None => {}
+            }
         }
     }
-    // The ring with each crossing in its place, crossings by number.
-    let mut ring: Vec<(Corner, Option<usize>)> = Vec::new();
-    for (i, crossings) in on_edge.iter_mut().enumerate() {
-        ring.push((corners[i], None));
-        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-        ring.extend(crossings.iter().map(|&(_, k)| (points[k], Some(k))));
+    let mut out: Vec<(Node, usize)> = Vec::new();
+    for (j, mut points) in on_edge.into_iter().enumerate() {
+        out.push((nodes[j], id[j]));
+        points.sort_by(|p, q| p.0.total_cmp(&q.0));
+        out.extend(points.into_iter().map(|(_, x, k)| (x, k)));
     }
-    let mut loops = Vec::new();
-    let mut stack: Vec<(Corner, Option<usize>)> = Vec::new();
-    for node in ring {
-        let again = node
-            .1
-            .and_then(|k| stack.iter().position(|s| s.1 == Some(k)));
-        match again {
+    out.dedup_by_key(|p| p.1);
+    Ok(out)
+}
+
+/// `nodes` cut into loops at every point the ring passes twice; `Err`
+/// where part of it is wound twice, or the loops are not simple copper.
+fn split(nodes: &[Node]) -> Result<Vec<Vec<Node>>, &'static str> {
+    let mut passes = ring(nodes)?;
+    let outline: Vec<Xy> = nodes.iter().map(|n| n.at).collect();
+    let twice = |id: usize| passes.iter().filter(|p| p.1 == id).count() > 1;
+    let shared: Vec<Xy> = (passes.iter())
+        .filter(|p| twice(p.1))
+        .map(|p| p.0.at)
+        .collect();
+    if shared.iter().any(|&x| wound_twice_around(x, &outline)) {
+        return Err(OVERLAPS);
+    }
+    // Walk from a point passed once, so no loop is cut at the walk's start.
+    let start = (0..passes.len())
+        .find(|&i| !twice(passes[i].1))
+        .ok_or(NOT_SIMPLE)?;
+    passes.rotate_left(start);
+    let mut loops: Vec<Vec<Node>> = Vec::new();
+    let mut stack: Vec<(Node, usize)> = Vec::new();
+    for (node, id) in passes {
+        match stack.iter().position(|s| s.1 == id) {
             Some(at) => {
                 let mut l = vec![stack[at].0];
                 l.extend(stack.drain(at + 1..).map(|s| s.0));
                 loops.push(l);
             }
-            None => stack.push(node),
+            None => stack.push((node, id)),
         }
     }
     loops.push(stack.into_iter().map(|s| s.0).collect());
-    Ok(loops)
+    if loops_are_copper(&loops, &outline) {
+        Ok(loops)
+    } else {
+        Err(NOT_SIMPLE)
+    }
 }
 
-/// Whether `p` lies inside `ring` (source frame), not on its boundary.
-fn inside(p: Pt, ring: &[Corner]) -> bool {
+/// How many times `ring` winds around `p`.
+fn winding(p: Xy, ring: &[Xy]) -> i32 {
     let n = ring.len();
-    let mut odd = false;
+    let mut w = 0;
     for i in 0..n {
-        let (a, b) = (ring[i].0, ring[(i + 1) % n].0);
-        let within = |v: f64, l: f64, h: f64| v >= l.min(h) - GRID_MIL && v <= l.max(h) + GRID_MIL;
-        let on_edge =
-            off_line(p, a, b) < GRID_MIL && within(p.x, a.x, b.x) && within(p.y, a.y, b.y);
-        if on_edge {
-            return false;
-        }
-        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) {
-            odd = !odd;
+        let (a, b) = (ring[i], ring[(i + 1) % n]);
+        let left = cross(sub(b, a), sub(p, a));
+        if a.1 <= p.1 && b.1 > p.1 && left > 0.0 {
+            w += 1;
+        } else if a.1 > p.1 && b.1 <= p.1 && left < 0.0 {
+            w -= 1;
         }
     }
-    odd
+    w
 }
 
-/// Whether two of `loops` share area. Their edges meet only at the
-/// crossings they were cut at, so two that share area lie one in the
-/// other: a corner or an edge's middle of one is inside the other.
-fn overlapping(loops: &[Vec<Corner>]) -> bool {
-    let probes = |l: &[Corner]| -> Vec<Pt> {
-        let n = l.len();
-        let mids = (0..n).map(|i| {
-            let (a, b) = (l[i].0, l[(i + 1) % n].0);
-            Pt::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
-        });
-        l.iter().map(|c| c.0).chain(mids).collect()
-    };
-    loops.iter().enumerate().any(|(i, a)| {
-        let points = probes(a);
-        let others = loops.iter().enumerate().filter(|(j, _)| *j != i);
-        others
-            .map(|(_, b)| b)
-            .any(|b| points.iter().any(|p| inside(*p, b)))
+/// Whether the outline winds twice or more around a point next to `x`.
+fn wound_twice_around(x: Xy, outline: &[Xy]) -> bool {
+    (0..8).any(|k| {
+        let angle = 0.3 + f64::from(k) * std::f64::consts::FRAC_PI_4;
+        let p = (x.0 + PROBE_NM * angle.cos(), x.1 + PROBE_NM * angle.sin());
+        winding(p, outline).abs() > 1
     })
+}
+
+/// A point just inside `l`, by the middle of its longest edge.
+fn probe(l: &[Node]) -> Xy {
+    let n = l.len();
+    let edges = (0..n).map(|i| (l[i].at, l[(i + 1) % n].at));
+    let twice_area: f64 = edges.clone().map(|(a, b)| cross(a, b)).sum();
+    let (a, b) = edges
+        .max_by(|p, q| length(sub(p.1, p.0)).total_cmp(&length(sub(q.1, q.0))))
+        .unwrap_or_default();
+    let (r, len) = (sub(b, a), length(sub(b, a)).max(f64::MIN_POSITIVE));
+    let side = twice_area.signum() * PROBE_NM / len;
+    (
+        (a.0 + b.0) / 2.0 - r.1 * side,
+        (a.1 + b.1) / 2.0 + r.0 * side,
+    )
+}
+
+/// Whether `loops` are the outline's copper as they are: each simple and
+/// wound once inside, none inside another.
+fn loops_are_copper(loops: &[Vec<Node>], outline: &[Xy]) -> bool {
+    let probes: Vec<Xy> = loops.iter().map(|l| probe(l)).collect();
+    let rings: Vec<Vec<Xy>> = (loops.iter())
+        .map(|l| l.iter().map(|n| n.at).collect())
+        .collect();
+    let each = (loops.iter().zip(&probes))
+        .all(|(l, &p)| l.len() >= 3 && simple(l) && winding(p, outline).abs() == 1);
+    let nested = (0..loops.len())
+        .any(|i| (0..loops.len()).any(|j| i != j && winding(probes[i], &rings[j]) != 0));
+    each && !nested
 }
 
 #[cfg(test)]
@@ -221,6 +348,11 @@ mod tests {
         (src, world)
     }
 
+    fn loops(xy: &[(f64, f64)]) -> Result<(Vec<Vec<Corner>>, usize), &'static str> {
+        let (s, w) = corners(xy);
+        simple_loops(&s, &w)
+    }
+
     fn area(l: &[Corner]) -> f64 {
         let n = l.len();
         let twice: f64 = (0..n)
@@ -229,26 +361,71 @@ mod tests {
         twice.abs() / 2.0
     }
 
+    fn areas(xy: &[(f64, f64)]) -> Vec<f64> {
+        let (found, _) = loops(xy).unwrap();
+        found.iter().map(|l| area(l)).collect()
+    }
+
+    fn near(got: &[f64], want: &[f64]) -> bool {
+        let mut got = got.to_vec();
+        got.sort_by(f64::total_cmp);
+        got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6)
+    }
+
     #[test]
     fn a_simple_outline_is_one_loop_as_it_is() {
-        let (s, w) = corners(&[(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (5.0, 5.0), (0.0, 5.0)]);
-        let (loops, dropped) = simple_loops(&s, &w).unwrap();
-        assert_eq!((loops.len(), loops[0].len(), dropped), (1, 5, 0));
+        let found = loops(&[(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (5.0, 5.0), (0.0, 5.0)]);
+        let (l, dropped) = found.unwrap();
+        assert_eq!((l.len(), l[0].len(), dropped), (1, 5, 0));
     }
 
     #[test]
     fn a_figure_eight_is_two_loops_covering_both_lobes() {
-        let (s, w) = corners(&[(0.0, 0.0), (20.0, 20.0), (20.0, 0.0), (0.0, 20.0)]);
-        let (loops, _) = simple_loops(&s, &w).unwrap();
-        assert_eq!(loops.len(), 2);
+        let eight = [(0.0, 0.0), (20.0, 20.0), (20.0, 0.0), (0.0, 20.0)];
         // Both lobes: two triangles of 100 each.
-        let areas: Vec<f64> = loops.iter().map(|l| area(l)).collect();
-        assert!(areas.iter().all(|a| (a - 100.0).abs() < 1e-9), "{areas:?}");
+        assert!(near(&areas(&eight), &[100.0, 100.0]));
+    }
+
+    /// The waist of the eight is a corner the outline passes twice.
+    #[test]
+    fn a_figure_eight_whose_waist_is_a_corner_is_two_loops() {
+        let eight = [
+            (0.0, 0.0),
+            (10.0, 10.0),
+            (20.0, 0.0),
+            (20.0, 20.0),
+            (10.0, 10.0),
+            (0.0, 20.0),
+        ];
+        assert!(near(&areas(&eight), &[100.0, 100.0]));
+        // The waist as the outline's first corner too.
+        let first = [
+            (10.0, 10.0),
+            (20.0, 0.0),
+            (20.0, 20.0),
+            (10.0, 10.0),
+            (0.0, 20.0),
+            (0.0, 0.0),
+        ];
+        assert!(near(&areas(&first), &[100.0, 100.0]));
     }
 
     #[test]
-    fn a_zero_width_spike_and_repeated_corners_are_dropped() {
-        let (s, w) = corners(&[
+    fn three_lobes_in_a_chain_are_three_loops() {
+        let chain = [
+            (0.0, 0.0),
+            (10.0, 10.0),
+            (20.0, 0.0),
+            (20.0, 10.0),
+            (10.0, 0.0),
+            (0.0, 10.0),
+        ];
+        assert!(near(&areas(&chain), &[25.0, 25.0, 50.0]));
+    }
+
+    #[test]
+    fn a_spike_along_its_edge_and_a_repeated_corner_are_dropped() {
+        let spiked = [
             (0.0, 0.0),
             (10.0, 0.0),
             (10.0, 0.0),
@@ -256,18 +433,42 @@ mod tests {
             (10.0, 8.0),
             (10.0, 5.0),
             (0.0, 5.0),
-        ]);
-        let (loops, dropped) = simple_loops(&s, &w).unwrap();
-        assert_eq!(loops.len(), 1);
-        assert_eq!(loops[0].len(), 4);
-        assert_eq!(dropped, 2);
-        assert!((area(&loops[0]) - 50.0).abs() < 1e-9);
+        ];
+        let (found, dropped) = loops(&spiked).unwrap();
+        assert_eq!((found.len(), found[0].len(), dropped), (1, 4, 3));
+        assert!((area(&found[0]) - 50.0).abs() < 1e-9);
+    }
+
+    /// A spike off its edges, at a corner and from an edge's middle.
+    #[test]
+    fn an_angled_spike_is_dropped() {
+        let at_corner = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 5.0),
+            (14.0, 9.0),
+            (10.0, 5.0),
+            (0.0, 5.0),
+        ];
+        let (found, dropped) = loops(&at_corner).unwrap();
+        assert_eq!((found.len(), found[0].len(), dropped), (1, 4, 2));
+        let mid_edge = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 5.0),
+            (5.0, 5.0),
+            (8.0, 9.0),
+            (5.0, 5.0),
+            (0.0, 5.0),
+        ];
+        let (found, dropped) = loops(&mid_edge).unwrap();
+        assert_eq!((found.len(), found[0].len(), dropped), (1, 4, 3));
+        assert!((area(&found[0]) - 50.0).abs() < 1e-9);
     }
 
     #[test]
-    fn loops_that_share_area_are_not_kept() {
-        // A curl: the path turns inside itself, a square in the rest.
-        let (s, w) = corners(&[
+    fn a_curl_over_itself_is_not_kept() {
+        let curl = [
             (0.0, 0.0),
             (30.0, 0.0),
             (30.0, 30.0),
@@ -276,7 +477,66 @@ mod tests {
             (20.0, 10.0),
             (20.0, 40.0),
             (0.0, 40.0),
-        ]);
-        assert_eq!(simple_loops(&s, &w).map(|r| r.0.len()), Err(OVERLAPS));
+        ];
+        assert_eq!(loops(&curl).map(|r| r.0.len()), Err(OVERLAPS));
+    }
+
+    /// A five-pointed star drawn in one stroke winds its middle twice.
+    #[test]
+    fn a_pentagram_is_not_kept() {
+        let star = [
+            (0.0, 100.0),
+            (-58.8, -80.9),
+            (95.1, 30.9),
+            (-95.1, 30.9),
+            (58.8, -80.9),
+        ];
+        assert_eq!(loops(&star).map(|r| r.0.len()), Err(OVERLAPS));
+    }
+
+    /// Two edges that run along each other: the outline runs back along
+    /// itself.
+    #[test]
+    fn an_outline_running_back_along_itself_is_not_kept() {
+        let back = [
+            (0.0, 0.0),
+            (30.0, 0.0),
+            (30.0, 10.0),
+            (20.0, 10.0),
+            (20.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ];
+        assert_eq!(loops(&back).map(|r| r.0.len()), Err(NOT_SIMPLE));
+    }
+
+    #[test]
+    fn too_few_or_collinear_corners_are_not_kept() {
+        let cases: [&[(f64, f64)]; 4] = [
+            &[],
+            &[(1.0, 1.0)],
+            &[(0.0, 0.0), (5.0, 0.0)],
+            &[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (3.0, 0.0)],
+        ];
+        for xy in cases {
+            assert_eq!(loops(xy).map(|r| r.0.len()), Err(NOT_SIMPLE), "{xy:?}");
+        }
+    }
+
+    /// Corners one stored nm apart are one corner, and an outline simple
+    /// once they are says how many it lost.
+    #[test]
+    fn corners_stored_as_one_point_are_one() {
+        let close = 0.00001; // 0.254 nm
+        let xy = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0 + close, 0.0),
+            (10.0, 5.0),
+            (0.0, 5.0),
+        ];
+        let (found, dropped) = loops(&xy).unwrap();
+        assert_eq!((found.len(), found[0].len(), dropped), (1, 4, 1));
     }
 }
