@@ -52,8 +52,8 @@ pub(crate) fn needed(doc: &SchDoc) -> Vec<Join> {
         // The segments `p` lies strictly inside: a segment that ends at `p`,
         // as a bend point's own do, is joined there already.
         let inside = |s: &Segment| !near(s.0, p) && !near(s.1, p);
-        let through: Vec<Segment> = index.at(p).into_iter().map(|i| pieces[i]).collect();
-        let through: Vec<Segment> = through.into_iter().filter(inside).collect();
+        let through = index.at(p).into_iter().map(|i| pieces[i]);
+        let through: Vec<Segment> = through.filter(inside).collect();
         if !through.is_empty() {
             found.push((p, what, directions(through)));
         }

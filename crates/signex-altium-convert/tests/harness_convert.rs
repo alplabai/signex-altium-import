@@ -260,6 +260,16 @@ fn nets(sheet: &SchematicSheet) -> Vec<Vec<String>> {
         let ends = [w.start, w.end].map(|p| format!("at {:?}", key(p)));
         groups.push(ends.into_iter().collect());
     }
+    // A junction joins every wire it lies on.
+    for j in &sheet.junctions {
+        let mut group = std::collections::BTreeSet::from([format!("at {:?}", key(j.position))]);
+        for w in &sheet.wires {
+            if on(j.position, w.start, w.end) {
+                group.insert(format!("at {:?}", key(w.start)));
+            }
+        }
+        groups.push(group);
+    }
     for l in &sheet.labels {
         let name = match l.label_type {
             LabelType::Net | LabelType::Global => format!("name {}", l.text),
@@ -343,14 +353,13 @@ fn a_label_of_the_same_name_becomes_the_global_one() {
 
 #[test]
 fn a_label_stays_off_wires_and_parts_at_the_far_end() {
-    // A's wire ends on another wire (a T, which gets a junction, #28), B's
-    // on a port: neither end is free.
+    // A's wire ends on a power port, B's on a port: neither end is free.
     let sheet = doc(
         &[
             PORT,
             SIGNAL_A,
             SIGNAL_B,
-            "|RECORD=27|LocationCount=2|X1=80|Y1=520|X2=80|Y2=490|",
+            "|RECORD=17|Text=VCC|Location.X=80|Location.Y=495|",
             "|RECORD=18|Name=X|Location.X=30|Location.Y=485|Width=50|",
         ],
         &[&RIGHT[..], &[WIRE]].concat(),
@@ -362,6 +371,30 @@ fn a_label_stays_off_wires_and_parts_at_the_far_end() {
         // Outwards: the connector and the entry's name are to the right.
         assert_eq!(l.rotation, 180.0);
     }
+    let want = nets_with_labels_at_entries(&sheet, [("A", "P.A"), ("B", "P.B")]);
+    assert_eq!(nets(&out), want);
+}
+
+/// #28: A's wire ends on the middle of an upright wire, so a junction joins
+/// them, and the signal's label goes to the loose end of the joined net.
+#[test]
+fn a_signal_joined_through_an_added_junction_takes_the_joined_nets_loose_end() {
+    let sheet = doc(
+        &[
+            PORT,
+            SIGNAL_A,
+            SIGNAL_B,
+            "|RECORD=27|LocationCount=2|X1=80|Y1=520|X2=80|Y2=490|",
+            "|RECORD=18|Name=X|Location.X=30|Location.Y=485|Width=50|",
+        ],
+        &[&RIGHT[..], &[WIRE]].concat(),
+    );
+    let (out, report) = run(&sheet, &flat());
+    let codes = codes(&report);
+    let added = codes.iter().filter(|c| **c == "sch.junction_added");
+    assert_eq!(added.count(), 1);
+    let l = out.labels.iter().find(|l| l.text == "P.A").unwrap();
+    same(l.position, at(800.0, 4900.0));
     let want = nets_with_labels_at_entries(&sheet, [("A", "P.A"), ("B", "P.B")]);
     assert_eq!(nets(&out), want);
 }

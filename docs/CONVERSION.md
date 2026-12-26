@@ -901,7 +901,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
 | `sch.harness_bus_dropped` | dropped | A bus on a harness connector's entry is drawn but not joined to the entry (detail `harness`, `entry`) |
 | `sch.harness_entry_side` | dropped | A connector's entry touches nothing and a wire ends straight across the connector; the entry's side may be read wrongly (detail `harness`, `entry`, `side`) |
-| `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction; the entry is joined to none of them, only to another wire that ends there (detail `harness`, `entry`, `wire_ends`: whether one does, and the place `x`, `y` in mm) |
+| `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction, and none ends there; the entry is joined to none of them (detail `harness`, `entry`, `wire_ends`: false since a wire that ends there gets a junction, #28, and the place `x`, `y` in mm) |
 | `sch.harness_line_over_entry` | dropped | A line of another harness runs over a connector's entry; Signex joins the two, the source does not (detail `harness`, `entry`, `line`: the line's type) |
 | `sch.harness_entry_renamed` | approximated | A connector's entry got another name, since Signex would join it to another harness signal (detail `harness`, `entry`, `written`) |
 | `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |

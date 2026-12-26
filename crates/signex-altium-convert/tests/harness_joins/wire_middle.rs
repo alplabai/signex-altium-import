@@ -174,10 +174,11 @@ fn wires_end_to_end_get_none() {
 
 #[test]
 fn an_entry_at_a_tee_gets_one_junction_and_no_crossing_report() {
-    // Entry A at (1000, 4950): a wire runs through it, another ends there.
+    // Entry A at (1000, 4950): a wire runs through it, another ends there,
+    // going up, away from entry B at (1000, 4850), which it would cross.
     let through = "|RECORD=27|LocationCount=2|X1=80|Y1=495|X2=120|Y2=495|";
-    let down = "|RECORD=27|LocationCount=2|X1=100|Y1=495|X2=100|Y2=470|";
-    let d = doc(&[PORT, through, down], &with_connector(&[]));
+    let up = "|RECORD=27|LocationCount=2|X1=100|Y1=495|X2=100|Y2=520|";
+    let d = doc(&[PORT, through, up], &with_connector(&[]));
     let (out, report) = run(&d, &flat());
     assert_eq!(dots(&out), [at(1000.0, 4950.0).um_key()]);
     assert_eq!(added(&report).len(), 1);

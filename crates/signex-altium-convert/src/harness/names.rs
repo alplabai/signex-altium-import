@@ -55,8 +55,12 @@ struct NetLabels<'a> {
 
 impl<'a> NetLabels<'a> {
     fn new(doc: &'a SchDoc, bundles: &Bundles<'_>) -> Self {
-        // The source's nets: junctions written besides its own do not count.
-        let wiring = Wiring::new(doc, bundles, &[]);
+        // The junctions the sheet gets on the middle of wires (#28), so an
+        // entry is crossed here exactly where the written sheet has it so.
+        let added: Vec<Pt> = (crate::wire_joins::needed(doc).into_iter())
+            .map(|j| j.at)
+            .collect();
+        let wiring = Wiring::new(doc, bundles, &added);
         let net = wiring.source_nets(doc);
         let labels = doc.net_labels.iter().map(|l| (l.location, l.text.trim()));
         let labels: Vec<(Pt, &str)> = labels.filter(|(_, text)| !text.is_empty()).collect();
