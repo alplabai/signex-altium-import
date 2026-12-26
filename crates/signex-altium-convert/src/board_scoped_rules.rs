@@ -5,7 +5,7 @@
 //! value it saved from the rules, as before. Mapping:
 //! `docs/CONVERSION.md`, "Solder mask and paste expansion rules".
 
-use altium_format::pcb::PcbDoc;
+use altium_format::pcb::{Layer, PcbDoc};
 use altium_format::pcb_rules::{PASTE_MASK_EXPANSION, Rule, SOLDER_MASK_EXPANSION};
 use signex_types::pcb_pad_mask::{MaskKind, MaskValue};
 
@@ -199,12 +199,12 @@ pub(crate) fn report_chosen_fields(out: &CachedPads<'_>, report: &mut Report) {
             );
         }
         let bottom = rule.bottom_expansion_mils();
-        if bottom.is_some() && bottom != rule.expansion_mils() {
-            let with_bottom = |i: &usize| {
-                let p = &pads[*i];
-                p.hole > 0.0 || p.common.layer == Layer::BOTTOM
-            };
-            let count = covered.iter().copied().filter(|i| with_bottom(i)).count();
+        let with_bottom = |i: &usize| {
+            let p = &pads[*i];
+            p.hole > 0.0 || p.common.layer == Layer::BOTTOM
+        };
+        let count = covered.iter().filter(|i| with_bottom(i)).count();
+        if bottom.is_some() && bottom != rule.expansion_mils() && count > 0 {
             report.warn_detail(
                 "pcb.mask_rule_bottom_unheld",
                 format!(
@@ -270,7 +270,6 @@ pub(crate) fn take_paste_sizing(out: &mut CachedPads<'_>) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use altium_format::Params;
-    use altium_format::pcb::Layer;
     use altium_format::sch::Pt;
     use signex_types::pcb::PcbBoard;
 
@@ -401,6 +400,39 @@ mod tests {
 
     fn solder(board: &PcbBoard, k: usize) -> Option<MaskValue> {
         board.footprints[0].pads[k].mask.solder
+    }
+
+    /// At a priority tie, saved order decides, for the board as for each
+    /// pad: a narrow rule saved before the All rule at its priority makes
+    /// the board scoped, and the GND pad takes it.
+    #[test]
+    fn a_narrow_rule_saved_before_the_winner_at_its_priority_ranks_first() {
+        let doc = as_written(
+            SOLDER_MASK_EXPANSION,
+            &[
+                "|ENABLED=TRUE|SCOPE1EXPRESSION=InNet('GND')|PRIORITY=1|EXPANSION=1mil",
+                "|ENABLED=TRUE|SCOPE1EXPRESSION=All|PRIORITY=1|EXPANSION=4mil",
+            ],
+        );
+        let (board, _) = converted(&doc);
+        assert_eq!(solder(&board, 0), Some(MaskValue::Length { mm: mm(1.0) }));
+        assert_eq!(solder(&board, 1), None);
+    }
+
+    /// A narrow rule's separate bottom value is said only where it covers
+    /// a pad with bottom copper: here only top surface pads.
+    #[test]
+    fn a_narrow_bottom_value_over_top_pads_says_nothing() {
+        let doc = two_pads(
+            SOLDER_MASK_EXPANSION,
+            &[
+                "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=4mil",
+                "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil\
+                 |USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=2mil",
+            ],
+        );
+        let (_, report) = converted(&doc);
+        assert!(!codes(&report).contains(&"pcb.mask_rule_bottom_unheld"));
     }
 
     /// The board and the per-pad choice read ENABLED and PRIORITY one way:

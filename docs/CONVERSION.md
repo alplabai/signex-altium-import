@@ -695,8 +695,22 @@ requires parameters the part lacks, one `info` item lists them
   `pcb.mask_rule_scoped` now counts those pads, not the rules; the rules
   are counted by `pcb.mask_rule_narrower`. New codes:
   `pcb.mask_rule_narrower`, `pcb.rule_scope_chosen`,
-  `pcb.rule_scope_skipped`. The sample board's rules cover the whole
-  board, so its output does not change.
+  `pcb.rule_scope_skipped`; `pcb.mask_rule_tenting_unread`,
+  `pcb.paste_rule_field_unread` and `pcb.mask_rule_bottom_unheld` are
+  also said per narrower rule (`scoped_rule`). The sample board's rules
+  cover the whole board, so its output does not change.
+- Rule fields (#50), on every board: `ENABLED` reads `YES`/`NO` (any
+  case) as enabled/disabled (before, only `T`/`TRUE`/`1` read as
+  enabled, anything else as disabled), also for the saved-tenting and
+  paste-sizing checks; a real `PRIORITY` is truncated (2.9 is 2; before,
+  a non-integer ranked last); `RULEKIND` is compared trimmed. A
+  board-wide rule whose `PRIORITY` is missing, 0 or not a number is no
+  longer the board's rule: with no other, the board has none
+  (`pcb.mask_rule_none`), is scoped, and its pads keep their saved
+  values. A rule whose `ENABLED` does not read, ranked above the
+  board-wide rule (or with none), makes the board scoped, and the pads
+  that reach it keep their saved values (before, it was dropped as
+  disabled). At a priority tie, saved order decides.
 - Free pad regions (#48): a copper region in no component whose
   `PADINDEX` names a pad by record now becomes that pad's custom outline
   (before, it was board copper and the pad kept its placeholder shape);

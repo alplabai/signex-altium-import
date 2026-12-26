@@ -263,19 +263,28 @@ fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Repor
     let live: Vec<&Rule> = (of_kind.iter().copied())
         .filter(|r| r.enabled_value() != Some(false))
         .collect();
-    let winner = (live.iter())
-        .filter(|r| r.enabled() && r.priority_value().is_some() && r.is_board_wide())
-        .min_by_key(|r| r.priority());
+    // The first of the lowest priority, in saved order.
+    let winner_at = (live.iter().enumerate())
+        .filter(|(_, r)| r.enabled() && r.priority_value().is_some() && r.is_board_wide())
+        .min_by_key(|(_, r)| r.priority())
+        .map(|(at, _)| at);
+    let winner = winner_at.map(|at| &live[at]);
     // Narrower rules above the board-wide one, and rules whose ENABLED or
     // PRIORITY does not read (they may rank first), are chosen pad by pad
     // (#50, `board_scoped_rules`); other objects take the board's value.
-    fn may_rank_first(r: &Rule, top: Option<i64>) -> bool {
+    // Ties keep saved order, as the per-pad choice sorts (`RuleChoice`):
+    // a rule saved before the winner at its priority ranks first.
+    fn may_rank_first(r: &Rule, at: usize, top: Option<(i64, usize)>) -> bool {
         let uncertain = r.enabled_value().is_none() || r.priority_value().is_none();
-        let above = top.is_none_or(|w| r.priority_value().is_none_or(|p| p < w));
+        let above = top.is_none_or(|(w, wat)| {
+            (r.priority_value()).is_none_or(|p| p < w || (p == w && at < wat))
+        });
         (uncertain || !r.is_board_wide()) && above
     }
-    let top = winner.map(|w| w.priority());
-    let scoped = (live.iter()).filter(|r| may_rank_first(r, top)).count();
+    let top = winner_at.map(|at| (live[at].priority(), at));
+    let scoped = (live.iter().enumerate())
+        .filter(|(at, r)| may_rank_first(r, *at, top))
+        .count();
     if scoped > 0 {
         let what = name.replace('_', " ");
         report.warn_detail(
