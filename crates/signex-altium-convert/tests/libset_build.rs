@@ -1005,16 +1005,16 @@ fn embedded_step_models_attach_with_the_hash_of_their_inflated_bytes() {
         }
     }
     assert_eq!(attached, 2);
-    // Files with a model use the embedded-model token.
-    let token = |f: &FootprintFile| {
-        f.to_toml_string()
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap()
-            .to_string()
+    // Files with a model use the embedded-model token (1.4) or a later one:
+    // a footprint with graphics on other layers writes 1.7 (#3133).
+    let minor = |f: &FootprintFile| {
+        let text = f.to_toml_string().unwrap();
+        let first = text.lines().next().unwrap().to_string();
+        let digits = first.split("snxfpt/1.").nth(1).unwrap_or_default();
+        let digits: String = digits.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().unwrap_or(0)
     };
-    assert!(files.iter().any(|f| token(f).contains("1.4")));
+    assert!(files.iter().any(|f| minor(f) >= 4));
 }
 
 fn completeness_models(b: &Built, r: &Report) {

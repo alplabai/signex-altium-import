@@ -1391,15 +1391,128 @@ fn a_region_of_an_unconfirmed_kind_is_not_written() {
 #[test]
 fn a_named_outline_or_a_cavity_is_left_out_and_the_footprint_written() {
     let square = square(0.0, 0.0, 30.0);
-    for (params, code) in [
-        ("|KIND=2|", "footprint.region_not_drawn"),
-        ("|KIND=4|", "footprint.cavity_dropped"),
-    ] {
-        let mech1 = region(Layer(57), params, &square);
-        let (fp, report) = written(with_regions("Four pads", vec![mech1]));
-        assert!(codes(&report).contains(&code), "{params}");
-        assert!(fp.layer_graphics.is_empty(), "{params}");
+    let before = written(convert_with("Four pads", |_| {})).0;
+    for layer in [Layer(57), Layer::TOP] {
+        for (params, code) in [
+            ("|KIND=2|", "footprint.region_not_drawn"),
+            ("|KIND=4|", "footprint.cavity_dropped"),
+        ] {
+            let r = region(layer, params, &square);
+            let (fp, report) = written(with_regions("Four pads", vec![r]));
+            assert!(codes(&report).contains(&code), "{params} on {layer:?}");
+            let what = format!("{params} on {layer:?}");
+            assert_eq!(fp.layer_graphics, before.layer_graphics, "{what}");
+        }
     }
+}
+
+fn track_on(layer: Layer, keepout: bool) -> apcb::Track {
+    apcb::Track {
+        common: Common {
+            layer,
+            keepout,
+            ..Default::default()
+        },
+        a: Pt::new(0.0, 80.0),
+        b: Pt::new(40.0, 80.0),
+        width: 5.0,
+    }
+}
+
+/// #3133 review: a fill on a mechanical layer is a filled layer graphic;
+/// a line on solder mask or paste is a stroked opening there, and the
+/// footprint is written (a mask or paste region or fill would refuse it);
+/// lines on the drill drawing and the notes layer are kept on those
+/// layers. A footprint with layer graphics writes snxfpt/1.7 or later.
+#[test]
+fn other_known_layers_keep_their_graphics() {
+    let mut lib = sample_lib();
+    let four = lib
+        .footprints
+        .iter_mut()
+        .find(|f| f.name == "Four pads")
+        .unwrap();
+    four.primitives.fills.push(Fill {
+        common: Common {
+            layer: Layer(60),
+            ..Default::default()
+        },
+        a: Pt::new(70.0, -10.0),
+        b: Pt::new(90.0, 10.0),
+        rotation: 0.0,
+    });
+    for layer in [
+        Layer::TOP_SOLDER,
+        Layer::BOTTOM_PASTE,
+        Layer::DRILL_DRAWING,
+        Layer::DRILL_GUIDE,
+    ] {
+        four.primitives.tracks.push(track_on(layer, false));
+    }
+    let mut report = Report::default();
+    let file = footprint_file(&lib, "Simple", &mut report).expect("a file");
+    let text = file.to_toml_string().unwrap();
+    let first = text.lines().next().unwrap();
+    let minor: String = (first.split("snxfpt/1.").nth(1).unwrap_or_default().chars())
+        .take_while(char::is_ascii_digit)
+        .collect();
+    assert!(minor.parse::<u32>().unwrap() >= 7, "{first}");
+    let back = FootprintFile::from_toml_str(&text).unwrap();
+    let fp = (back.footprints.iter())
+        .find(|f| f.name == "Four pads")
+        .expect("written");
+    let layers: Vec<(&str, bool)> = (fp.layer_graphics.iter())
+        .map(|g| (g.layer.as_str(), g.graphic.filled))
+        .collect();
+    for want in [
+        ("Mechanical4", true),
+        ("TopSolderMask", false),
+        ("BottomPaste", false),
+        ("DrillDrawing", false),
+        ("Notes", false),
+    ] {
+        assert!(layers.contains(&want), "{want:?} in {layers:?}");
+    }
+}
+
+/// The drop message names why: the board outline, or no such layer; a
+/// keepout line, flagged or on the keep-out layer, is never drawn (not even
+/// on the solder mask, where it would open the mask) and is reported.
+#[test]
+fn dropped_graphics_say_why_and_keepout_lines_are_never_drawn() {
+    let mut lib = sample_lib();
+    lib.params = Params::parse(b"|LAYER61NAME=Component Outline|");
+    lib.layer_kinds.clear();
+    let four = lib
+        .footprints
+        .iter_mut()
+        .find(|f| f.name == "Four pads")
+        .unwrap();
+    for (layer, keepout) in [
+        (Layer(61), false),
+        (Layer(80), false),
+        (Layer::TOP_SOLDER, true),
+        (Layer::KEEP_OUT, false),
+    ] {
+        four.primitives.tracks.push(track_on(layer, keepout));
+    }
+    let (fp, report) = written(convert_lib(&lib, "Four pads"));
+    let drawn: Vec<&str> = fp.layer_graphics.iter().map(|g| g.layer.as_str()).collect();
+    for layer in ["EdgeCuts", "Unmapped80", "TopSolderMask"] {
+        assert!(!drawn.contains(&layer), "{layer} in {drawn:?}");
+    }
+    let messages: Vec<&str> = (report.items().iter())
+        .filter(|i| i.code == "footprint.graphic_layer_unmapped")
+        .map(|i| i.message.as_str())
+        .collect();
+    for want in [
+        "graphic on EdgeCuts dropped: a footprint does not draw the board's edge",
+        "graphic on Unmapped80 dropped: no such layer",
+    ] {
+        assert!(messages.contains(&want), "{want} in {messages:?}");
+    }
+    let keepouts = (report.items().iter()).filter(|i| i.code == "footprint.keepout_line_dropped");
+    assert_eq!(keepouts.count(), 2);
 }
 
 /// #3133: graphics on a mechanical layer (a line, an arc, a text and a
@@ -1440,14 +1553,27 @@ fn mechanical_graphics_are_kept_on_their_layer() {
     });
     let (fp, report) = written(got);
     assert!(!codes(&report).contains(&"footprint.graphic_layer_unmapped"));
-    let layers: Vec<&str> = fp.layer_graphics.iter().map(|g| g.layer.as_str()).collect();
-    assert_eq!(layers, ["Mechanical4"; 4]);
-    let filled = fp
-        .layer_graphics
-        .iter()
-        .filter(|g| g.graphic.filled)
-        .count();
+    // The footprint's own graphics on other layers, if any, stay as they
+    // were; the four added ones are on Mechanical4.
+    let mech4: Vec<_> = (fp.layer_graphics.iter())
+        .filter(|g| g.layer.as_str() == "Mechanical4")
+        .collect();
+    assert_eq!(mech4.len(), 4, "{:?}", fp.layer_graphics);
+    let filled = mech4.iter().filter(|g| g.graphic.filled).count();
     assert_eq!(filled, 1, "the region is a filled polygon");
+}
+
+/// The keepout rule also covers silkscreen: a keepout-flagged line on the
+/// top overlay was drawn as silkscreen before; it is not.
+#[test]
+fn a_keepout_line_on_silkscreen_is_not_drawn() {
+    let got = convert_with("Four pads", |f| {
+        f.primitives.tracks.push(track_on(Layer::TOP_OVERLAY, true));
+    });
+    let before = written(convert_with("Four pads", |_| {})).0.silk_f.len();
+    let (fp, report) = written(got);
+    assert_eq!(fp.silk_f.len(), before);
+    assert!(codes(&report).contains(&"footprint.keepout_line_dropped"));
 }
 
 #[test]

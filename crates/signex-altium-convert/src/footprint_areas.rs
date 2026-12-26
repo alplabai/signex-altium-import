@@ -189,7 +189,7 @@ pub(crate) fn add_areas(
         (
             "solder mask opening",
             masks,
-            "Signex refuses to place a footprint that holds a mask opening of its own",
+            "Signex refuses to place a footprint with a solder mask region or fill of its own (lines and text on the mask are drawn)",
         ),
     ] {
         if n > 0 {

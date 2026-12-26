@@ -73,6 +73,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("footprint.region_pad_shape", A),
     ("footprint.region_not_drawn", I),
     ("footprint.cavity_dropped", D),
+    ("footprint.keepout_line_dropped", D),
     ("footprint.region_pad_copper", A),
     ("footprint.region_pads_joined", A),
     ("footprint.cutout", I),

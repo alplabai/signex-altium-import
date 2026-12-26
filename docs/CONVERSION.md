@@ -330,11 +330,13 @@ order and names.
   "Footprint regions and fills".)
 - **Not imported, with its own code:** graphics, regions and fills on a
   layer Signex does not know (a mechanical layer past 16, read as
-  `Unmapped<n>`), on the board outline or its margin (a footprint does not
-  draw the board's edge) or on a keep-out layer
-  (`footprint.graphic_layer_unmapped`). Copper drawn as tracks, arcs or
-  text is not dropped: it keeps the footprint from being written (see
-  below).
+  `Unmapped<n>`: "no such layer") or on the board outline or its margin
+  ("a footprint does not draw the board's edge")
+  (`footprint.graphic_layer_unmapped`, the reason in the message). A
+  keepout track, arc or text off copper (flagged, or on the keep-out
+  layer) is a rule, not a drawing: never drawn, on any layer, and reported
+  (`footprint.keepout_line_dropped`). Copper drawn as tracks, arcs or text
+  is not dropped: it keeps the footprint from being written (see below).
 
 ### Footprint regions and fills
 
@@ -361,7 +363,9 @@ link, if any, is a record number. Then:
 | Silkscreen and fab layers | A filled polygon graphic (polarity and pin-1 marks are kept) |
 | Courtyard layer | Part of the courtyard outline |
 | Mechanical, drill drawing and notes layers | A filled polygon layer graphic on that layer (#3133) |
-| Other layers | Dropped like any graphic there (`footprint.graphic_layer_unmapped`) |
+| Solder mask and paste layers | Not written: the footprint is refused (a paste window or mask opening, below) |
+| Keep-out layer, or flagged a keepout | A keepout region or fill refuses the footprint (below) |
+| A layer Signex does not know (`Unmapped<n>`), the board outline or its margin | Dropped like any graphic there (`footprint.graphic_layer_unmapped`, with the reason) |
 
 A copper group touches the pads whose own outline (round ends and corners
 included, not the pad's box) it meets on its layer. A region's
@@ -711,12 +715,15 @@ requires parameters the part lacks, one `info` item lists them
   the drill drawing or notes (and its lines, arcs and text on solder mask
   or paste) were dropped and reported "graphic on <layer> dropped: Signex
   footprints have no such layer yet (signex #3133)". They are now the
-  footprint's layer graphics on that layer, written as `snxfpt/1.7`. Only
-  a layer Signex does not know, the board outline or margin, or a keep-out
-  is still reported, as "graphic on <layer> dropped: a Signex footprint
-  draws on no such layer". A named outline (kind 2) or cavity (kind 4)
-  region kept the whole footprint from being written; it is now left out
-  and said, and the footprint is written.
+  footprint's layer graphics on that layer, written as `snxfpt/1.7` or
+  later. Only a layer Signex does not know or the board outline or margin
+  is still reported, as "graphic on <layer> dropped: <why>" ("no such
+  layer", "a footprint does not draw the board's edge"). A keepout track,
+  arc or text off copper (flagged, or on the keep-out layer) is never
+  drawn, on silkscreen and fab included, where it was drawn before; it is
+  reported (`footprint.keepout_line_dropped`). A named outline (kind 2)
+  or cavity (kind 4) region kept the whole footprint from being written;
+  it is now left out and said, and the footprint is written.
 - **Notes, parameter sets and blankets (#78).** Notes (209), parameter
   sets (43) and blankets (225) were each reported as "schematic record
   type N not imported", and the parameters a set owns were dropped with no
@@ -1197,7 +1204,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
 | `sch.harness_too_deep` | dropped | Harnesses nested more than 64 deep under a port of a flat design are not followed, their signals not joined (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
-| `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer a Signex footprint draws on no list for: a layer Signex does not know (a mechanical layer past 16), the board outline or its margin, or a keep-out layer; mechanical and the other known layers are kept as layer graphics (signex #3133; detail `layer`) |
+| `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer Signex does not know (a mechanical layer past 16: "no such layer") or on the board outline or its margin ("a footprint does not draw the board's edge"); mechanical and the other known layers are kept as layer graphics (signex #3133; detail `layer`) |
+| `footprint.keepout_line_dropped` | dropped | A keepout track, arc or text off copper in a library footprint (flagged, or on the keep-out layer) not imported: a keepout is a rule, not a drawing (detail `kind`, `layer`) |
 | `footprint.region_not_drawn` | info | A named outline region (kind 2) in a footprint, which the source does not draw, not imported; the footprint is written (detail `region`) |
 | `footprint.cavity_dropped` | dropped | A cavity region (kind 4) in a footprint not imported: Signex has no place for a cavity; the footprint is written (detail `region`) |
 | `footprint.not_written` | error | The footprint is not written; every reason is named (detail `footprint`, `reasons`). Parts that use it are skipped |
