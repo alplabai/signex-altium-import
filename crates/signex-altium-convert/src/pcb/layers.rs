@@ -1,23 +1,36 @@
 //! The layer names of [`super`]: Altium layers to `.snxpcb` layer tokens.
 
+use std::collections::BTreeMap;
+
+use altium_format::pcb::{MechRow, Primitives, is_known_saved_id, mechanical_rows};
 use signex_types::format::parse_pcb_layer;
-use signex_types::pcb_layer::PcbLayer;
+use signex_types::pcb_layer::{MechanicalLayer, PcbLayer};
 
 use super::*;
 
 /// Altium layer -> the layer name `.snxpcb` files use.
 pub(crate) struct LayerNames {
-    mech_names: HashMap<u8, String>,
-    kinds: HashMap<u8, LayerKind>,
+    /// The header's mechanical layers by number (#80): names, enabled
+    /// flags and kind texts, 1..16 and past 16 alike.
+    mech: BTreeMap<u16, MechRow>,
+    kinds: HashMap<Layer, LayerKind>,
+    /// Mechanical layers whose kind the kind table and the header's kind
+    /// text name differently (the table is taken), for the report.
+    kind_conflicts: Vec<u16>,
     /// A board's copper layers by Altium id: top, the inner layers in stack
     /// order (mid and plane layers alike) and bottom. Empty for a library.
-    copper: HashMap<u8, String>,
+    copper: HashMap<u32, String>,
     /// The copper stack top to bottom: token and whether it is a plane.
     pub(crate) stack: Vec<(String, bool)>,
     /// The internal planes in the stack: plane number and token.
     pub(crate) planes: Vec<(u8, String)>,
     /// Source layers with no Signex layer that items used, for the report.
-    unmapped: RefCell<BTreeSet<u8>>,
+    unmapped: RefCell<BTreeSet<u32>>,
+    /// Mechanical layers past what Signex holds that items used (#80).
+    beyond: RefCell<BTreeSet<u16>>,
+    /// Mechanical layers past 16 that items used and the header does not
+    /// define or enable (#80).
+    undefined: RefCell<BTreeSet<u16>>,
 }
 
 impl LayerNames {
@@ -57,38 +70,63 @@ impl LayerNames {
         self.stack.iter().map(|(token, _)| token.clone()).collect()
     }
 
-    /// From a header carrying `LAYERnNAME` (`Board6`, or a PcbLib's
-    /// `Library/Data`) and the file's layer-kind table.
+    /// From a header carrying the mechanical layer rows (`Board6`, or a
+    /// PcbLib's `Library/Data`) and the file's layer-kind table. A row's
+    /// kind text fills in a layer the table leaves out; where both name a
+    /// kind and differ, the table's is taken and the layer is reported.
     pub(crate) fn from_params(
         params: &altium_format::Params,
-        kinds: &HashMap<u8, LayerKind>,
+        kinds: &HashMap<Layer, LayerKind>,
     ) -> Self {
-        let mech_names = (1..=16u8)
-            .filter_map(|n| {
-                let name = params.string(&format!("LAYER{}NAME", n + 56));
-                (!name.is_empty()).then_some((n, name))
-            })
-            .collect();
+        let mech = mechanical_rows(params);
+        let mut kinds = kinds.clone();
+        let mut kind_conflicts = Vec::new();
+        for (&n, row) in &mech {
+            let Some(text) = row.kind.as_deref().and_then(LayerKind::from_text) else {
+                continue;
+            };
+            match kinds.get(&Layer::mechanical_n(n)) {
+                None => {
+                    kinds.insert(Layer::mechanical_n(n), text);
+                }
+                Some(table) if *table != text => kind_conflicts.push(n),
+                Some(_) => {}
+            }
+        }
         Self {
-            mech_names,
-            kinds: kinds.clone(),
+            mech,
+            kinds,
+            kind_conflicts,
             copper: HashMap::new(),
             stack: Vec::new(),
             planes: Vec::new(),
             unmapped: RefCell::new(BTreeSet::new()),
+            beyond: RefCell::new(BTreeSet::new()),
+            undefined: RefCell::new(BTreeSet::new()),
         }
+    }
+
+    /// A mechanical layer's own name in the header: not empty and not its
+    /// default `Mechanical N`.
+    fn own_name(&self, n: u16) -> Option<&str> {
+        self.mech
+            .get(&n)
+            .map(|row| row.name.trim())
+            .filter(|name| !name.eq_ignore_ascii_case(&format!("Mechanical {n}")))
+            .filter(|name| !name.is_empty())
     }
 
     /// The board's mechanical layers as layer table rows (signex #3133), so
     /// Signex counts them as the board's (lists them, and names none as
     /// missing when a footprint is placed): every `MechanicalN` an item of
     /// `board` is on, and every mechanical layer the source names other
-    /// than its default `Mechanical N` that stays a mechanical layer here,
-    /// lowest first, numbered on from the copper rows. Its display name is
-    /// the source's name, when the source gave it one of its own. As in a
-    /// native board, a non-copper row has no `layer_type`.
+    /// than its default `Mechanical N` that stays a mechanical layer here
+    /// (Mechanical 17 and up included, #80), lowest first, numbered on from
+    /// the copper rows. Its display name is the source's name, when the
+    /// source gave it one of its own. As in a native board, a non-copper
+    /// row has no `layer_type`.
     pub(crate) fn mechanical_rows(&self, board: &PcbBoard) -> Vec<LayerDef> {
-        let mut used: BTreeSet<u8> = BTreeSet::new();
+        let mut used: BTreeSet<u16> = BTreeSet::new();
         let fp_layers = board
             .footprints
             .iter()
@@ -100,20 +138,15 @@ impl LayerNames {
             .chain(fp_layers);
         for token in layers {
             if let Some(PcbLayer::Mechanical(m)) = parse_pcb_layer(token) {
-                used.insert(m.index());
+                used.insert(u16::from(m.index()));
             }
         }
-        let own_name = |n: u8| {
-            self.mech_names
-                .get(&n)
-                .map(|name| name.trim())
-                .filter(|name| !name.eq_ignore_ascii_case(&format!("Mechanical {n}")))
-                .filter(|name| !name.is_empty())
-        };
         // A named layer this build reads as courtyard, fab or the outline
         // is one of the board's technical layers, which every board has.
-        let named = (1..=16u8)
-            .filter(|&n| own_name(n).is_some() && self.mechanical(n) == format!("Mechanical{n}"));
+        let named = (self.mech.keys().copied())
+            .filter(|&n| n <= u16::from(MechanicalLayer::MAX))
+            .filter(|&n| self.own_name(n).is_some())
+            .filter(|&n| self.mechanical(n) == format!("Mechanical{n}"));
         used.extend(named);
         let first = board.layers.iter().map(|l| u16::from(l.id) + 1).max();
         let first = first.unwrap_or(0);
@@ -124,19 +157,56 @@ impl LayerNames {
                     id: u8::try_from(id).ok()?,
                     name: format!("Mechanical{n}"),
                     layer_type: String::new(),
-                    display_name: own_name(n).unwrap_or_default().to_string(),
+                    display_name: self.own_name(n).unwrap_or_default().to_string(),
                 })
             })
             .collect()
     }
 
-    /// One report line per source layer that had no Signex layer.
+    /// One report line per source layer that had no Signex layer, then the
+    /// mechanical-layer lines of [`Self::report_mechanical`].
     pub(crate) fn report_unmapped(&self, report: &mut Report) {
         for n in self.unmapped.borrow().iter() {
             report.warn_detail(
                 "pcb.layer_unmapped",
                 format!("source layer {n} has no Signex layer; its items are on Unmapped{n}"),
                 serde_json::json!({ "layer": n }),
+            );
+        }
+        self.report_mechanical(report);
+    }
+
+    /// One report line per mechanical layer past what Signex holds or not
+    /// defined by the header that items used, and per layer whose kinds
+    /// disagree (#80). A library reports these alone: its items on a
+    /// layer past Signex's are refused with the footprint's reasons.
+    pub(crate) fn report_mechanical(&self, report: &mut Report) {
+        for n in self.beyond.borrow().iter() {
+            report.warn_detail(
+                "layer.mechanical_beyond",
+                format!(
+                    "source Mechanical {n} has no Signex layer (Signex holds Mechanical 1 to {}); its items are on UnmappedMechanical{n}",
+                    MechanicalLayer::MAX
+                ),
+                serde_json::json!({ "mechanical": n }),
+            );
+        }
+        for n in self.undefined.borrow().iter() {
+            report.warn_detail(
+                "layer.mechanical_undefined",
+                format!(
+                    "items on Mechanical {n}, which the source header does not define or enable"
+                ),
+                serde_json::json!({ "mechanical": n }),
+            );
+        }
+        for n in &self.kind_conflicts {
+            report.warn_detail(
+                "layer.kind_conflict",
+                format!(
+                    "Mechanical {n}: the layer-kind table and the layer's kind text differ; the table's kind is used"
+                ),
+                serde_json::json!({ "mechanical": n }),
             );
         }
     }
@@ -167,7 +237,7 @@ impl LayerNames {
                     // A library has no stack: the mid number is all there is.
                     format!("Inner{n}Copper")
                 } else if let Some(n) = l.mechanical() {
-                    self.mechanical(n)
+                    self.mechanical_used(n)
                 } else {
                     self.unmapped.borrow_mut().insert(l.0);
                     format!("Unmapped{}", l.0)
@@ -176,9 +246,24 @@ impl LayerNames {
         }
     }
 
+    /// The token of mechanical layer `n` an item is on (#80): past what
+    /// Signex holds it is kept on a layer of its own, `UnmappedMechanical<n>`,
+    /// never moved onto another, and reported; past 16 and not defined or
+    /// enabled by the header it is reported too.
+    fn mechanical_used(&self, n: u16) -> String {
+        if n > u16::from(MechanicalLayer::MAX) {
+            self.beyond.borrow_mut().insert(n);
+            return format!("UnmappedMechanical{n}");
+        }
+        if n > 16 && !self.mech.get(&n).is_some_and(|row| row.enabled) {
+            self.undefined.borrow_mut().insert(n);
+        }
+        self.mechanical(n)
+    }
+
     /// A mechanical layer's role: the kind table first, else its name.
-    fn mechanical(&self, n: u8) -> String {
-        match self.kinds.get(&(n + 56)) {
+    fn mechanical(&self, n: u16) -> String {
+        match self.kinds.get(&Layer::mechanical_n(n)) {
             Some(LayerKind::CourtyardTop) => return "TopCourtyard".into(),
             Some(LayerKind::CourtyardBottom) => return "BottomCourtyard".into(),
             Some(LayerKind::AssemblyTop) => return "TopFab".into(),
@@ -186,9 +271,9 @@ impl LayerNames {
             Some(LayerKind::BodyTop | LayerKind::BodyBottom) | None => {}
         }
         let name = self
-            .mech_names
+            .mech
             .get(&n)
-            .map(|s| s.to_ascii_lowercase())
+            .map(|row| row.name.to_ascii_lowercase())
             .unwrap_or_default();
         let bottom = name.contains("bottom");
         if name.contains("courtyard") {
@@ -208,6 +293,33 @@ impl LayerNames {
     }
 }
 
+/// Report each side layer id of `primitives` outside the families the
+/// format defines (#80), once per id with its count
+/// (`layer.id_unknown`); the legacy byte placed the item.
+pub(crate) fn report_layer_ids(primitives: &Primitives, report: &mut Report) {
+    let p = primitives;
+    let ids = (p.tracks.iter().map(|x| x.common.layer_id))
+        .chain(p.arcs.iter().map(|x| x.common.layer_id))
+        .chain(p.fills.iter().map(|x| x.common.layer_id))
+        .chain(p.texts.iter().map(|x| x.common.layer_id))
+        .chain(p.pads.iter().map(|x| x.common.layer_id));
+    let mut odd: BTreeMap<u32, usize> = BTreeMap::new();
+    for id in ids.filter(|&id| id != 0 && !is_known_saved_id(id)) {
+        *odd.entry(id).or_default() += 1;
+    }
+    for (id, count) in odd {
+        report.warn_detail(
+            "layer.id_unknown",
+            format!("{count} item(s) name layer id {id:#010x}, which is no known layer family; their layer byte is used"),
+            serde_json::json!({ "layer_id": id, "count": count }),
+        );
+    }
+}
+
 #[cfg(test)]
 #[path = "layer_rows_tests.rs"]
 mod layer_rows_tests;
+
+#[cfg(test)]
+#[path = "mech_layer_tests.rs"]
+mod mech_layer_tests;

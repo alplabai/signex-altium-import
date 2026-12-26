@@ -260,6 +260,8 @@ fn layer_facts(layer: Layer) -> (Option<LayerClass>, Position) {
         l if l.mid().is_some() => (Some(LayerClass::Signal), Position::Mid),
         l if l.plane().is_some() => (Some(LayerClass::Plane), Position::Other),
         Layer(1..=74) => (Some(LayerClass::NonCopper), Position::Other),
+        // Mechanical 17 and up, held by saved id (#80).
+        l if l.mechanical().is_some() => (Some(LayerClass::NonCopper), Position::Other),
         _ => (None, Position::Other),
     }
 }

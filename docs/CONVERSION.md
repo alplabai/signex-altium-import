@@ -530,7 +530,8 @@ They have no form a board places today:
 | Free plain region on a layer that is not copper | As a fill there: a `poly` board drawing, an outline only (reported). One whose outline was not read whole is reported, not imported. |
 | Region with fewer than 3 points, a free board cutout (the import writes no board sketch yet), a footprint region on a plane or the multi-layer, any other region not imported | Reported, not imported, with the reason (`reason`). **Open** (the conversion's choice, #58): a plain region on the multi-layer, free or owned, stays dropped. |
 | Arc on another layer, outside a footprint | A board arc from start to end with the angle rising in the Y-down board frame, so start and end swap for the Y flip |
-| Mechanical layer | Courtyard, assembly (`*Fab`) or outline by its name, else `MechanicalN`. A board lists each `MechanicalN` in its layer table (signex #3133), after the copper rows, which keep their ids and order: every one an item is on (a board drawing, text, arc or dimension, or a footprint's drawing), and every one the source names in words of its own (not its default `Mechanical N`) though nothing is on it. The source's own name is the row's display name; the row has no layer type, as a native board's non-copper rows. So Signex counts the layer as the board's and names none as missing when a footprint is placed. The technical layers (silkscreen, mask, paste, courtyard, fab, outline) need no row: every board has them. |
+| Mechanical layer | Courtyard, assembly (`*Fab`) or outline by its name, else `MechanicalN`. A board lists each `MechanicalN` in its layer table (signex #3133), after the copper rows, which keep their ids and order: every one an item is on (a board drawing, text, arc or dimension, or a footprint's drawing), and every one the source names in words of its own (not its default `Mechanical N`) though nothing is on it. The source's own name is the row's display name; the row has no layer type, as a native board's non-copper rows. So Signex counts the layer as the board's and names none as missing when a footprint is placed. The technical layers (silkscreen, mask, paste, courtyard, fab, outline) need no row: every board has them. Mechanical 17 to 32 (#80) are read from the side id or property token the format gives them (`docs/FORMAT_NOTES.md`, "Mechanical layers past 16") and named and typed from their header rows and the layer-kind table, as 1 to 16 are; the table's kind wins over a header kind text that differs (`layer.kind_conflict`). Items on a layer past 16 that the header does not define or enable keep their layer and are reported (`layer.mechanical_undefined`); a side id outside the format's families is reported and the layer byte used (`layer.id_unknown`). |
+| Mechanical 33 and up | Signex holds Mechanical 1 to 32. A board item keeps a layer of its own, `UnmappedMechanical<n>`, never another mechanical layer; a footprint graphic there is dropped ("Signex holds mechanical layers 1 to 32 only"). Each such layer is reported once (`layer.mechanical_beyond`). |
 | Drill drawing, drill guide | `DrillDrawing`, `Notes` |
 | Any other layer | `Unmapped<n>`, reported |
 | Board shape | board outline (arc edges flattened) |
@@ -710,6 +711,17 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Mechanical layers past 16 (#80).** Every item on Mechanical 17 or
+  above was read as Mechanical 16 (the format stores that layer's byte
+  for them), so it landed on Mechanical16 with Mechanical 16's name and
+  kind. Items are now on their own `MechanicalN` up to 32, named and typed
+  from the header rows and the layer-kind table (whose entries past 16
+  were dropped before); a named layer 17 to 32 is listed in the board's
+  layer table. Past 32 a board item is on `UnmappedMechanical<n>` and a
+  footprint graphic is dropped, each layer reported. A text layer name
+  of any mechanical number is read (`MECHANICAL250` was refused). No
+  sample golden moves: the samples' items past 16 are none, and their
+  header names 17 to 32 only by default.
 - **Footprint graphics on mechanical layers (signex #3133).** A library
   footprint's lines, arcs, text, regions and fills on a mechanical layer,
   the drill drawing or notes (and its lines, arcs and text on solder mask
@@ -1314,6 +1326,10 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.pullback_not_applied` | approximated | Plane pullback could not be applied; the pour covers the outline |
 | `pcb.pullback_corner_beveled` | approximated | Plane pullback beveled at an inner corner of the board outline, where rounding it could not be cut (the cut would split the pour, or the outline is narrower there than twice the pullback): the plane comes a little closer to that corner (detail `layer`, `x`, `y` in mm) |
 | `pcb.layer_unmapped` | approximated | Source layer with no Signex layer; its items are on `Unmapped<n>` (detail `layer`) |
+| `layer.mechanical_beyond` | dropped | A board's or library's items are on a mechanical layer past 32, which Signex does not hold: board items on `UnmappedMechanical<n>`, footprint graphics dropped; once per layer (detail `mechanical`) |
+| `layer.mechanical_undefined` | info | Items on a mechanical layer past 16 that the header does not define or enable; they keep that layer (detail `mechanical`) |
+| `layer.kind_conflict` | approximated | The layer-kind table and a mechanical layer's header kind text name different kinds; the table's is used (detail `mechanical`) |
+| `layer.id_unknown` | approximated | Items whose side layer id is in no family the format defines; their layer byte places them (detail `layer_id`, `count`) |
 | `pcb.pad_octagon_custom` | approximated | Octagonal board pad written as a custom outline, each corner cut by a quarter of its shorter side (the cut is not read from the file) (detail `pad`) |
 | `pcb.pad_octagon_opening` | approximated | An octagonal board pad's solder mask or paste opening is its copper outline: the nonzero expansion that grows or shrinks it, keeping it open, is not carried. Once per pad, opening and face that keeps it; a tented face is reported only as `pcb.pad_tenting_lost` (detail `pad`, `opening`, `face`) |
 | `pcb.pad_octagon_layer_shape` | approximated | A drilled octagonal board pad with per-layer sizes keeps them, but its copper is the top size's octagon on every layer (detail `pad`) |

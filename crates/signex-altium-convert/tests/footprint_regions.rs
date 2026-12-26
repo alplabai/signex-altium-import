@@ -1745,3 +1745,50 @@ fn a_library_keepout_region_refuses_its_footprint_whatever_its_mask() {
     let why = refused(got, "Four pads");
     assert!(why.contains("keepout region(s) or fill(s)"), "{why}");
 }
+
+/// #80: a line on Mechanical 24 (read from its side id) is a layer graphic
+/// on Signex's Mechanical24, not on Mechanical16.
+#[test]
+fn a_line_on_mechanical_24_keeps_its_layer() {
+    let got = convert_with("Four pads", |f| {
+        f.primitives.tracks.push(apcb::Track {
+            common: Common {
+                layer: Layer::mechanical_n(24),
+                ..Default::default()
+            },
+            a: Pt::new(0.0, 80.0),
+            b: Pt::new(40.0, 80.0),
+            width: 5.0,
+        });
+    });
+    let (fp, _) = written(got);
+    let on = |name: &str| fp.layer_graphics.iter().filter(|g| g.layer == name).count();
+    assert_eq!(on("Mechanical24"), 1, "{:?}", fp.layer_graphics);
+    assert_eq!(on("Mechanical16"), 0);
+}
+
+/// #80: a line on Mechanical 33, past what Signex holds, is dropped with
+/// its reason and the layer reported; it lands on no other layer.
+#[test]
+fn a_line_past_mechanical_32_is_dropped_not_moved() {
+    let before = written(convert_with("Four pads", |_| {})).0.layer_graphics;
+    let got = convert_with("Four pads", |f| {
+        f.primitives.tracks.push(apcb::Track {
+            common: Common {
+                layer: Layer::mechanical_n(33),
+                ..Default::default()
+            },
+            a: Pt::new(0.0, 80.0),
+            b: Pt::new(40.0, 80.0),
+            width: 5.0,
+        });
+    });
+    let (fp, report) = written(got);
+    assert_eq!(fp.layer_graphics, before);
+    let codes = codes(&report);
+    assert!(
+        codes.contains(&"footprint.graphic_layer_unmapped"),
+        "{codes:?}"
+    );
+    assert!(codes.contains(&"layer.mechanical_beyond"), "{codes:?}");
+}

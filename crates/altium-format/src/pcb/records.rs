@@ -111,13 +111,14 @@ pub fn parse_primitives(
 
 fn body(b: &[u8], s: &str) -> Result<Body> {
     let mut r = Reader::new(b, s);
-    let common = common(&mut r)?;
+    let mut common = common(&mut r)?;
     r.skip(5, "body reserved")?;
-    let text = r.block("body parameters")?;
-    Ok(Body {
-        common,
-        params: Params::parse(text),
-    })
+    let params = Params::parse(r.block("body parameters")?);
+    // A body on Mechanical 17 and up names it in `V7_LAYER` (#80).
+    if let Some(layer) = super::layer_ids::token_layer(&params, &["V7_LAYER"]) {
+        common.layer = layer;
+    }
+    Ok(Body { common, params })
 }
 
 /// A region's keepout restriction mask (#3), from its properties: the
@@ -152,10 +153,18 @@ fn keepout_of(common: &mut Common, b: &[u8], at: usize) {
     common.restrictions = stored.map_or(unstored_mask(common.keepout), u32::from_le_bytes);
 }
 
+/// The side field of a track, arc or fill (#80): a saved layer id at
+/// `at`, read only from the full subrecord of `len` bytes (track 49, arc
+/// 60, fill 50); the older shorter form has none.
+fn side_id(common: &mut Common, b: &[u8], at: usize, len: usize) {
+    super::layer_ids::apply_side_id(common, b, at, len);
+}
+
 pub(super) fn track(b: &[u8], s: &str) -> Result<Track> {
     let mut r = Reader::new(b, s);
     let mut common = common(&mut r)?;
     keepout_of(&mut common, b, 45);
+    side_id(&mut common, b, 41, 49);
     Ok(Track {
         common,
         a: pt(&mut r, "track start")?,
@@ -168,6 +177,7 @@ pub(super) fn arc(b: &[u8], s: &str) -> Result<Arc> {
     let mut r = Reader::new(b, s);
     let mut common = common(&mut r)?;
     keepout_of(&mut common, b, 56);
+    side_id(&mut common, b, 52, 60);
     Ok(Arc {
         common,
         center: pt(&mut r, "arc center")?,
@@ -184,8 +194,8 @@ fn via(b: &[u8], s: &str) -> Result<Via> {
     let position = pt(&mut r, "via position")?;
     let diameter = coord(&mut r, "via diameter")?;
     let hole = coord(&mut r, "via hole")?;
-    let start_layer = Layer(r.u8("via start layer")?);
-    let end_layer = Layer(r.u8("via end layer")?);
+    let start_layer = Layer(u32::from(r.u8("via start layer")?));
+    let end_layer = Layer(u32::from(r.u8("via end layer")?));
     Ok(Via {
         common,
         position,
@@ -200,6 +210,7 @@ pub(super) fn fill(b: &[u8], s: &str) -> Result<Fill> {
     let mut r = Reader::new(b, s);
     let mut common = common(&mut r)?;
     keepout_of(&mut common, b, 46);
+    side_id(&mut common, b, 42, 50);
     Ok(Fill {
         common,
         a: pt(&mut r, "fill a")?,
@@ -264,6 +275,10 @@ fn pad(r: &mut Reader) -> Result<Pad> {
     if !shape_block.is_empty() && apply_size_and_shape(shape_block, &mut pad).is_err() {
         pad.size_and_shape_unread = true;
     }
+    // The side field (#80) at 114 of the main block, the record's fifth
+    // (the samples' pads hold their layer's id there); a pad on Mechanical
+    // 17 and up is not seen (Medium).
+    side_id(&mut pad.common, main, 114, 118);
     Ok(pad)
 }
 
@@ -390,7 +405,10 @@ pub(super) fn apply_size_and_shape(b: &[u8], pad: &mut Pad) -> Result<()> {
 
 fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Result<Text> {
     let mut r = Reader::new(main, s);
-    let common = common(&mut r)?;
+    let mut common = common(&mut r)?;
+    // The side field (#80), in the block from 137, when the main block is
+    // 230 bytes or more.
+    side_id(&mut common, main, 226, 230);
     let position = pt(&mut r, "text position")?;
     let height = coord(&mut r, "text height")?;
     r.skip(2, "stroke font")?;
@@ -427,6 +445,10 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
     let mut common = common(&mut r)?;
     r.skip(5, "region reserved")?;
     let params = Params::parse(r.block("region params")?);
+    // A region on Mechanical 17 and up by `V7_LAYER` (#80; not seen: Medium).
+    if let Some(layer) = super::layer_ids::token_layer(&params, &["V7_LAYER"]) {
+        common.layer = layer;
+    }
     common.keepout = is_keepout(b);
     common.restrictions = match region_restrictions(&params) {
         Some(Ok(mask)) => mask,
@@ -495,8 +517,13 @@ fn vertices(p: &Params) -> Vec<Vertex> {
 }
 
 pub(super) fn polygon(p: &Params) -> Polygon {
+    // `LAYER_V7` beside `LAYER=UNKNOWN` names Mechanical 17 and up (#80;
+    // not seen: Medium).
+    let v7 = super::layer_ids::token_layer(p, &["LAYER_V7"]);
     Polygon {
-        layer: Layer::from_name(p.str("LAYER")).unwrap_or(Layer::TOP),
+        layer: v7
+            .or_else(|| Layer::from_name(p.str("LAYER")))
+            .unwrap_or(Layer::TOP),
         net: p
             .i64("NET")
             .and_then(|n| u16::try_from(n).ok())
@@ -508,7 +535,7 @@ pub(super) fn polygon(p: &Params) -> Polygon {
 
 pub(super) fn board(p: &Params) -> Board {
     // Copper order is a linked list: LAYERnNEXT from the top layer.
-    let name = |id: u8| {
+    let name = |id: u32| {
         let n = p.string(&format!("LAYER{id}NAME"));
         if n.is_empty() {
             format!("Layer {id}")
@@ -522,6 +549,7 @@ pub(super) fn board(p: &Params) -> Board {
         let next = p
             .i64(&format!("LAYER{id}NEXT"))
             .and_then(|n| u8::try_from(n).ok())
+            .map(u32::from)
             .filter(|&n| n != 0 && Layer(n).is_copper())
             .unwrap_or(Layer::BOTTOM.0);
         stack.push((Layer(next), name(next)));

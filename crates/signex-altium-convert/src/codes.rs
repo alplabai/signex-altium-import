@@ -125,6 +125,11 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pullback_not_applied", A),
     ("pcb.pullback_corner_beveled", A),
     ("pcb.layer_unmapped", A),
+    // Mechanical layers past 16, boards and libraries (#80).
+    ("layer.mechanical_beyond", D),
+    ("layer.mechanical_undefined", I),
+    ("layer.kind_conflict", A),
+    ("layer.id_unknown", A),
     ("pcb.pad_octagon_custom", A),
     ("pcb.pad_octagon_rect", A),
     ("pcb.pad_octagon_opening", A),
