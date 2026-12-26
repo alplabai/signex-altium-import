@@ -7,13 +7,16 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use altium_format::pcb::{Common, Layer, PcbDoc};
+use altium_format::pcb::{Arc, Common, Layer, PcbDoc};
+use altium_format::sch::Pt;
 use signex_types::pcb::{Point, Zone};
+use signex_types::pcb_pad_shape::outline_fault;
 use uuid::Uuid;
 
 use crate::board_areas::component_slot;
-use crate::pcb::LayerNames;
+use crate::pcb::{LayerNames, arc_polyline, is_full};
 use crate::report::Report;
+use crate::units::mm;
 
 /// The `fill_type` Signex reads as a keepout zone.
 pub(crate) const KEEPOUT_FILL: &str = "keepout";
@@ -69,6 +72,84 @@ pub(crate) fn keepout_line(
         .windows(2)
         .flat_map(|w| zones_on(&layers, &capsule(w[0], w[1], width / 2.0)))
         .collect()
+}
+
+/// A keepout arc as one keepout per layer (#3): the band `width` wide about
+/// the arc with round ends, or for a full circle a ring (the inner circle a
+/// hole) or a disk. `to_board` places a source point on the board. An arc
+/// whose band would not be one simple outline (its inner edge collapsed,
+/// or its ends meeting) is kept as one thin keepout per 10 degree chord.
+pub(crate) fn keepout_arc(
+    doc: &PcbDoc,
+    a: &Arc,
+    to_board: &dyn Fn(Pt) -> Point,
+    names: &LayerNames,
+    copper: &[String],
+    report: &mut Report,
+) -> Vec<Zone> {
+    let chords = |report: &mut Report| {
+        let line: Vec<Point> = arc_polyline(a.center, a.radius, a.start, a.end)
+            .into_iter()
+            .map(to_board)
+            .collect();
+        keepout_line(doc, &a.common, &line, mm(a.width), names, copper, report)
+    };
+    let Some((outline, hole)) = band(a, to_board) else {
+        return chords(report);
+    };
+    let Some(layers) = keepout_layers(doc, &a.common, names, copper, report) else {
+        return Vec::new();
+    };
+    let mut zones = zones_on(&layers, &outline);
+    for z in &mut zones {
+        z.holes.extend(hole.clone());
+    }
+    zones
+}
+
+/// The board outline of arc `a`'s keepout band and, for a full circle, the
+/// hole inside it; `None` when it is no simple outline.
+fn band(a: &Arc, to_board: &dyn Fn(Pt) -> Point) -> Option<(Vec<Point>, Option<Vec<Point>>)> {
+    let half = a.width / 2.0;
+    if !half.is_finite() || half <= 0.0 || !a.radius.is_finite() {
+        return None;
+    }
+    let (outer, inner) = (a.radius + half, a.radius - half);
+    let placed = |pts: Vec<Pt>| -> Vec<Point> { pts.into_iter().map(to_board).collect() };
+    if is_full(a.start, a.end) {
+        let circle = |r: f64| {
+            let mut pts = arc_polyline(a.center, r, 0.0, 360.0);
+            pts.pop();
+            placed(pts)
+        };
+        let hole = (inner > 0.0).then(|| circle(inner));
+        return Some((circle(outer), hole));
+    }
+    if inner <= 0.0 {
+        return None;
+    }
+    let on = |angle: f64| {
+        let t = angle.to_radians();
+        Pt::new(
+            a.center.x + a.radius * t.cos(),
+            a.center.y + a.radius * t.sin(),
+        )
+    };
+    let end = a.start + (a.end - a.start).rem_euclid(360.0);
+    let mut pts = arc_polyline(a.center, outer, a.start, end);
+    pts.extend(
+        arc_polyline(on(end), half, end, end + 180.0)
+            .into_iter()
+            .skip(1),
+    );
+    let mut back = arc_polyline(a.center, inner, a.start, end);
+    back.reverse();
+    pts.extend(back.into_iter().skip(1));
+    let start_cap = arc_polyline(on(a.start), half, a.start + 180.0, a.start + 360.0);
+    pts.extend(start_cap.into_iter().skip(1));
+    pts.pop();
+    let outline = placed(pts);
+    outline_fault(&outline).is_none().then_some((outline, None))
 }
 
 /// A void in an internal plane's pour: a keepout on that plane only.
@@ -278,6 +359,82 @@ mod tests {
             .collect();
         assert_eq!(layers, ["TopCopper"; 4]);
         assert!(board.segments.is_empty());
+    }
+
+    /// A keepout arc on the keep-out layer of a two-layer board.
+    fn keepout_arcs(arc: (f64, f64, f64, f64)) -> Vec<Zone> {
+        let (radius, start, end, width) = arc;
+        let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
+        doc.primitives.arcs.push(apcb::Arc {
+            common: apcb::Common {
+                layer: Layer::KEEP_OUT,
+                ..Default::default()
+            },
+            center: Pt::new(500.0, 500.0),
+            radius,
+            start,
+            end,
+            width,
+        });
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        let keepouts = board
+            .zones
+            .into_iter()
+            .filter(|z| z.fill_type == KEEPOUT_FILL);
+        keepouts.filter(|z| z.layer == "TopCopper").collect()
+    }
+
+    /// A board point of the arc about (500, 500) mil at `r` mil, `deg`.
+    fn about(r: f64, deg: f64) -> Point {
+        let t = deg.to_radians();
+        Point::new(
+            (500.0 + r * t.cos()) * 0.0254,
+            -(500.0 + r * t.sin()) * 0.0254,
+        )
+    }
+
+    fn in_hole(z: &Zone, p: Point) -> bool {
+        let ring = |h: &Vec<Point>| h.iter().map(|q| Point2::new(q.x, q.y)).collect::<Vec<_>>();
+        z.holes
+            .iter()
+            .any(|h| point_in_polygon(Point2::new(p.x, p.y), &ring(h)))
+    }
+
+    /// #3: a keepout arc is one band per layer, not a zone per chord: it
+    /// covers the arc across its width, and not its centre or past it.
+    #[test]
+    fn a_keepout_arc_is_one_band_per_layer() {
+        let zones = keepout_arcs((50.0, 0.0, 90.0, 10.0));
+        assert_eq!(zones.len(), 1);
+        let band = &zones[0];
+        assert!(covers(band, about(50.0, 45.0)));
+        assert!(covers(band, about(54.0, 45.0)));
+        assert!(!covers(band, about(57.0, 45.0)));
+        assert!(!covers(band, about(0.0, 0.0)));
+        // Its round end reaches past the arc's last point.
+        assert!(covers(band, about(50.0, 93.0)));
+    }
+
+    /// #3: a full keepout circle is one ring: the band, its middle a hole.
+    #[test]
+    fn a_keepout_circle_is_one_ring() {
+        let zones = keepout_arcs((50.0, 0.0, 360.0, 10.0));
+        assert_eq!(zones.len(), 1);
+        let ring = &zones[0];
+        assert_eq!(ring.holes.len(), 1);
+        assert!(covers(ring, about(50.0, 200.0)) && !in_hole(ring, about(50.0, 200.0)));
+        assert!(in_hole(ring, about(0.0, 0.0)));
+        // A circle wider than it is round is a disk.
+        let disk = keepout_arcs((5.0, 0.0, 360.0, 20.0));
+        assert_eq!(disk.len(), 1);
+        assert!(disk[0].holes.is_empty() && covers(&disk[0], about(0.0, 0.0)));
+    }
+
+    /// An arc wider than its radius has no inner edge: one thin keepout
+    /// per 10 degree chord, as before.
+    #[test]
+    fn a_keepout_arc_with_no_inner_edge_keeps_its_chords() {
+        assert_eq!(keepout_arcs((5.0, 0.0, 90.0, 20.0)).len(), 9);
     }
 
     #[test]

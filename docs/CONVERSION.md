@@ -435,7 +435,7 @@ They have no form a board places today:
 | Fill on copper, free copper region | Solid copper (`fill_type = "solid"`) |
 | Fill on another layer, outside a footprint | A `poly` board drawing, an outline only: the format has no filled board drawing (reported) |
 | Keepout fill or region (flagged keepout, or on the keep-out layer, also inside a footprint) | Keepout zones (`fill_type = "keepout"`): one per copper layer for the keep-out layer and for the multi-layer, which the source keeps clear on all copper (#73), else on the item's own copper layer; on any other layer not imported (`pcb.keepout_non_copper`). Per-object restrictions (tracks, vias, pads) become a keepout of all copper, and a footprint's keepout becomes a board keepout that does not move with the footprint; both are reported. |
-| Keepout lines and arcs | A keepout line keeps copper clear along the line only: each segment (each 10° chord of an arc) becomes a thin keepout zone at the line's width with round ends, on the layers a keepout region would use. A closed loop of keepout lines keeps its inside free. A line with no width is reported, not imported. |
+| Keepout lines and arcs | A keepout line keeps copper clear along the line only: each track becomes a thin keepout zone at the line's width with round ends, on the layers a keepout region would use, and each arc one zone per layer, the band at its width about the arc with round ends (#3); a full circle is a ring, its inner circle a hole, or a disk when the width reaches the centre. An arc wider than its radius, or whose ends would meet, is one thin keepout per 10° chord instead. A closed loop of keepout lines keeps its inside free. A line with no width is reported, not imported. |
 | Free plain region on a layer that is not copper | As a fill there: a `poly` board drawing, an outline only (reported). One whose outline was not read whole is reported, not imported. |
 | Region with fewer than 3 points, a free board cutout (the import writes no board sketch yet), a footprint region on a plane or the multi-layer, any other region not imported | Reported, not imported, with the reason (`reason`). **Open** (the conversion's choice, #58): a plain region on the multi-layer, free or owned, stays dropped. |
 | Arc on another layer, outside a footprint | A board arc from start to end with the angle rising in the Y-down board frame, so start and end swap for the Y flip |
@@ -621,6 +621,11 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Keepout arcs (#3).** A keepout arc was one thin keepout per 10° chord
+  on each layer, 36 for a full circle, so a board-edge keepout on a
+  many-layer board became thousands of zones. It is now one zone per
+  layer: the band about the arc, a full circle a ring with its middle a
+  hole.
 - **Plane voids and pullback (#3).** A fill or region on an internal
   plane was a keepout zone on it, which DRC and the router read as more
   than the source's void; one strictly inside the plane is now a hole in

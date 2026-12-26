@@ -229,10 +229,10 @@ mod tests {
         let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
         assert!(!codes.contains(&"pcb.keepout_non_copper"), "{codes:?}");
         assert!(dropped(&report).is_empty());
-        // The track's one segment and the arc's nine chords, on both
+        // The track's one segment and the arc's one band (#3), on both
         // copper layers of a board with no stack.
         let keepouts = board.zones.iter().filter(|z| z.fill_type == "keepout");
         let on = |layer: &str| keepouts.clone().filter(|z| z.layer == layer).count();
-        assert_eq!((on("TopCopper"), on("BottomCopper")), (10, 10));
+        assert_eq!((on("TopCopper"), on("BottomCopper")), (2, 2));
     }
 }

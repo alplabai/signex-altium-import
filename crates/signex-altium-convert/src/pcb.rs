@@ -29,7 +29,7 @@ use crate::board_mask::{
 use crate::board_paste::apply_paste_percent;
 use crate::board_regions::{place_copper, place_free};
 use crate::board_tenting::surface_openings;
-use crate::keepouts::{keepout_area, keepout_line};
+use crate::keepouts::{keepout_arc, keepout_area, keepout_line};
 use crate::multilayer;
 use crate::octagon::{board_shape, report_board_octagons};
 use crate::pad_layer_sizes::{pad_layer_sizes, report_block_unread};
@@ -247,19 +247,9 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
 
     for a in &p.arcs {
         if is_keepout(&a.common) {
-            let line: Vec<Point> = arc_polyline(a.center, a.radius, a.start, a.end)
-                .into_iter()
-                .map(|p| frame.world(p))
-                .collect();
-            board.zones.extend(keepout_line(
-                doc,
-                &a.common,
-                &line,
-                mm(a.width),
-                &names,
-                &copper,
-                report,
-            ));
+            let to_board = |p: Pt| frame.world(p);
+            let zones = keepout_arc(doc, a, &to_board, &names, &copper, report);
+            board.zones.extend(zones);
             continue;
         }
         if let Some(n) = a.common.layer.plane() {
