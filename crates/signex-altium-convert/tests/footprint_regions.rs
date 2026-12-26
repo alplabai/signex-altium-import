@@ -474,7 +474,7 @@ fn a_pad_whose_own_mask_expansion_removes_its_mask_lists_no_mask() {
 }
 
 #[test]
-fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_is_reported_once() {
+fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_follows_the_rule_unreported() {
     let why = refused(
         convert_with("Four pads", |f| f.primitives.pads[0].paste_mode = Some(3)),
         "Four pads",
@@ -485,30 +485,43 @@ fn a_mode_byte_other_than_0_1_2_is_not_written_and_0_is_reported_once() {
         "Four pads",
     );
     assert!(why.contains("mask mode byte 7"), "{why}");
-    let (_, report) = written(convert_with("Four pads", |f| {
-        for p in &mut f.primitives.pads {
-            p.paste_mode = Some(0);
-        }
-    }));
-    // Once per footprint: the whole sample library is converted, and its
-    // "Single Pad (1,0)" has a mode-0 pad of its own, said apart by name.
-    let zero: Vec<_> = report
-        .items()
-        .iter()
-        .filter(|i| i.code == "footprint.pad_mode_zero")
-        .collect();
-    assert_eq!(zero.len(), 2);
-    // `footprint_file` sets no scope: the message names the footprint.
-    let four: Vec<_> = zero
-        .iter()
-        .filter(|i| i.message.starts_with("footprint Four pads:"))
-        .collect();
-    assert_eq!(four.len(), 1);
-    assert_eq!(four[0].detail["pads"], 4);
+    // Mode 0 is read as following the rule and converts exactly as 1
+    // (assumed, `docs/FORMAT_NOTES.md`).
+    // The reader decides it: neither gives the pad a value of its own
+    // (`altium-format`, `a_pad_in_the_rule_mode_keeps_the_rule_cache`).
+    // Here the pads keep their expansions, one set on purpose, so the
+    // conversion is pinned not to read the byte on its own.
+    let with_mode = |mode: u8| {
+        written(convert_with("Four pads", |f| {
+            f.primitives.pads[1].paste_expansion = Some(-2.0);
+            for p in &mut f.primitives.pads {
+                p.paste_mode = Some(mode);
+                p.mask_mode = Some(mode);
+            }
+        }))
+    };
+    let lands = |fp: &Footprint| -> Vec<(Option<f64>, Option<f64>, Vec<String>)> {
+        fp.pads
+            .iter()
+            .map(|p| {
+                let on = layers(p).iter().map(|l| l.to_string()).collect();
+                (p.paste_margin, p.solder_mask_margin, on)
+            })
+            .collect()
+    };
+    let (fp, report) = with_mode(0);
+    let (rule_fp, _) = with_mode(1);
+    assert_eq!(lands(&fp), lands(&rule_fp));
+    assert_eq!(fp.pads[1].paste_margin, Some(-0.0508));
+    // The whole sample library is converted, and its "Single Pad (1,0)"
+    // has a mode-0 pad of its own: nothing about either is reported.
     assert!(
-        four[0].message.starts_with("footprint Four pads: 4 pad(s)"),
-        "{}",
-        four[0].message
+        report
+            .items()
+            .iter()
+            .all(|i| !i.code.contains("pad_mode") && !i.message.contains("mode byte")),
+        "{:?}",
+        codes(&report)
     );
 }
 

@@ -220,11 +220,18 @@ pub struct Pad {
     /// The pad's own solder mask expansion in mils; `None` when it follows
     /// the design rule.
     pub mask_expansion: Option<f64>,
-    /// The paste and mask mode bytes as stored (offsets 101 and 102): 2 the
-    /// pad's own value, 1 the rule, 0 not proven; `None` in a block too
-    /// short to hold them.
+    /// The paste and mask mode bytes as stored (offsets 101 and 102), cache
+    /// states: 2 the pad's own value, 1 the value computed from the rule,
+    /// 0 read as following the rule, as 1 is (assumed,
+    /// `docs/FORMAT_NOTES.md`); `None` in a block too short to hold them.
     pub paste_mode: Option<u8>,
     pub mask_mode: Option<u8>,
+    /// The paste and solder mask expansions in mils the board's rules gave
+    /// the pad at its last save (mode byte 1, in the fields mode 2 keeps
+    /// the pad's own value in); `None` in any other state, where no
+    /// trusted value is stored.
+    pub paste_rule_cache: Option<f64>,
+    pub mask_rule_cache: Option<f64>,
     /// The shape codes of the main block as stored: top, mid, bottom.
     pub shape_codes: [u8; 3],
     /// The per-layer block, when the pad has one that reads whole.
@@ -947,8 +954,10 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         plated,
         paste_expansion: manual_paste_expansion(main),
         mask_expansion: manual_mask_expansion(main),
-        paste_mode: main.get(101).copied(),
-        mask_mode: main.get(102).copied(),
+        paste_mode: main.get(PASTE_MODE_AT).copied(),
+        mask_mode: main.get(MASK_MODE_AT).copied(),
+        paste_rule_cache: expansion_in_mode(main, PASTE_MODE_AT, PASTE_VALUE_AT, MODE_RULE),
+        mask_rule_cache: expansion_in_mode(main, MASK_MODE_AT, MASK_VALUE_AT, MODE_RULE),
         shape_codes,
         ..Default::default()
     };
@@ -960,22 +969,36 @@ fn pad(r: &mut Reader) -> Result<Pad> {
     Ok(pad)
 }
 
+/// Offsets in the pad main block of the paste and mask mode bytes and of
+/// the expansions they qualify. Layout: `docs/FORMAT_NOTES.md`, "Pad mask
+/// and paste expansion".
+const PASTE_MODE_AT: usize = 101;
+const PASTE_VALUE_AT: usize = 86;
+const MASK_MODE_AT: usize = 102;
+const MASK_VALUE_AT: usize = 90;
+
+/// Mode byte 1: the stored expansion is the value the rule gave the pad.
+const MODE_RULE: u8 = 1;
+/// Mode byte 2 (manual): the stored expansion is the pad's own.
+const MODE_MANUAL: u8 = 2;
+
 /// The pad's own paste expansion in mils, when it sets one: mode byte 2
 /// (manual) at offset 101 of the main block, the value an `i32` coordinate
 /// at 86. `None` when the pad follows the rule or the block is too short.
-/// Layout: `docs/FORMAT_NOTES.md`, "Pad mask and paste expansion".
 fn manual_paste_expansion(main: &[u8]) -> Option<f64> {
-    manual_expansion(main, 101, 86)
+    expansion_in_mode(main, PASTE_MODE_AT, PASTE_VALUE_AT, MODE_MANUAL)
 }
 
 /// The pad's own solder mask expansion in mils, as the paste one: mode byte
 /// at offset 102, value at 90.
 fn manual_mask_expansion(main: &[u8]) -> Option<f64> {
-    manual_expansion(main, 102, 90)
+    expansion_in_mode(main, MASK_MODE_AT, MASK_VALUE_AT, MODE_MANUAL)
 }
 
-fn manual_expansion(main: &[u8], mode_at: usize, value_at: usize) -> Option<f64> {
-    if *main.get(mode_at)? != 2 {
+/// The expansion at `value_at` in mils when the mode byte at `mode_at` is
+/// `mode`; `None` otherwise or in a block too short to hold either.
+fn expansion_in_mode(main: &[u8], mode_at: usize, value_at: usize, mode: u8) -> Option<f64> {
+    if *main.get(mode_at)? != mode {
         return None;
     }
     let raw: [u8; 4] = main.get(value_at..value_at + 4)?.try_into().ok()?;
@@ -1229,6 +1252,32 @@ mod tests {
         };
         assert!(pad.mask_removed(Pt::new(20.0, 40.0)));
         assert!(!pad.paste_removed(Pt::new(20.0, 40.0)));
+    }
+
+    /// Mode byte 1 marks the stored expansions as the rule's value at the
+    /// last save; 0 (no trusted saved value) and 2 (the pad's own) do not.
+    #[test]
+    fn a_pad_in_the_rule_mode_keeps_the_rule_cache() {
+        let mut main = vec![0u8; 194];
+        main[86..90].copy_from_slice(&(-20_000i32).to_le_bytes());
+        main[90..94].copy_from_slice(&40_000i32.to_le_bytes());
+        main[101] = 1;
+        main[102] = 1;
+        let cache = |m: &[u8]| {
+            (
+                expansion_in_mode(m, PASTE_MODE_AT, PASTE_VALUE_AT, MODE_RULE),
+                expansion_in_mode(m, MASK_MODE_AT, MASK_VALUE_AT, MODE_RULE),
+            )
+        };
+        assert_eq!(cache(&main), (Some(-2.0), Some(4.0)));
+        assert_eq!(manual_paste_expansion(&main), None);
+        main[101] = 0;
+        main[102] = 2;
+        assert_eq!(cache(&main), (None, None), "not computed, own");
+        // Mode 0 gives no value of the pad's own either: it follows the rule.
+        assert_eq!(manual_paste_expansion(&main), None, "not computed");
+        assert_eq!(manual_mask_expansion(&main), Some(4.0), "own");
+        assert_eq!(cache(&main[..100]), (None, None), "short block");
     }
 
     #[test]

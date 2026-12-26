@@ -13,7 +13,7 @@ use signex_types::pcb_pad_shape::outline_fault;
 use uuid::Uuid;
 
 use crate::area_geom::shapes_pad;
-use crate::board_mask::report_netlist_open;
+use crate::board_mask::{CachedPads, report_netlist_open};
 use crate::footprint_areas::{open_ring, pad_frame_outline};
 use crate::pad_openings::{BOARD_CODES, Openings, decide, report_removed};
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, zone};
@@ -52,6 +52,8 @@ const BOARD_FILL_OUTLINE: &str = "a filled shape outside a footprint is drawn as
 pub(crate) struct PlacedPads<'a> {
     pub(crate) doc: &'a PcbDoc,
     pub(crate) at: Vec<Option<(usize, usize)>>,
+    /// Which of each pad's expansions came from the rule cache.
+    pub(crate) cache: &'a CachedPads<'a>,
 }
 
 impl PlacedPads<'_> {
@@ -115,19 +117,28 @@ fn opening_size(src: &apcb::Pad, pad: &Pad) -> Pt {
 }
 
 /// Report, for every surface pad on the board, each opening its own
-/// expansion took away. A pad left with neither lists its copper alone;
-/// fabrication then gives it both, each grown by the pad's own value, so
-/// it opens nothing, as in the source; the IPC-356 netlist still marks it
-/// open, also reported (`board_mask::report_netlist_open`).
+/// expansion, or the value it saved from the board's rules
+/// (`board_mask::with_rule_cache`), took away. A pad left with neither
+/// lists its copper alone; fabrication then gives it both, each grown by
+/// that value, so it opens nothing, as in the source; the IPC-356 netlist
+/// still marks it open, also reported (`board_mask::report_netlist_open`).
 pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, report: &mut Report) {
-    for (src, at) in placed.doc.primitives.pads.iter().zip(&placed.at) {
+    for (i, (src, at)) in placed
+        .doc
+        .primitives
+        .pads
+        .iter()
+        .zip(&placed.at)
+        .enumerate()
+    {
         let Some((slot, k)) = *at else { continue };
         if src.hole > 0.0 {
             continue;
         }
         let fp = &board.footprints[slot];
         let open = decide(src, opening_size(src, &fp.pads[k]), true);
-        report_removed(src, open, true, None, &BOARD_CODES, report);
+        let saved = placed.cache.saved(i);
+        report_removed(src, open, true, None, saved, &BOARD_CODES, report);
         if !open.paste && !open.mask {
             // The face the netlist gives the pad: its footprint's side (a
             // free pad's holder is on top).

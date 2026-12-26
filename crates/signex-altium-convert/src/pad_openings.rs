@@ -44,8 +44,16 @@ pub(crate) fn openings(
     report: &mut Report,
 ) -> Openings {
     let open = decide(p, size, surface);
-    report_removed(p, open, surface, None, codes, report);
+    report_removed(p, open, surface, None, Saved::default(), codes, report);
     open
+}
+
+/// Which of a board pad's expansions are the value it saved from the
+/// board's rules (`board_mask::with_rule_cache`) rather than its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Saved {
+    pub(crate) paste: bool,
+    pub(crate) mask: bool,
 }
 
 /// As [`openings`], without the report: for a board pad whose copper may
@@ -58,26 +66,35 @@ pub(crate) fn decide(p: &apcb::Pad, size: Pt, surface: bool) -> Openings {
     }
 }
 
-/// Report each opening of `open` that pad `p`'s own expansion took away;
-/// on `face` alone when one is named (a drilled pad's faces are judged
+/// Report each opening of `open` that pad `p`'s expansion took away: its
+/// own, or the one it saved from the rules where `saved` says so; on
+/// `face` alone when one is named (a drilled pad's faces are judged
 /// apart).
 pub(crate) fn report_removed(
     p: &apcb::Pad,
     open: Openings,
     surface: bool,
     face: Option<&str>,
+    saved: Saved,
     codes: &OpeningCodes,
     report: &mut Report,
 ) {
     let Openings { paste, mask } = open;
-    for (gone, value, what, code) in [
+    for (gone, value, from_rules, what, code) in [
         (
             surface && !paste,
             p.paste_expansion,
+            saved.paste,
             "paste",
             codes.paste_removed,
         ),
-        (!mask, p.mask_expansion, "solder mask", codes.mask_removed),
+        (
+            !mask,
+            p.mask_expansion,
+            saved.mask,
+            "solder mask",
+            codes.mask_removed,
+        ),
     ] {
         if gone && let Some(e) = value {
             let on = face
@@ -87,10 +104,16 @@ pub(crate) fn report_removed(
             if let Some(f) = face {
                 detail["face"] = f.into();
             }
+            let source = if from_rules {
+                detail["from_rules"] = true.into();
+                format!("the {what} expansion it saved from the board's rules")
+            } else {
+                format!("its own {what} expansion")
+            };
             report.warn_detail(
                 code,
                 format!(
-                    "pad {} has no {what} opening{on}: its own {what} expansion is {} mm",
+                    "pad {} has no {what} opening{on}: {source} is {} mm",
                     p.name,
                     mm(e)
                 ),
