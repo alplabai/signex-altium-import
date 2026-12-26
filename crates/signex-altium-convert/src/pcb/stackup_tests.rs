@@ -1,0 +1,109 @@
+//! #86: the stack rows as Signex's stack, and a board whose stack goes
+//! past Mid 30.
+
+use altium_format::Params;
+use altium_format::pcb::{self as apcb, Layer, read_stack};
+use altium_format::sch::Pt;
+use signex_types::pcb_stack::StackLayerKind;
+
+use super::*;
+use crate::pcb::convert;
+use crate::pcb::tests::one_pad_board;
+
+const V9: &str = "|V9_MASTERSTACK_ID={M}|\
+    V9_STACK_LAYER0_LAYERID=16973832|V9_STACK_LAYER0_NAME=Top Paste|\
+    V9_STACK_LAYER1_LAYERID=16973834|V9_STACK_LAYER1_NAME=Top Solder|V9_STACK_LAYER1_DIELHEIGHT=0.4mil|V9_STACK_LAYER1_DIELCONST=3.5|\
+    V9_STACK_LAYER2_LAYERID=16777217|V9_STACK_LAYER2_NAME=Top Layer|V9_STACK_LAYER2_COPTHICK=1.4mil|\
+    V9_STACK_LAYER3_LAYERID=17039361|V9_STACK_LAYER3_NAME=Core|V9_STACK_LAYER3_DIELHEIGHT=12.6mil|V9_STACK_LAYER3_DIELCONST=4.8|V9_STACK_LAYER3_DIELMATERIAL=FR-4|\
+    V9_STACK_LAYER4_LAYERID=16842751|V9_STACK_LAYER4_NAME=Bottom Layer|V9_STACK_LAYER4_COPTHICK=1.4mil|\
+    V9_STACK_LAYER5_LAYERID=16973835|V9_STACK_LAYER5_NAME=Bottom Solder|V9_STACK_LAYER5_DIELHEIGHT=0.4mil|V9_STACK_LAYER5_DIELCONST=3.5|\
+    V9_STACK_LAYER6_LAYERID=16973833|V9_STACK_LAYER6_NAME=Bottom Paste|";
+
+#[test]
+fn the_rows_become_signex_s_stack() {
+    let stack = read_stack(&Params::parse(V9.as_bytes()));
+    let copper = ["TopCopper".to_string(), "BottomCopper".to_string()];
+    let s = stackup(&stack, &copper).expect("a stack");
+    let kinds: Vec<StackLayerKind> = s.layers.iter().map(|l| l.kind).collect();
+    use StackLayerKind::*;
+    assert_eq!(
+        kinds,
+        [
+            Overlay, Paste, SolderMask, Signal, Dielectric, Signal, SolderMask, Paste, Overlay
+        ]
+    );
+    let top = &s.layers[3];
+    assert_eq!(
+        (top.layer.as_str(), top.name.as_str()),
+        ("TopCopper", "Top Layer")
+    );
+    assert!((top.thickness_mm - 1.4 * 0.0254).abs() < 1e-9);
+    let core = &s.layers[4];
+    assert!((core.thickness_mm - 12.6 * 0.0254).abs() < 1e-9);
+    assert_eq!(
+        (core.dielectric_constant, core.material.as_str()),
+        (4.8, "FR-4")
+    );
+    assert_eq!(s.layers[5].layer, "BottomCopper");
+    assert!((s.layers[2].thickness_mm - 0.4 * 0.0254).abs() < 1e-9);
+}
+
+#[test]
+fn rows_without_values_or_with_other_copper_give_no_stack() {
+    let bare =
+        "|V9_MASTERSTACK_ID={M}|V9_STACK_LAYER0_LAYERID=16777217|V9_STACK_LAYER1_LAYERID=16842751|";
+    let stack = read_stack(&Params::parse(bare.as_bytes()));
+    let copper = ["TopCopper".to_string(), "BottomCopper".to_string()];
+    assert!(stackup(&stack, &copper).is_none());
+    let stack = read_stack(&Params::parse(V9.as_bytes()));
+    assert!(stackup(&stack, &copper[..1]).is_none());
+}
+
+/// Spec test 6 on a board whose V9 rows hold Mid 31: a track on byte 31
+/// with Mid 31's id is on Mid 31's stack layer (no Unmapped layer); with
+/// Mid 30's id or none, on byte 31's Mid 30, which is no stack layer
+/// here; with an id the stack does not list, unmapped and reported.
+#[test]
+fn mid_31_in_the_rows_is_a_stack_layer() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let header = "|V9_MASTERSTACK_ID={M}|\
+        V9_STACK_LAYER0_LAYERID=16777217|V9_STACK_LAYER0_NAME=Top|\
+        V9_STACK_LAYER1_LAYERID=16777248|V9_STACK_LAYER1_NAME=Mid 31|\
+        V9_STACK_LAYER2_LAYERID=16842751|V9_STACK_LAYER2_NAME=Bottom|";
+    doc.board.params = Params::parse(header.as_bytes());
+    doc.board.stack = read_stack(&doc.board.params);
+    doc.board.copper_stack = doc.board.stack.copper();
+    let track = |layer: Layer, id: u32, y: f64| apcb::Track {
+        common: apcb::Common {
+            layer,
+            layer_id: id,
+            ..Default::default()
+        },
+        a: Pt::new(0.0, y),
+        b: Pt::new(50.0, y),
+        width: 5.0,
+    };
+    let mid31 = Layer(0x0100_0020);
+    let unlisted = Layer(0x0100_0031);
+    doc.primitives.tracks.extend([
+        track(mid31, 0x0100_0020, 0.0),
+        track(unlisted, 0x0100_0031, 100.0),
+    ]);
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    let layers: Vec<&str> = board.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(&layers[..3], ["TopCopper", "Inner1Copper", "BottomCopper"]);
+    let on: Vec<&str> = board.segments.iter().map(|s| s.layer.as_str()).collect();
+    assert!(on.contains(&"Inner1Copper"), "{on:?}");
+    assert!(on.contains(&"UnmappedMid48"), "{on:?}");
+    let unheld: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "pcb.copper_layer_unheld")
+        .map(|i| i.detail["layer"].clone())
+        .collect();
+    assert_eq!(unheld, [serde_json::json!("Mid 48")]);
+    let read: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "pcb.stack_read")
+        .map(|i| i.detail.clone())
+        .collect();
+    assert_eq!(read, [serde_json::json!({ "family": "V9", "copper": 3 })]);
+}

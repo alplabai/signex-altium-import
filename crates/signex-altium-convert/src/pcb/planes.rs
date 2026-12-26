@@ -32,7 +32,7 @@ pub(super) fn plane_pours(
     doc: &PcbDoc,
     names: &LayerNames,
     outline: &[Point],
-    split_planes: &BTreeSet<u8>,
+    split_planes: &BTreeSet<u16>,
     report: &mut Report,
 ) -> Vec<Zone> {
     let mut pours = Vec::new();
@@ -70,7 +70,7 @@ pub(super) fn plane_pours(
 }
 
 /// Plane `n`'s pullback from the board edge, mm (`PLANEnPULLBACK`).
-fn pullback(doc: &PcbDoc, n: u8) -> f64 {
+fn pullback(doc: &PcbDoc, n: u16) -> f64 {
     let key = format!("PLANE{n}PULLBACK");
     doc.board.params.pcb_mils(&key).map_or(0.0, mm)
 }

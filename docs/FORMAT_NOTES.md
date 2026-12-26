@@ -841,8 +841,28 @@ up byte 54 (Plane 16's), with the exact layer in its side id: signal
 family `0x01000000 + m + 1` for Mid m (Top is `0x01000001`, Bottom the
 special `0x0100FFFF`), plane family `0x01010000 + m`. The importer moves
 an item only off its own placeholder and only into that byte's family.
-**Open:** how the board header links such a layer into the copper stack;
-the stack is read from `LAYER<n>NEXT`, whose values are bytes.
+
+**Layer stack** (#86). The board header can hold three stack row
+families at once: V9 rows (`V9_STACK_LAYER<N>_<FIELD>`, chosen when
+`V9_MASTERSTACK_ID` is present), V8 rows (`LAYER_V8_<N><FIELD>`, no
+underscore between N and the field, chosen when `LAYERMASTERSTACK_V8ID`
+is), and the legacy chain (`LAYER<n>NEXT` from Top, when `LAYER1NAME`
+is). The newest present alone gives the stack; keys match in any case.
+A V9/V8 row's `LAYERID` is its saved id, so these rows name Mid 31 and
+up and Plane 17 and up; the stack runs top to bottom in ascending N (a
+gap is noted), and a row's Mid number gives no depth. Copper rows carry
+`COPTHICK`; dielectric (family 4) and solder mask rows `DIELHEIGHT`,
+`DIELCONST`, `DIELTYPE`, `DIELMATERIAL`; a dielectric id is identity
+only. V8 goes on past the stack (drill guide, keep-out, the mechanical
+and system layers): the importer keeps the rows from the first to the
+last copper row, the surface rows above, and as many below as above,
+stopping at a mechanical row. The legacy chain follows `NEXT` while it
+names a copper or plane byte with a `COPTHICK` row, stops at anything
+else keeping what it reached, and is refused on a loop; the dielectric
+below layer n is `LAYER<n>DIEL*`. Where V9 is chosen and V8 lists other
+copper, and where the legacy chain does (compared only when no row is
+past the byte), it is noted. Not read: the drill pairs a via past the
+byte would be resolved against, and the embedded `V9_STACKCUSTOMDATA`.
 
 **Library footprints.** Each footprint is a storage whose `Data` stream
 starts with `[u32 len][length-prefixed name]` and is followed by

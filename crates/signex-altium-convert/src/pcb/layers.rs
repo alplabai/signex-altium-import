@@ -28,7 +28,7 @@ pub(crate) struct LayerNames {
     /// The copper stack top to bottom: token and whether it is a plane.
     pub(crate) stack: Vec<(String, bool)>,
     /// The internal planes in the stack: plane number and token.
-    pub(crate) planes: Vec<(u8, String)>,
+    pub(crate) planes: Vec<(u16, String)>,
     /// Source layers with no Signex layer that items used, for the report.
     unmapped: RefCell<BTreeSet<u32>>,
     /// Mechanical layers past what Signex holds that items used (#80).
@@ -71,10 +71,10 @@ impl LayerNames {
                 i => format!("Inner{i}Copper"),
             };
             names.copper.insert(layer.0, token.clone());
-            if let Some(n) = layer.plane() {
+            if let Some(n) = layer.plane_number() {
                 names.planes.push((n, token.clone()));
             }
-            names.stack.push((token, layer.plane().is_some()));
+            names.stack.push((token, layer.is_plane()));
         }
         Ok(names)
     }

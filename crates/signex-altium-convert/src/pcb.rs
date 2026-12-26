@@ -44,6 +44,7 @@ mod footprints;
 mod geometry;
 mod layers;
 mod planes;
+mod stackup;
 mod zones;
 
 use copper_arcs::add_copper_arc;
@@ -76,16 +77,21 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     let names = LayerNames::for_doc(doc)?;
     let copper = names.copper_tokens();
     crate::overline::report_board(doc, report);
+    // The source's physical stack, where its rows give thickness (#86).
+    let stackup = stackup::stackup(&doc.board.stack, &copper);
+    let thickness = (stackup.as_ref().map(|s| s.total_thickness_mm()))
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .unwrap_or(signex_types::pcb::PCB_DEFAULT_THICKNESS_MM);
     let mut board = PcbBoard {
         free: Default::default(),
         options: Default::default(),
         rooms: Vec::new(),
         sketch: None,
-        stackup: None,
+        stackup,
         uuid: Uuid::new_v4(),
         version: 1,
         generator: crate::GENERATOR.into(),
-        thickness: signex_types::pcb::PCB_DEFAULT_THICKNESS_MM,
+        thickness,
         outline: outline(&doc.board.outline)
             .into_iter()
             .map(|p| frame.world(p))
@@ -188,7 +194,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     }
 
     // Planes with split lines, whose other nets' areas are lost.
-    let mut split_planes: BTreeSet<u8> = BTreeSet::new();
+    let mut split_planes: BTreeSet<u16> = BTreeSet::new();
     for t in &p.tracks {
         report_odd_flag(ODD_FLAG, "track", &t.common, report);
         if is_keepout(&t.common) {
@@ -206,8 +212,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
         if t.common.layer.is_plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
-            // A plane past the byte is in no stack: no pour to split.
-            split_planes.extend(t.common.layer.plane());
+            split_planes.extend(t.common.layer.plane_number());
             continue;
         }
         if multilayer::dropped(doc, t.common.layer, t.common.component, "track", report) {
@@ -261,7 +266,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
         if a.common.layer.is_plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
-            split_planes.extend(a.common.layer.plane());
+            split_planes.extend(a.common.layer.plane_number());
             continue;
         }
         if multilayer::dropped(doc, a.common.layer, a.common.component, "arc", report) {
@@ -504,6 +509,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
             );
         }
     }
+    stackup::report_stack(&doc.board.stack, report);
     names.report_unmapped(report);
     report_layer_ids(&doc.primitives, report);
     // Its mechanical layers, after the copper (signex #3133).

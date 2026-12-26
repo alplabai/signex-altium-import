@@ -1,0 +1,371 @@
+//! The board's layer stack (#86), from one of the header's three row
+//! families: V9 rows (`V9_STACK_LAYER<N>_<FIELD>`), V8 rows
+//! (`LAYER_V8_<N><FIELD>`) or the legacy chain (`LAYER<n>NEXT` from Top).
+//! The indexed rows carry each layer's 32-bit saved id, so they name Mid
+//! 31 and up and Plane 17 and up, which no legacy byte reaches. Layout:
+//! `docs/FORMAT_NOTES.md`, "Layer stack".
+
+use std::collections::{BTreeMap, HashMap};
+
+use super::Layer;
+use crate::params::{Params, parse_length_mils};
+
+/// The row family a stack was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackFamily {
+    V9,
+    V8,
+    Legacy,
+}
+
+impl StackFamily {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V9 => "V9",
+            Self::V8 => "V8",
+            Self::Legacy => "legacy",
+        }
+    }
+}
+
+/// What one stack row is, from its saved id's family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackRowKind {
+    Signal,
+    Plane,
+    Dielectric,
+    /// A surface row with a height: solder mask.
+    Mask,
+    /// Any other surface row (paste, overlay): no thickness.
+    Surface,
+}
+
+/// A dielectric's values (V9/V8 dielectric rows, legacy `LAYER<n>DIEL*`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Dielectric {
+    /// 0 none, 1 core, 2 prepreg, 3 surface material, 4 film.
+    pub kind: i64,
+    pub constant: f64,
+    pub height_mils: f64,
+    pub material: String,
+}
+
+/// One row of the stack, top to bottom.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StackRow {
+    /// The row index N (legacy: position in the chain).
+    pub index: u32,
+    pub name: String,
+    /// The saved id (`LAYERID`); 0 for a legacy row, which has none.
+    pub layer_id: u32,
+    pub kind: StackRowKind,
+    /// The copper layer, for a signal or plane row.
+    pub layer: Option<Layer>,
+    pub copper_mils: Option<f64>,
+    pub dielectric: Option<Dielectric>,
+}
+
+/// The stack as read, with what the reader noticed.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BoardStack {
+    /// `None` when no family is present.
+    pub family: Option<StackFamily>,
+    pub rows: Vec<StackRow>,
+    /// Things to report: gaps, a blank deciding key, a disagreeing family.
+    pub notes: Vec<String>,
+    /// Why the legacy stack was refused (a loop), when it was.
+    pub refused: Option<String>,
+}
+
+impl BoardStack {
+    /// The copper layers top to bottom, with their names.
+    pub fn copper(&self) -> Vec<(Layer, String)> {
+        (self.rows.iter())
+            .filter_map(|r| r.layer.map(|l| (l, r.name.clone())))
+            .collect()
+    }
+}
+
+/// The header keys, upper case, to their values: indexed once.
+type Keys<'a> = HashMap<String, &'a str>;
+
+/// Read the stack from the newest family present (V9, then V8, then the
+/// legacy chain); the chosen family alone supplies it.
+pub fn read_stack(p: &Params) -> BoardStack {
+    let keys: Keys = p.iter().map(|(k, v)| (k.to_ascii_uppercase(), v)).collect();
+    let has = |k: &str| keys.contains_key(k);
+    let blank = |k: &str| keys.get(k).is_some_and(|v| v.trim().is_empty());
+    let mut notes: Vec<String> = Vec::new();
+    let mut stack = if has("V9_MASTERSTACK_ID") && !blank("V9_MASTERSTACK_ID") {
+        from_rows(StackFamily::V9, indexed(&keys, "V9_STACK_LAYER", "_"))
+    } else if has("LAYERMASTERSTACK_V8ID") && !blank("LAYERMASTERSTACK_V8ID") {
+        from_rows(StackFamily::V8, cut_v8(indexed(&keys, "LAYER_V8_", "")))
+    } else if has("LAYER1NAME") {
+        legacy(p)
+    } else {
+        BoardStack::default()
+    };
+    if blank("V9_MASTERSTACK_ID") || blank("LAYERMASTERSTACK_V8ID") {
+        notes.push(
+            "a stack family's deciding key is blank; the next family with rows is used".into(),
+        );
+        if stack.rows.is_empty() {
+            stack = first_with_rows(&keys, p);
+        }
+    }
+    notes.append(&mut stack.notes);
+    stack.notes = notes;
+    compare(&mut stack, &keys, p);
+    stack
+}
+
+/// The first family, newest first, that has any rows.
+fn first_with_rows(keys: &Keys, p: &Params) -> BoardStack {
+    let v9 = indexed(keys, "V9_STACK_LAYER", "_");
+    if !v9.is_empty() {
+        return from_rows(StackFamily::V9, v9);
+    }
+    let v8 = cut_v8(indexed(keys, "LAYER_V8_", ""));
+    if !v8.is_empty() {
+        return from_rows(StackFamily::V8, v8);
+    }
+    legacy(p)
+}
+
+/// One indexed row's fields: index N -> field -> value.
+type Rows<'a> = BTreeMap<u32, HashMap<String, &'a str>>;
+
+/// Every row `<prefix><N><sep><FIELD>` present, by ascending N.
+fn indexed<'a>(keys: &Keys<'a>, prefix: &str, sep: &str) -> Rows<'a> {
+    let mut rows: Rows = BTreeMap::new();
+    for (k, v) in keys {
+        let Some(rest) = k.strip_prefix(prefix) else {
+            continue;
+        };
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(n) = digits.parse::<u32>() else {
+            continue;
+        };
+        let Some(field) = rest[digits.len()..].strip_prefix(sep) else {
+            continue;
+        };
+        if !field.is_empty() {
+            rows.entry(n).or_default().insert(field.to_string(), *v);
+        }
+    }
+    rows
+}
+
+/// The saved-id family of a row: 0 signal, 1 plane, 2 mechanical, 3
+/// system, 4 dielectric.
+fn id_family(id: u32) -> Option<u32> {
+    id.checked_sub(0x0100_0000)
+        .map(|n| n >> 16)
+        .filter(|&f| f <= 4)
+}
+
+fn row_id(fields: &HashMap<String, &str>) -> Option<u32> {
+    fields
+        .get("LAYERID")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+}
+
+/// V8 lists the stack, then rows that are not in it (drill guide,
+/// keep-out, the mechanical and system layers). The stack is the rows from
+/// the first to the last copper row, the surface rows above the first,
+/// and as many below the last as there are above (mirrored), stopping at
+/// a mechanical row.
+fn cut_v8(rows: Rows) -> Rows {
+    let ids: Vec<(u32, Option<u32>)> = (rows.iter())
+        .map(|(n, f)| (*n, row_id(f).and_then(id_family)))
+        .collect();
+    let copper = |f: &Option<u32>| matches!(f, Some(0 | 1));
+    let (Some(first), Some(last)) = (
+        ids.iter().position(|(_, f)| copper(f)),
+        ids.iter().rposition(|(_, f)| copper(f)),
+    ) else {
+        return Rows::new();
+    };
+    let above = ids[..first]
+        .iter()
+        .rev()
+        .take_while(|(_, f)| *f != Some(2))
+        .count();
+    let start = first - above;
+    let below = ids[last + 1..]
+        .iter()
+        .take(above)
+        .take_while(|(_, f)| *f != Some(2))
+        .count();
+    let keep: Vec<u32> = ids[start..=last + below].iter().map(|(n, _)| *n).collect();
+    rows.into_iter().filter(|(n, _)| keep.contains(n)).collect()
+}
+
+/// A V9 or V8 stack from its rows, top to bottom by N.
+fn from_rows(family: StackFamily, rows: Rows) -> BoardStack {
+    let mut out = BoardStack {
+        family: Some(family),
+        ..Default::default()
+    };
+    let mut expected = rows.keys().next().copied().unwrap_or(0);
+    for (n, fields) in rows {
+        if n != expected {
+            out.notes.push(format!(
+                "the {} stack has no row {expected}; its rows are taken in index order",
+                family.as_str()
+            ));
+        }
+        expected = n + 1;
+        let Some(id) = row_id(&fields) else {
+            out.notes.push(format!(
+                "{} stack row {n} has no layer id; it is skipped",
+                family.as_str()
+            ));
+            continue;
+        };
+        let text = |f: &str| fields.get(f).map(|v| v.trim()).unwrap_or("");
+        let length = |f: &str| parse_length_mils(text(f));
+        let layer = Layer::of_saved_id(id).filter(|l| l.is_copper());
+        let kind = match id_family(id) {
+            Some(0) if layer.is_some() => StackRowKind::Signal,
+            Some(1) if layer.is_some() => StackRowKind::Plane,
+            Some(4) => StackRowKind::Dielectric,
+            Some(3) if length("DIELHEIGHT").is_some() => StackRowKind::Mask,
+            Some(3) => StackRowKind::Surface,
+            _ => {
+                out.notes.push(format!(
+                    "{} stack row {n} names layer id {id:#010x}, which is no stack layer; it is skipped",
+                    family.as_str()
+                ));
+                continue;
+            }
+        };
+        let dielectric =
+            matches!(kind, StackRowKind::Dielectric | StackRowKind::Mask).then(|| Dielectric {
+                kind: text("DIELTYPE").parse().unwrap_or(0),
+                constant: text("DIELCONST").parse().unwrap_or(0.0),
+                height_mils: length("DIELHEIGHT").unwrap_or(0.0),
+                material: text("DIELMATERIAL").to_string(),
+            });
+        out.rows.push(StackRow {
+            index: n,
+            name: text("NAME").to_string(),
+            layer_id: id,
+            kind,
+            layer,
+            copper_mils: layer.and(length("COPTHICK")),
+            dielectric,
+        });
+    }
+    out
+}
+
+/// Whether legacy byte `b` is a copper or plane byte.
+fn copper_byte(b: u32) -> bool {
+    (1..=32).contains(&b) || (39..=54).contains(&b)
+}
+
+/// The legacy chain from Top: follow `LAYER<n>NEXT` while it names a
+/// copper or plane byte with a `LAYER<n>COPTHICK` row; stop at 0, an
+/// unknown byte or a byte that is no copper, keeping the layers reached.
+/// A NEXT back to a layer already walked is a loop: the stack is refused.
+/// The dielectric below layer n is `LAYER<n>DIEL*`.
+fn legacy(p: &Params) -> BoardStack {
+    let mut out = BoardStack {
+        family: Some(StackFamily::Legacy),
+        ..Default::default()
+    };
+    let mut walked: Vec<u32> = Vec::new();
+    let mut at = Layer::TOP.0;
+    loop {
+        if walked.contains(&at) {
+            out.refused = Some(format!(
+                "the legacy layer chain returns to layer {at}: a loop, so the stack is not read"
+            ));
+            out.rows.clear();
+            return out;
+        }
+        walked.push(at);
+        let index = out.rows.len() as u32;
+        let name = p.string(&format!("LAYER{at}NAME"));
+        out.rows.push(StackRow {
+            index,
+            name,
+            layer_id: 0,
+            kind: if Layer(at).is_plane() {
+                StackRowKind::Plane
+            } else {
+                StackRowKind::Signal
+            },
+            layer: Some(Layer(at)),
+            copper_mils: p.pcb_mils(&format!("LAYER{at}COPTHICK")),
+            dielectric: None,
+        });
+        let next = p
+            .i64(&format!("LAYER{at}NEXT"))
+            .and_then(|n| u32::try_from(n).ok());
+        let Some(next) = next.filter(|&n| copper_byte(n)) else {
+            break;
+        };
+        if p.get(&format!("LAYER{next}COPTHICK")).is_none() {
+            break;
+        }
+        // The dielectric between this layer and the next.
+        let key = |f: &str| format!("LAYER{at}DIEL{f}");
+        if let Some(height) = p.pcb_mils(&key("HEIGHT")) {
+            out.rows.push(StackRow {
+                index: out.rows.len() as u32,
+                name: String::new(),
+                layer_id: 0,
+                kind: StackRowKind::Dielectric,
+                layer: None,
+                copper_mils: None,
+                dielectric: Some(Dielectric {
+                    kind: p.i64(&key("TYPE")).unwrap_or(0),
+                    constant: p.f64(&key("CONST")).unwrap_or(0.0),
+                    height_mils: height,
+                    material: p.string(&key("MATERIAL")),
+                }),
+            });
+        }
+        at = next;
+    }
+    out
+}
+
+/// The copper layers of a stack, for comparing families.
+fn copper_of(stack: &BoardStack) -> Vec<Layer> {
+    stack.copper().into_iter().map(|(l, _)| l).collect()
+}
+
+/// Note where an older family disagrees with the chosen one: V8 against
+/// V9, and the legacy chain against V9/V8 when no row is past the byte
+/// (the chain can not name such layers).
+fn compare(stack: &mut BoardStack, keys: &Keys, p: &Params) {
+    let Some(family) = stack.family else { return };
+    let chosen = copper_of(stack);
+    if family == StackFamily::V9 {
+        let v8 = from_rows(StackFamily::V8, cut_v8(indexed(keys, "LAYER_V8_", "")));
+        if !v8.rows.is_empty() && copper_of(&v8) != chosen {
+            stack.notes.push(
+                "the V8 stack rows list other copper layers than the V9 rows; the V9 rows are used"
+                    .into(),
+            );
+        }
+    }
+    let past = chosen.iter().any(|l| u8::try_from(l.0).is_err());
+    if family != StackFamily::Legacy && !past && keys.contains_key("LAYER1NAME") {
+        let old = legacy(p);
+        if old.refused.is_none() && copper_of(&old) != chosen {
+            stack.notes.push(format!(
+                "the legacy layer chain lists other copper layers than the {} rows; the {} rows are used",
+                family.as_str(),
+                family.as_str()
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "stack_tests.rs"]
+mod tests;

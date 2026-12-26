@@ -534,31 +534,13 @@ pub(super) fn polygon(p: &Params) -> Polygon {
 }
 
 pub(super) fn board(p: &Params) -> Board {
-    // Copper order is a linked list: LAYERnNEXT from the top layer.
-    let name = |id: u32| {
-        let n = p.string(&format!("LAYER{id}NAME"));
-        if n.is_empty() {
-            format!("Layer {id}")
-        } else {
-            n
-        }
-    };
-    let mut stack = vec![(Layer::TOP, name(Layer::TOP.0))];
-    let mut id = Layer::TOP.0;
-    while id != Layer::BOTTOM.0 && stack.len() < 34 {
-        let next = p
-            .i64(&format!("LAYER{id}NEXT"))
-            .and_then(|n| u8::try_from(n).ok())
-            .map(u32::from)
-            .filter(|&n| n != 0 && Layer(n).is_copper())
-            .unwrap_or(Layer::BOTTOM.0);
-        stack.push((Layer(next), name(next)));
-        id = next;
-    }
+    // The stack from the newest row family present (#86).
+    let stack = super::stack::read_stack(p);
     Board {
         origin: Pt::new(mils(p, "ORIGINX"), mils(p, "ORIGINY")),
         outline: vertices(p),
-        copper_stack: stack,
+        copper_stack: stack.copper(),
+        stack,
         params: p.clone(),
     }
 }

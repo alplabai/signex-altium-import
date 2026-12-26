@@ -133,6 +133,10 @@ pub const CODES: &[(&str, Severity)] = &[
     ("layer.id_unknown", A),
     ("layer.id_disagrees", A),
     ("pcb.copper_layer_unheld", A),
+    // The layer stack (#86).
+    ("pcb.stack_read", I),
+    ("pcb.stack_note", A),
+    ("pcb.stack_refused", A),
     ("pcb.pad_octagon_custom", A),
     ("pcb.pad_octagon_rect", A),
     ("pcb.pad_octagon_opening", A),
