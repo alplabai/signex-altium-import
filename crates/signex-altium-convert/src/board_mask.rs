@@ -14,6 +14,7 @@ use signex_types::pcb::Pad;
 use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask};
 
+use crate::board_paste::{PasteSizing, closes_any, report_paste_rule_unused, take_no_paste};
 use crate::board_tenting::{DRILLED_KEEPS_OPEN, report_tenting_lost, tented_on};
 use crate::pad_openings::{BOARD_CODES, Openings, Saved, decide, report_removed};
 use crate::report::Report;
@@ -126,11 +127,14 @@ pub(crate) struct KindRule {
     /// The tenting the board-wide rule saved for the top and the bottom
     /// face (`Rule::tenting`, #41); none without such a rule.
     pub(crate) tenting: [Option<bool>; 2],
+    /// How the board-wide paste rule sizes openings (#43); by its
+    /// expansion for the solder mask and without such a rule.
+    pub(crate) sizing: PasteSizing,
 }
 
 impl KindRule {
     /// Why pads that saved a value from the rules take it, if they do.
-    fn cache_reason(&self) -> Option<&'static str> {
+    pub(crate) fn cache_reason(&self) -> Option<&'static str> {
         if self.unread {
             Some("unread")
         } else if self.scoped {
@@ -228,6 +232,9 @@ fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Repor
         scoped: scoped > 0,
         unread: value.is_none(),
         tenting: winner.map(|r| r.tenting()).unwrap_or_default(),
+        sizing: (winner.filter(|_| kind == PASTE_MASK_EXPANSION))
+            .map(|r| PasteSizing::of(r))
+            .unwrap_or_default(),
     }
 }
 
@@ -273,6 +280,23 @@ fn board_value(
             serde_json::json!({ "rule": name, "fields": unread }),
         );
     }
+    let unread = rule.paste_unread();
+    if !unread.is_empty() {
+        report.warn_detail(
+            "pcb.paste_rule_field_unread",
+            format!(
+                "the board-wide {what} rule's field {} does not read; it is read as not set (paste used, sized by the expansion)",
+                unread.join(", ")
+            ),
+            serde_json::json!({ "rule": name, "fields": unread }),
+        );
+    }
+    // A paste rule that gives no paste or sizes by percent needs no
+    // expansion: none saved is no expansion, not one that does not read.
+    let sized = PasteSizing::of(rule) != PasteSizing::Expansion;
+    if sized && rule.params.str("EXPANSION").trim().is_empty() {
+        return Some(MaskValue::ZERO);
+    }
     let value = rule.expansion_mils().and_then(length);
     if value.is_none() {
         report.warn_detail(
@@ -299,12 +323,19 @@ const FIRST_PADS: usize = 5;
 pub(crate) struct CachedPads<'a> {
     pub(crate) doc: Cow<'a, PcbDoc>,
     saved: Vec<Saved>,
+    /// The pads the board's no-paste rule closed (#43).
+    no_paste: Vec<bool>,
 }
 
 impl CachedPads<'_> {
     /// Which expansions of pad `i` are the value it saved from the rules.
     pub(crate) fn saved(&self, i: usize) -> Saved {
         self.saved.get(i).copied().unwrap_or_default()
+    }
+
+    /// Whether the board's no-paste rule took pad `i`'s paste away.
+    pub(crate) fn no_paste(&self, i: usize) -> bool {
+        self.no_paste.get(i).copied().unwrap_or_default()
     }
 }
 
@@ -324,6 +355,7 @@ pub(crate) fn with_rule_cache<'a>(
     let mut out = CachedPads {
         doc: Cow::Borrowed(doc),
         saved: Vec::new(),
+        no_paste: Vec::new(),
     };
     for (kind, rule) in [
         (MaskKind::Solder, rules.solder),
@@ -331,8 +363,21 @@ pub(crate) fn with_rule_cache<'a>(
     ] {
         match rule.cache_reason() {
             Some(why) => take_rule_cache(&mut out, kind, rule.value, why, report),
+            // A rule that sizes otherwise than by its expansion gives no
+            // value to compare a saved one with (#43).
+            None if rule.sizing != PasteSizing::Expansion => {}
             None => report_cache_differs(&doc.primitives.pads, kind, rule.value, report),
         }
+    }
+    // The board-wide paste rule's no-paste sizing, where that rule is the
+    // one that applies; else reported (#43).
+    let sizing = rules.paste.sizing;
+    match rules.paste.cache_reason() {
+        None if closes_any(&out.doc.primitives.pads, sizing) => {
+            out.no_paste = take_no_paste(&mut out.doc.to_mut().primitives.pads, sizing);
+        }
+        None => {}
+        Some(why) => report_paste_rule_unused(doc, why, report),
     }
     // The board-wide rule's tenting only where that rule is the one that
     // applies; else a following pad keeps its own bits (reported). The
@@ -867,6 +912,7 @@ mod tests {
                 "pcb.rule_cache_missing",
                 "pcb.rule_cache_used",
                 "pcb.rule_cache_missing",
+                "pcb.paste_rule_unused",
                 "pcb.rule_tenting_unused"
             ]
         );
@@ -875,9 +921,12 @@ mod tests {
                 .iter()
                 .all(|i| i.detail["why"] == "unread" && i.detail["pads"] == 1)
         );
-        // Both pads follow the mask rule, whose tenting is not known (#41).
-        assert_eq!(report.items()[5].detail["why"], "unread");
-        assert_eq!(report.items()[5].detail["count"], 2);
+        // Both pads follow the paste rule, whose sizing is not known (#43),
+        // and the mask rule, whose tenting is not known (#41).
+        for item in &report.items()[5..7] {
+            assert_eq!(item.detail["why"], "unread");
+            assert_eq!(item.detail["count"], 2);
+        }
 
         // Only the paste rule's value does not read: the mask rule stands,
         // and the pad's differing saved mask value is reported.

@@ -23,6 +23,7 @@ use crate::board_areas::{
     PlacedPads, place_fill, place_region, report_pad_openings, surface_layers,
 };
 use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
+use crate::board_paste::apply_paste_percent;
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
 use crate::octagon::{board_shape, report_board_octagons};
@@ -449,6 +450,11 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     // Once regions have given pads their shapes: the openings each pad's
     // own expansion took away.
     report_pad_openings(&placed, &board, report);
+    // A percent paste rule sizes each pad on its final shape (#43), where
+    // the board-wide rule is the one that applies.
+    if rules.paste.cache_reason().is_none() {
+        apply_paste_percent(&placed, &mut board, rules.paste.sizing, report);
+    }
     report_board_octagons(&placed, &board, report);
 
     for (ty, n) in &p.skipped {

@@ -425,6 +425,34 @@ and `SOLDERMASKFROMHOLE` are not.
   percentage paste value or `ISTENTINGBOTTOM` is stored; none is in the
   sample. Only `EXPANSION` is read as the value; the tenting of each face
   is carried to the pads that follow the rule (#41).
+
+The paste rule's fields are `EXPANSION`, `PERCENT` and `USEPASTE` (#43).
+`USEPASTE` false gives the pads it covers no paste; so does an
+`EXPANSION` at or below -99999 mil, the value pads under paste regions
+carry ("Pad mask and paste expansion"). A `PERCENT` that reads (a number,
+`%` allowed) sizes each opening to `1 + p / 100` times its copper's area,
+and -100 or less closes it. An empty field is not set; one that does not
+read is reported and read as not set. The sample's paste rule has none
+of `PERCENT` or `USEPASTE`.
+
+- **Open:** the field names, and that `PERCENT` holds the percent itself
+  (rather than switching `EXPANSION` to a percent), come from the issue's
+  description, not from a sample. If `PERCENT` is a switch, a rule's
+  percent is read as its number (`PERCENT=TRUE` does not read and is
+  reported) and its expansion is taken as a length: pads get the wrong
+  paste opening.
+- **Open:** the -99999 mil sentinel as the rule's "no paste" is assumed
+  from the pad's own value. If the source reads such a rule as a plain
+  (very negative) expansion, the result is the same (no paste); if it
+  uses another value, a rule at that value keeps its pads' paste.
+- **Open:** the growth is rounded per side to the file's unit (1/10000
+  mil, ties to even). If the source rounds otherwise (to nm, or the
+  growth on each axis before halving), each opening is off by up to one
+  unit per side, about 2.5 nm.
+- **Open:** a pad of its own outline is sized as a disk of equal area.
+  If the source grows the outline itself, such a pad's paste opening is
+  off by the difference between the two growths, larger the further the
+  outline is from round; each such pad is reported.
 - **Open:** that the bottom face's tenting follows the same copy rule as
   its value (the top's, unless the rule keeps a separate bottom value) is
   assumed from the issue's description, not proven from a sample. If it

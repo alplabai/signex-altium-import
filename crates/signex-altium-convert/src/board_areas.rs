@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::area_geom::shapes_pad;
 use crate::board_mask::{CachedPads, report_netlist_open};
+use crate::board_paste::report_no_paste_by_rule;
 use crate::board_tenting::{
     NO_PASTE_KEEPS_OPEN, report_tenting_lost, surface_openings, surface_tented,
 };
@@ -144,7 +145,17 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         let fp = &board.footprints[slot];
         let open = decide(src, opening_size(src, &fp.pads[k]), true);
         let saved = placed.cache.saved(i);
-        report_removed(src, open, true, None, saved, &BOARD_CODES, report);
+        // Paste the board's no-paste rule took away is said as the rule's,
+        // not as a value of the pad's own (#43).
+        let ruled = placed.cache.no_paste(i);
+        let said = Openings {
+            paste: open.paste || ruled,
+            ..open
+        };
+        report_removed(src, said, true, None, saved, &BOARD_CODES, report);
+        if ruled {
+            report_no_paste_by_rule(src, report);
+        }
         if open.mask && !open.paste && surface_tented(src) {
             let face = if src.common.layer == Layer::BOTTOM {
                 "bottom"
