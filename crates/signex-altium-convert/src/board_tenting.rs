@@ -48,7 +48,8 @@ pub(crate) fn take_rule_tenting(doc: &mut Cow<'_, PcbDoc>, rule: [Option<bool>; 
 /// its rule's; they are counted. Said wherever tenting can matter: with
 /// rules that do not read, whenever a pad follows the rule (the rules cut
 /// off are not seen); with narrower rules, when an enabled solder mask
-/// rule of `doc` saved tenting on either face, the board-wide rule's
+/// rule of `doc` saved tenting on either face (or has a tenting field that
+/// does not read, so it may have), the board-wide rule's
 /// tenting `board` would change a following pad, or a following pad has a
 /// tent bit set.
 pub(crate) fn report_rule_tenting_unused(
@@ -60,8 +61,11 @@ pub(crate) fn report_rule_tenting_unused(
     let following: Vec<&apcb::Pad> = (doc.primitives.pads.iter())
         .filter(|p| p.mask_mode != Some(MODE_OWN))
         .collect();
-    let saved = (doc.rules.rules.iter())
-        .any(|r| r.is_kind(SOLDER_MASK_EXPANSION) && r.enabled() && r.tenting() != [None, None]);
+    let saved = (doc.rules.rules.iter()).any(|r| {
+        r.is_kind(SOLDER_MASK_EXPANSION)
+            && r.enabled()
+            && (r.tenting() != [None, None] || !r.tenting_unread().is_empty())
+    });
     let differs = (following.iter())
         .any(|p| pad_tenting(p, board) != [p.common.tent_top, p.common.tent_bottom]);
     let tented = (following.iter()).any(|p| p.common.tent_top || p.common.tent_bottom);
@@ -318,6 +322,38 @@ mod tests {
         );
         let (board, report) = converted(&doc);
         assert_eq!(layers(&board), ["TopCopper", "TopPaste"]);
+        assert!(codes(&report).contains(&"pcb.rule_tenting_unused"));
+    }
+
+    /// Only the board-wide rule's value does not read: the rule that covers
+    /// the pads is still known, so its tenting applies and nothing says it
+    /// is unused.
+    #[test]
+    fn a_rule_whose_value_does_not_read_still_gives_its_tenting() {
+        let doc = with_rules(
+            tent_board(Layer::TOP, 1, [false, false], ""),
+            &["|SCOPE1EXPRESSION=All|PRIORITY=1|EXPANSION=wide|ISTENTINGTOP=TRUE"],
+            false,
+        );
+        let (board, report) = converted(&doc);
+        assert_eq!(layers(&board), ["TopCopper", "TopPaste"]);
+        assert!(codes(&report).contains(&"pcb.mask_rule_unread"));
+        assert!(!codes(&report).contains(&"pcb.rule_tenting_unused"));
+    }
+
+    /// A narrower rule whose tenting field does not read may tent the pads
+    /// it covers, so the board-wide rule's tenting not being used is said.
+    #[test]
+    fn a_narrower_rule_with_an_unread_tenting_field_is_reported() {
+        let doc = with_rules(
+            tent_board(Layer::TOP, 1, [false, false], ""),
+            &[
+                "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0mil",
+                "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil|ISTENTINGTOP=maybe",
+            ],
+            false,
+        );
+        let (_, report) = converted(&doc);
         assert!(codes(&report).contains(&"pcb.rule_tenting_unused"));
     }
 

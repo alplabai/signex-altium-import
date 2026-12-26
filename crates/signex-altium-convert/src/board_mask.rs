@@ -237,7 +237,7 @@ fn board_value(
         report.warn_detail(
             "pcb.mask_rule_tenting",
             format!(
-                "the board-wide {what} rule tents (covers with mask) the objects it applies to; pads that follow the rule take its tenting (pcb.pad_tenting_lost where they cannot), other objects keep their openings"
+                "the board-wide {what} rule tents (covers with mask) the objects it applies to; pads that follow the rule take its tenting where it is the rule that covers them (pcb.rule_tenting_unused says when that is not known, pcb.pad_tenting_lost where a pad cannot hold it), other objects keep their openings"
             ),
             serde_json::json!({ "rule": name }),
         );
@@ -247,7 +247,7 @@ fn board_value(
         report.warn_detail(
             "pcb.mask_rule_tenting_unread",
             format!(
-                "the board-wide {what} rule's tenting field {} does not read as true or false; pads that follow the rule keep their own tenting on that face",
+                "the board-wide {what} rule's tenting field {} does not read as true or false; pads that follow the rule keep their own tenting on the faces it would set",
                 unread.join(", ")
             ),
             serde_json::json!({ "rule": name, "fields": unread }),
@@ -315,8 +315,17 @@ pub(crate) fn with_rule_cache<'a>(
         }
     }
     // The board-wide rule's tenting only where that rule is the one that
-    // applies; else a following pad keeps its own bits (reported).
-    let tenting = match rules.solder.cache_reason() {
+    // applies; else a following pad keeps its own bits (reported). The
+    // rule is known when only its value does not read, so its tenting
+    // still applies then.
+    let unknown = if doc.rules.unread {
+        Some("unread")
+    } else if rules.solder.scoped {
+        Some("scoped")
+    } else {
+        None
+    };
+    let tenting = match unknown {
         None => rules.solder.tenting,
         Some(why) => {
             let board = rules.solder.tenting;

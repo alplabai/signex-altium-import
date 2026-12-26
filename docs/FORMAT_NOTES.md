@@ -254,14 +254,16 @@ are not read.
   the rule cache does for the expansion, the result is the same; if the
   rule's tenting is not meant to reach pads, a following pad on a board
   whose rule tents loses openings the source keeps.
-- **Open:** on a board with narrower mask rules, or whose rules do not
-  read, which rule's tenting covers a following pad is not evaluated; the
-  pad keeps its own bits. That is reported (`pcb.rule_tenting_unused`)
-  whenever the rules do not read and a pad follows the rule; on a board
-  with narrower rules only when some mask rule saved tenting, the
-  board-wide rule's would change a pad, or a following pad's bit is set,
-  so a board where no mask rule saves tenting and no following pad's
-  bit is set passes unreported (it changes no pad). If a pad's bits are not its
+- **Open:** on a board with narrower mask rules, or whose rules stream
+  does not read whole, which rule's tenting covers a following pad is not
+  evaluated; the pad keeps its own bits. (When only the board-wide rule's
+  value does not read, that rule is still known and its tenting applies.)
+  That is reported (`pcb.rule_tenting_unused`) whenever the rules do not
+  read and a pad follows the rule; on a board with narrower rules only
+  when some mask rule saved tenting or has a tenting field that does not
+  read, the board-wide rule's would change a pad, or a following pad's
+  bit is set, so a board where no mask rule saves tenting and no
+  following pad's bit is set passes unreported (it changes no pad). If a pad's bits are not its
   rule's result, it is tented or open against the source: an opening
   lost, or kept where the source covers it. Evaluating rule scopes, or a
   board whose bits are shown to hold the rule's result, would settle it.
