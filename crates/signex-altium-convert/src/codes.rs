@@ -87,6 +87,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pad_mask_removed", A),
     ("pcb.pad_mode_unknown", A),
     ("pcb.pad_netlist_mask_open", A),
+    ("pcb.pad_tenting_lost", D),
     ("pcb.rule_cache_used", A),
     ("pcb.rule_cache_missing", A),
     ("pcb.rule_cache_differs", A),

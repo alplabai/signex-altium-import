@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::area_geom::shapes_pad;
 use crate::board_mask::{CachedPads, report_netlist_open};
+use crate::board_tenting::{NO_PASTE_KEEPS_OPEN, report_tenting_lost, surface_tented};
 use crate::footprint_areas::{open_ring, pad_frame_outline};
 use crate::pad_openings::{BOARD_CODES, Openings, decide, report_removed};
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, zone};
@@ -139,6 +140,14 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         let open = decide(src, opening_size(src, &fp.pads[k]), true);
         let saved = placed.cache.saved(i);
         report_removed(src, open, true, None, saved, &BOARD_CODES, report);
+        if open.mask && !open.paste && surface_tented(src) {
+            let face = if src.common.layer == Layer::BOTTOM {
+                "bottom"
+            } else {
+                "top"
+            };
+            report_tenting_lost(src, face, NO_PASTE_KEEPS_OPEN, report);
+        }
         if !open.paste && !open.mask {
             // The face the netlist gives the pad: its footprint's side (a
             // free pad's holder is on top).

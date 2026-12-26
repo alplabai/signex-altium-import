@@ -225,12 +225,35 @@ The common header of every main block:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | layer |
-| 1 | 1 | flags (bit 2 = *unlocked*) |
+| 1 | 1 | flags (bit 2 = *unlocked*; on a pad, bits 5 and 6 = tented top, bottom) |
 | 2 | 1 | flags (bit 1 = keepout) |
 | 3 | 2 | net index into `Nets6`, `0xFFFF` = none |
 | 5 | 2 | polygon index, `0xFFFF` = none |
 | 7 | 2 | component index into `Components6`, `0xFFFF` = free |
 | 9 | 4 | reserved |
+
+**Pad flags.** On a pad, `0x20` of the first flag byte (offset 1) is its
+top face tented (covered by solder mask), `0x40` its bottom face (#41).
+A pad on its own mask settings (mask mode 2, "Pad mask and paste
+expansion") is tented by these bits; a pad that follows the rule takes
+the tenting of the board-wide solder mask rule where that rule saved one
+("Design rules"). The two flag bytes also hold test-point flags, which
+are not read.
+
+- **Open:** the two bits are taken from the issue's description of the
+  record, not yet proven from a sample: no pad read so far is tented, and
+  none of the sample boards' fab outputs shows a tented pad. If a bit
+  means something else, a pad that has it set loses its solder mask
+  opening on that face on the converted board (or, on a drilled pad, is
+  reported as `pcb.pad_tenting_lost` for nothing), and a pad tented by
+  another field keeps its opening. A board with tented pads on each face,
+  in both mask modes, with its own fab outputs, would settle it.
+- **Open:** that a pad following the rule takes the rule's saved tenting
+  over its own bits, and its own bits only for a face the rule saved
+  none for, is assumed. If the bits already hold the rule's result, as
+  the rule cache does for the expansion, the result is the same; if the
+  rule's tenting is not meant to reach pads, a following pad on a board
+  whose rule tents loses openings the source keeps.
 
 The type-specific fields that follow, from offset 13:
 
@@ -334,8 +357,15 @@ rules are one-object rules: only `SCOPE1EXPRESSION` decides what they
 cover, and `SCOPE2EXPRESSION` is ignored for them. `ENABLED` and
 `PRIORITY` (1 first) say whether and in which order a rule applies. A mask
 or paste expansion rule
-holds its value in `EXPANSION` as a length with its unit (`4mil`); the
-mask rule also has `ISTENTINGTOP`.
+holds its value in `EXPANSION` as a length with its unit (`4mil`). The
+solder mask rule's fields are `EXPANSION`, `USESEPARATEEXPANSIONS`,
+`EXPANSIONBOTTOM`, `SOLDERMASKFROMHOLE`, `ISTENTINGTOP` and
+`ISTENTINGBOTTOM`. Its bottom face copies its top unless
+`USESEPARATEEXPANSIONS` is set and `EXPANSIONBOTTOM` is not empty. The
+tenting of each face is read (`ISTENTINGTOP`, and `ISTENTINGBOTTOM` for
+a separate bottom); a face whose field is absent has no saved tenting
+(#41). Only `EXPANSION` is read as the value: a separate bottom value
+and `SOLDERMASKFROMHOLE` are not.
 
 - Proven by the object-list export of `simple.PcbDoc`: its rules
   `SolderMaskExpansion` (`EXPANSION=4mil`, both scopes `All`, priority 1)
@@ -354,8 +384,15 @@ mask rule also has `ISTENTINGTOP`.
   from `RULEKIND`, not from it.
 - **Open:** how a rule with separate top and bottom mask values, a
   percentage paste value or `ISTENTINGBOTTOM` is stored; none is in the
-  sample. Only `EXPANSION` is read; tenting on either face is reported,
-  not carried.
+  sample. Only `EXPANSION` is read as the value; the tenting of each face
+  is carried to the pads that follow the rule (#41).
+- **Open:** that the bottom face's tenting follows the same copy rule as
+  its value (the top's, unless the rule keeps a separate bottom value) is
+  assumed from the issue's description, not proven from a sample. If it
+  does not, a pad following a rule whose two tenting fields differ gets
+  the wrong one on its bottom face: a bottom opening lost, or kept where
+  the source covers it. A board whose mask rule tents one face only, with
+  and without separate values, and its fab outputs, would settle it.
 
 `WideStrings6` is a run of `[u32 index][u32 byte len][UTF-16LE]`.
 

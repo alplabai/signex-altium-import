@@ -13,6 +13,7 @@
 mod area_geom;
 mod board_areas;
 mod board_mask;
+mod board_tenting;
 pub mod check;
 pub mod codes;
 mod contacts;

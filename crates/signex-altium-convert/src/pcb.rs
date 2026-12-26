@@ -23,6 +23,7 @@ use crate::board_areas::{
     PlacedPads, place_fill, place_region, report_pad_openings, surface_layers,
 };
 use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
+use crate::board_tenting::surface_openings;
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
 use crate::pad_layer_sizes::pad_layer_sizes;
 use crate::pad_openings::decide;
@@ -1082,7 +1083,12 @@ fn convert_pad(
         // reported per face once the pad is built (`report_drilled_mask`).
         PadType::Thru | PadType::NpThru => vec!["TopCopper".into(), "BottomCopper".into()],
         // Reported once the pad's shape is final (`report_pad_openings`).
-        _ => surface_layers(names.of(pad.common.layer), bottom, decide(pad, size, true)),
+        // A face tented (#41) opens no mask where it keeps its paste.
+        _ => surface_layers(
+            names.of(pad.common.layer),
+            bottom,
+            surface_openings(pad, decide(pad, size, true)),
+        ),
     };
     let drill = drilled.then(|| DrillDef {
         diameter: mm(pad.hole),

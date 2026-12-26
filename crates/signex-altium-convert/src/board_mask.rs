@@ -14,6 +14,7 @@ use signex_types::pcb::Pad;
 use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask};
 
+use crate::board_tenting::{DRILLED_KEEPS_OPEN, report_tenting_lost, tented_on};
 use crate::pad_openings::{BOARD_CODES, Saved, decide, report_removed};
 use crate::report::Report;
 use crate::units::{MM_PER_MIL, mm};
@@ -72,6 +73,8 @@ pub(crate) fn report_drilled_mask(src: &apcb::Pad, out: &Pad, saved: Saved, repo
         report_removed(src, open, false, Some(face), saved, &BOARD_CODES, report);
         if !open.mask {
             report_netlist_open(src, face, report);
+        } else if tented_on(src, matches!(layer, CopperLayer::Bottom)) {
+            report_tenting_lost(src, face, DRILLED_KEEPS_OPEN, report);
         }
     }
 }
@@ -100,6 +103,9 @@ pub(crate) struct KindRule {
     /// The rules do not read: the rules stream does not read whole, or the
     /// board-wide rule's value does not read.
     pub(crate) unread: bool,
+    /// The tenting the board-wide rule saved for the top and the bottom
+    /// face (`Rule::tenting`, #41); none without such a rule.
+    pub(crate) tenting: [Option<bool>; 2],
 }
 
 impl KindRule {
@@ -201,6 +207,7 @@ fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Repor
         value: value.unwrap_or(MaskValue::ZERO),
         scoped: scoped > 0,
         unread: value.is_none(),
+        tenting: winner.map(|r| r.tenting()).unwrap_or_default(),
     }
 }
 
@@ -230,7 +237,7 @@ fn board_value(
         report.warn_detail(
             "pcb.mask_rule_tenting",
             format!(
-                "the board-wide {what} rule tents (covers with mask) the objects it applies to; tenting is not imported, so they keep their openings"
+                "the board-wide {what} rule tents (covers with mask) the objects it applies to; pads that follow the rule take its tenting (pcb.pad_tenting_lost where they cannot), other objects keep their openings"
             ),
             serde_json::json!({ "rule": name }),
         );
@@ -296,6 +303,7 @@ pub(crate) fn with_rule_cache<'a>(
             None => report_cache_differs(&doc.primitives.pads, kind, rule.value, report),
         }
     }
+    crate::board_tenting::take_rule_tenting(&mut out.doc, rules.solder.tenting);
     out
 }
 

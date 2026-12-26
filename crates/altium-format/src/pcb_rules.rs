@@ -58,6 +58,25 @@ impl Rule {
     pub fn tents(&self) -> bool {
         self.params.bool("ISTENTINGTOP") || self.params.bool("ISTENTINGBOTTOM")
     }
+
+    /// The tenting a solder mask rule saved for the top and the bottom
+    /// face, `None` for a face it saved none for (#41). The bottom face
+    /// copies the top unless the rule keeps separate values
+    /// (`USESEPARATEEXPANSIONS`) and has a bottom one (`EXPANSIONBOTTOM`
+    /// not empty); then it is `ISTENTINGBOTTOM`. Layout:
+    /// `docs/FORMAT_NOTES.md`, "Design rules".
+    pub fn tenting(&self) -> [Option<bool>; 2] {
+        let saved = |key: &str| self.params.get(key).map(|_| self.params.bool(key));
+        let top = saved("ISTENTINGTOP");
+        let separate = self.params.bool("USESEPARATEEXPANSIONS")
+            && !self.params.str("EXPANSIONBOTTOM").trim().is_empty();
+        let bottom = if separate {
+            saved("ISTENTINGBOTTOM")
+        } else {
+            top
+        };
+        [top, bottom]
+    }
 }
 
 /// The rules of a board, and whether they do not read whole: the stream
@@ -132,6 +151,42 @@ mod tests {
         b.extend_from_slice(&(body.len() as u32).to_le_bytes());
         b.extend_from_slice(&body);
         b
+    }
+
+    /// #41: a mask rule's tenting per face; the bottom copies the top
+    /// unless the rule keeps a separate bottom value.
+    #[test]
+    fn a_mask_rule_tenting_is_read_per_face() {
+        let tenting = |text: &str| {
+            Rule {
+                number: 13,
+                params: Params::parse(text.as_bytes()),
+            }
+            .tenting()
+        };
+        assert_eq!(tenting("|EXPANSION=4mil"), [None, None]);
+        assert_eq!(
+            tenting("|ISTENTINGTOP=TRUE|ISTENTINGBOTTOM=FALSE"),
+            [Some(true), Some(true)]
+        );
+        let separate = "|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=2mil";
+        assert_eq!(
+            tenting(&format!(
+                "{separate}|ISTENTINGTOP=TRUE|ISTENTINGBOTTOM=FALSE"
+            )),
+            [Some(true), Some(false)]
+        );
+        // A separate flag with no bottom value still copies the top.
+        assert_eq!(
+            tenting(
+                "|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=|ISTENTINGTOP=FALSE|ISTENTINGBOTTOM=TRUE"
+            ),
+            [Some(false), Some(false)]
+        );
+        assert_eq!(
+            tenting(&format!("{separate}|ISTENTINGTOP=TRUE")),
+            [Some(true), None]
+        );
     }
 
     #[test]
