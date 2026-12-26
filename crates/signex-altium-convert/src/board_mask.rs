@@ -837,14 +837,18 @@ mod tests {
                 "pcb.rule_cache_used",
                 "pcb.rule_cache_missing",
                 "pcb.rule_cache_used",
-                "pcb.rule_cache_missing"
+                "pcb.rule_cache_missing",
+                "pcb.rule_tenting_unused"
             ]
         );
         assert!(
-            report.items()[1..]
+            report.items()[1..5]
                 .iter()
                 .all(|i| i.detail["why"] == "unread" && i.detail["pads"] == 1)
         );
+        // Both pads follow the mask rule, whose tenting is not known (#41).
+        assert_eq!(report.items()[5].detail["why"], "unread");
+        assert_eq!(report.items()[5].detail["count"], 2);
 
         // Only the paste rule's value does not read: the mask rule stands,
         // and the pad's differing saved mask value is reported.
