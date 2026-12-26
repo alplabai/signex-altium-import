@@ -25,6 +25,16 @@ pub(crate) const BOARD_CODES: OpeningCodes = OpeningCodes {
     mask_removed: "pcb.pad_mask_removed",
 };
 
+/// The mode byte of a pad on its own mask or paste settings (Manual).
+pub(crate) const MODE_OWN: u8 = 2;
+
+/// Whether a pad whose mask or paste mode byte is `mode` takes the board's
+/// rule for it: any byte but 2, a missing one too (a mode above 2 is read
+/// as following the rule, `board_mask::report_modes`).
+pub(crate) fn takes_rule(mode: Option<u8>) -> bool {
+    mode != Some(MODE_OWN)
+}
+
 /// The openings a pad keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Openings {

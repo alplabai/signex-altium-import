@@ -421,19 +421,23 @@ and `SOLDERMASKFROMHOLE` are not.
 - **Open:** what the `u16` counts. It differs by kind in the sample (13 for
   the mask rule, 14 for paste, 62 for the first rule); the kind is read
   from `RULEKIND`, not from it.
-- **Open:** how a rule with separate top and bottom mask values, a
-  percentage paste value or `ISTENTINGBOTTOM` is stored; none is in the
-  sample. Only `EXPANSION` is read as the value; the tenting of each face
-  is carried to the pads that follow the rule (#41).
+- **Open:** how a rule with separate top and bottom mask values or
+  `ISTENTINGBOTTOM` is stored; none is in the sample. A solder mask
+  rule's value is its `EXPANSION`; the tenting of each face is carried to
+  the pads that follow the rule (#41). The paste rule's `PERCENT` and
+  `USEPASTE` are read too (below).
 
 The paste rule's fields are `EXPANSION`, `PERCENT` and `USEPASTE` (#43).
 `USEPASTE` false gives the pads it covers no paste; so does an
-`EXPANSION` at or below -99999 mil, the value pads under paste regions
-carry ("Pad mask and paste expansion"). A `PERCENT` that reads (a number,
-`%` allowed) sizes each opening to `1 + p / 100` times its copper's area,
-and -100 or less closes it. An empty field is not set; one that does not
-read is reported and read as not set. The sample's paste rule has none
-of `PERCENT` or `USEPASTE`.
+`EXPANSION` at or below -1000 mm (-39370.0787 mil, within 1e-6 mil),
+which both no-paste values pads under paste regions carry (-99999 mil and
+-1000 mm, "Pad mask and paste expansion") reach and no real expansion
+does. A no-paste rule's own value never becomes the board's: the board's
+paste value is then no expansion, and each following pad is closed on its
+own. A `PERCENT` that reads (a number, `%` allowed) sizes each opening to
+`1 + p / 100` times its copper's area, and -100 or less closes it. An
+empty field is not set; one that does not read is reported and read as
+not set. The sample's paste rule has none of `PERCENT` or `USEPASTE`.
 
 - **Open:** the field names, and that `PERCENT` holds the percent itself
   (rather than switching `EXPANSION` to a percent), come from the issue's
@@ -441,18 +445,23 @@ of `PERCENT` or `USEPASTE`.
   percent is read as its number (`PERCENT=TRUE` does not read and is
   reported) and its expansion is taken as a length: pads get the wrong
   paste opening.
-- **Open:** the -99999 mil sentinel as the rule's "no paste" is assumed
-  from the pad's own value. If the source reads such a rule as a plain
-  (very negative) expansion, the result is the same (no paste); if it
-  uses another value, a rule at that value keeps its pads' paste.
+- **Open:** a rule expansion at or below -1000 mm as "no paste" is
+  assumed from the two no-paste values pads carry. If the source reads
+  such a rule as a plain (very negative) expansion, the result is the
+  same (no paste). If a third no-paste form exists above -1000 mm, a rule
+  using it is read as a large shrink: its pads keep a paste layer sized
+  by that value, which may or may not close them.
 - **Open:** the growth is rounded per side to the file's unit (1/10000
-  mil, ties to even). If the source rounds otherwise (to nm, or the
-  growth on each axis before halving), each opening is off by up to one
-  unit per side, about 2.5 nm.
-- **Open:** a pad of its own outline is sized as a disk of equal area.
-  If the source grows the outline itself, such a pad's paste opening is
-  off by the difference between the two growths, larger the further the
-  outline is from round; each such pad is reported.
+  mil, ties to even), from copper sizes already rounded to 10 nm, and the
+  value is then written rounded to 10 nm, so the step that shows is
+  10 nm. If the source rounds otherwise (the growth on each axis before
+  halving, or to another unit), each opening is off by up to one such
+  step per side.
+- **Open:** a pad of its own outline (a region shaped it) cannot take the
+  percent: Signex keeps such a pad's opening as its outline, so its paste
+  stays the copper outline, the whole percent lost (reported pad by pad,
+  `pcb.paste_percent_not_carried`). A Signex opening that follows a
+  custom pad's grown outline would carry it.
 - **Open:** that the bottom face's tenting follows the same copy rule as
   its value (the top's, unless the rule keeps a separate bottom value) is
   assumed from the issue's description, not proven from a sample. If it

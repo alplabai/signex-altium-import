@@ -14,7 +14,9 @@ use signex_types::pcb::Pad;
 use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask};
 
-use crate::board_paste::{PasteSizing, closes_any, report_paste_rule_unused, take_no_paste};
+use crate::board_paste::{
+    PasteSizing, closes_any, report_paste_cache_differs, report_paste_rule_unused, take_no_paste,
+};
 use crate::board_tenting::{DRILLED_KEEPS_OPEN, report_tenting_lost, tented_on};
 use crate::pad_openings::{BOARD_CODES, Openings, Saved, decide, report_removed};
 use crate::report::Report;
@@ -280,22 +282,31 @@ fn board_value(
             serde_json::json!({ "rule": name, "fields": unread }),
         );
     }
-    let unread = rule.paste_unread();
-    if !unread.is_empty() {
-        report.warn_detail(
-            "pcb.paste_rule_field_unread",
-            format!(
-                "the board-wide {what} rule's field {} does not read; it is read as not set (paste used, sized by the expansion)",
-                unread.join(", ")
-            ),
-            serde_json::json!({ "rule": name, "fields": unread }),
-        );
-    }
-    // A paste rule that gives no paste or sizes by percent needs no
-    // expansion: none saved is no expansion, not one that does not read.
-    let sized = PasteSizing::of(rule) != PasteSizing::Expansion;
-    if sized && rule.params.str("EXPANSION").trim().is_empty() {
-        return Some(MaskValue::ZERO);
+    // The paste rule's own fields (#43); a solder mask rule has none.
+    if rule.is_kind(PASTE_MASK_EXPANSION) {
+        let unread = rule.paste_unread();
+        if !unread.is_empty() {
+            report.warn_detail(
+                "pcb.paste_rule_field_unread",
+                format!(
+                    "the board-wide {what} rule's field {} does not read; it is read as not set (paste used, sized by the expansion)",
+                    unread.join(", ")
+                ),
+                serde_json::json!({ "rule": name, "fields": unread }),
+            );
+        }
+        match PasteSizing::of(rule) {
+            // No paste: each following pad is closed on its own
+            // (`board_paste`); the board's value is no expansion, so the
+            // no-paste value never becomes the board's.
+            PasteSizing::NoPaste => return Some(MaskValue::ZERO),
+            // A percent rule needs no expansion: none saved is none, not
+            // one that does not read.
+            PasteSizing::Percent(_) if rule.params.str("EXPANSION").trim().is_empty() => {
+                return Some(MaskValue::ZERO);
+            }
+            _ => {}
+        }
     }
     let value = rule.expansion_mils().and_then(length);
     if value.is_none() {
@@ -373,10 +384,14 @@ pub(crate) fn with_rule_cache<'a>(
     // one that applies; else reported (#43).
     let sizing = rules.paste.sizing;
     match rules.paste.cache_reason() {
-        None if closes_any(&out.doc.primitives.pads, sizing) => {
-            out.no_paste = take_no_paste(&mut out.doc.to_mut().primitives.pads, sizing);
+        None => {
+            // What the pads saved from the rules, checked against what the
+            // rule gives them now.
+            report_paste_cache_differs(&doc.primitives.pads, sizing, report);
+            if closes_any(&out.doc.primitives.pads, sizing) {
+                out.no_paste = take_no_paste(&mut out.doc.to_mut().primitives.pads, sizing);
+            }
         }
-        None => {}
         Some(why) => report_paste_rule_unused(doc, why, report),
     }
     // The board-wide rule's tenting only where that rule is the one that
@@ -517,6 +532,8 @@ fn rule_cache(p: &apcb::Pad, kind: MaskKind) -> Option<f64> {
 
 /// Whether pad `p`'s mode byte for `kind` says it follows the board's
 /// rule: 1, or 0 (`docs/FORMAT_NOTES.md`, "Pad mask and paste expansion").
+/// Narrower than `pad_openings::takes_rule`: a pad counted as having no
+/// saved value must hold a known rule mode, not a missing or unknown one.
 fn follows_rule(p: &apcb::Pad, kind: MaskKind) -> bool {
     let mode = match kind {
         MaskKind::Solder => p.mask_mode,

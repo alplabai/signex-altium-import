@@ -38,7 +38,9 @@ impl Land {
         }
     }
 
-    /// The copper's area for sides `s <= l`: the equation's constant.
+    /// The copper's area for sides `s <= l`: the equation's constant. The
+    /// area tests' measure.
+    #[cfg(test)]
     pub(crate) fn area(self, s: f64, l: f64) -> f64 {
         self.coefficients(s, l).2
     }
@@ -59,8 +61,11 @@ pub(crate) fn axis_growth(land: Land, w: f64, h: f64, p: f64) -> Option<f64> {
     Some((-b + root) / (2.0 * a))
 }
 
-/// The diameter of the disk of area `area`, which a pad of its own
-/// outline is sized as.
+/// The diameter of the disk of area `area`. A pad of its own outline was
+/// to be sized as one; Signex keeps such a pad's opening as its outline,
+/// so the conversion does not size it (`board_paste`), and only the area
+/// tests read this.
+#[cfg(test)]
 pub(crate) fn disk_diameter(area: f64) -> f64 {
     (4.0 * area / PI).max(0.0).sqrt()
 }

@@ -7,23 +7,35 @@
 //! the one that covers the pads. The mapping is in `docs/CONVERSION.md`,
 //! "PCB".
 
-use altium_format::pcb::{self as apcb, PcbDoc};
+use altium_format::pcb::{self as apcb, Layer, PadShape as APadShape, PcbDoc};
 use altium_format::pcb_rules::{PASTE_MASK_EXPANSION, Rule};
-use signex_types::pcb::{Pad, PadShape, PcbBoard, Point};
+use signex_types::pcb::{Pad, PadShape, PcbBoard};
 use signex_types::pcb_pad_mask::MaskValue;
 
 use crate::board_areas::PlacedPads;
 use crate::octagon::is_board_octagon;
-use crate::paste_percent::{Land, axis_growth, disk_diameter};
+use crate::pad_openings::takes_rule;
+use crate::paste_percent::{Land, axis_growth};
 use crate::report::Report;
 use crate::units::{MM_PER_MIL, mm};
 
-/// A paste expansion at or below this many mils gives no paste: the
+/// The paste value a pad closed by the rule takes as its own, mils: the
 /// value pads under paste regions carry (`docs/FORMAT_NOTES.md`).
 pub(crate) const NO_PASTE_MILS: f64 = -99999.0;
 
-/// The mode byte of a pad on its own paste settings.
-const MODE_OWN: u8 = 2;
+/// A rule expansion at or below this many mils (-1000 mm) gives no paste:
+/// both forms of the no-paste value read so far (-99999 mil and -1000 mm)
+/// are at or below it, and no real expansion is that negative.
+const NO_PASTE_AT_MILS: f64 = -1000.0 / MM_PER_MIL;
+
+/// How far above [`NO_PASTE_AT_MILS`] a value still counts, for -1000 mm
+/// read back through mils.
+const NO_PASTE_TOLERANCE_MILS: f64 = 1e-6;
+
+/// Whether a rule expansion of `mils` gives no paste.
+fn is_no_paste(mils: f64) -> bool {
+    mils <= NO_PASTE_AT_MILS + NO_PASTE_TOLERANCE_MILS
+}
 
 /// Units of the file's coordinates per mil.
 const UNITS_PER_MIL: f64 = 10_000.0;
@@ -46,7 +58,7 @@ impl PasteSizing {
     /// or its expansion is at or below the sentinel, else by its percent
     /// when it has one that reads, else by its expansion.
     pub(crate) fn of(rule: &Rule) -> Self {
-        let sentinel = rule.expansion_mils().is_some_and(|e| e <= NO_PASTE_MILS);
+        let sentinel = rule.expansion_mils().is_some_and(is_no_paste);
         match (rule.uses_paste(), rule.percent()) {
             (Some(false), _) => PasteSizing::NoPaste,
             _ if sentinel => PasteSizing::NoPaste,
@@ -60,7 +72,7 @@ impl PasteSizing {
 /// Whether pad `p` follows the paste rule and can take paste: a surface
 /// pad not on its own paste settings.
 fn follows(p: &apcb::Pad) -> bool {
-    p.hole <= 0.0 && p.paste_mode != Some(MODE_OWN)
+    p.hole <= 0.0 && takes_rule(p.paste_mode)
 }
 
 /// The pads of `pads` that the no-paste rule `sizing` closes: each gets
@@ -118,63 +130,67 @@ pub(crate) fn report_paste_rule_unused(doc: &PcbDoc, why: &str, report: &mut Rep
     report.warn_detail(
         "pcb.paste_rule_unused",
         format!(
-            "{count} pad(s) follow the paste rule, but which rule covers them is not known ({why}); a no-paste or percent rule is not applied to them"
+            "{count} pad(s) follow the paste rule, but which rule covers them is not known ({why}); a no-paste or percent rule is not applied to them: each keeps the paste value it saved from the rules, or else the board's (no expansion for a no-paste or percent rule)"
         ),
         serde_json::json!({ "why": why, "count": count }),
     );
 }
 
 /// The copper of board pad `pad` as the percent sizing reads it, with its
-/// sides in mm; `None` for a shape it cannot read (a trapezoid). A pad of
-/// its own outline, other than an octagon, is read as a disk of equal
-/// area (`disk` true).
-fn land(pad: &Pad) -> Option<(Land, f64, f64, bool)> {
-    let (w, h) = (pad.size.x, pad.size.y);
+/// sides in mils; `None` for a shape it cannot read (a trapezoid) or one
+/// whose opening Signex keeps as its outline (a custom pad other than an
+/// octagon).
+fn board_land(pad: &Pad) -> Option<(Land, f64, f64)> {
+    let (w, h) = (pad.size.x / MM_PER_MIL, pad.size.y / MM_PER_MIL);
     match pad.shape {
-        PadShape::Rect => Some((Land::Rect, w, h, false)),
-        PadShape::Oval | PadShape::Circle => Some((Land::Round, w, h, false)),
+        PadShape::Rect => Some((Land::Rect, w, h)),
+        PadShape::Oval | PadShape::Circle => Some((Land::Round, w, h)),
         // A Signex ratio is of the short side; the fraction of the
         // shorter half side is twice it.
         PadShape::RoundRect => {
             let f = (2.0 * pad.roundrect_ratio).clamp(0.0, 1.0);
-            Some((Land::Rounded(f), w, h, false))
+            Some((Land::Rounded(f), w, h))
         }
-        PadShape::Custom if is_board_octagon(pad) => Some((Land::Octagon, w, h, false)),
-        PadShape::Custom => {
-            let d = disk_diameter(outline_area(&pad.custom_outline));
-            Some((Land::Round, d, d, true))
-        }
-        PadShape::Trapezoid => None,
+        PadShape::Custom if is_board_octagon(pad) => Some((Land::Octagon, w, h)),
+        PadShape::Custom | PadShape::Trapezoid => None,
     }
 }
 
-/// The area of `outline` (shoelace).
-fn outline_area(outline: &[Point]) -> f64 {
-    let n = outline.len();
-    let twice: f64 = (0..n)
-        .map(|i| {
-            let (a, b) = (outline[i], outline[(i + 1) % n]);
-            a.x * b.y - b.x * a.y
-        })
-        .sum();
-    (twice / 2.0).abs()
+/// The copper of source pad `p` on its face as the percent sizing reads
+/// it, sides in mils.
+fn source_land(p: &apcb::Pad) -> (Land, f64, f64) {
+    let (size, shape) = if p.common.layer == Layer::BOTTOM {
+        (p.size_bottom, p.shape_bottom)
+    } else {
+        (p.size_top, p.shape_top)
+    };
+    let land = match shape {
+        APadShape::Rect => Land::Rect,
+        APadShape::Round => Land::Round,
+        APadShape::Octagonal => Land::Octagon,
+        APadShape::RoundedRect => Land::Rounded(f64::from(p.corner_radius_pct.min(100)) / 100.0),
+    };
+    (land, size.x.abs(), size.y.abs())
 }
 
-/// The paste expansion, mm, that gives `pad` an opening of `1 + p / 100`
-/// times its area, per side, rounded to the file's unit (ties to even);
-/// with whether it was read as a disk. `None` for a shape not read.
-pub(crate) fn percent_expansion(pad: &Pad, p: f64) -> Option<(f64, bool)> {
-    let (land, w, h, disk) = land(pad)?;
-    let units = |v: f64| v / MM_PER_MIL * UNITS_PER_MIL;
+/// The percent sizing of copper `land`, `w` x `h` mils, at percent `p`:
+/// the growth per side in mils, rounded to the file's unit (ties to even),
+/// or `None` when the opening closes (`p <= -100`, or a shrink that takes
+/// half the shorter side once rounded).
+fn percent_side_mils(land: Land, w: f64, h: f64, p: f64) -> Option<f64> {
+    let units = |v: f64| v * UNITS_PER_MIL;
     let x = axis_growth(land, units(w), units(h), p)?;
     let side = (x / 2.0).round_ties_even();
-    Some((mm(side / UNITS_PER_MIL), disk))
+    (side > -units(w.min(h)) / 2.0).then_some(side / UNITS_PER_MIL)
 }
 
 /// Give each pad of `board` that follows the percent paste rule `sizing`
 /// and keeps a paste opening its percent as its own paste value, once
-/// regions have given pads their shapes. A pad sized as a disk, or of a
-/// shape not read, is reported pad by pad.
+/// regions have given pads their shapes. A pad whose opening Signex keeps
+/// as its custom outline (other than an octagon, which `octagon` reports)
+/// cannot take it, and a trapezoid is not read: each is reported. A shrink
+/// that closes the opening once rounded takes the paste layer away, said
+/// as the rule's.
 pub(crate) fn apply_paste_percent(
     placed: &PlacedPads<'_>,
     board: &mut PcbBoard,
@@ -191,33 +207,91 @@ pub(crate) fn apply_paste_percent(
         if !follows(src) || !pad.layers.iter().any(|l| l.ends_with("Paste")) {
             continue;
         }
-        let Some((value, disk)) = percent_expansion(pad, p) else {
+        let Some((land, w, h)) = board_land(pad) else {
+            let (code, why) = if pad.shape == PadShape::Custom {
+                (
+                    "pcb.paste_percent_not_carried",
+                    "the paste opening stays the copper outline",
+                )
+            } else {
+                (
+                    "pcb.paste_percent_unsized",
+                    "its shape is not one the percent paste rule is read for; it keeps the board's value",
+                )
+            };
             report.warn_detail(
-                "pcb.paste_percent_unsized",
+                code,
                 format!(
-                    "pad {}: its shape is not one the percent paste rule is read for; it keeps the board's value",
+                    "pad {}: the percent paste rule is not applied: {why}",
                     src.name
                 ),
                 serde_json::json!({ "pad": src.name, "percent": p }),
             );
             continue;
         };
-        let length = MaskValue::Length { mm: value };
-        if length.is_valid() {
-            pad.mask.paste = Some(length);
-        }
-        if disk {
-            report.warn_detail(
-                "pcb.paste_percent_disk",
-                format!(
-                    "pad {}: the percent paste rule is worked out for a disk of its outline's area",
-                    src.name
-                ),
-                serde_json::json!({ "pad": src.name, "percent": p, "expansion_mm": value }),
-            );
+        match percent_side_mils(land, w, h, p) {
+            Some(side) => {
+                let length = MaskValue::Length { mm: mm(side) };
+                if length.is_valid() {
+                    pad.mask.paste = Some(length);
+                }
+            }
+            None => {
+                pad.layers.retain(|l| !l.ends_with("Paste"));
+                report_no_paste_by_rule(src, report);
+            }
         }
     }
 }
+
+/// Report once the pads that follow a percent or no-paste rule `sizing`
+/// whose saved paste value (mode 1, the value the rules gave them at the
+/// last save) is not what the conversion gives them: the closed opening,
+/// or the percent growth, beyond one rounding step of `mm` (10 nm).
+pub(crate) fn report_paste_cache_differs(
+    pads: &[apcb::Pad],
+    sizing: PasteSizing,
+    report: &mut Report,
+) {
+    let differs = |p: &apcb::Pad| {
+        let Some(saved) = p.paste_rule_cache.filter(|_| p.paste_mode == Some(1)) else {
+            return false;
+        };
+        if !follows(p) {
+            return false;
+        }
+        let (land, w, h) = source_land(p);
+        let closed_by = |v: f64| w + 2.0 * v <= 0.0 || h + 2.0 * v <= 0.0;
+        match sizing {
+            PasteSizing::Expansion => false,
+            PasteSizing::NoPaste => !closed_by(saved),
+            PasteSizing::Percent(pct) => match percent_side_mils(land, w, h, pct) {
+                None => !closed_by(saved),
+                Some(side) => (mm(saved) - mm(side)).abs() > SAME_MM,
+            },
+        }
+    };
+    let names: Vec<&str> = pads
+        .iter()
+        .filter(|p| differs(p))
+        .map(|p| p.name.as_str())
+        .collect();
+    let Some(first) = names.first() else {
+        return;
+    };
+    report.warn_detail(
+        "pcb.paste_rule_cache_differs",
+        format!(
+            "{} pad(s) saved a paste value from the rules other than the one the board's paste rule gives them now (first: pad {first}); the rule's is used",
+            names.len()
+        ),
+        serde_json::json!({ "count": names.len(), "first": first }),
+    );
+}
+
+/// How far a saved value may sit from the computed one and still be the
+/// same: one rounding step of [`mm`].
+const SAME_MM: f64 = 1e-5;
 
 #[cfg(test)]
 mod tests {
@@ -364,10 +438,11 @@ mod tests {
         }
     }
 
-    /// A pad a region shapes is sized as a disk of its outline's area,
-    /// reported.
+    /// A pad a region shapes keeps its outline as its paste opening, so
+    /// the percent cannot be carried: no value is set, and that is
+    /// reported pad by pad.
     #[test]
-    fn a_region_shaped_pad_is_sized_as_a_disk() {
+    fn a_region_shaped_pad_does_not_carry_the_percent() {
         let mut doc = board(APadShape::Round, 1.0, 1.0, &[&wide("|PERCENT=25")], false);
         let outline = l_around(doc.primitives.pads[0].position);
         doc.primitives
@@ -375,8 +450,12 @@ mod tests {
             .push(linked_region(Layer::TOP, outline));
         let (pad, report) = converted(&doc);
         assert_eq!(pad.shape, PadShape::Custom);
-        assert!(paste_mm(&pad) > 0.0);
-        assert!(codes(&report).contains(&"pcb.paste_percent_disk"));
+        assert_eq!(pad.mask.paste, None);
+        let lost: Vec<&crate::report::Item> = (report.items().iter())
+            .filter(|i| i.code == "pcb.paste_percent_not_carried")
+            .collect();
+        assert_eq!(lost.len(), 1, "{:?}", codes(&report));
+        assert_eq!(lost[0].detail["percent"], 25.0);
     }
 
     /// A PERCENT that does not read is named, and the rule sizes by its
@@ -416,6 +495,107 @@ mod tests {
                 .collect();
             assert_eq!(unused.len(), 1, "{:?}", codes(&report));
         }
+    }
+
+    fn converted_board(doc: &PcbDoc) -> (PcbBoard, Report) {
+        let mut report = Report::default();
+        let board = convert(doc, &mut report).expect("converts");
+        (board, report)
+    }
+
+    /// Both no-paste forms close the pads, and neither becomes the
+    /// board's paste value, which stays no expansion.
+    #[test]
+    fn both_sentinels_close_the_pads_and_leave_the_board_value_zero() {
+        for expansion in ["-99999mil", "-1000mm"] {
+            let doc = rect_board(&format!("|EXPANSION={expansion}"));
+            let (board, _) = converted_board(&doc);
+            assert!(!has_paste(&board.footprints[0].pads[0]), "{expansion}");
+            let value = board.options.mask_expansion.paste;
+            assert_eq!(value, MaskValue::ZERO, "{expansion}");
+        }
+        // Just above -1000 mm is an expansion, not the sentinel.
+        let (board, _) = converted_board(&rect_board("|EXPANSION=-999mm"));
+        assert_ne!(board.options.mask_expansion.paste, MaskValue::ZERO);
+    }
+
+    /// Under narrower rules a no-paste rule is not applied, as the report
+    /// says: the pads keep their paste, on the board's value 0.
+    #[test]
+    fn a_scoped_no_paste_rule_leaves_the_pads_open() {
+        let doc = board(
+            APadShape::Rect,
+            20.0,
+            40.0,
+            &[
+                "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=-99999mil",
+                "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=0mil",
+            ],
+            false,
+        );
+        let (board, report) = converted_board(&doc);
+        assert!(has_paste(&board.footprints[0].pads[0]));
+        assert_eq!(board.options.mask_expansion.paste, MaskValue::ZERO);
+        assert!(codes(&report).contains(&"pcb.paste_rule_unused"));
+    }
+
+    /// The paste-only fields of a rule are read for the paste rule alone:
+    /// a solder mask rule with the same fields and no expansion is still
+    /// a value that does not read.
+    #[test]
+    fn a_solder_rule_ignores_the_paste_fields() {
+        let mut doc = rect_board("|EXPANSION=0mil");
+        doc.rules.rules.push(Rule {
+            number: 13,
+            params: Params::parse(
+                b"|RULEKIND=SolderMaskExpansion|ENABLED=TRUE|SCOPE1EXPRESSION=All\
+                  |PRIORITY=1|USEPASTE=maybe|PERCENT=25",
+            ),
+        });
+        let mut report = Report::default();
+        let rules = crate::board_mask::mask_rule(&doc, &mut report);
+        assert!(rules.solder.unread);
+        assert_eq!(rules.solder.sizing, PasteSizing::Expansion);
+        assert_eq!(codes(&report), ["pcb.mask_rule_unread"]);
+    }
+
+    /// A pad's saved paste value (mode 1) is checked against what the
+    /// percent or no-paste rule gives it: one step of rounding is the
+    /// same, more is reported once with the first pad.
+    #[test]
+    fn a_saved_paste_value_is_checked_against_the_rule() {
+        // 25 % on 20 x 40 mil: 1.5831 mil on each side once rounded.
+        let saved = |value: f64, more: &str| {
+            let mut doc = rect_board(more);
+            doc.primitives.pads[0].paste_rule_cache = Some(value);
+            converted_board(&doc).1
+        };
+        let differs = |report: &Report| {
+            (report.items().iter())
+                .filter(|i| i.code == "pcb.paste_rule_cache_differs")
+                .map(|i| (i.detail["count"].clone(), i.detail["first"].clone()))
+                .collect::<Vec<_>>()
+        };
+        assert!(differs(&saved(1.5831, "|PERCENT=25")).is_empty());
+        let got = differs(&saved(4.0, "|PERCENT=25"));
+        assert_eq!(got, [(1.into(), "1".into())]);
+        assert!(differs(&saved(-99999.0, "|USEPASTE=FALSE")).is_empty());
+        assert_eq!(differs(&saved(0.0, "|USEPASTE=FALSE")).len(), 1);
+    }
+
+    /// A percent just above -100 whose shrink, once rounded, takes half the
+    /// shorter side closes the opening, said as the rule's.
+    #[test]
+    fn a_shrink_that_rounds_closed_closes_the_opening() {
+        let (board, report) = converted_board(&rect_board("|PERCENT=-99.9999999"));
+        let pad = &board.footprints[0].pads[0];
+        assert!(!has_paste(pad));
+        assert_eq!(pad.mask.paste, None);
+        let removed: Vec<&crate::report::Item> = (report.items().iter())
+            .filter(|i| i.code == "pcb.pad_paste_removed")
+            .collect();
+        assert_eq!(removed.len(), 1, "{:?}", codes(&report));
+        assert_eq!(removed[0].detail["from_paste_rule"], true);
     }
 
     /// A rule that sizes by its expansion converts as before.

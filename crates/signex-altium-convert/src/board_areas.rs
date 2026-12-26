@@ -31,6 +31,8 @@ pub(crate) const REGION_PAD_SHAPE: &str = "a region linked to a pad became the p
 
 pub(crate) const REGION_PAD_SHAPE_NO_PASTE: &str = "a region linked to a pad became the pad's custom outline; its solder mask opens over the whole outline (its own expansion removes its paste)";
 
+pub(crate) const REGION_PAD_SHAPE_RULE_NO_PASTE: &str = "a region linked to a pad became the pad's custom outline; its solder mask opens over the whole outline (the board's paste rule gives it no paste)";
+
 const REGION_PAD_SHAPE_NO_MASK: &str = "a region linked to a pad became the pad's custom outline; its paste opens over the whole outline (its own expansion removes its solder mask opening)";
 
 pub(crate) const REGION_PAD_SHAPE_TENTED: &str = "a region linked to a pad became the pad's custom outline; its paste opens over the whole outline (the pad is tented, so it opens no solder mask)";
@@ -382,6 +384,7 @@ fn shape_pad(
     pad.layers = surface_layers(copper, src.common.layer == Layer::BOTTOM, open);
     let what = match (open.mask, open.paste) {
         (true, true) => REGION_PAD_SHAPE,
+        (true, false) if placed.cache.no_paste(i) => REGION_PAD_SHAPE_RULE_NO_PASTE,
         (true, false) => REGION_PAD_SHAPE_NO_PASTE,
         (false, true) if own.mask => REGION_PAD_SHAPE_TENTED,
         (false, true) => REGION_PAD_SHAPE_NO_MASK,
