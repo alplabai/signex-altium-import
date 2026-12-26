@@ -1258,4 +1258,16 @@ mod tests {
         let why = reasons(&report, "pcb.footprint_region_dropped");
         assert_eq!(why, [crate::outline_loops::NOT_SIMPLE]);
     }
+
+    /// #63: two lobes meeting where one's corner lies on the other's edge,
+    /// turned 30 degrees, so the stored corner is not on the edge exactly:
+    /// cut there and kept as the two lobes, not dropped.
+    #[test]
+    fn lobes_meeting_on_an_edge_off_the_axes_are_kept() {
+        let t = crate::outline_loops::tests::turned_t();
+        let (board, report) = self_crossing(4, &t);
+        assert!(reasons(&report, "pcb.footprint_region_dropped").is_empty());
+        assert_eq!(split_pieces(&report), [(2, 0)]);
+        assert_eq!(copper_drawings(&board) + board.zones.len(), 2);
+    }
 }

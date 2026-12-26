@@ -21,7 +21,8 @@ const TOUCH_NM: f64 = 0.5;
 /// Nanometres: a corner this near the line through its neighbours is on it.
 const ON_LINE_NM: f64 = 1.0;
 
-/// Nanometres: how far from a point the windings around it are read.
+/// Nanometres: how far each side of a loop edge's middle the outline's
+/// winding is read.
 const PROBE_NM: f64 = 1e-3;
 
 /// A corner in the source frame and on the board.
@@ -161,18 +162,12 @@ enum Meeting {
 fn crossing(a: Xy, b: Xy, c: Xy, d: Xy) -> Meeting {
     let (r, s) = (sub(b, a), sub(d, c));
     let (lr, ls) = (length(r), length(s));
-    // Both ends of one on the other's line: they lie along each other.
-    if off_line(c, a, b) < TOUCH_NM && off_line(d, a, b) < TOUCH_NM {
-        let (tc, td) = (dot(sub(c, a), r) / lr, dot(sub(d, a), r) / lr);
-        let overlap = lr.min(tc.max(td)) - 0.0_f64.max(tc.min(td));
-        return if overlap > TOUCH_NM {
-            Meeting::Along
-        } else {
-            Meeting::None
-        };
+    // Both ends of either on the other's line: they lie along each other.
+    if let Some(along) = along(a, b, c, d).or_else(|| along(c, d, a, b)) {
+        return if along { Meeting::Along } else { Meeting::None };
     }
     let den = cross(r, s);
-    if den == 0.0 {
+    if den.abs() < f64::MIN_POSITIVE {
         return Meeting::None;
     }
     let (t, u) = (cross(sub(c, a), s) / den, cross(sub(c, a), r) / den);
@@ -182,6 +177,18 @@ fn crossing(a: Xy, b: Xy, c: Xy, d: Xy) -> Meeting {
     } else {
         Meeting::None
     }
+}
+
+/// When both ends of `c`..`d` lie on the line of `a`..`b`: whether the
+/// two edges overlap along it (`None` when they are not on one line).
+fn along(a: Xy, b: Xy, c: Xy, d: Xy) -> Option<bool> {
+    if off_line(c, a, b) >= TOUCH_NM || off_line(d, a, b) >= TOUCH_NM {
+        return None;
+    }
+    let (r, lr) = (sub(b, a), length(sub(b, a)));
+    let (tc, td) = (dot(sub(c, a), r) / lr, dot(sub(d, a), r) / lr);
+    let overlap = lr.min(tc.max(td)) - 0.0_f64.max(tc.min(td));
+    Some(overlap > TOUCH_NM)
 }
 
 /// Where corner `c` lies on the middle of edge `a`..`b`: the share of the
@@ -215,7 +222,9 @@ fn ring(nodes: &[Node]) -> Result<Vec<(Node, usize)>, &'static str> {
         .map(|k| (0..k).find(|&i| nodes[i].key == nodes[k].key).unwrap_or(k))
         .collect();
     let mut on_edge: Vec<Vec<(f64, Node, usize)>> = vec![Vec::new(); n];
-    let mut fresh = n;
+    // Crossings found so far; one within TOUCH_NM of another is that one,
+    // so three edges through one point meet at one node.
+    let mut crossings: Vec<(Node, usize)> = Vec::new();
     for j in 0..n {
         let (a, b) = (nodes[j], nodes[(j + 1) % n]);
         for (k, c) in nodes.iter().enumerate() {
@@ -232,9 +241,16 @@ fn ring(nodes: &[Node]) -> Result<Vec<(Node, usize)>, &'static str> {
                 Meeting::Along => return Err(NOT_SIMPLE),
                 Meeting::At(t, u) => {
                     let x = lerp(c, d, t)?;
-                    on_edge[i].push((t, x, fresh));
-                    on_edge[j].push((u, x, fresh));
-                    fresh += 1;
+                    let same = |p: &&(Node, usize)| length(sub(p.0.at, x.at)) < TOUCH_NM;
+                    let (x, k) = match crossings.iter().find(same) {
+                        Some(&known) => known,
+                        None => {
+                            crossings.push((x, n + crossings.len()));
+                            (x, n + crossings.len() - 1)
+                        }
+                    };
+                    on_edge[i].push((t, x, k));
+                    on_edge[j].push((u, x, k));
                 }
                 Meeting::None => {}
             }
@@ -254,7 +270,9 @@ fn ring(nodes: &[Node]) -> Result<Vec<(Node, usize)>, &'static str> {
 /// where part of it is wound twice, or the loops are not simple copper.
 fn split(nodes: &[Node]) -> Result<Vec<Vec<Node>>, &'static str> {
     let mut passes = ring(nodes)?;
-    let outline: Vec<Xy> = nodes.iter().map(|n| n.at).collect();
+    // The outline as cut, through every node where it is: a corner put on
+    // an edge up to TOUCH_NM off it bends that edge to it, as the loops do.
+    let outline: Vec<Xy> = passes.iter().map(|p| p.0.at).collect();
     let twice = |id: usize| passes.iter().filter(|p| p.1 == id).count() > 1;
     // Walk from a point passed once, so no loop is cut at the walk's start.
     let start = (0..passes.len())
@@ -328,7 +346,7 @@ fn loops_are_copper(loops: &[Vec<Node>], outline: &[Xy]) -> Result<(), &'static 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn corners(xy: &[(f64, f64)]) -> (Vec<Pt>, Vec<Point>) {
@@ -337,6 +355,22 @@ mod tests {
         let world = src.iter().map(|p| Point::new(p.x * 0.0254, -p.y * 0.0254));
         let world: Vec<Point> = world.collect();
         (src, world)
+    }
+
+    /// Two lobes of 100 below a 20 mil base, the corner between them on
+    /// the base's middle, turned 30 degrees about the base's start.
+    pub(crate) fn turned_t() -> Vec<(f64, f64)> {
+        let t = [
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, -20.0),
+            (10.0, 0.0),
+            (0.0, -20.0),
+        ];
+        let (s, c) = 30.0_f64.to_radians().sin_cos();
+        t.iter()
+            .map(|&(x, y)| (x * c - y * s, x * s + y * c))
+            .collect()
     }
 
     fn loops(xy: &[(f64, f64)]) -> Result<(Vec<Vec<Corner>>, usize), &'static str> {
@@ -531,6 +565,54 @@ mod tests {
             (58.8, -80.9),
         ];
         assert_eq!(loops(&star).map(|r| r.0.len()), Err(OVERLAPS));
+    }
+
+    /// Two lobes below a base, the corner between them on the middle of the
+    /// base, the whole turned 30 degrees: stored in whole nm the corner
+    /// lands about 0.25 nm across the base, and the loops are still the
+    /// two lobes.
+    #[test]
+    fn a_corner_on_an_edge_off_the_axes_is_cut_there() {
+        assert!(near(&areas(&turned_t()), &[100.0, 100.0]));
+    }
+
+    /// Three edges through one point: one node, three lobes.
+    #[test]
+    fn three_edges_through_one_point_are_cut_there_once() {
+        let h = 8.660254;
+        let propeller = [
+            (10.0, 0.0),
+            (-10.0, 0.0),
+            (-5.0, h),
+            (5.0, -h),
+            (-5.0, -h),
+            (5.0, h),
+        ];
+        let lobe = 5.0 * h;
+        assert!(near(&areas(&propeller), &[lobe, lobe, lobe]));
+    }
+
+    /// A short edge within half a nm of a long one's line, at a slight
+    /// slope: only the short edge's ends lie on the other's line, and it is
+    /// found either way round.
+    #[test]
+    fn edges_along_each_other_are_found_from_either_edge() {
+        let nm = |x: f64, y: f64| (x / 25400.0, y / 25400.0);
+        let back = [
+            nm(0.0, 0.0),
+            nm(100_000.0, 1.0),
+            nm(100_000.0, 50_000.0),
+            nm(45_000.0, 50_000.0),
+            nm(45_000.0, 0.0),
+            nm(30_000.0, 0.0),
+            nm(30_000.0, 50_000.0),
+            nm(0.0, 50_000.0),
+        ];
+        assert_eq!(loops(&back).map(|r| r.0.len()), Err(NOT_SIMPLE));
+        let (mut s, mut w) = corners(&back);
+        s.reverse();
+        w.reverse();
+        assert_eq!(simple_loops(&s, &w).map(|r| r.0.len()), Err(NOT_SIMPLE));
     }
 
     /// Two edges that run along each other: the outline runs back along
