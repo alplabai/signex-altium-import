@@ -133,6 +133,9 @@ pub const CODES: &[(&str, Severity)] = &[
     ("layer.id_unknown", A),
     ("layer.id_disagrees", A),
     ("pcb.copper_layer_unheld", A),
+    // Mechanical layer pairs (#84).
+    ("layer.mechanical_pairs_not_carried", I),
+    ("layer.mechanical_pair_unread", I),
     ("pcb.pad_octagon_custom", A),
     ("pcb.pad_octagon_rect", A),
     ("pcb.pad_octagon_opening", A),

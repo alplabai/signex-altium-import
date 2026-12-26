@@ -14,7 +14,10 @@ use crate::params::Params;
 use crate::sch::Pt;
 
 mod layer_ids;
+mod mech_pairs;
 mod records;
+
+pub use mech_pairs::{MechPairs, mechanical_pairs};
 
 pub use layer_ids::{
     LayerKind, MECH_PLACEHOLDER, MECH_SAVED_BASE, MID_PLACEHOLDER, MechRow, PLANE_PLACEHOLDER,
@@ -423,6 +426,8 @@ pub struct Board {
     pub outline: Vec<Vertex>,
     /// Copper layers, top to bottom, with their display names.
     pub copper_stack: Vec<(Layer, String)>,
+    /// The mechanical layer pairs the header defines (#84).
+    pub mechanical_pairs: MechPairs,
     pub params: Params,
 }
 
@@ -565,6 +570,8 @@ pub struct PcbLib {
     /// The library header (`Library/Data`): layer names and stack.
     pub params: Params,
     pub layer_kinds: HashMap<Layer, LayerKind>,
+    /// The mechanical layer pairs the header defines (#84).
+    pub mechanical_pairs: MechPairs,
     /// The container's root-entry modified time, if it records one.
     pub modified: Option<std::time::SystemTime>,
     /// The embedded model table (`Library/Models`), in stream order.
@@ -685,6 +692,7 @@ impl PcbLib {
             let mut r = Reader::new(&data, "Library/Data");
             if let Ok(block) = r.block("library header") {
                 lib.params = Params::parse(block);
+                lib.mechanical_pairs = mechanical_pairs(&lib.params);
                 listed = footprint_list(&mut r);
             }
         }
