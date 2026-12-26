@@ -13,34 +13,32 @@ use crate::report::Report;
 pub(super) struct ViaSpans {
     /// Resolved to a pair other than the bytes: pair index -> (pair, count).
     provisional: BTreeMap<u32, (DrillPair, usize)>,
-    /// Two or more pairs fit: the candidate pair indexes -> (bytes, count).
-    ambiguous: BTreeMap<Vec<u32>, ((Layer, Layer), usize)>,
+    /// Ambiguous vias: (their bytes, the candidate pair indexes) -> count.
+    ambiguous: BTreeMap<((Layer, Layer), Vec<u32>), usize>,
 }
 
 impl ViaSpans {
-    /// The span of via `v`: a drill pair's ends when exactly one fits its
-    /// placeholder ends, else its bytes. Only a resolution that changes
-    /// the bytes is reported (provisional); so is an ambiguous one.
-    pub(super) fn resolve(&mut self, v: &apcb::Via, pairs: &[DrillPair]) -> (Layer, Layer) {
+    /// The span of via `v`: a drill pair's ends, in the via's own order,
+    /// when exactly one reading fits its placeholder ends (`stack`: the
+    /// board's copper layers, whose Mid 30 / Plane 16 make the bytes a
+    /// reading too); else its bytes. A resolution is reported
+    /// (provisional), and so is an ambiguous via.
+    pub(super) fn resolve(
+        &mut self,
+        v: &apcb::Via,
+        pairs: &[DrillPair],
+        stack: &[Layer],
+    ) -> (Layer, Layer) {
         let bytes = (v.start_layer, v.end_layer);
-        match resolve_via(v.start_layer, v.end_layer, pairs) {
+        match resolve_via(v.start_layer, v.end_layer, pairs, stack) {
             ViaSpan::Bytes | ViaSpan::Unmatched => bytes,
-            ViaSpan::Resolved(d) => {
-                // Keep the via's own direction.
-                let span = if v.start_layer == d.low || v.end_layer == d.high {
-                    (d.low, d.high)
-                } else {
-                    (d.high, d.low)
-                };
-                let same = span == bytes || (span.1, span.0) == bytes;
-                if !same {
-                    self.provisional.entry(d.index).or_insert((d, 0)).1 += 1;
-                }
+            ViaSpan::Resolved { pair, span } => {
+                self.provisional.entry(pair.index).or_insert((pair, 0)).1 += 1;
                 span
             }
             ViaSpan::Ambiguous(fits) => {
                 let key: Vec<u32> = fits.iter().map(|d| d.index).collect();
-                self.ambiguous.entry(key).or_insert((bytes, 0)).1 += 1;
+                *self.ambiguous.entry((bytes, key)).or_default() += 1;
                 bytes
             }
         }
@@ -59,12 +57,12 @@ impl ViaSpans {
                 serde_json::json!({ "pair": d.index, "low": low, "high": high, "count": count }),
             );
         }
-        for (pairs, ((a, b), count)) in &self.ambiguous {
+        for (((a, b), pairs), count) in &self.ambiguous {
             let (a, b) = (a.named(), b.named());
             report.warn_detail(
                 "pcb.via_span_ambiguous",
                 format!(
-                    "{count} via(s) from {a} to {b} fit {} drill pairs, so which layers they span is not known; they are kept from {a} to {b}",
+                    "{count} via(s) from {a} to {b} fit {} drill pair(s) besides or other than their own layers, so which layers they span is not known; they are kept from {a} to {b}",
                     pairs.len()
                 ),
                 serde_json::json!({ "pairs": pairs, "from": a, "to": b, "count": count }),

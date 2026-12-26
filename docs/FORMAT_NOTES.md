@@ -874,10 +874,12 @@ past the byte), it is noted.
 A via record stores only its start and end bytes, so an end on 31 or 54
 may be Mid 30 / Plane 16 or any layer past them. The drill pairs
 (`LAYERPAIR<k>LOW` / `HIGH`, text tokens `TOP`, `BOTTOM`, `MID<n>`,
-`PLANE<n>` of any number) resolve it: a pair fits when each via end may
-stand for one pair end, either way round. One fitting pair gives the
-span (provisional); two or more leave the bytes (ambiguous); none leaves
-the bytes. The embedded stack description `V9_STACKCUSTOMDATA` is base64
+`PLANE<n>`; Mid up to 65533, Plane up to 65535, past which the number
+would name another layer) resolve it: a pair fits when each via end may
+stand for one pair end, either way round. The bytes are a reading of
+their own when the stack holds Mid 30 / Plane 16. One reading gives the
+span (a pair: provisional, in the via's own order); two or more leave
+the bytes (ambiguous); none leaves the bytes. The embedded stack description `V9_STACKCUSTOMDATA` is base64
 of zlib-compressed XML whose layer `Id`s are the V9 rows' `ID` GUIDs in
 row order. The rows are authoritative: the importer only checks that it
 decodes and names the rows in order, notes it when it does not, and adds

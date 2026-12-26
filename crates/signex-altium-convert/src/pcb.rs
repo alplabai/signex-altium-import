@@ -338,7 +338,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     for v in &p.vias {
         // A via stores bytes only: an end on a placeholder (31, 54) is
         // resolved against the drill pairs (#86).
-        let (start, end) = via_spans.resolve(v, &doc.board.stack.drill_pairs);
+        let (start, end) = via_spans.resolve(v, &doc.board.stack.drill_pairs, &board_copper);
         let through = start == Layer::TOP && end == Layer::BOTTOM;
         board.vias.push(Via {
             attributes: Default::default(),

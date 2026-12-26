@@ -35,12 +35,17 @@ impl Layer {
             "TOP" => Some(Self::TOP),
             "BOTTOM" => Some(Self::BOTTOM),
             _ => {
+                // Mid m is saved number m + 1 in the signal family, at most
+                // 0xFFFE (0xFFFF is Bottom); Plane k is k, at most 0xFFFF.
+                // Past those the number would name another layer.
                 if let Some(m) = num("MID") {
-                    // Mid m is saved id 0x01000000 + m + 1 (1..30 by byte).
-                    return Layer::of_saved_id(0x0100_0001 + m);
+                    let id = (m <= 0xFFFD)
+                        .then(|| 0x0100_0001_u32.checked_add(m))
+                        .flatten()?;
+                    return Layer::of_saved_id(id);
                 }
-                let k = num("PLANE")?;
-                Layer::of_saved_id(0x0101_0000 + k)
+                let k = num("PLANE").filter(|&k| k <= 0xFFFF)?;
+                Layer::of_saved_id(0x0101_0000_u32.checked_add(k)?)
             }
         }
     }
@@ -58,6 +63,11 @@ pub fn drill_pairs(p: &Params) -> Vec<DrillPair> {
         let Some(k) = rest.strip_suffix("LOW") else {
             continue;
         };
+        // Digits only (no sign); a leading zero would meet another index.
+        let digits = !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit());
+        if !digits || (k.len() > 1 && k.starts_with('0')) {
+            continue;
+        }
         let Ok(index) = k.parse::<u32>() else {
             continue;
         };
@@ -79,9 +89,15 @@ pub fn drill_pairs(p: &Params) -> Vec<DrillPair> {
 pub enum ViaSpan {
     /// No end is a placeholder byte: the bytes are the span.
     Bytes,
-    /// Exactly one drill pair fits: its ends, provisional.
-    Resolved(DrillPair),
-    /// Two or more drill pairs fit: the bytes are kept.
+    /// Exactly one drill pair fits, and the bytes name no stack layer the
+    /// via could span: the pair, and its ends in the via's own order
+    /// (start, end), provisional.
+    Resolved {
+        pair: DrillPair,
+        span: (Layer, Layer),
+    },
+    /// Two or more readings fit (drill pairs, or a pair and the bytes
+    /// themselves): the bytes are kept. The pairs that fit.
     Ambiguous(Vec<DrillPair>),
     /// No drill pair fits: the bytes are kept.
     Unmatched,
@@ -103,24 +119,42 @@ fn is_placeholder(l: Layer) -> bool {
 }
 
 /// Resolve a via from `start` to `end` (legacy bytes) against the board's
-/// drill pairs (#86): only a via with a placeholder end (31 or 54) is
-/// resolved; a pair fits when each via end may stand for one pair end,
-/// either way round.
-pub fn resolve_via(start: Layer, end: Layer, pairs: &[DrillPair]) -> ViaSpan {
+/// drill pairs and its copper stack `stack` (#86). Only a via with a
+/// placeholder end (31 or 54) is resolved. A pair fits when each via end
+/// may stand for one pair end, either way round. The bytes themselves are
+/// a reading too when each placeholder end's own layer (Mid 30, Plane 16)
+/// is in the stack: then a pair that also fits makes the via ambiguous,
+/// and it keeps its bytes.
+pub fn resolve_via(start: Layer, end: Layer, pairs: &[DrillPair], stack: &[Layer]) -> ViaSpan {
     if !is_placeholder(start) && !is_placeholder(end) {
         return ViaSpan::Bytes;
     }
-    let fits: Vec<DrillPair> = (pairs.iter())
-        .filter(|d| {
-            (may_be(start, d.low) && may_be(end, d.high))
-                || (may_be(start, d.high) && may_be(end, d.low))
-        })
-        .copied()
+    let bytes = (start, end);
+    let oriented = |d: &DrillPair| -> Option<(Layer, Layer)> {
+        if may_be(start, d.low) && may_be(end, d.high) {
+            Some((d.low, d.high))
+        } else if may_be(start, d.high) && may_be(end, d.low) {
+            Some((d.high, d.low))
+        } else {
+            None
+        }
+    };
+    // A pair that is the bytes' own span is the bytes reading.
+    let fits: Vec<(DrillPair, (Layer, Layer))> = (pairs.iter())
+        .filter_map(|d| oriented(d).map(|s| (*d, s)))
+        .filter(|(_, s)| *s != bytes)
         .collect();
-    match fits.as_slice() {
-        [] => ViaSpan::Unmatched,
-        [one] => ViaSpan::Resolved(*one),
-        _ => ViaSpan::Ambiguous(fits),
+    let in_stack = |l: Layer| !is_placeholder(l) || stack.contains(&l);
+    let bytes_fit =
+        (in_stack(start) && in_stack(end)) || pairs.iter().any(|d| oriented(d) == Some(bytes));
+    match (fits.as_slice(), bytes_fit) {
+        ([], true) => ViaSpan::Bytes,
+        ([], false) => ViaSpan::Unmatched,
+        ([(pair, span)], false) => ViaSpan::Resolved {
+            pair: *pair,
+            span: *span,
+        },
+        _ => ViaSpan::Ambiguous(fits.iter().map(|(d, _)| *d).collect()),
     }
 }
 
@@ -137,15 +171,20 @@ pub fn check_custom_data(p: &Params, guids: &[String]) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
-    let Some(bytes) = base64(raw) else {
+    use base64::Engine as _;
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw) else {
         return Some("the embedded stack description is no base64 text; it is not read".into());
     };
+    // One byte past the cap tells a description cut off at it.
     let mut text = Vec::new();
     let read = flate2::read::ZlibDecoder::new(bytes.as_slice())
-        .take(MAX_CUSTOM_DATA)
+        .take(MAX_CUSTOM_DATA + 1)
         .read_to_end(&mut text);
     if read.is_err() {
         return Some("the embedded stack description does not inflate; it is not read".into());
+    }
+    if text.len() as u64 > MAX_CUSTOM_DATA {
+        return Some("the embedded stack description is larger than 16 MiB; it is not read".into());
     }
     let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
     let mut at = 0;
@@ -158,8 +197,8 @@ pub fn check_custom_data(p: &Params, guids: &[String]) -> Option<String> {
         if id.is_empty() {
             continue;
         }
-        match text[at..].find(&id) {
-            Some(i) => at += i + id.len(),
+        match find_token(&text, &id, at) {
+            Some(end) => at = end,
             None => {
                 return Some(
                     "the embedded stack description does not name the stack rows in their order; the rows are used".into(),
@@ -175,39 +214,22 @@ pub(super) fn row_guids(rows: &[StackRow]) -> Vec<String> {
     rows.iter().map(|r| r.guid.clone()).collect()
 }
 
-/// Standard base64 (with or without padding; whitespace ignored).
-fn base64(text: &str) -> Option<Vec<u8>> {
-    let value = |c: u8| -> Option<u32> {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        Some(u32::from(v))
-    };
-    let digits: Vec<u8> = (text.bytes())
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    let body = digits
-        .strip_suffix(b"==")
-        .or(digits.strip_suffix(b"="))
-        .unwrap_or(&digits);
-    if body.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(body.len() * 3 / 4);
-    for chunk in body.chunks(4) {
-        let mut n = 0u32;
-        for (i, &c) in chunk.iter().enumerate() {
-            n |= value(c)? << (18 - 6 * i);
+/// Whether `text` holds `id` as a whole token: not inside a longer id
+/// (`aaaa-1` is not in `aaaa-10`). From `from`; the end of the match.
+fn find_token(text: &str, id: &str, from: usize) -> Option<usize> {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let mut at = from;
+    while let Some(i) = text[at..].find(id) {
+        let start = at + i;
+        let end = start + id.len();
+        let before = text[..start].chars().next_back().is_some_and(part);
+        let after = text[end..].chars().next().is_some_and(part);
+        if !before && !after {
+            return Some(end);
         }
-        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
-        out.extend_from_slice(&bytes[..chunk.len() - 1]);
+        at = start + 1;
     }
-    Some(out)
+    None
 }
 
 #[cfg(test)]

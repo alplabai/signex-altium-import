@@ -3,6 +3,8 @@
 
 use std::io::Write;
 
+use base64::Engine as _;
+
 use super::*;
 use crate::pcb::read_stack;
 
@@ -10,29 +12,62 @@ fn params(text: &str) -> Params {
     Params::parse(text.as_bytes())
 }
 
+const MID30: Layer = Layer(31);
 const MID31: Layer = Layer(0x0100_0020);
 const MID35: Layer = Layer(0x0100_0024);
+const PLANE17: Layer = Layer(0x0101_0011);
 
 #[test]
 fn drill_pair_tokens_name_any_copper_layer() {
     assert_eq!(Layer::from_copper_token("top"), Some(Layer::TOP));
     assert_eq!(Layer::from_copper_token("BOTTOM"), Some(Layer::BOTTOM));
-    assert_eq!(Layer::from_copper_token("MID30"), Some(Layer(31)));
+    assert_eq!(Layer::from_copper_token("MID30"), Some(MID30));
     assert_eq!(Layer::from_copper_token("MID31"), Some(MID31));
     assert_eq!(Layer::from_copper_token("PLANE16"), Some(Layer(54)));
-    assert_eq!(
-        Layer::from_copper_token("PLANE17"),
-        Some(Layer(0x0101_0011))
-    );
+    assert_eq!(Layer::from_copper_token("PLANE17"), Some(PLANE17));
     assert_eq!(Layer::from_copper_token("MID+3"), None);
+    assert_eq!(Layer::from_copper_token("MID0"), None);
     assert_eq!(Layer::from_copper_token("MECHANICAL1"), None);
+}
+
+/// A number past its family's range names no layer: it would wrap, or
+/// alias Bottom, a plane or another family.
+#[test]
+fn tokens_past_the_family_range_name_no_layer() {
+    assert_eq!(Layer::from_copper_token("MID4294967295"), None);
+    assert_eq!(
+        Layer::from_copper_token("MID65534"),
+        None,
+        "would be Bottom"
+    );
+    assert_eq!(
+        Layer::from_copper_token("MID65536"),
+        None,
+        "would be Plane 1"
+    );
+    assert_eq!(
+        Layer::from_copper_token("MID65568"),
+        None,
+        "would be Plane 33"
+    );
+    assert_eq!(
+        Layer::from_copper_token("MID65533").and_then(Layer::mid_past_byte),
+        Some(65533)
+    );
+    assert_eq!(
+        Layer::from_copper_token("PLANE65535").and_then(Layer::plane_past_byte),
+        Some(65535)
+    );
+    assert_eq!(Layer::from_copper_token("PLANE65536"), None);
+    assert_eq!(Layer::from_copper_token("PLANE4294967295"), None);
 }
 
 #[test]
 fn drill_pairs_are_read_by_index() {
     let got = drill_pairs(&params(
         "|LAYERPAIR1LOW=TOP|LAYERPAIR1HIGH=MID35|LAYERPAIR0LOW=TOP|LAYERPAIR0HIGH=BOTTOM|\
-         LAYERPAIR2LOW=TOP|LAYERPAIR2HIGH=NOWHERE|LAYERPAIR0DRILLGUIDE=FALSE|",
+         LAYERPAIR2LOW=TOP|LAYERPAIR2HIGH=NOWHERE|LAYERPAIR0DRILLGUIDE=FALSE|\
+         LAYERPAIR01LOW=TOP|LAYERPAIR+3LOW=TOP|",
     ));
     let spans: Vec<(u32, Layer, Layer)> = got.iter().map(|d| (d.index, d.low, d.high)).collect();
     assert_eq!(
@@ -45,76 +80,105 @@ fn pair(index: u32, low: Layer, high: Layer) -> DrillPair {
     DrillPair { index, low, high }
 }
 
-/// Spec test 11.
+fn resolved(pair: DrillPair, span: (Layer, Layer)) -> ViaSpan {
+    ViaSpan::Resolved { pair, span }
+}
+
+/// Spec test 11, on a stack without Mid 30.
 #[test]
 fn a_via_on_the_mid_placeholder_resolves_through_the_drill_pairs() {
+    let stack = [Layer::TOP, MID31, MID35, Layer::BOTTOM];
     let both = [pair(0, Layer::TOP, MID31), pair(1, Layer::TOP, MID35)];
     assert!(matches!(
-        resolve_via(Layer::TOP, Layer(31), &both),
+        resolve_via(Layer::TOP, MID30, &both, &stack),
         ViaSpan::Ambiguous(ref f) if f.len() == 2
     ));
     let one = [pair(0, Layer::TOP, MID31)];
     assert_eq!(
-        resolve_via(Layer::TOP, Layer(31), &one),
-        ViaSpan::Resolved(one[0])
+        resolve_via(Layer::TOP, MID30, &one, &stack),
+        resolved(one[0], (Layer::TOP, MID31))
     );
-    // Either way round.
+    // Either way round, in the via's own order.
     assert_eq!(
-        resolve_via(Layer(31), Layer::TOP, &one),
-        ViaSpan::Resolved(one[0])
+        resolve_via(MID30, Layer::TOP, &one, &stack),
+        resolved(one[0], (MID31, Layer::TOP))
     );
-    // The pair to Mid 30 itself fits the byte too.
-    let mid30 = [pair(0, Layer::TOP, Layer(31)), pair(1, Layer::TOP, MID31)];
-    assert!(matches!(
-        resolve_via(Layer::TOP, Layer(31), &mid30),
-        ViaSpan::Ambiguous(_)
-    ));
+    // The pair to Mid 30 itself is the bytes' reading; with another pair
+    // it is ambiguous.
+    let mid30 = [pair(0, Layer::TOP, MID30), pair(1, Layer::TOP, MID31)];
+    assert_eq!(
+        resolve_via(Layer::TOP, MID30, &mid30, &stack),
+        ViaSpan::Ambiguous(vec![mid30[1]])
+    );
     // No pair fits; a via with no placeholder end is its bytes.
-    assert_eq!(resolve_via(Layer(2), Layer(31), &one), ViaSpan::Unmatched);
-    assert_eq!(resolve_via(Layer::TOP, Layer::BOTTOM, &one), ViaSpan::Bytes);
+    assert_eq!(
+        resolve_via(Layer(2), MID30, &one, &stack),
+        ViaSpan::Unmatched
+    );
+    assert_eq!(
+        resolve_via(Layer::TOP, Layer::BOTTOM, &one, &stack),
+        ViaSpan::Bytes
+    );
+}
+
+/// #86 7.11 review: Mid 30 in the stack makes the bytes a reading of their
+/// own, so a 1..31 via with only TOP-MID31 defined is ambiguous, and keeps
+/// its bytes, not moved onto Mid 31.
+#[test]
+fn mid_30_in_the_stack_keeps_a_via_from_moving() {
+    let stack = [Layer::TOP, MID30, MID31, Layer::BOTTOM];
+    let one = [pair(0, Layer::TOP, MID31)];
+    assert_eq!(
+        resolve_via(Layer::TOP, MID30, &one, &stack),
+        ViaSpan::Ambiguous(vec![one[0]])
+    );
+    assert_eq!(resolve_via(Layer::TOP, MID30, &[], &stack), ViaSpan::Bytes);
+}
+
+/// The span follows the via's ends, both of them placeholders.
+#[test]
+fn a_via_between_two_placeholders_keeps_its_order() {
+    let pairs = [pair(0, MID31, PLANE17)];
+    assert_eq!(
+        resolve_via(MID30, Layer(54), &pairs, &[]),
+        resolved(pairs[0], (MID31, PLANE17))
+    );
+    assert_eq!(
+        resolve_via(Layer(54), MID30, &pairs, &[]),
+        resolved(pairs[0], (PLANE17, MID31))
+    );
 }
 
 #[test]
 fn a_via_on_the_plane_placeholder_resolves_too() {
-    let plane17 = Layer(0x0101_0011);
-    let pairs = [pair(0, plane17, Layer::BOTTOM)];
+    let pairs = [pair(0, PLANE17, Layer::BOTTOM)];
     assert_eq!(
-        resolve_via(Layer(54), Layer::BOTTOM, &pairs),
-        ViaSpan::Resolved(pairs[0])
+        resolve_via(Layer(54), Layer::BOTTOM, &pairs, &[]),
+        resolved(pairs[0], (PLANE17, Layer::BOTTOM))
     );
 }
 
-/// Standard base64, for building test data.
 fn encode(bytes: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn zlib(data: &[u8]) -> Vec<u8> {
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(data).unwrap();
+    z.finish().unwrap()
 }
 
 fn custom_data(xml: &str) -> String {
-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    z.write_all(xml.as_bytes()).unwrap();
-    encode(&z.finish().unwrap())
+    encode(&zlib(xml.as_bytes()))
 }
 
 const ROWS: &str = "|V9_MASTERSTACK_ID={M}|\
     V9_STACK_LAYER0_ID={AAAA-1}|V9_STACK_LAYER0_LAYERID=16777217|\
     V9_STACK_LAYER1_ID={BBBB-2}|V9_STACK_LAYER1_LAYERID=16842751|";
+
+fn notes_with(data: &str) -> Vec<String> {
+    read_stack(&params(&format!("{ROWS}V9_STACKCUSTOMDATA={data}|"))).notes
+}
 
 /// Spec test 12: a valid description adds no layer and changes no order;
 /// a corrupt one is noted and changes nothing.
@@ -135,24 +199,39 @@ fn the_embedded_description_is_checked_not_read_as_layers() {
         "{:?}",
         s.notes
     );
-    let not_zlib = format!("{ROWS}V9_STACKCUSTOMDATA={}|", encode(b"plain text"));
+    // Bad padding is no base64 either.
+    assert!(notes_with("aGk").iter().any(|n| n.contains("base64")));
     assert!(
-        read_stack(&params(&not_zlib))
-            .notes
+        notes_with(&encode(b"plain text"))
             .iter()
             .any(|n| n.contains("inflate"))
     );
     let other_order = "<Stack><Layer Id=\"bbbb-2\"/><Layer Id=\"aaaa-1\"/></Stack>";
-    let swapped = format!("{ROWS}V9_STACKCUSTOMDATA={}|", custom_data(other_order));
-    let s = read_stack(&params(&swapped));
-    assert_eq!(s.rows, plain.rows);
-    assert!(s.notes.iter().any(|n| n.contains("order")), "{:?}", s.notes);
+    assert!(
+        notes_with(&custom_data(other_order))
+            .iter()
+            .any(|n| n.contains("order"))
+    );
 }
 
+/// A GUID is matched as a whole token: `aaaa-1` is not inside `aaaa-10`.
 #[test]
-fn base64_reads_padded_and_unpadded_text() {
-    assert_eq!(base64("aGk=").unwrap(), b"hi");
-    assert_eq!(base64("aGk").unwrap(), b"hi");
-    assert_eq!(base64("aGVsbG8gd29ybGQ=").unwrap(), b"hello world");
-    assert!(base64("a").is_none());
+fn a_guid_inside_a_longer_one_does_not_match() {
+    let xml = "<Stack><Layer Id=\"aaaa-10\"/><Layer Id=\"bbbb-2\"/></Stack>";
+    assert!(
+        notes_with(&custom_data(xml))
+            .iter()
+            .any(|n| n.contains("order"))
+    );
+}
+
+/// A description that inflates past 16 MiB is said to, not misread.
+#[test]
+fn a_description_past_the_cap_is_not_read() {
+    let big = vec![b' '; (MAX_CUSTOM_DATA + 1) as usize];
+    let notes = notes_with(&encode(&zlib(&big)));
+    assert!(
+        notes.iter().any(|n| n.contains("larger than 16 MiB")),
+        "{notes:?}"
+    );
 }

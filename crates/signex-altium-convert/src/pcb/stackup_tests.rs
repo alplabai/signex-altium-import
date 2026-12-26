@@ -257,12 +257,17 @@ fn mid_31_in_the_rows_is_a_stack_layer() {
 /// A board of Top, Mid 31, Bottom (V9 rows) with drill pairs `pairs`
 /// and one via from Top to the mid placeholder byte 31.
 fn via_board(pairs: &str) -> (PcbBoard, Report) {
+    via_board_on(&[16_777_217, 16_777_248, 16_842_751], pairs)
+}
+
+/// As [`via_board`], on V9 rows of the saved ids `ids`.
+fn via_board_on(ids: &[u32], pairs: &str) -> (PcbBoard, Report) {
     let mut doc = one_pad_board(Layer::TOP, 0.0);
-    let header = format!(
-        "|V9_MASTERSTACK_ID={{M}}|\
-         V9_STACK_LAYER0_LAYERID=16777217|V9_STACK_LAYER1_LAYERID=16777248|\
-         V9_STACK_LAYER2_LAYERID=16842751|{pairs}"
-    );
+    let mut header = String::from("|V9_MASTERSTACK_ID={M}|");
+    for (n, id) in ids.iter().enumerate() {
+        header.push_str(&format!("V9_STACK_LAYER{n}_LAYERID={id}|"));
+    }
+    header.push_str(pairs);
     doc.board.params = Params::parse(header.as_bytes());
     doc.board.stack = read_stack(&doc.board.params);
     doc.board.copper_stack = doc.board.stack.copper();
@@ -289,9 +294,30 @@ fn a_via_on_byte_31_takes_the_one_drill_pair_that_fits() {
     assert!(codes.contains(&"pcb.via_span_provisional"), "{codes:?}");
     let (board, report) =
         via_board("LAYERPAIR0LOW=TOP|LAYERPAIR0HIGH=MID31|LAYERPAIR1LOW=TOP|LAYERPAIR1HIGH=MID35|");
-    assert_eq!(board.vias[0].layers[0], "TopCopper");
-    assert_ne!(board.vias[0].layers[1], "Inner1Copper");
+    // Kept on its bytes: Mid 30, which this stack does not hold.
+    assert_eq!(board.vias[0].layers, ["TopCopper", "Unmapped31"]);
     let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
     assert!(codes.contains(&"pcb.via_span_ambiguous"), "{codes:?}");
     assert!(!codes.contains(&"pcb.via_span_provisional"), "{codes:?}");
+}
+
+/// #86 7.11 review: with Mid 30 and Mid 31 both in the stack, a 1..31 via
+/// may be a real Top-Mid 30 via, so only TOP-MID31 defined does not move
+/// it onto Mid 31: it stays on Mid 30, reported as ambiguous.
+#[test]
+fn a_via_on_byte_31_stays_on_mid_30_when_the_stack_holds_it() {
+    let ids = [16_777_217, 16_777_247, 16_777_248, 16_842_751];
+    let (board, report) = via_board_on(&ids, "LAYERPAIR0LOW=TOP|LAYERPAIR0HIGH=MID31|");
+    let names: Vec<&str> = board.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(
+        &names[..4],
+        ["TopCopper", "Inner1Copper", "Inner2Copper", "BottomCopper"]
+    );
+    assert_eq!(
+        board.vias[0].layers,
+        ["TopCopper", "Inner1Copper"],
+        "Mid 30, not Mid 31"
+    );
+    let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+    assert!(codes.contains(&"pcb.via_span_ambiguous"), "{codes:?}");
 }
