@@ -18,17 +18,20 @@ pub const CODES: &[(&str, Severity)] = &[
     ("symbol.reference_unresolved", A),
     ("symbol.pin_numbers_split", A),
     ("symbol.pin_number_duplicate", A),
+    ("symbol.comment_value_unset", I),
     ("footprint.text_sanitized", A),
     // Schematic sheets.
     ("sch.rounded_rect_square", A),
     ("sch.bezier_polygon", A),
     ("sch.image_dropped", D),
     ("sch.record_dropped", D),
+    ("sch.junction_added", I),
     ("sch.reference_unresolved", A),
     ("sch.pin_numbers_split", A),
     ("sch.overline_names_joined", A),
     ("sch.overline_kept", A),
     ("sch.pin_number_duplicate", A),
+    ("sch.comment_value_unset", I),
     ("sch.value_from_comment", A),
     ("sch.unit_value_replaced", A),
     ("sch.parameter_not_drawn", A),
@@ -229,6 +232,14 @@ mod tests {
                 "{c}"
             );
             assert!(CODES[..i].iter().all(|(o, _)| o != c), "duplicate {c}");
+        }
+    }
+
+    /// #56: the "no value yet" Comment is no loss.
+    #[test]
+    fn an_unset_comment_value_is_info() {
+        for code in ["symbol.comment_value_unset", "sch.comment_value_unset"] {
+            assert_eq!(severity(code), Severity::Info, "{code}");
         }
     }
 }

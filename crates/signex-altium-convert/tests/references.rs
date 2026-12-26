@@ -124,3 +124,141 @@ fn a_library_symbol_resolves_against_its_own_parameters() {
     let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
     assert_eq!(codes, ["symbol.reference_unresolved"]);
 }
+
+fn codes(report: &Report) -> Vec<&'static str> {
+    report.items().iter().map(|i| i.code).collect()
+}
+
+/// The library symbol of a component `RX` with these parameters.
+fn library_symbol(list: &[(&str, &str)]) -> (signex_library::Symbol, Report) {
+    let lib = SchLib {
+        components: vec![Component {
+            lib_reference: "RX".into(),
+            ..component(list)
+        }],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    let mut file = symbol_file(&lib, "lib", &mut report);
+    (file.symbols.remove(0), report)
+}
+
+/// #56: a Comment of `=Value` with no Value is the source's "no value yet":
+/// the symbol keeps the comment an empty Comment gives, and it is info.
+#[test]
+fn a_library_comment_of_value_with_no_value_keeps_the_default() {
+    let (empty, _) = library_symbol(&[("Comment", "")]);
+    for comment in ["=Value", "=value", "= Value ", "=\"Value\""] {
+        let (s, report) = library_symbol(&[("Comment", comment)]);
+        assert_eq!(s.comment, empty.comment, "{comment}");
+        assert!(s.comment_pos.is_some(), "{comment}");
+        assert_eq!(codes(&report), ["symbol.comment_value_unset"], "{comment}");
+        assert_eq!(report.items()[0].detail["owner"], "RX");
+    }
+    // Through a chain that ends on the missing Value. The Alias field
+    // itself is still an unresolved reference, kept as it is.
+    let (s, report) = library_symbol(&[("Comment", "=Alias"), ("Alias", "=Value")]);
+    assert_eq!(s.comment, empty.comment);
+    assert_eq!(
+        codes(&report),
+        ["symbol.comment_value_unset", "symbol.reference_unresolved"]
+    );
+    let alias = ParamValue::Text("=Value".into());
+    assert_eq!(s.schematic_params["Alias"], alias);
+    let message = &report.items()[0].message;
+    assert!(message.contains("the symbol has no Value"), "{message}");
+}
+
+/// A Value that exists answers, even an empty one; another missing name is
+/// still unresolved and kept.
+#[test]
+fn a_library_comment_that_resolves_or_names_another_parameter_is_unchanged() {
+    let (s, report) = library_symbol(&[("Comment", "=Value"), ("Value", "4k7")]);
+    assert_eq!(s.comment, "4k7");
+    assert!(report.is_empty(), "{report}");
+
+    let (s, report) = library_symbol(&[("Comment", "=Value"), ("Value", "")]);
+    assert_eq!(s.comment, "");
+    assert!(report.is_empty(), "{report}");
+
+    let (s, report) = library_symbol(&[("Comment", "=Valu")]);
+    assert_eq!(s.comment, "=Valu");
+    assert_eq!(codes(&report), ["symbol.reference_unresolved"]);
+}
+
+fn comment(text: &str, hidden: bool) -> Parameter {
+    Parameter {
+        name: "Comment".into(),
+        text: Text {
+            hidden,
+            ..self::text(text)
+        },
+    }
+}
+
+fn placed(designator: &str, parameters: Vec<Parameter>) -> Component {
+    Component {
+        designator: Some(text(designator)),
+        parameters,
+        ..component(&[])
+    }
+}
+
+/// On a sheet the Comment counts as blank: no value, no `Comment` field.
+#[test]
+fn a_placed_comment_of_value_with_no_value_leaves_the_value_empty() {
+    for hidden in [true, false] {
+        let c = placed("U7", vec![comment("=Value", hidden)]);
+        let (out, report) = sheet(c, &SchOptions::default());
+        let s = &out.symbols[0];
+        assert_eq!(s.value, "", "hidden {hidden}");
+        assert!(!s.fields.contains_key("Comment"), "{:?}", s.fields);
+        let codes = codes(&report);
+        assert_eq!(codes, ["sch.comment_value_unset"], "hidden {hidden}");
+        assert_eq!(report.items()[0].detail["owner"], "U7");
+    }
+}
+
+/// A sheet `Value` answers the component's `=Value`, as today (Open 4).
+#[test]
+fn a_sheet_value_answers_a_placed_comment_of_value() {
+    let doc = SchDoc {
+        components: vec![placed("U7", vec![comment("=Value", false)])],
+        parameters: parameters(&[("Value", "from sheet")]),
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    let out = convert(&doc, &SchOptions::default(), &mut report);
+    assert_eq!(out.symbols[0].value, "from sheet");
+    assert!(report.is_empty(), "{report}");
+}
+
+/// A unit whose Comment is the marker is a unit with a blank Comment: the
+/// other unit's Value is the part's, and replaces nothing.
+#[test]
+fn a_unit_with_a_comment_of_value_takes_the_other_units_value() {
+    let unit = |id: i32, parameters: Vec<Parameter>| Component {
+        part_count: 2,
+        current_part_id: id,
+        ..placed("U9", parameters)
+    };
+    let value = Parameter {
+        name: "Value".into(),
+        text: text("100n"),
+    };
+    let doc = SchDoc {
+        components: vec![
+            unit(1, vec![comment("=Value", false)]),
+            unit(2, vec![value]),
+        ],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    let out = convert(&doc, &SchOptions::default(), &mut report);
+    let values: Vec<&str> = out.symbols.iter().map(|s| s.value.as_str()).collect();
+    assert_eq!(values, ["100n", "100n"]);
+    let codes = codes(&report);
+    assert!(!codes.contains(&"sch.unit_value_replaced"), "{codes:?}");
+    assert!(!codes.contains(&"sch.reference_unresolved"), "{codes:?}");
+    assert!(codes.contains(&"sch.comment_value_unset"), "{codes:?}");
+}

@@ -16,4 +16,5 @@ mod overline_names;
 mod port_middle;
 mod sides;
 mod support;
+mod wire_middle;
 mod wired;

@@ -39,7 +39,7 @@ Each approximation is also counted in the run's report.
 | Pin | Pin at its electrical end, rotated to point at the body. Electrical type → `PinDirection`; clock and dot → `PinShapeStyle`. |
 | Overlined names (`E\N\`) | The source bars the character before each backslash and shows none of them: a leading backslash bars nothing, a doubled one bars the same character again. Such a name is written in Signex's overbar markup, each run of barred characters as one `_~…~_` (`E\N\` → `_~EN~_`, `PE_14/E\M\C\_\D\Y\C\S\3\/GPIO7[14]` → `PE_14/_~EMC_DYCS3~_/GPIO7[14]`), with a markup character escaped (`\X`) only where Signex would otherwise read it as markup, so the markup shows exactly the source's characters (#30). One conversion for pin names (sheet and library), net labels, ports, power ports and off-sheet connectors, sheet entries and harness entries and signal names (each part of `PORT.ENTRY` converted before the parts are joined; names are compared as written), so the ends of a net keep one name; the source keeps `EN` and `E\N\` apart, and so does Signex. A name with no backslash is unchanged; one that would be only spaces is kept as written (`sch.overline_kept`). A name is converted trimmed, its outer spaces kept plain, so ` \E\` and `\E\` are one name; a harness signal's `PORT.ENTRY` is checked to read back as a whole. Board net names are written the same way, so the board and the schematic agree; a rule's `InNet` scope still matches the source name. Two source names written as one on a sheet (`N\`, `N\\`, also two harness entries) join nets the source keeps apart (`sch.overline_names_joined`). Pin numbers, designators, parameters and free text are not touched. **Open:** the source tool's "single backslash" preference (not in the file) is taken as off; the joined-names check runs per sheet, not across a project (importer #65). |
 | Grouped pin numbers (a designator listing pads, `1,10`) | The board gives the pin's net to each pad it lists, and a Signex pin has one number, so the pin is written once per pad, stacked at one point (#30): split at every comma, each part trimmed, empty parts and repeats left out (`A4B9`, with no comma, is one pad). The first pin is drawn as the source shows it, the others are hidden, so the drawn number shows the first pad. Same on a sheet and in a library symbol (`sch.pin_numbers_split`, `symbol.pin_numbers_split`); a pad number another pin of the same unit and mode also has is reported (`sch.pin_number_duplicate`, `symbol.pin_number_duplicate`). The pads-joined-by-copper check takes one pin per pad, as written. A designator of nothing but commas is kept as it is. **Open:** a footprint pad really named with the whole text (`1,10`) is not kept: the writers do not see the footprint's pads. |
-| Wire, bus, bus entry, junction | the same object |
+| Wire, bus, bus entry, junction | the same object. The source joins a wire's end or bend point, the electrical end of a pin the symbol shows, and a power port's point (power symbol or off-sheet connector) to the middle of any wire it lies on, with or without a junction; Signex joins wires only end to end or at a junction. So each such point with no junction of the source gets one, once (#28; reported as info, `sch.junction_added`). A plain crossing, where neither wire has a point, gets none. A wire end on a crossing gets one, joining all three wires as the source does (detail `crossing`). **Open:** a port (a short wire between its ends in the source) on a crossing is left out: its label anchors to one wire only. |
 | Net label | `Label` (net) |
 | Power port | Power `Symbol` with `lib_id` `power:<style>` and the net name as value. |
 | Off-sheet connector | global `Label` |
@@ -61,6 +61,10 @@ library part have only their own. A value that is a reference itself is
 followed. A reference nothing answers stays as it is written and is reported
 (`sch.reference_unresolved`, `symbol.reference_unresolved`,
 `part.reference_unresolved`); a title block field that holds one stays empty.
+A component `Comment` that refers to `Value` (directly or through a chain)
+when nothing it can look up answers that name is the source's "no value yet"
+marker: the symbol or part gets no value from it, and it is reported as info
+(`symbol.comment_value_unset`, `sch.comment_value_unset`), not as a loss.
 
 **Text on a sheet.**
 
@@ -71,7 +75,9 @@ followed. A reference nothing answers stays as it is written and is reported
   visible `Comment` that says something else than a hidden `Value` becomes
   the part's value, also in the BOM; the hidden value stays in the field
   `SourceValue` (`SourceValue_2` when the part has a field of that name), and
-  each such part is reported (`sch.value_from_comment`).
+  each such part is reported (`sch.value_from_comment`). A `Comment` that is
+  the "no value yet" marker (above) counts as blank when the value is chosen,
+  and no `Comment` field is written for it.
 - *Parts with several units* get one value, decided over all their units on
   all sheets of the project: a text counts as visible when one unit shows it.
   Units are one part when they have the same designator and library reference
@@ -146,13 +152,16 @@ display modes other than the one in use.
   harness for the one the entry carries. Moving the line clear of the entry
   would change the drawing, so it is written as drawn and reported
   (`sch.harness_line_over_entry`); moving it in Signex separates the two.
-- **Wires.** An entry on the middle of a wire gets a junction, since Signex
-  joins an entry only to a wire that ends on it. Where wires cross at an entry
-  without a junction, one would join them too, and whether the source does is
-  not known. None is written, the entry is joined to neither wire, only to a
-  third one that ends there, and it is reported with its place
-  (`sch.harness_entry_crossing`). On a flat design such an entry gets no global
-  label, so it is not joined to the other sheets.
+- **Wires.** The junctions the sheet gets where a wire end, pin or power port
+  lies on the middle of a wire (#28, "Wire, bus, bus entry, junction" above)
+  are added first, and the entries see them. An entry on the middle of a wire
+  gets a junction, since Signex joins an entry only to a wire that ends on it.
+  Where wires cross at an entry without a junction, one would join them too,
+  and whether the source does is not known. None is written, the entry is
+  joined to neither wire, and it is reported with its place
+  (`sch.harness_entry_crossing`); a third wire that ends there gets a junction
+  (#28), which joins the entry to all of them. On a flat design such an entry
+  gets no global label, so it is not joined to the other sheets.
 - **Buses.** An entry is one net in Signex, so a bus that ends on an entry
   joins nothing there (`sch.harness_bus_dropped`).
 - **Between sheets, flat.** Signex does not join harnesses by port name, so
@@ -607,6 +616,20 @@ requires parameters the part lacks, one `info` item lists them
   unknown pin and the pads got no net. It is now one stacked pin per pad,
   the first drawn, reported (`sch.pin_numbers_split`,
   `symbol.pin_numbers_split`).
+- **Joins on the middle of a wire (#28).** A wire end or bend point, a shown
+  pin's end or a power port on the middle of a wire with no junction was
+  written as it is, so Signex split the net there or left the pin or port
+  unconnected. It now gets a junction, as the source joins it there,
+  reported as info (`sch.junction_added`). A wire end on a crossing joins all
+  three wires; a harness entry there is no longer reported as a crossing
+  (`sch.harness_entry_crossing`). Sheets whose every such point already has
+  a junction convert as before.
+- **A Comment of `=Value` with no Value (#56).** It was kept as the text
+  `=Value`, which Signex reads as an expression on the part's own value, and
+  reported as an unresolved reference. A library symbol now keeps the default
+  comment and a placed part takes its value from the other rules, else none;
+  each is reported as info (`symbol.comment_value_unset`,
+  `sch.comment_value_unset`).
 - **`~n` part numbers.** A repeated key gets `~2`, `~3` in a fixed order that
   does not depend on the database's physical row order (a compacted
   database reorders rows): rows are ordered by key and then by every cell,
@@ -919,17 +942,20 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `symbol.reference_unresolved` | approximated | A parameter reference in a library symbol names none of its parameters; its text is kept (detail `reference`, `owner`) |
 | `symbol.pin_numbers_split` | approximated | A library pin listing several pads written as one stacked pin per pad, the first drawn (detail `pin`, `pads`) |
 | `symbol.pin_number_duplicate` | approximated | A pad of a split library pin is also another pin's number in its unit and mode (detail `pin`, `number`) |
+| `symbol.comment_value_unset` | info | A library symbol's `Comment` refers to `Value` and it has no Value, the source's "no value yet"; the symbol keeps the default comment (detail `owner`) |
 | `footprint.text_sanitized` | approximated | Control characters or a triple apostrophe in a pad number replaced |
 | `part.pin_map_unread` | error | A footprint model has a pin map this reader cannot decode; part skipped |
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
 | `sch.bezier_polygon` | approximated | Sheet bezier imported as its control polygon |
 | `sch.image_dropped` | dropped | Embedded image not imported |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
+| `sch.junction_added` | info | A junction added where a wire end, bend point, pin end or power port lies on the middle of a wire, which the source joins there (detail `x`, `y` in mm, `objects`, `wires`: the directions through the point, `crossing`: two or more, so all are one net) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
 | `sch.pin_numbers_split` | approximated | A placed part's pin listing several pads written as one stacked pin per pad, the first drawn (detail `designator`, `pin`, `pads`) |
 | `sch.overline_names_joined` | approximated | Two source names written as one overlined name on a sheet, so Signex joins nets the source keeps apart: net names together, and the entries of one harness together (detail `written`, `names`, and `harness` for entries) |
 | `sch.overline_kept` | approximated | An overlined name kept with its backslashes: without them only spaces are left (detail `text`) |
 | `sch.pin_number_duplicate` | approximated | A pad of a split pin is also another pin's number in its unit and mode (detail `pin`, `number`) |
+| `sch.comment_value_unset` | info | A placed part's `Comment` refers to `Value` and nothing answers it, the source's "no value yet"; the Comment counts as blank (detail `owner`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
 | `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is only a field (detail `owner`, `parameter`) |
@@ -940,7 +966,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
 | `sch.harness_bus_dropped` | dropped | A bus on a harness connector's entry is drawn but not joined to the entry (detail `harness`, `entry`) |
 | `sch.harness_entry_side` | dropped | A connector's entry touches nothing and a wire ends straight across the connector; the entry's side may be read wrongly (detail `harness`, `entry`, `side`) |
-| `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction; the entry is joined to none of them, only to another wire that ends there (detail `harness`, `entry`, `wire_ends`: whether one does, and the place `x`, `y` in mm) |
+| `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction, and none ends there; the entry is joined to none of them (detail `harness`, `entry`, `wire_ends`: false since a wire that ends there gets a junction, #28, and the place `x`, `y` in mm) |
 | `sch.harness_line_over_entry` | dropped | A line of another harness runs over a connector's entry; Signex joins the two, the source does not (detail `harness`, `entry`, `line`: the line's type) |
 | `sch.harness_entry_renamed` | approximated | A connector's entry got another name, since Signex would join it to another harness signal (detail `harness`, `entry`, `written`) |
 | `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
