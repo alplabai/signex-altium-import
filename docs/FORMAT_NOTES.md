@@ -829,6 +829,16 @@ layers, left out. In `LayerKindMapping` a layer of 17 and up is
 `0x04000000 + n`; the stream's kind wins over a `MECHKIND` text that
 differs.
 
+**Copper layers past the byte** (#82). The same placeholder rule holds
+for copper, by the format's behaviour (no sample has such a layer): a
+primitive on Mid 31 and up stores byte 31 (Mid 30's), one on Plane 17 and
+up byte 54 (Plane 16's), with the exact layer in its side id: signal
+family `0x01000000 + m + 1` for Mid m (Top is `0x01000001`, Bottom the
+special `0x0100FFFF`), plane family `0x01010000 + m`. The importer moves
+an item only off its own placeholder and only into that byte's family.
+**Open:** how the board header links such a layer into the copper stack;
+the stack is read from `LAYER<n>NEXT`, whose values are bytes.
+
 **Library footprints.** Each footprint is a storage whose `Data` stream
 starts with `[u32 len][length-prefixed name]` and is followed by
 primitive records of any type. The name block holds exactly the string:

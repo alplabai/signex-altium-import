@@ -1,4 +1,5 @@
-//! #80: a board's mechanical layers past 16.
+//! #80: a board's mechanical layers past 16; #82: its copper layers past
+//! the byte.
 
 use altium_format::pcb::{self as apcb, Layer, LayerKind, PcbDoc};
 use altium_format::sch::Pt;
@@ -153,4 +154,58 @@ fn an_unknown_side_id_is_reported() {
     let (graphics, _, report) = graphic_layers(&doc);
     assert_eq!(graphics, ["Mechanical1"]);
     assert!(codes(&report).contains(&"layer.id_unknown"));
+}
+
+/// #82: copper on Mid 31 or Plane 17 (held by saved id) is in no stack the
+/// importer reads: it is kept on a layer of its own, never on another
+/// copper layer of the board, and each layer is reported once.
+#[test]
+fn copper_past_the_byte_lands_on_no_other_copper_layer() {
+    let (mid31, plane17) = (Layer(0x0100_0020), Layer(0x0101_0011));
+    let doc = board_with(
+        "",
+        &[
+            (mid31, 0x0100_0020),
+            (mid31, 0x0100_0020),
+            (plane17, 0x0101_0011),
+        ],
+    );
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    let layers: Vec<&str> = (board.segments.iter())
+        .filter(|s| s.layer.starts_with("Unmapped"))
+        .map(|s| s.layer.as_str())
+        .collect();
+    assert_eq!(
+        layers,
+        ["UnmappedMid31", "UnmappedMid31", "UnmappedPlane17"]
+    );
+    let stack: Vec<&str> = board.layers.iter().map(|l| l.name.as_str()).collect();
+    assert!(
+        !stack.iter().any(|l| l.starts_with("Unmapped")),
+        "{stack:?}"
+    );
+    let unheld: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "pcb.copper_layer_unheld")
+        .map(|i| i.detail["layer"].clone())
+        .collect();
+    assert_eq!(
+        unheld,
+        [serde_json::json!("Mid 31"), serde_json::json!("Plane 17")]
+    );
+}
+
+/// #82: a copper side id that names another layer than the byte is
+/// reported; the byte places the item.
+#[test]
+fn a_copper_id_that_disagrees_is_reported() {
+    let doc = board_with("", &[(Layer::TOP, 0x0100_0020)]);
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    assert!(board.segments.iter().any(|s| s.layer == "TopCopper"));
+    let item = (report.items().iter())
+        .find(|i| i.code == "layer.id_disagrees")
+        .expect("reported");
+    assert_eq!(item.detail["layer"], "1");
+    assert_eq!(item.detail["layer_id"], 0x0100_0020);
 }

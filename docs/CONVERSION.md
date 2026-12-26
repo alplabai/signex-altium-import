@@ -533,6 +533,7 @@ They have no form a board places today:
 | Mechanical layer | Courtyard, assembly (`*Fab`) or outline by its name, else `MechanicalN`. A board lists each `MechanicalN` in its layer table (signex #3133), after the copper rows, which keep their ids and order: every one an item is on (a board drawing, text, arc or dimension, or a footprint's drawing), and every one the source names in words of its own (not its default `Mechanical N`) though nothing is on it. The source's own name is the row's display name; the row has no layer type, as a native board's non-copper rows. So Signex counts the layer as the board's and names none as missing when a footprint is placed. The technical layers (silkscreen, mask, paste, courtyard, fab, outline) need no row: every board has them. Mechanical 17 to 32 (#80) are read from the side id or property token the format gives them (`docs/FORMAT_NOTES.md`, "Mechanical layers past 16") and named and typed from their header rows and the layer-kind table, as 1 to 16 are; the table's kind wins over a header kind text that differs (`layer.kind_conflict`). Items on a layer past 16 that the header does not define or enable keep their layer and are reported (`layer.mechanical_undefined`); a side id outside the format's families is reported and the layer byte used (`layer.id_unknown`). |
 | Mechanical 33 and up | Role first: one the layer-kind table or its name makes a courtyard, assembly or outline layer is that technical layer, as Mechanical 1 to 32 are. Otherwise, Signex holds Mechanical 1 to 32 only: a board item keeps a layer of its own, `UnmappedMechanical<n>`, never another mechanical layer (`layer.mechanical_beyond`); a footprint graphic there is dropped ("Signex holds mechanical layers 1 to 32 only", `footprint.mechanical_beyond`). Each such layer is reported once. A side id decides the layer only on the placeholder byte 72; one that names another mechanical layer than an item's byte is reported and the byte kept (`layer.id_disagrees`). |
 | Drill drawing, drill guide | `DrillDrawing`, `Notes` |
+| Mid 31 and up, Plane 17 and up (#82) | Read from the side id on their placeholder byte (31, 54). The copper stack is read by byte, so none names them: a board item is on `UnmappedMid<m>` / `UnmappedPlane<m>`, never on another copper layer, each layer reported (`pcb.copper_layer_unheld`). In a library such copper is refused as other inner copper is. |
 | Any other layer | `Unmapped<n>`, reported |
 | Board shape | board outline (arc edges flattened) |
 
@@ -711,6 +712,13 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Copper layers past the byte (#82).** Copper on Mid 31 and up or Plane
+  17 and up was read as Mid 30 or Plane 16 (the format stores those
+  layers' bytes for them), so it joined that real copper layer. It is now
+  on `UnmappedMid<m>` / `UnmappedPlane<m>` and reported; a library refuses
+  it as other inner copper. A side id that names another signal or plane
+  layer than the item's byte is now reported too (`layer.id_disagrees`,
+  which named mechanical ids only).
 - **Mechanical layers past 16 (#80).** Every item on Mechanical 17 or
   above was read as Mechanical 16 (the format stores that layer's byte
   for them), so it landed on Mechanical16 with Mechanical 16's name and
@@ -1331,7 +1339,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.layer_unmapped` | approximated | Source layer with no Signex layer; its items are on `Unmapped<n>` (detail `layer`) |
 | `layer.mechanical_beyond` | approximated | A board's items are on a mechanical layer past 32 with no technical role, which Signex does not hold; they are on `UnmappedMechanical<n>`; once per layer (detail `mechanical`) |
 | `footprint.mechanical_beyond` | dropped | A library's footprint graphics are on a mechanical layer past 32 with no technical role, which Signex does not hold; they are dropped; once per layer (detail `mechanical`) |
-| `layer.id_disagrees` | approximated | Items whose side layer id names another mechanical layer than their layer byte; the byte places them (detail `layer_id`, `mechanical`, `count`) |
+| `layer.id_disagrees` | approximated | Items whose side layer id names another signal, plane or mechanical layer than their layer byte; the byte places them (detail `layer_id`, `layer`, `count`) |
+| `pcb.copper_layer_unheld` | approximated | A board's copper is on Mid 31 and up or Plane 17 and up, which no copper stack the importer reads names; it is on `UnmappedMid<m>` / `UnmappedPlane<m>`, not on another copper layer; once per layer (detail `layer`) |
 | `layer.mechanical_undefined` | info | Items on a mechanical layer past 16 that the header does not define or enable; they keep that layer (detail `mechanical`) |
 | `layer.kind_conflict` | approximated | The layer-kind table and a mechanical layer's header kind text name different kinds; the table's is used (detail `mechanical`) |
 | `layer.id_unknown` | approximated | Items whose side layer id is in no family the format defines; their layer byte places them (detail `layer_id`, `count`) |

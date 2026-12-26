@@ -17,8 +17,8 @@ mod layer_ids;
 mod records;
 
 pub use layer_ids::{
-    LayerKind, MECH_PLACEHOLDER, MECH_SAVED_BASE, MechRow, is_known_saved_id, layer_id_disagrees,
-    layer_kinds, mechanical_of_saved_id, mechanical_rows,
+    LayerKind, MECH_PLACEHOLDER, MECH_SAVED_BASE, MID_PLACEHOLDER, MechRow, PLANE_PLACEHOLDER,
+    is_known_saved_id, layer_id_disagrees, layer_kinds, mechanical_of_saved_id, mechanical_rows,
 };
 #[cfg(test)]
 use records::{
@@ -65,8 +65,14 @@ impl Layer {
         }
     }
 
+    /// Top, bottom, a mid layer or a plane, those past the byte too (#82).
     pub fn is_copper(self) -> bool {
-        self == Self::TOP || self == Self::BOTTOM || self.mid().is_some() || self.plane().is_some()
+        self == Self::TOP
+            || self == Self::BOTTOM
+            || self.mid().is_some()
+            || self.plane().is_some()
+            || self.mid_past_byte().is_some()
+            || self.plane_past_byte().is_some()
     }
 }
 

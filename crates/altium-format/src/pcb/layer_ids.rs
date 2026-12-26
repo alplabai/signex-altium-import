@@ -1,8 +1,9 @@
-//! How a binary layout file names a layer past the legacy byte (#80): a
-//! mechanical layer is a number, not a byte. Mechanical 1..16 keep their
-//! legacy byte (57..72); Mechanical 17 and up are held as their saved
-//! layer id (`0x01020000 + n`), which no legacy byte reaches. Layout:
-//! `docs/FORMAT_NOTES.md`, "Mechanical layers past 16".
+//! How a binary layout file names a layer past the legacy byte (#80, #82).
+//! A layer the byte names keeps its byte; Mechanical 17 and up, Mid 31 and
+//! up and Plane 17 and up are held as their saved layer id
+//! (`0x01000000 + (family << 16) + number`), which no byte reaches.
+//! Layout: `docs/FORMAT_NOTES.md`, "Mechanical layers past 16" and
+//! "Copper layers past the byte".
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,10 +16,66 @@ use crate::params::Params;
 /// <n>` for one the byte cannot name (#80).
 impl std::fmt::Display for Layer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match (u8::try_from(self.0), self.mechanical()) {
-            (Ok(byte), _) => write!(f, "{byte}"),
-            (Err(_), Some(n)) => write!(f, "Mechanical {n}"),
-            (Err(_), None) => write!(f, "{:#010x}", self.0),
+        if let Ok(byte) = u8::try_from(self.0) {
+            return write!(f, "{byte}");
+        }
+        if let Some(n) = self.mechanical() {
+            return write!(f, "Mechanical {n}");
+        }
+        if let Some(m) = self.mid_past_byte() {
+            return write!(f, "Mid {m}");
+        }
+        if let Some(m) = self.plane_past_byte() {
+            return write!(f, "Plane {m}");
+        }
+        write!(f, "{:#010x}", self.0)
+    }
+}
+
+/// The saved layer id of signal number 0: Top is 1, Mid m is `m + 1`.
+const SIGNAL_SAVED_BASE: u32 = 0x0100_0000;
+
+/// The saved layer id of Bottom, a special signal number.
+const BOTTOM_SAVED: u32 = 0x0100_FFFF;
+
+/// The saved layer id of plane 0: Plane m is `m`.
+const PLANE_SAVED_BASE: u32 = 0x0101_0000;
+
+/// The legacy byte a primitive on Mid 31 and up stores: Mid 30's (#82).
+pub const MID_PLACEHOLDER: u32 = 31;
+
+/// The legacy byte a primitive on Plane 17 and up stores: Plane 16's.
+pub const PLANE_PLACEHOLDER: u32 = 54;
+
+impl Layer {
+    /// Mid layer `m` past what the byte names (31 and up), held by its
+    /// saved id (#82); `None` for any other layer.
+    pub fn mid_past_byte(self) -> Option<u16> {
+        let n = self.0.checked_sub(SIGNAL_SAVED_BASE)?;
+        if (32..0xFFFF).contains(&n) {
+            u16::try_from(n - 1).ok()
+        } else {
+            None
+        }
+    }
+
+    /// Plane `m` past what the byte names (17 and up), held by its saved
+    /// id (#82); `None` for any other layer.
+    pub fn plane_past_byte(self) -> Option<u16> {
+        let n = self.0.checked_sub(PLANE_SAVED_BASE)?;
+        u16::try_from(n).ok().filter(|&m| m >= 17)
+    }
+
+    /// The saved id of a layer the format gives one to in families 0..2
+    /// (signal, plane, mechanical); `None` for system layers.
+    fn saved_id(self) -> Option<u32> {
+        match self.0 {
+            1..=31 => Some(SIGNAL_SAVED_BASE + self.0),
+            32 => Some(BOTTOM_SAVED),
+            39..=54 => Some(PLANE_SAVED_BASE + self.0 - 38),
+            57..=72 => Some(MECH_SAVED_BASE + self.0 - 56),
+            id if (SIGNAL_SAVED_BASE..0x0103_0000).contains(&id) => Some(id),
+            _ => None,
         }
     }
 }
@@ -98,11 +155,13 @@ pub fn is_known_saved_id(id: u32) -> bool {
 
 /// The side field of a track, arc, fill, text or pad: the saved id at
 /// `at` of `b` when `b` is long enough (`len` bytes or more). It is kept in
-/// `common.layer_id`. It decides the layer only on the placeholder byte 72
-/// and only for Mechanical 17 and up (a primitive really on Mechanical 16
-/// also stores 72, with id `0x01020010`). Any other byte stays whatever
-/// the id says: the converter reports an id that names another layer
-/// (`layer_id_disagrees`). Zero or missing: the byte stays.
+/// `common.layer_id`. It decides the layer only on a placeholder byte and
+/// only into that byte's own family, past what the byte names: byte 72 to
+/// Mechanical 17 and up (#80), byte 31 to Mid 31 and up, byte 54 to Plane
+/// 17 and up (#82). An item really on Mechanical 16, Mid 30 or Plane 16
+/// stores the same byte with that layer's own id. Any other byte stays
+/// whatever the id says: the converter reports an id that names another
+/// layer (`layer_id_disagrees`). Zero or missing: the byte stays.
 pub(crate) fn apply_side_id(common: &mut Common, b: &[u8], at: usize, len: usize) {
     if b.len() < len {
         return;
@@ -112,19 +171,31 @@ pub(crate) fn apply_side_id(common: &mut Common, b: &[u8], at: usize, len: usize
     };
     let id = u32::from_le_bytes(raw);
     common.layer_id = id;
-    if common.layer != Layer(MECH_PLACEHOLDER) {
-        return;
-    }
-    if let Some(n) = mechanical_of_saved_id(id).filter(|&n| n > 16) {
-        common.layer = Layer::mechanical_n(n);
+    let past = Layer(id);
+    let moves = match common.layer.0 {
+        MECH_PLACEHOLDER => past.mechanical().is_some_and(|n| n > 16),
+        MID_PLACEHOLDER => past.mid_past_byte().is_some(),
+        PLANE_PLACEHOLDER => past.plane_past_byte().is_some(),
+        _ => false,
+    };
+    if moves {
+        common.layer = past;
     }
 }
 
-/// Whether a mechanical-family side id names a layer other than the one
-/// the item is on (#80): the reader kept the byte. Ids of other families
-/// are not compared.
+/// Whether a side id names a layer other than the one the item is on
+/// (#80, #82): the reader kept the byte. Ids are compared for the signal,
+/// plane and mechanical families, where the layer has one; a mechanical id
+/// on any other layer disagrees too.
 pub fn layer_id_disagrees(common: &Common) -> bool {
-    mechanical_of_saved_id(common.layer_id).is_some_and(|n| common.layer.mechanical() != Some(n))
+    let id = common.layer_id;
+    if !(SIGNAL_SAVED_BASE..0x0103_0000).contains(&id) {
+        return false;
+    }
+    match common.layer.saved_id() {
+        Some(own) => own != id,
+        None => mechanical_of_saved_id(id).is_some(),
+    }
 }
 
 /// A `V7_LAYER` / `LAYER_V7` property token that names a mechanical layer

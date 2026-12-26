@@ -252,3 +252,64 @@ fn the_kind_table_keeps_ids_past_a_byte() {
     // The 0x04 form names only 17 and up.
     assert_eq!(kinds.len(), 3);
 }
+
+// ---- #82: copper layers past the byte ----------------------------------
+
+#[test]
+fn byte_31_with_the_mid_30_id_stays_mid_30() {
+    let t = track(&track_bytes(31, 0x0100_001F, 49), "t").unwrap();
+    assert_eq!(t.common.layer, Layer(31));
+    assert_eq!(t.common.layer.mid(), Some(30));
+    assert!(!layer_id_disagrees(&t.common));
+}
+
+#[test]
+fn byte_31_with_a_mid_31_up_id_lands_on_its_own_layer() {
+    let t = track(&track_bytes(31, 0x0100_0020, 49), "t").unwrap();
+    assert_eq!(t.common.layer, Layer(0x0100_0020));
+    assert_eq!(t.common.layer.mid_past_byte(), Some(31));
+    assert_eq!(t.common.layer.mid(), None);
+    assert!(t.common.layer.is_copper());
+    assert_eq!(t.common.layer.to_string(), "Mid 31");
+    // Bottom's special id on byte 31 is no mid layer: the byte stays.
+    let b = track(&track_bytes(31, 0x0100_FFFF, 49), "t").unwrap();
+    assert_eq!(b.common.layer, Layer(31));
+    assert!(layer_id_disagrees(&b.common));
+}
+
+#[test]
+fn byte_54_with_the_plane_16_id_stays_plane_16() {
+    let t = track(&track_bytes(54, 0x0101_0010, 49), "t").unwrap();
+    assert_eq!(t.common.layer, Layer(54));
+    assert_eq!(t.common.layer.plane(), Some(16));
+    assert!(!layer_id_disagrees(&t.common));
+}
+
+#[test]
+fn byte_54_with_a_plane_17_up_id_lands_on_its_own_layer() {
+    let t = track(&track_bytes(54, 0x0101_0011, 49), "t").unwrap();
+    assert_eq!(t.common.layer, Layer(0x0101_0011));
+    assert_eq!(t.common.layer.plane_past_byte(), Some(17));
+    assert_eq!(t.common.layer.plane(), None);
+    assert!(t.common.layer.is_copper());
+    assert_eq!(t.common.layer.to_string(), "Plane 17");
+}
+
+/// A side id moves an item only into its placeholder's own family: a
+/// plane id on the mid placeholder, a mid id on any other byte, keep the
+/// byte and disagree.
+#[test]
+fn a_copper_id_moves_only_its_own_placeholder() {
+    let plane_on_31 = track(&track_bytes(31, 0x0101_0011, 49), "t").unwrap();
+    assert_eq!(plane_on_31.common.layer, Layer(31));
+    assert!(layer_id_disagrees(&plane_on_31.common));
+    let mid_on_top = track(&track_bytes(1, 0x0100_0020, 49), "t").unwrap();
+    assert_eq!(mid_on_top.common.layer, Layer::TOP);
+    assert!(layer_id_disagrees(&mid_on_top.common));
+    let mid_on_72 = track(&track_bytes(72, 0x0100_0020, 49), "t").unwrap();
+    assert_eq!(mid_on_72.common.layer, Layer(72));
+    assert!(layer_id_disagrees(&mid_on_72.common));
+    // Top's own id agrees.
+    let top = track(&track_bytes(1, 0x0100_0001, 49), "t").unwrap();
+    assert!(!layer_id_disagrees(&top.common));
+}
