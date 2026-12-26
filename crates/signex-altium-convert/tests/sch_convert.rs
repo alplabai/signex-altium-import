@@ -15,6 +15,17 @@ fn close(a: Point, b: Point) -> bool {
 }
 
 #[test]
+fn the_sample_sheet_needs_no_added_junction() {
+    // Every T on it has the source's junction (#28).
+    let doc = SchDoc::open(sample("simple.SchDoc")).unwrap();
+    let mut report = Report::default();
+    let _sheet = convert(&doc, &SchOptions::default(), &mut report);
+    let items = report.items().iter();
+    let added = items.filter(|i| i.code == "sch.junction_added");
+    assert_eq!(added.count(), 0);
+}
+
+#[test]
 fn converted_sheet_round_trips_and_keeps_connectivity() {
     let doc = SchDoc::open(sample("simple.SchDoc")).unwrap();
     let mut report = Report::default();

@@ -20,8 +20,10 @@ pub(super) fn missing(doc: &SchDoc, bundles: &Bundles<'_>, wiring: &Wiring) -> V
     firsts.map(|i| wanted[i]).collect()
 }
 
-/// Report each entry where wires cross: it is joined to none of them, only to
-/// a wire that ends there.
+/// Report each entry where wires cross: it is joined to none of them. A wire
+/// that ends there gets a junction first (`wire_joins`, #28), so the entry
+/// is then no crossing; the "ends there" wording and `wire_ends` stay for
+/// it, though no such entry reaches them now.
 pub(super) fn crossings(
     doc: &SchDoc,
     bundles: &Bundles<'_>,

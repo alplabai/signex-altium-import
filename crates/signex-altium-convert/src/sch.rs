@@ -116,6 +116,7 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     for j in &doc.junctions {
         sheet.junctions.push(junction(frame.world(*j)));
     }
+    let added = crate::wire_joins::add(doc, &frame, &mut sheet, report);
     for nl in &doc.net_labels {
         sheet
             .labels
@@ -153,7 +154,8 @@ pub fn convert(doc: &SchDoc, opts: &SchOptions, report: &mut Report) -> Schemati
     for s in &doc.sheet_symbols {
         sheet.child_sheets.push(child_sheet(s, &frame, opts));
     }
-    let on_harness = crate::harness::convert(doc, opts, &frame, &port_labels, &mut sheet, report);
+    let on_harness =
+        crate::harness::convert(doc, opts, &frame, &port_labels, &added, &mut sheet, report);
     crate::contacts::bridge(&mut sheet, &on_harness);
     for shape in &doc.shapes {
         sheet_shape(shape, &frame, &doc.setup, &params, &mut sheet, report);
