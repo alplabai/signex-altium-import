@@ -5,7 +5,7 @@ use altium_format::pcb::Vertex;
 use altium_format::sch::Pt;
 
 /// Arcs flattened to chords of at most this many degrees.
-const ARC_STEP_DEG: f64 = 10.0;
+pub(crate) const ARC_STEP_DEG: f64 = 10.0;
 
 /// Text-record outline -> points, with arc edges flattened.
 pub(super) fn outline(vertices: &[Vertex]) -> Vec<Pt> {

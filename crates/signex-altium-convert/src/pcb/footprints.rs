@@ -146,21 +146,11 @@ pub(super) fn convert_pad(
         (pad.size_top, pad.shape_top)
     };
 
-    // A Signex pad takes its footprint's rotation; a pad turned against
-    // its footprint survives only as a quarter turn (width/height swap).
-    let rel = deg(pad.rotation - comp_rotation) % 180.0;
-    let swap = (rel - 90.0).abs() < 0.01;
-    if !swap && rel > 0.01 && rel < 179.99 {
-        report.warn(
-            "pcb.pad_rotation_dropped",
-            "pad rotated off a quarter turn from its footprint imported unrotated",
-        );
-    }
-    let (sx, sy) = if swap {
-        (size.y, size.x)
-    } else {
-        (size.x, size.y)
-    };
+    // A Signex pad turns with its footprint; its own turn against the part
+    // is the source's, counted as a footprint text's is (#3).
+    let turn = text_own_turn(fp, comp_rotation, pad.rotation);
+    let rotation = if turn < 1e-9 { 0.0 } else { turn };
+    let (sx, sy) = (size.x, size.y);
     let copper = Point::new(mm(sx), mm(sy));
     let (shape, custom_outline) = match shape {
         APadShape::Round if (sx - sy).abs() < 1e-6 => (PadShape::Circle, Vec::new()),
@@ -195,7 +185,7 @@ pub(super) fn convert_pad(
     let inner = names.stack.len() > 2;
     report_block_unread(pad, report);
     let layer_sizes = if drilled {
-        pad_layer_sizes(pad, swap, inner, report)
+        pad_layer_sizes(pad, inner, report)
     } else {
         None
     };
@@ -203,7 +193,7 @@ pub(super) fn convert_pad(
         custom_outline,
         layer_sizes,
         net_locked: false,
-        rotation: 0.0,
+        rotation,
         trapezoid_delta: Point::new(0.0, 0.0),
         uuid: Uuid::new_v4(),
         number: pad.name.clone(),

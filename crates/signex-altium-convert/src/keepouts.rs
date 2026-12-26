@@ -14,7 +14,7 @@ use signex_types::pcb_pad_shape::outline_fault;
 use uuid::Uuid;
 
 use crate::board_areas::component_slot;
-use crate::pcb::{LayerNames, arc_polyline, is_full};
+use crate::pcb::{ARC_STEP_DEG, LayerNames, arc_polyline, is_full};
 use crate::report::Report;
 use crate::units::mm;
 
@@ -104,9 +104,6 @@ pub(crate) fn keepout_arc(
     };
     outlines.iter().flat_map(|o| zones_on(&layers, o)).collect()
 }
-
-/// Degrees per chord at most, as an arc is flattened.
-const ARC_STEP_DEG: f64 = 10.0;
 
 /// `sweep` degrees in chords of at most [`ARC_STEP_DEG`]: their count,
 /// and by how much a radius grows so the chords lie outside its circle.

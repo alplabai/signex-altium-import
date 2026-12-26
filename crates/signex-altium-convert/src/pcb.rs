@@ -47,8 +47,8 @@ mod zones;
 use footprints::rotate;
 use footprints::{convert_pad, footprint, free_pad_holder};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
+pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
-pub(crate) use geometry::{arc_polyline, is_full, rect_corners};
 pub(crate) use layers::LayerNames;
 use planes::{cut_planes, plane_pours};
 use zones::pour;
@@ -510,7 +510,7 @@ const SPLIT_LINE_DROPPED: &str = "plane split line not imported: the plane is on
 const PLANE_VOID: &str =
     "fill or region on an internal plane imported as a void (keepout) in the plane's pour";
 
-/// A footprint text's own turn: Altium's turns are counter-clockwise with
+/// A footprint text's or pad's own turn: Altium's turns are counter-clockwise with
 /// Y up, Signex's run the other way on its Y-down board, and on a
 /// bottom-side footprint (mirrored) the own turn counts the other way again.
 fn text_own_turn(fp: &Footprint, comp_rotation: f64, text_rotation: f64) -> f64 {
@@ -2108,6 +2108,43 @@ pub(crate) mod tests {
         }
     }
 
+    /// #3: a pad turned 30 degrees against its part keeps the turn, not
+    /// flattened: a corner of its copper lands where the source has it.
+    #[test]
+    fn a_pad_turned_off_a_quarter_turn_keeps_its_turn() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.primitives.pads[0].rotation = 30.0;
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let fp = &board.footprints[0];
+        let pad = &fp.pads[0];
+        assert_eq!(pad.rotation, 330.0);
+        assert!((pad.size.x - 0.508).abs() < 1e-9 && (pad.size.y - 1.016).abs() < 1e-9);
+        // The source's corner (+10, +20) mil (Y up) is (+hx, -hy) in the
+        // Y-down pad frame; turned by the pad, placed by the part.
+        let (s, c) = pad.rotation.to_radians().sin_cos();
+        let (hx, hy) = (pad.size.x / 2.0, -pad.size.y / 2.0);
+        let local = Point::new(
+            pad.position.x + hx * c - hy * s,
+            pad.position.y + hx * s + hy * c,
+        );
+        let got = crate::check::signex_world(fp, local);
+        // In the source: 30 degrees counter-clockwise, Y up, about the pad
+        // at (1100, 2050) mil; the board frame starts at x 1000, y 2050.
+        let (ss, sc) = 30.0_f64.to_radians().sin_cos();
+        let (x, y) = (
+            1100.0 + 10.0 * sc - 20.0 * ss,
+            2050.0 + 10.0 * ss + 20.0 * sc,
+        );
+        let want = Point::new((x - 1000.0) * 0.0254, (2050.0 - y) * 0.0254);
+        assert!(
+            (got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9,
+            "{got:?}"
+        );
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        assert!(!codes.iter().any(|c| c.contains("rotation")), "{codes:?}");
+    }
+
     /// An asymmetric pad turned a quarter turn against its bottom-side part
     /// keeps its board position and the direction of its long side.
     #[test]
@@ -2117,12 +2154,20 @@ pub(crate) mod tests {
         let board = convert(&doc, &mut Report::default()).expect("converts");
         let fp = &board.footprints[0];
         let pad = &fp.pads[0];
-        // 20 x 40 mil turned a quarter turn against the part: written swapped.
-        assert!((pad.size.x - 1.016).abs() < 1e-9 && (pad.size.y - 0.508).abs() < 1e-9);
-        // The long side runs along the pad's x axis, at the bottom part's
-        // turn: Signex 330 degrees, the same line as the source's 210
-        // degrees (Y up) seen Y down, 150 degrees.
-        let long_side = deg(fp.rotation) % 180.0;
+        // 20 x 40 mil turned a quarter turn against the part: its own turn
+        // (#3), on a bottom part counted the source's way, sizes as they are.
+        assert!((pad.size.x - 0.508).abs() < 1e-9 && (pad.size.y - 1.016).abs() < 1e-9);
+        assert_eq!(pad.rotation, 90.0);
+        // The long side, the pad's y axis, turned by the pad and placed by
+        // the part, runs on the board along the same line as the source's
+        // 210 degrees (Y up) seen Y down: 150 degrees.
+        let (s, c) = pad.rotation.to_radians().sin_cos();
+        let tip = Point::new(pad.position.x - s, pad.position.y + c);
+        let (a, b) = (
+            crate::check::signex_world(fp, pad.position),
+            crate::check::signex_world(fp, tip),
+        );
+        let long_side = deg((b.y - a.y).atan2(b.x - a.x).to_degrees()) % 180.0;
         assert!((long_side - 150.0).abs() < 1e-9, "{long_side}");
         let world = crate::check::signex_world(fp, pad.position);
         assert!((world.x - fp.position.x - 2.54).abs() < 1e-6);

@@ -102,7 +102,6 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pullback_not_applied", A),
     ("pcb.pullback_corner_beveled", A),
     ("pcb.layer_unmapped", A),
-    ("pcb.pad_rotation_dropped", A),
     ("pcb.pad_octagon_custom", A),
     ("pcb.pad_octagon_rect", A),
     ("pcb.pad_octagon_opening", A),
