@@ -26,6 +26,10 @@ fn two_tokens() -> [String; 2] {
 }
 
 fn from(text: &str) -> Result<signex_types::pcb_stack::LayerStack, NoStack> {
+    from_noted(text).map(|(s, _)| s)
+}
+
+fn from_noted(text: &str) -> Result<(signex_types::pcb_stack::LayerStack, Vec<String>), NoStack> {
     let stack = read_stack(&Params::parse(text.as_bytes()));
     stackup(&stack, &TWO, &two_tokens())
 }
@@ -85,7 +89,7 @@ fn a_gap_without_a_dielectric_height_gives_no_stack() {
     // V9: the dielectric row has no height.
     let v9 = V9.replace("V9_STACK_LAYER3_DIELHEIGHT=12.6mil|", "");
     let why = from(&v9).unwrap_err().expect("a reason");
-    assert!(why.contains("Top Layer and Bottom Layer"), "{why}");
+    assert!(why.contains("\"Core\" has no height read"), "{why}");
     // A height in a unit not read before (um) now reads.
     assert!(from(&V9.replace("=12.6mil", "=320um")).is_ok());
     // V8: no dielectric row at all.
@@ -99,6 +103,106 @@ fn a_gap_without_a_dielectric_height_gives_no_stack() {
     assert!(from(legacy).unwrap_err().is_some());
     let with_diel = format!("{legacy}LAYER1DIELHEIGHT=60mil|");
     assert!(from(&with_diel).is_ok());
+    // V8 with no dielectric row: no dielectric between the copper.
+    let why = from(v8).unwrap_err().unwrap();
+    assert!(
+        why.contains("no dielectric is between Top and Bottom"),
+        "{why}"
+    );
+}
+
+/// #86 review round 2: any dielectric row without a height refuses the
+/// stack, even when another in the same gap has one (a core and a prepreg).
+#[test]
+fn one_unread_dielectric_in_a_gap_refuses_the_stack() {
+    let prepreg = V9
+        .replace("V9_STACK_LAYER4_", "V9_STACK_LAYER9_")
+        .replace("V9_STACK_LAYER5_", "V9_STACK_LAYER10_")
+        .replace("V9_STACK_LAYER6_", "V9_STACK_LAYER11_")
+        + "V9_STACK_LAYER4_LAYERID=17039362|V9_STACK_LAYER4_NAME=Prepreg|";
+    let why = from(&prepreg).unwrap_err().expect("a reason");
+    assert!(why.contains("\"Prepreg\" has no height read"), "{why}");
+}
+
+/// A mask row with no height, or a side with no mask row, takes Signex's
+/// default mask and says so.
+#[test]
+fn a_missing_or_unread_mask_takes_the_default_and_says_so() {
+    // Row 5 is the bottom overlay instead of the bottom mask.
+    let no_bottom = V9
+        .replace(
+            "V9_STACK_LAYER5_LAYERID=16973835",
+            "V9_STACK_LAYER5_LAYERID=16973831",
+        )
+        .replace("V9_STACK_LAYER5_DIELHEIGHT=0.4mil|", "");
+    let (s, notes) = from_noted(&no_bottom).expect("a stack");
+    let masks = s
+        .layers
+        .iter()
+        .filter(|l| l.kind == StackLayerKind::SolderMask)
+        .count();
+    assert_eq!(masks, 2, "a default bottom mask");
+    assert!(
+        notes.iter().any(|n| n.contains("no bottom solder mask")),
+        "{notes:?}"
+    );
+    let unread = V9.replace("V9_STACK_LAYER1_DIELHEIGHT=0.4mil|", "");
+    let (s, notes) = from_noted(&unread).expect("a stack");
+    assert!(s.layers[2].thickness_mm > 0.0, "the default mask thickness");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("\"Top Solder\" has no height read")),
+        "{notes:?}"
+    );
+}
+
+/// Copper that does not run from Top to Bottom gives no stack, a single
+/// copper row included.
+#[test]
+fn copper_short_of_top_to_bottom_gives_no_stack() {
+    let only_top = "|LAYER1NAME=Top|LAYER1NEXT=0|LAYER1COPTHICK=1.4mil|LAYER1DIELHEIGHT=60mil|";
+    let stack = read_stack(&Params::parse(only_top.as_bytes()));
+    assert!(stack.refused.is_some());
+    assert!(stackup(&stack, &[Layer::TOP], &two_tokens()[..1]).is_err());
+}
+
+/// #86 review round 2 blocker: a stack that stops short of Bottom (a
+/// legacy chain cut at Mid 1, V9 rows with no Bottom row) is refused, so a
+/// Bottom track never lands on Mid 1's layer.
+#[test]
+fn a_stack_short_of_bottom_never_merges_bottom_copper() {
+    let chain = "|LAYER1NAME=Top|LAYER1NEXT=2|LAYER1COPTHICK=1mil|\
+        LAYER2NAME=Mid1|LAYER2NEXT=0|LAYER2COPTHICK=1mil|";
+    let rows = "|V9_MASTERSTACK_ID={M}|V9_STACK_LAYER0_LAYERID=16777217|\
+        V9_STACK_LAYER1_LAYERID=16777218|";
+    for header in [chain, rows] {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        doc.board.params = Params::parse(header.as_bytes());
+        doc.board.stack = read_stack(&doc.board.params);
+        doc.board.copper_stack = doc.board.stack.copper();
+        let track = |layer: Layer, y: f64| apcb::Track {
+            common: apcb::Common {
+                layer,
+                ..Default::default()
+            },
+            a: Pt::new(0.0, y),
+            b: Pt::new(50.0, y),
+            width: 5.0,
+        };
+        doc.primitives
+            .tracks
+            .extend([track(Layer(2), 0.0), track(Layer::BOTTOM, 100.0)]);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let on: Vec<&str> = board.segments.iter().map(|s| s.layer.as_str()).collect();
+        let mid1 = on[on.len() - 2];
+        let bottom = on[on.len() - 1];
+        assert_eq!(bottom, "BottomCopper", "{header}");
+        assert_ne!(mid1, bottom, "{header}: Mid 1 is not the bottom layer");
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        assert!(codes.contains(&"pcb.stack_refused"), "{header}: {codes:?}");
+    }
 }
 
 /// Spec test 6 on a board whose V9 rows hold Mid 31: a track on byte 31

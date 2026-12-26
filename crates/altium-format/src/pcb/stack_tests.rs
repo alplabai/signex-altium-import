@@ -231,8 +231,19 @@ fn a_legacy_loop_is_refused_and_a_cut_chain_kept() {
     let s = read(looped);
     assert!(s.refused.is_some());
     assert!(s.rows.is_empty());
+    // A chain cut at a byte that is no copper stops at Top; a stack of
+    // Top alone does not run to Bottom, so it is refused (#86 review 2).
     let cut = "|LAYER1NAME=T|LAYER1NEXT=57|LAYER1COPTHICK=1mil|LAYER57COPTHICK=1mil|";
-    assert_eq!(copper(&read(cut)), [Layer::TOP]);
+    let s = read(cut);
+    assert!(copper(&s).is_empty());
+    assert!(
+        s.refused
+            .as_deref()
+            .unwrap_or("")
+            .contains("from Top to Top"),
+        "{:?}",
+        s.refused
+    );
 }
 
 /// Test 10: V8 lists the stack, then rows that are not in it.
@@ -365,22 +376,34 @@ fn the_v8_cut_stops_at_a_system_row() {
     );
 }
 
-/// A legacy chain that ends before Bottom is noted; an empty name reads
-/// "Layer <n>".
+/// A legacy chain that ends before Bottom is refused (#86 review 2: its
+/// last layer would take the Bottom token and the real Bottom copper
+/// would merge into it); an empty name reads "Layer <n>".
 #[test]
-fn a_legacy_chain_short_of_bottom_is_noted() {
+fn a_legacy_chain_short_of_bottom_is_refused() {
     let s = read(
         "|LAYER1NAME=|LAYER1NEXT=2|LAYER1COPTHICK=1mil|LAYER2NAME=M1|LAYER2NEXT=0|LAYER2COPTHICK=1mil|",
     );
-    assert_eq!(copper(&s), [Layer::TOP, Layer(2)]);
-    assert_eq!(s.rows[0].name, "Layer 1");
+    assert!(copper(&s).is_empty());
+    let why = s.refused.as_deref().unwrap_or("");
     assert!(
-        s.notes.iter().any(|n| n.contains("not at Bottom")),
-        "{:?}",
-        s.notes
+        why.contains("from Top to Mid 1, not from Top to Bottom"),
+        "{why}"
     );
     let full = read(&legacy(&[1, 2, 32]));
     assert!(full.notes.is_empty(), "{:?}", full.notes);
+    assert!(full.refused.is_none());
+    let unnamed =
+        read("|LAYER1NAME=|LAYER1NEXT=32|LAYER1COPTHICK=1mil|LAYER32NEXT=0|LAYER32COPTHICK=1mil|");
+    assert_eq!(unnamed.rows[0].name, "Layer 1");
+}
+
+/// V9 rows with no Bottom row are refused the same way.
+#[test]
+fn rows_with_no_bottom_are_refused() {
+    let s = read(&v9(&[(TOP, "Top"), (mid(1), "M1")]));
+    assert!(copper(&s).is_empty());
+    assert!(s.refused.is_some());
 }
 
 /// A plane row keeps its pullback.

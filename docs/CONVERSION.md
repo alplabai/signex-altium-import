@@ -717,9 +717,11 @@ requires parameters the part lacks, one `info` item lists them
   Plane 16, and a chain that broke off was closed with Bottom. It is now
   read from the newest row family present (V9, V8, legacy), so Mid 31 and
   up and Plane 17 and up in the rows are stack layers, not
-  `UnmappedMid<m>` / `UnmappedPlane<m>`; a legacy chain that breaks off
-  keeps the layers it reached, and one that loops is refused. Where the
-  rows give thickness the board now carries the source's stack
+  `UnmappedMid<m>` / `UnmappedPlane<m>`. A stack that does not run from
+  Top to Bottom (a legacy chain that breaks off, rows with no Bottom row)
+  or a chain that loops is refused, and the board is read as two layers,
+  so no copper merges into the bottom layer. Where the rows give
+  thickness, a height for every dielectric and Top-to-Bottom copper, the board now carries the source's stack
   (`[stackup]`), and its thickness is the stack's total, not the default
   1.6 mm (the sample board: about 0.41 mm). A report line says which
   family was read and how many copper layers it holds. The sample boards'
@@ -1358,8 +1360,8 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `layer.id_disagrees` | approximated | Items whose side layer id names another signal, plane or mechanical layer than their layer byte; the byte places them (detail `layer_id`, `layer`: the item's layer by name, `id_layer`: the layer the id names, `count`) |
 | `pcb.copper_layer_unheld` | approximated | A board's copper is on Mid 31 and up or Plane 17 and up, which no copper stack the importer reads names; it is on `UnmappedMid<m>` / `UnmappedPlane<m>`, not on another copper layer, and in no fabrication output, DRC or connectivity until the layer is assigned in Signex; once per layer (detail `layer`). Since #86 only for a layer the board's stack does not list |
 | `pcb.stack_read` | info | Which row family the board's layer stack was read from and its copper count, or that the header holds no stack rows (detail `family`, `copper`) |
-| `pcb.stack_note` | approximated | Something about the stack rows to check: an older family that lists other copper than the one read, a gap in the row indexes, a row with no layer id or one that names no stack layer, a repeated layer id (the first row is kept), a blank deciding key or one whose rows hold no copper, a legacy chain that ends short of Bottom (Bottom items still go to the bottom layer), and a stack whose thickness is not used (a gap between copper rows with no dielectric height, or rows whose copper is not the board's) |
-| `pcb.stack_refused` | approximated | The legacy layer chain loops, so no stack is read: a two-layer board is assumed and copper on other layers is on Unmapped layers |
+| `pcb.stack_note` | approximated | Something about the stack rows to check: an older family that lists other copper than the one read, a gap in the row indexes, a row with no layer id or one that names no stack layer, a repeated layer id (the first row is kept), a blank deciding key or one whose rows hold no copper, a mask the rows leave out or give no height (Signex's default mask is used), a system row skipped (the board thickness leaves it out), and a stack whose thickness is not used (a gap between copper rows with no dielectric height, or rows whose copper is not the board's) |
+| `pcb.stack_refused` | approximated | The legacy layer chain loops, or the stack does not run from Top to Bottom (a chain that stops early, rows with no Bottom row: its last layer would take the Bottom layer and the real Bottom copper would merge into it), so no stack is read: a two-layer board is assumed and copper on other layers is on Unmapped layers |
 | `layer.mechanical_undefined` | info | Items on a mechanical layer past 16 that the header does not define or enable; they keep that layer (detail `mechanical`) |
 | `layer.kind_conflict` | approximated | The layer-kind table and a mechanical layer's header kind text name different kinds; the table's is used (detail `mechanical`) |
 | `layer.id_unknown` | approximated | Items whose side layer id is in no family the format defines; their layer byte places them (detail `layer_id`, `count`) |

@@ -19,13 +19,17 @@ pub(super) type NoStack = Option<String>;
 /// copper and dielectric thickness, dielectric constant and material, and
 /// the solder mask rows the source gives. Overlay and paste rows carry no
 /// thickness and are written as Signex's defaults. Taken only when every
-/// gap between two copper rows has a dielectric with a height above 0, so
-/// a missing or unread height can not make the board too thin.
+/// gap between two copper rows has a dielectric, every dielectric row's
+/// height is read and above 0, and the copper runs from Top to Bottom, so
+/// a missing or unread height can not make the board too thin. A solder
+/// mask the rows do not give, or give with no height, is Signex's default
+/// (said in the notes returned with the stack).
 pub(super) fn stackup(
     stack: &BoardStack,
     layers_in: &[altium_format::pcb::Layer],
     copper: &[String],
-) -> Result<LayerStack, NoStack> {
+) -> Result<(LayerStack, Vec<String>), NoStack> {
+    use altium_format::pcb::Layer;
     let rows = &stack.rows;
     let has_values = rows
         .iter()
@@ -39,27 +43,58 @@ pub(super) fn stackup(
             "the stack rows' copper is not the board's copper layers; the stack's thickness is not used".into(),
         ));
     }
-    if let Some(gap) = gap_without_height(rows) {
+    if own.len() < 2 || own.first() != Some(&Layer::TOP) || own.last() != Some(&Layer::BOTTOM) {
+        return Err(Some(
+            "the stack rows do not run from Top to Bottom copper; the stack's thickness is not used and the board keeps the default thickness".into(),
+        ));
+    }
+    let unread = rows.iter().find(|r| {
+        r.kind == StackRowKind::Dielectric
+            && !r.dielectric.as_ref().is_some_and(|d| d.height_mils > 0.0)
+    });
+    if let Some(r) = unread {
         return Err(Some(format!(
-            "no dielectric height is read between {gap}; the stack's thickness is not used and the board keeps the default thickness"
+            "dielectric row {} has no height read; the stack's thickness is not used and the board keeps the default thickness",
+            shown(r)
         )));
     }
+    if let Some(gap) = gap_without_height(rows) {
+        return Err(Some(format!(
+            "no dielectric is between {gap}; the stack's thickness is not used and the board keeps the default thickness"
+        )));
+    }
+    let mut notes = Vec::new();
+    let first = rows.iter().position(|r| r.layer.is_some()).unwrap_or(0);
+    let last = rows.iter().rposition(|r| r.layer.is_some()).unwrap_or(0);
+    let is_mask = |r: &StackRow| r.kind == StackRowKind::Mask;
+    let any_mask = rows.iter().any(is_mask);
     let mut tokens = copper.iter();
     let mut layers = vec![
         StackLayer::new(StackLayerKind::Overlay),
         StackLayer::new(StackLayerKind::Paste),
     ];
-    let masks = rows.iter().filter(|r| r.kind == StackRowKind::Mask).count();
-    if masks == 0 {
+    // A side with no mask row takes the default, said when the other side
+    // has one (the rows then left this one out).
+    for (side, missing) in [
+        ("top", !rows[..first].iter().any(is_mask)),
+        ("bottom", !rows[last + 1..].iter().any(is_mask)),
+    ] {
+        if missing && any_mask {
+            notes.push(format!(
+                "the stack rows have no {side} solder mask; Signex's default mask is used there"
+            ));
+        }
+    }
+    if !rows[..first].iter().any(is_mask) {
         layers.push(StackLayer::new(StackLayerKind::SolderMask));
     }
     for r in rows {
-        let Some(row) = stack_layer(r, &mut tokens) else {
+        let Some(row) = stack_layer(r, &mut tokens, &mut notes) else {
             continue;
         };
         layers.push(row);
     }
-    if masks == 0 {
+    if !rows[last + 1..].iter().any(is_mask) {
         layers.push(StackLayer::new(StackLayerKind::SolderMask));
     }
     layers.extend([
@@ -78,7 +113,16 @@ pub(super) fn stackup(
                 .into(),
         ));
     }
-    Ok(out)
+    Ok((out, notes))
+}
+
+/// A row as a note names it: its name, else its index.
+fn shown(r: &StackRow) -> String {
+    if r.name.trim().is_empty() {
+        format!("{}", r.index)
+    } else {
+        format!("\"{}\"", r.name.trim())
+    }
 }
 
 /// The first two copper rows with no dielectric of a height above 0
@@ -107,6 +151,7 @@ fn gap_without_height(rows: &[StackRow]) -> Option<String> {
 fn stack_layer<'a>(
     r: &StackRow,
     tokens: &mut impl Iterator<Item = &'a String>,
+    notes: &mut Vec<String>,
 ) -> Option<StackLayer> {
     let kind = match r.kind {
         StackRowKind::Signal => StackLayerKind::Signal,
@@ -125,6 +170,14 @@ fn stack_layer<'a>(
         }
     }
     if let Some(d) = &r.dielectric {
+        if kind == StackLayerKind::SolderMask && d.height_mils <= 0.0 {
+            // An unread mask height: the default mask, said.
+            notes.push(format!(
+                "solder mask row {} has no height read; Signex's default mask thickness is used",
+                shown(r)
+            ));
+            return Some(row);
+        }
         row.thickness_mm = mm(d.height_mils);
         if d.constant > 0.0 {
             row.dielectric_constant = d.constant;

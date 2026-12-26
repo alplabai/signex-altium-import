@@ -862,8 +862,11 @@ hold no copper, falls back to the first family with copper rows, V9
 first. A `LAYERID` listed twice keeps its first row. A plane row's
 `PULLBACKDISTANCE` gives the pullback of a plane past 16, which has no
 `PLANE<n>PULLBACK` key. The legacy chain follows `NEXT` while it
-names a copper or plane byte with a `COPTHICK` row, stops at anything
-else keeping what it reached, and is refused on a loop; the dielectric
+names a copper or plane byte with a `COPTHICK` row and stops at anything
+else; it is refused on a loop. Any family's stack that does not run from
+Top to Bottom is refused, as its last layer would take the Bottom layer's
+place. Solder mask rows are known by id (`0x0103000A` top, `0x0103000B`
+bottom); the dielectric
 below layer n is `LAYER<n>DIEL*`. Where V9 is chosen and V8 lists other
 copper, and where the legacy chain does (compared only when no row is
 past the byte), it is noted. Not read: the drill pairs a via past the

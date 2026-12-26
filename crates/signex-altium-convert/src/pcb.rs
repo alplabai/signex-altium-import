@@ -80,7 +80,12 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     // The source's physical stack, where its rows give thickness (#86).
     let board_copper: Vec<Layer> = doc.board.copper_stack.iter().map(|(l, _)| *l).collect();
     let stackup = match stackup::stackup(&doc.board.stack, &board_copper, &copper) {
-        Ok(s) => Some(s),
+        Ok((s, notes)) => {
+            for note in notes {
+                report.warn("pcb.stack_note", note);
+            }
+            Some(s)
+        }
         Err(why) => {
             if let Some(why) = why {
                 report.warn("pcb.stack_note", why);

@@ -135,7 +135,33 @@ pub fn read_stack(p: &Params) -> BoardStack {
     notes.append(&mut stack.notes);
     stack.notes = notes;
     compare(&mut stack, &keys, p);
+    refuse_open_ends(&mut stack);
     stack
+}
+
+/// A stack must run from Top to Bottom: one that starts or ends on another
+/// layer (a legacy chain that stops early, rows with no Bottom row) would
+/// give that layer the Top or Bottom token, and the real Top or Bottom
+/// copper would merge into it. Such a stack is refused, so the board falls
+/// back to two layers and the other copper stays on layers of its own.
+fn refuse_open_ends(stack: &mut BoardStack) {
+    let copper = copper_of(stack);
+    let (Some(first), Some(last), Some(family)) = (copper.first(), copper.last(), stack.family)
+    else {
+        return;
+    };
+    if *first == Layer::TOP && *last == Layer::BOTTOM && copper.len() >= 2 {
+        return;
+    }
+    if stack.refused.is_none() {
+        stack.refused = Some(format!(
+            "the {} stack runs from {} to {}, not from Top to Bottom, so it is not read",
+            family.as_str(),
+            first.named(),
+            last.named()
+        ));
+    }
+    stack.rows.clear();
 }
 
 /// The stack of a V9 or V8 family as its rows give it.
@@ -206,6 +232,11 @@ fn row_id(fields: &HashMap<String, &str>) -> Option<u32> {
 /// `0x0103000B`).
 fn is_surface_id(id: u32) -> bool {
     (0x0103_0006..=0x0103_000B).contains(&id)
+}
+
+/// The solder mask rows, top and bottom.
+fn is_mask_id(id: u32) -> bool {
+    matches!(id, 0x0103_000A | 0x0103_000B)
 }
 
 /// V8 lists the stack, then rows that are not in it (drill guide,
@@ -281,11 +312,14 @@ fn from_rows(family: StackFamily, rows: Rows) -> BoardStack {
             Some(0) if layer.is_some() => StackRowKind::Signal,
             Some(1) if layer.is_some() => StackRowKind::Plane,
             Some(4) => StackRowKind::Dielectric,
+            // Solder mask by its id (top 0x0A, bottom 0x0B), or any surface
+            // row with a height; its height may still be unread.
+            Some(3) if is_mask_id(id) => StackRowKind::Mask,
             Some(3) if is_surface_id(id) && length("DIELHEIGHT").is_some() => StackRowKind::Mask,
             Some(3) if is_surface_id(id) => StackRowKind::Surface,
             _ => {
                 out.notes.push(format!(
-                    "{} stack row {n} names layer id {id:#010x}, which is no stack layer; it is skipped",
+                    "{} stack row {n} names layer id {id:#010x}, which is no stack layer; it is skipped, and the board thickness leaves it out",
                     family.as_str()
                 ));
                 continue;
@@ -362,13 +396,9 @@ fn legacy(p: &Params) -> BoardStack {
         let next = next
             .filter(|&n| copper_byte(n))
             .filter(|&n| p.get(&format!("LAYER{n}COPTHICK")).is_some());
+        // A chain that stops short of Bottom is refused afterwards
+        // (`refuse_open_ends`).
         let Some(next) = next else {
-            if at != Layer::BOTTOM.0 {
-                out.notes.push(format!(
-                    "the legacy layer chain ends at {}, not at Bottom; the stack is what it reached, and Bottom items are still placed on the bottom layer",
-                    Layer(at).named()
-                ));
-            }
             break;
         };
         // The dielectric between this layer and the next.
