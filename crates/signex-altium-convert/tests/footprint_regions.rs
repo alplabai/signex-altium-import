@@ -1368,10 +1368,11 @@ fn a_region_of_an_unconfirmed_kind_is_not_written() {
         "Four pads",
     );
     assert!(why.contains("cutout in a copper pour"), "{why}");
-    // KIND=2 is no board cutout until a file shows it; no KIND is no kind.
+    // KIND=2 flagged a board cutout is no cutout until a file shows it
+    // (unflagged, it is a named outline: see below); no KIND is no kind.
     for (params, reason) in [
         (
-            "|KIND=2|",
+            "|KIND=2|ISBOARDCUTOUT=TRUE|",
             "its kind 2 is not one any file read so far confirms",
         ),
         ("|ISBOARDCUTOUT=TRUE|", "states no kind"),
@@ -1382,6 +1383,71 @@ fn a_region_of_an_unconfirmed_kind_is_not_written() {
         );
         assert!(why.contains(reason), "{why}");
     }
+}
+
+/// A named outline (kind 2), which the source never draws, and a cavity
+/// (kind 4), which Signex has no place for, are left out and said, as on a
+/// board: the footprint is written (it was refused whole).
+#[test]
+fn a_named_outline_or_a_cavity_is_left_out_and_the_footprint_written() {
+    let square = square(0.0, 0.0, 30.0);
+    for (params, code) in [
+        ("|KIND=2|", "footprint.region_not_drawn"),
+        ("|KIND=4|", "footprint.cavity_dropped"),
+    ] {
+        let mech1 = region(Layer(57), params, &square);
+        let (fp, report) = written(with_regions("Four pads", vec![mech1]));
+        assert!(codes(&report).contains(&code), "{params}");
+        assert!(fp.layer_graphics.is_empty(), "{params}");
+    }
+}
+
+/// #3133: graphics on a mechanical layer (a line, an arc, a text and a
+/// plain region) are the footprint's own layer graphics on that layer, not
+/// dropped, and survive the written file.
+#[test]
+fn mechanical_graphics_are_kept_on_their_layer() {
+    let got = convert_with("Four pads", |f| {
+        let common = Common {
+            // Mechanical 4: the sample names 2 and 3 as courtyards.
+            layer: Layer(60),
+            ..Default::default()
+        };
+        f.primitives.tracks.push(apcb::Track {
+            common,
+            a: Pt::new(0.0, 80.0),
+            b: Pt::new(40.0, 80.0),
+            width: 5.0,
+        });
+        f.primitives.arcs.push(apcb::Arc {
+            common,
+            center: Pt::new(0.0, -80.0),
+            radius: 10.0,
+            start: 0.0,
+            end: 90.0,
+            width: 5.0,
+        });
+        f.primitives.texts.push(apcb::Text {
+            common,
+            text: "M3".into(),
+            position: Pt::new(0.0, 100.0),
+            height: 20.0,
+            ..Default::default()
+        });
+        f.primitives
+            .regions
+            .push(region(Layer(60), "|KIND=0|", &square(80.0, 0.0, 10.0)));
+    });
+    let (fp, report) = written(got);
+    assert!(!codes(&report).contains(&"footprint.graphic_layer_unmapped"));
+    let layers: Vec<&str> = fp.layer_graphics.iter().map(|g| g.layer.as_str()).collect();
+    assert_eq!(layers, ["Mechanical4"; 4]);
+    let filled = fp
+        .layer_graphics
+        .iter()
+        .filter(|g| g.graphic.filled)
+        .count();
+    assert_eq!(filled, 1, "the region is a filled polygon");
 }
 
 #[test]

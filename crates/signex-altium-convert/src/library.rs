@@ -9,12 +9,15 @@ use altium_format::sch::{Component, Electrical, Pin as APin, PinSymbols, Pt, Sch
 use signex_library::param::{ParamMap, ParamValue};
 use signex_library::primitive::Footprint;
 use signex_library::primitive::footprint::{
-    Drill, FootprintFile, FpGraphic, FpGraphicKind, LayerId, Pad, PadKind, PadShape, Polygon,
+    Drill, FootprintFile, FpGraphic, FpGraphicKind, FpLayerGraphic, LayerId, Pad, PadKind,
+    PadShape, Polygon,
 };
 use signex_library::primitive::symbol::{
     PinDirection, PinOrientation, PinSymbolKind, Symbol, SymbolFile, SymbolGraphic,
     SymbolGraphicKind, SymbolPin,
 };
+use signex_types::format::parse_pcb_layer;
+use signex_types::pcb_layer::{PcbLayer, TechnicalLayer};
 
 use crate::board_bottom_mask::{Kept, bottom_outcome, report_bottom, with_bottom_value};
 use crate::board_hole_mask::library_hole_mask;
@@ -132,6 +135,21 @@ fn slot(layer: Layer, names: &LayerNames) -> Option<Slot> {
     }
 }
 
+/// The board layer a graphic on `layer` keeps in the footprint's own list
+/// of other layers (#3133): a mechanical layer, the drill drawing, notes,
+/// solder mask or paste, any layer Signex knows but copper, the board
+/// outline and its margin (a footprint does not draw the board's edge) and
+/// the keep-outs (rules, not drawings).
+fn other_layer(layer: Layer, names: &LayerNames) -> Option<PcbLayer> {
+    use TechnicalLayer as T;
+    let board = parse_pcb_layer(&names.of(layer))?;
+    let not_a_drawing = matches!(
+        board,
+        PcbLayer::Technical(T::EdgeCuts | T::Margin | T::KeepoutTop | T::KeepoutBottom)
+    );
+    (!board.is_copper() && !not_a_drawing).then_some(board)
+}
+
 fn footprint(
     f: &apcb::Footprint,
     names: &LayerNames,
@@ -197,14 +215,18 @@ fn footprint(
                 "footprint.courtyard_text_dropped",
                 "text on a courtyard layer not imported",
             ),
-            None => report.warn_detail(
-                "footprint.graphic_layer_unmapped",
-                format!(
-                    "graphic on {} dropped: Signex footprints have no such layer yet (signex #3133)",
-                    names.of(layer)
+            // Mechanical, assembly and the other layers (#3133).
+            None => match other_layer(layer, names) {
+                Some(board) => fp.layer_graphics.push(FpLayerGraphic::new(board, g)),
+                None => report.warn_detail(
+                    "footprint.graphic_layer_unmapped",
+                    format!(
+                        "graphic on {} dropped: a Signex footprint draws on no such layer",
+                        names.of(layer)
+                    ),
+                    serde_json::json!({ "layer": names.of(layer).to_string() }),
                 ),
-                serde_json::json!({ "layer": names.of(layer).to_string() }),
-            ),
+            },
         }
     };
 
