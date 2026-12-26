@@ -24,6 +24,7 @@ mod keepouts;
 pub mod library;
 pub mod libset;
 pub mod pad_joins;
+mod pad_layer_sizes;
 mod pad_openings;
 mod part_value;
 pub mod paths;

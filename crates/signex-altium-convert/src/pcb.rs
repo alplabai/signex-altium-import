@@ -24,6 +24,7 @@ use crate::board_areas::{
 };
 use crate::board_mask::{mask_rule, pad_mask, report_drilled_mask, report_modes, with_rule_cache};
 use crate::keepouts::{keepout_area, keepout_line, plane_void};
+use crate::pad_layer_sizes::pad_layer_sizes;
 use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
@@ -1092,9 +1093,16 @@ fn convert_pad(
         },
         slot: None,
     });
+    // Only a drilled pad has copper on more than one layer.
+    let inner = names.stack.len() > 2;
+    let layer_sizes = if drilled {
+        pad_layer_sizes(pad, swap, inner, report)
+    } else {
+        None
+    };
     Pad {
         custom_outline: Vec::new(),
-        layer_sizes: None,
+        layer_sizes,
         net_locked: false,
         rotation: 0.0,
         trapezoid_delta: Point::new(0.0, 0.0),
@@ -1124,7 +1132,7 @@ fn convert_pad(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::board_areas;
     use crate::keepouts::KEEPOUT_FILL;
@@ -1157,7 +1165,7 @@ mod tests {
 
     /// A one-component board: the component on `layer` at (1000, 2000) mil
     /// turned by `rotation`, with one surface pad at (1100, 2050) mil.
-    fn one_pad_board(layer: Layer, rotation: f64) -> PcbDoc {
+    pub(crate) fn one_pad_board(layer: Layer, rotation: f64) -> PcbDoc {
         let component = apcb::Component {
             layer,
             position: Pt::new(1000.0, 2000.0),
