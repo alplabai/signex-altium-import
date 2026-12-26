@@ -211,6 +211,15 @@ impl Report {
         }
     }
 
+    /// Remove detail `key` from every item after the first `from`.
+    pub fn untag_since(&mut self, from: usize, key: &str) {
+        for item in self.items.iter_mut().skip(from) {
+            if let Some(map) = item.detail.as_object_mut() {
+                map.remove(key);
+            }
+        }
+    }
+
     /// Merge the items after the first `from` whose code is `code` and for
     /// which `key` gives a key into one item per key (#91), at the place of
     /// each group's first item; an item `key` gives `None` stays as it is.

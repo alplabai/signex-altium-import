@@ -59,7 +59,7 @@ pub(crate) use zones::zone;
 use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
 
 /// The footprint id of the holder a free pad (one in no component) gets.
-const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
+pub(crate) const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
 
 /// The most copper layers a Signex board holds: top, bottom and 30 inner.
 pub const MAX_COPPER_LAYERS: usize = 32;
@@ -1227,6 +1227,14 @@ pub(crate) mod tests {
         assert_eq!(removed.len(), 1);
         // The board's one line for its pads (#91) names the pad.
         assert_eq!(removed[0].detail["pads"], serde_json::json!(["F"]));
+        // Its holder's importer id is not shown, nor the board slot.
+        assert!(
+            removed[0].message.starts_with("pad F has no paste opening"),
+            "{}",
+            removed[0].message
+        );
+        assert!(removed[0].detail.get("footprint").is_none());
+        assert!(removed[0].detail.get("footprint_slot").is_none());
     }
 
     /// A region outline (mils) around `centre`: an L whose upright holds

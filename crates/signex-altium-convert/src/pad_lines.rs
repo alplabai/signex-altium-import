@@ -31,6 +31,8 @@ pub(crate) fn merge_pad_lines(report: &mut Report, from: usize, footprint: Optio
             line(code, value_key, footprint, group)
         });
     }
+    // The slot only keyed the merge: a board index is not for the reader.
+    report.untag_since(from, "footprint_slot");
 }
 
 /// The group a pad line joins: by placed footprint and face; only the
@@ -87,28 +89,42 @@ fn line(code: &str, value_key: &str, footprint: Option<&str>, group: &[Item]) ->
         ("pads", "have", "their")
     };
     let named = name_list(&pads);
-    // To 0.1 µm, as a person reads it (the detail keeps the exact values).
-    let shown: Vec<String> = (values.iter())
-        .map(|v| format!("{}", (v * 10_000.0).round() / 10_000.0))
-        .collect();
-    let values = format!("{} mm", shown.join(", "));
+    let subject = if named.is_empty() {
+        pad_word.to_string()
+    } else {
+        format!("{pad_word} {named}")
+    };
+    let values = format!("{} mm", shown_values(&values).join(", "));
     let message = match code {
         "footprint.pad_mask_margin_board_rule" => format!(
-            "{prefix}{pad_word} {named} {has} {its} own solder mask expansion ({values}); it is kept in the library, but a board uses its own solder mask rule"
+            "{prefix}{subject} {has} {its} own solder mask expansion ({values}); it is kept in the library, but a board uses its own solder mask rule"
         ),
         "footprint.pad_paste_margin_board_rule" => format!(
-            "{prefix}{pad_word} {named} {has} {its} own paste expansion ({values}); it is kept in the library, but a board uses its own paste rule"
+            "{prefix}{subject} {has} {its} own paste expansion ({values}); it is kept in the library, but a board uses its own paste rule"
         ),
         _ => {
             let on = face
                 .map(|f| format!(" on {its} {f} face"))
                 .unwrap_or_default();
             format!(
-                "{prefix}{pad_word} {named} {has} no paste opening{on}: {its} own paste expansion ({values}) removes it"
+                "{prefix}{subject} {has} no paste opening{on}: {its} own paste expansion ({values}) removes it"
             )
         }
     };
     (message, detail)
+}
+
+/// The sorted `values` as a person reads them: to 0.1 µm, each once, and
+/// no "-0" (the detail keeps the exact values).
+fn shown_values(values: &[f64]) -> Vec<String> {
+    let mut shown: Vec<String> = (values.iter())
+        .map(|v| {
+            let r = (v * 10_000.0).round() / 10_000.0;
+            format!("{}", if r == 0.0 { 0.0 } else { r })
+        })
+        .collect();
+    shown.dedup();
+    shown
 }
 
 /// The first [`NAMED_PADS`] names, then "and N more".
@@ -220,6 +236,29 @@ mod tests {
             "{got:?}"
         );
         assert_eq!(got[1].1, 1);
+        // The slot only keyed the merge.
+        assert!(
+            r.items()
+                .iter()
+                .all(|i| i.detail.get("footprint_slot").is_none())
+        );
+    }
+
+    #[test]
+    fn values_show_once_and_never_as_minus_zero() {
+        assert_eq!(shown_values(&[-9.00001, -9.0, -0.00001, 0.0]), ["-9", "0"]);
+        // A line with no pad names has no double space.
+        let mut r = Report::default();
+        r.warn_detail(
+            "footprint.pad_paste_removed",
+            "x",
+            json!({ "pads": [], "expansion_mm": -1.0 }),
+        );
+        merge_pad_lines(&mut r, 0, Some("U1"));
+        assert_eq!(
+            r.items()[0].message,
+            "footprint U1: pads have no paste opening: their own paste expansion (-1 mm) removes it"
+        );
     }
 
     #[test]

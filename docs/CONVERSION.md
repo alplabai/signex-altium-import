@@ -1206,7 +1206,9 @@ expansion; one saved from the board's rules, or the board's paste rule,
 stays one item per pad), `footprint.pad_mask_margin_board_rule` and
 `footprint.pad_paste_margin_board_rule`. The message names the footprint,
 up to eight pads and the distinct values; the detail lists `pads`, the
-distinct `values_mm` and `footprint`.
+distinct `values_mm` and `footprint`. On a board every pad line of these
+families, merged or not (and `pcb.pad_mask_removed`), names the placed
+footprint in its detail `footprint`; a free pad names none.
 
 | Code | Severity | Meaning |
 |---|---|---|
