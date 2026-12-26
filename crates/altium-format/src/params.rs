@@ -8,6 +8,8 @@
 pub struct Params {
     entries: Vec<(String, String)>,
     ansi_pipe_assumed: bool,
+    /// The ANSI form of each value a `%UTF8%` form replaced.
+    ansi_forms: Vec<(String, String)>,
 }
 
 /// Decode legacy ANSI text. Altium writes the system code page; Windows-1252
@@ -84,10 +86,16 @@ impl Params {
                 });
             }
         }
+        let mut ansi_forms = Vec::new();
         for (k, v) in utf8 {
             let text = String::from_utf8_lossy(v);
             match entries.iter_mut().find(|e| e.key.eq_ignore_ascii_case(&k)) {
                 Some(e) => {
+                    if !e.utf8
+                        && let Some(a) = e.ansi
+                    {
+                        ansi_forms.push((e.key.clone(), decode_value(a)));
+                    }
                     e.value = match e.ansi {
                         Some(a) => unescape_utf8(a, &text),
                         None => text.into_owned(),
@@ -108,7 +116,16 @@ impl Params {
         Self {
             entries: entries.into_iter().map(|e| (e.key, e.value)).collect(),
             ansi_pipe_assumed,
+            ansi_forms,
         }
+    }
+
+    /// The ANSI form of `key`'s value when a `%UTF8%` form replaced it
+    /// (#92: a Storage row may be named by either).
+    pub fn ansi_form(&self, key: &str) -> Option<&str> {
+        (self.ansi_forms.iter())
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
     }
 
     /// A value had byte `0x8E` and no `%UTF8%` form, and was read as `|`.
@@ -127,6 +144,7 @@ impl Params {
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
             ansi_pipe_assumed: false,
+            ansi_forms: Vec::new(),
         }
     }
 

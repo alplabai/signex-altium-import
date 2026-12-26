@@ -1,6 +1,6 @@
 use altium_format::sch::SchDoc;
 use signex_altium_convert::Report;
-use signex_altium_convert::sch::{SchOptions, convert};
+use signex_altium_convert::sch::{ImageNames, SchOptions, convert, convert_with_images};
 use signex_types::format::SnxSchematic;
 use signex_types::schematic::{LabelType, Point, SymbolTransform};
 
@@ -23,6 +23,94 @@ fn the_sample_sheet_needs_no_added_junction() {
     let items = report.items().iter();
     let added = items.filter(|i| i.code == "sch.junction_added");
     assert_eq!(added.count(), 0);
+}
+
+fn image_codes(report: &Report) -> Vec<&'static str> {
+    (report.items().iter())
+        .map(|i| i.code)
+        .filter(|c| c.contains("image"))
+        .collect()
+}
+
+/// The sample's logo (#92) is the template's artwork: not imported, as
+/// the rest of the title block is not, and not reported.
+#[test]
+fn the_sample_logo_is_template_artwork() {
+    let doc = SchDoc::open(sample("simple.SchDoc")).unwrap();
+    let mut report = Report::default();
+    let mut names = ImageNames::default();
+    let (sheet, assets) =
+        convert_with_images(&doc, &SchOptions::default(), &mut names, &mut report);
+    assert!(
+        image_codes(&report).is_empty(),
+        "{:?}",
+        image_codes(&report)
+    );
+    assert!(assets.is_empty());
+    assert_eq!(images_of(&sheet), 0);
+}
+
+fn images_of(sheet: &signex_types::schematic::SchematicSheet) -> usize {
+    (sheet.drawings.iter())
+        .filter(|d| matches!(d, signex_types::schematic::SchDrawing::Image(_)))
+        .count()
+}
+
+/// The sample's logo read as a sheet image: one embedded PNG, placed with
+/// its own file and nothing reported; `convert` leaves it out and says so.
+#[test]
+fn a_sheet_logo_is_placed_with_its_file() {
+    let path = sample("simple.SchDoc");
+    let mut doc = SchDoc::open(&path).unwrap();
+    let storage = altium_format::Container::open(&path)
+        .unwrap()
+        .stream("Storage")
+        .unwrap();
+    doc.images[0].owner = altium_format::sch_image::ImageOwner::Sheet;
+    altium_format::sch_image::attach(&mut doc.images, Some(&storage));
+    let mut report = Report::default();
+    let mut names = ImageNames::default();
+    let (sheet, assets) =
+        convert_with_images(&doc, &SchOptions::default(), &mut names, &mut report);
+    assert!(
+        image_codes(&report).is_empty(),
+        "{:?}",
+        image_codes(&report)
+    );
+    assert_eq!(assets.len(), 1);
+    let hash = "56afb2229688b7d60b6ee19624e8d3690e2fa26b2d18fbb6f47c052ab4d3b8a4";
+    assert_eq!(
+        assets[0].path,
+        "assets/images/ICS-logo-2019_FINAL-VERSION_05032019-Full-56afb2229688.png"
+    );
+    assert_eq!(assets[0].bytes.len(), 66_372);
+    let images: Vec<_> = (sheet.drawings.iter())
+        .filter_map(|d| match d {
+            signex_types::schematic::SchDrawing::Image(i) => Some(i),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].hash, hash);
+    assert_eq!(images[0].file, assets[0].path);
+    assert_eq!(images[0].source_px, Some([2055, 596]));
+    // The sheet also survives the writer with its image.
+    let text = SnxSchematic::new(sheet).write_string().unwrap();
+    let back = SnxSchematic::parse(&text).unwrap().sheet;
+    assert!(
+        back.drawings
+            .iter()
+            .any(|d| matches!(d, signex_types::schematic::SchDrawing::Image(i) if i.hash == hash))
+    );
+    // A caller that writes no image files gets none, and is told.
+    let mut report = Report::default();
+    let sheet = convert(&doc, &SchOptions::default(), &mut report);
+    assert_eq!(images_of(&sheet), 0);
+    assert_eq!(image_codes(&report), ["sch.image_dropped"]);
+    assert!(report.items().iter().any(|i| {
+        i.message
+            .ends_with("image files are not written by this caller")
+    }));
 }
 
 #[test]

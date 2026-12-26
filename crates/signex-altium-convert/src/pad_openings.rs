@@ -44,7 +44,8 @@ pub(crate) struct Openings {
 
 /// The openings of pad `p` with copper `size` (mils). Only a `surface`
 /// pad (no hole) has paste. An opening the pad's own expansion takes away
-/// is reported pad by pad: the reading of the mode bytes is only partly
+/// is reported for each pad, then merged into one line per footprint
+/// (`crate::pad_lines`): the reading of the mode bytes is only partly
 /// proven.
 pub(crate) fn openings(
     p: &apcb::Pad,

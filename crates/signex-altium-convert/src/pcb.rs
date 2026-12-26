@@ -61,7 +61,7 @@ pub(crate) use zones::zone;
 use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
 
 /// The footprint id of the holder a free pad (one in no component) gets.
-const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
+pub(crate) const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
 
 /// The most copper layers a Signex board holds: top, bottom and 30 inner.
 pub const MAX_COPPER_LAYERS: usize = 32;
@@ -83,6 +83,18 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
 /// its file name) is `document`: footprint ids derive from it and each
 /// component's source id (`crate::source_ids`).
 pub fn convert_document(
+    doc: &PcbDoc,
+    document: &str,
+    report: &mut Report,
+) -> Result<PcbBoard, ConvertError> {
+    let mark = report.items().len();
+    let board = convert_board(doc, document, report)?;
+    // One line per placed footprint for its pads' repeated lines (#91).
+    crate::pad_lines::merge_pad_lines(report, mark, None);
+    Ok(board)
+}
+
+fn convert_board(
     doc: &PcbDoc,
     document: &str,
     report: &mut Report,
@@ -1265,7 +1277,16 @@ pub(crate) mod tests {
             .filter(|i| i.code == "pcb.pad_paste_removed")
             .collect();
         assert_eq!(removed.len(), 1);
-        assert_eq!(removed[0].detail["pad"], "F");
+        // The board's one line for its pads (#91) names the pad.
+        assert_eq!(removed[0].detail["pads"], serde_json::json!(["F"]));
+        // Its holder's importer id is not shown, nor the board slot.
+        assert!(
+            removed[0].message.starts_with("pad F has no paste opening"),
+            "{}",
+            removed[0].message
+        );
+        assert!(removed[0].detail.get("footprint").is_none());
+        assert!(removed[0].detail.get("footprint_slot").is_none());
     }
 
     /// A region outline (mils) around `centre`: an L whose upright holds
