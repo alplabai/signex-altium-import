@@ -100,7 +100,9 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.keepout_restrictions_merged", A),
     ("pcb.keepout_flag_unexpected", A),
     ("pcb.keepout_mask_unread", A),
-    ("pcb.component_uid_dropped", D),
+    // Ids from the source's own ids; `pcb.component_uid_dropped` before.
+    ("pcb.source_id_fallback", I),
+    ("sch.source_id_fallback", I),
     ("pcb.free_pad_holder", A),
     ("pcb.plane_split_line_dropped", D),
     ("pcb.copper_arc_flattened", A),
