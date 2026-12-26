@@ -8,18 +8,16 @@
 //! `docs/CONVERSION.md`, "PCB".
 
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
-use altium_format::sch::Pt;
 use signex_types::pcb::{Pad, PcbBoard};
-use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_pad_mask::MaskValue;
 
 use crate::area_geom::{meet, pad_outline};
 use crate::board_areas::{PlacedPads, draws_opening};
+use crate::board_mask::drilled_faces;
 use crate::board_paste::NO_PASTE_MILS;
 use crate::board_tenting::tented_on;
-use crate::pad_openings::decide;
 use crate::report::Report;
-use crate::units::{MM_PER_MIL, mm};
+use crate::units::mm;
 
 /// What draws one face's opening of one kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -274,24 +272,15 @@ fn apply_surface_mask(
 /// Whether the board holds drilled pad `src`'s slotted mask face (`bottom`
 /// or top) closed, as board pad `pad`: both faces are slotted (the pad's
 /// value closes them), or its own value already closes that face on the
-/// copper it keeps there. Shared by the change and its reports.
+/// copper it keeps there, as the board's mask judgement has it
+/// ([`drilled_faces`]). Shared by the change and its reports.
 pub(crate) fn drilled_slot_held(
     src: &apcb::Pad,
     pad: &Pad,
     faces: &DrawnFaces,
     bottom: bool,
 ) -> bool {
-    if faces.mask_slots_both() {
-        return true;
-    }
-    let layer = if bottom {
-        CopperLayer::Bottom
-    } else {
-        CopperLayer::Top
-    };
-    let copper = pad.size_on(layer);
-    let size = Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL);
-    !decide(src, size, false).mask
+    faces.mask_slots_both() || !drilled_faces(src, pad)[usize::from(bottom)].open.mask
 }
 
 /// One face's drawn solder mask on a drilled pad, which lists no mask
@@ -389,6 +378,7 @@ mod tests {
     use altium_format::pcb::PadShape as APadShape;
     use altium_format::pcb_mask_shapes::{MaskShapeSlot, MaskShapes, PadMaskShapes, SlotShape};
     use altium_format::pcb_rules::{Rule, Rules};
+    use altium_format::sch::Pt;
 
     use crate::pcb::convert;
     use crate::pcb::tests::one_pad_board;
