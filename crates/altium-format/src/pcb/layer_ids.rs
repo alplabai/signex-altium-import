@@ -32,6 +32,43 @@ impl std::fmt::Display for Layer {
     }
 }
 
+impl Layer {
+    /// A copper or mechanical layer by name (`Top`, `Bottom`, `Mid 30`,
+    /// `Plane 2`, `Mechanical 5`, past the byte too); any other layer as
+    /// [`Display`](std::fmt::Display) shows it.
+    pub fn named(self) -> String {
+        if self == Self::TOP {
+            return "Top".into();
+        }
+        if self == Self::BOTTOM {
+            return "Bottom".into();
+        }
+        let mid = self.mid().map(u16::from).or(self.mid_past_byte());
+        let plane = self.plane().map(u16::from).or(self.plane_past_byte());
+        match (mid, plane, self.mechanical()) {
+            (Some(m), _, _) => format!("Mid {m}"),
+            (_, Some(m), _) => format!("Plane {m}"),
+            (_, _, Some(n)) => format!("Mechanical {n}"),
+            _ => self.to_string(),
+        }
+    }
+
+    /// The layer a signal, plane or mechanical saved id names; `None` for
+    /// any other id.
+    pub fn of_saved_id(id: u32) -> Option<Layer> {
+        let family = id.checked_sub(SIGNAL_SAVED_BASE)? >> 16;
+        let n = id & 0xFFFF;
+        Some(match (family, n) {
+            (0, 0xFFFF) => Self::BOTTOM,
+            (0, 1..=31) => Layer(n),
+            (1, 1..=16) => Layer(38 + n),
+            (2, 1..=16) => Layer(56 + n),
+            (0..=2, 1..) => Layer(id),
+            _ => return None,
+        })
+    }
+}
+
 /// The saved layer id of signal number 0: Top is 1, Mid m is `m + 1`.
 const SIGNAL_SAVED_BASE: u32 = 0x0100_0000;
 

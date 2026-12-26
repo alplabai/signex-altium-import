@@ -811,11 +811,16 @@ its saved id in a side field, read at these offsets of the main subrecord
 | text | `u32` at 226 | 230 bytes or more |
 | pad | `u32` at 114 | 118 bytes or more |
 
-The importer lets a side id for Mechanical 17 and up decide the layer
-only on byte 72 (the pad offset is not proven by a sample on those
-layers, and a copper pad must not move). Zero, missing, of another family
-or on another byte: the byte stays. One really on Mechanical 16 also
-stores 72, with id `0x01020010`. Component bodies and regions name such a layer
+The importer lets a side id decide the layer only on a placeholder byte
+and only into that byte's own family past what the byte names: 72 to
+Mechanical 17 and up, 31 to Mid 31 and up, 54 to Plane 17 and up (next
+section). An item off its placeholder never moves, so a wrong id can not
+take copper off its layer. The pad offset is proven only by the
+samples' pads, none of them past the byte: it is unproven for Mechanical
+17+, Mid 31+ and Plane 17+. Zero, missing, of another family or on
+another byte: the byte stays. One really on Mechanical 16, Mid 30 or
+Plane 16 stores the same byte with that layer's own id
+(`0x01020010`, `0x0100001F`, `0x01010010`). Component bodies and regions name such a layer
 in a `V7_LAYER` property (`MECHANICAL24`), polygons in `LAYER_V7`.
 
 The header names Mechanical 1..16 in `LAYER<57..72>NAME` and

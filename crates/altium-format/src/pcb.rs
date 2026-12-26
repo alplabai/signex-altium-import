@@ -65,6 +65,13 @@ impl Layer {
         }
     }
 
+    /// An internal plane, by byte (1..16) or past it (17 and up, #82).
+    /// Every plane rule (split lines, voids) goes by this, not by
+    /// [`Layer::plane`], which names only the byte's planes.
+    pub fn is_plane(self) -> bool {
+        self.plane().is_some() || self.plane_past_byte().is_some()
+    }
+
     /// Top, bottom, a mid layer or a plane, those past the byte too (#82).
     pub fn is_copper(self) -> bool {
         self == Self::TOP

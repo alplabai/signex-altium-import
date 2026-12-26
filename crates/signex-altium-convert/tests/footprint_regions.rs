@@ -1877,3 +1877,25 @@ fn a_courtyard_role_past_mechanical_32_is_the_courtyard() {
         assert!((p[1].abs() - 25.4).abs() < 1e-6, "{p:?}");
     }
 }
+
+/// #82: Mid 31 (held by saved id) is copper: a line there refuses the
+/// footprint, as copper lines do, and is drawn on no layer.
+#[test]
+fn a_line_on_mid_31_refuses_its_footprint() {
+    let got = convert_with("Four pads", |f| {
+        f.primitives
+            .tracks
+            .push(track_on(Layer(0x0100_0020), false));
+    });
+    let why = refused(got, "Four pads");
+    assert!(why.contains("copper track(s)"), "{why}");
+}
+
+/// #82: a region on Mid 31 is inner copper, which a library footprint has
+/// no layer stack for: refused.
+#[test]
+fn a_region_on_mid_31_refuses_its_footprint() {
+    let r = region(Layer(0x0100_0020), "|KIND=0|", &square(0.0, -60.0, 5.0));
+    let why = refused(with_regions("Four pads", vec![r]), "Four pads");
+    assert!(why.contains("copper on an inner layer"), "{why}");
+}

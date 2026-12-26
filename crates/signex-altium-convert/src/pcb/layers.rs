@@ -193,7 +193,7 @@ impl LayerNames {
             report.warn_detail(
                 "pcb.copper_layer_unheld",
                 format!(
-                    "source {l} is in no copper stack this importer reads (the stack is read by layer byte, which ends at Mid 30 and Plane 16); its items are on {token}, not on another copper layer"
+                    "source {l} is in no copper stack this importer reads (the stack is read by layer byte, which ends at Mid 30 and Plane 16); its items are on {token}, not on another copper layer, and are left out of fabrication output, DRC and connectivity until the layer is assigned in Signex"
                 ),
                 serde_json::json!({ "layer": l.to_string() }),
             );
@@ -361,10 +361,12 @@ pub(crate) fn report_layer_ids(primitives: &Primitives, report: &mut Report) {
         }
     }
     for ((id, layer), count) in other {
+        let (on, named) = (layer.named(), Layer::of_saved_id(id).map(Layer::named));
+        let named = named.unwrap_or_else(|| format!("{id:#010x}"));
         report.warn_detail(
             "layer.id_disagrees",
-            format!("{count} item(s) on layer {layer} name layer id {id:#010x}, which is another layer; the layer byte is used"),
-            serde_json::json!({ "layer_id": id, "layer": layer.to_string(), "count": count }),
+            format!("{count} item(s) on {on} name {named} in their layer id ({id:#010x}); the layer byte is used"),
+            serde_json::json!({ "layer_id": id, "layer": on, "id_layer": named, "count": count }),
         );
     }
     for (id, count) in odd {

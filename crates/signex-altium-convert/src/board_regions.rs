@@ -260,7 +260,7 @@ pub(crate) fn place_pour_cutouts(
             .filter(|(_, plane)| !plane)
             .map(|(token, _)| token.clone())
             .collect()
-    } else if layer.plane().is_some() {
+    } else if layer.is_plane() {
         return Err(CUTOUT_ON_PLANE);
     } else if layer.is_copper() {
         vec![names.of(layer)]
