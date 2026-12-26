@@ -492,17 +492,29 @@ fn a_plated_pad_whose_bottom_copper_differs_is_refused() {
 /// the bottom would read as lost.
 #[test]
 fn an_unplated_pad_bottom_value_is_judged_on_each_side_own_copper() {
-    let (fp, report) = written(convert_with("Four pads", |f| {
-        let pad = &mut f.primitives.pads[1];
-        pad.common.layer = Layer::MULTI_LAYER;
-        (pad.hole, pad.plated) = (50.0, false);
-        (pad.size_top, pad.size_bottom) = (Pt::new(40.0, 40.0), Pt::new(20.0, 20.0));
-        pad.mask_expansion = Some(-12.0);
-        pad.mask_expansion_bottom = Some(1.0);
-    }));
+    let unplated = |top: f64, bottom: f64| {
+        written(convert_with("Four pads", |f| {
+            let pad = &mut f.primitives.pads[1];
+            pad.common.layer = Layer::MULTI_LAYER;
+            (pad.hole, pad.plated) = (50.0, false);
+            (pad.size_top, pad.size_bottom) = (Pt::new(40.0, 40.0), Pt::new(20.0, 20.0));
+            pad.mask_expansion = Some(top);
+            pad.mask_expansion_bottom = Some(bottom);
+        }))
+    };
+    let (fp, report) = unplated(-12.0, 1.0);
     assert_eq!(fp.pads[1].solder_mask_margin, Some(-0.3048));
     assert!(codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
     assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_lost"));
+    // The other side: the source's -12 mil closes its 20 mil bottom, which
+    // the footprint pad's +1 opens. Judged on the top size, the source's
+    // -12 would leave 16 mil open, and the bottom would read as grown.
+    let (_, report) = unplated(1.0, -12.0);
+    let lost = (report.items().iter())
+        .find(|i| i.code == "footprint.pad_mask_bottom_lost")
+        .expect("lost");
+    assert_eq!(lost.detail["outcome"], "opened");
+    assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
 }
 
 /// #44: a footprint pad has one solder mask margin, the top one; a
