@@ -71,10 +71,22 @@ fn a_wire_that_ends_on_a_crossing_is_joined_to_the_entry() {
         let nets = Nets::of(&[&out]);
         let a = (0, entry(&out, "A"));
         assert_eq!(nets.joined(a, (0, at(1200.0, 5200.0))), ends);
-        assert!(!nets.joined(a, (0, at(800.0, 4950.0))));
+        // A wire that ends on the crossing gets a junction there (#28): the
+        // source joins it to both crossing wires, so the entry is on all
+        // three, and the crossing is no longer one without a junction.
+        assert_eq!(nets.joined(a, (0, at(800.0, 4950.0))), ends);
         let items = report.items().iter();
         let crossing = items.filter(|i| i.code == "sch.harness_entry_crossing");
         let crossing: Vec<_> = crossing.collect();
+        if ends {
+            assert!(crossing.is_empty());
+            let items = report.items().iter();
+            let added: Vec<_> = items.filter(|i| i.code == "sch.junction_added").collect();
+            assert_eq!(added.len(), 1);
+            assert_eq!(added[0].detail["crossing"], true);
+            assert_eq!(out.junctions.len(), 1);
+            continue;
+        }
         assert_eq!(crossing.len(), 1);
         assert_eq!(crossing[0].detail["wire_ends"], ends);
         let says = crossing[0].message.contains("only to the wire that ends");

@@ -36,6 +36,7 @@ pub(crate) fn convert(
     opts: &SchOptions,
     frame: &Frame,
     port_labels: &[Uuid],
+    added: &[Pt],
     sheet: &mut SchematicSheet,
     report: &mut Report,
 ) -> HashSet<Uuid> {
@@ -64,7 +65,7 @@ pub(crate) fn convert(
         &opts.harness_entry_names
     };
     let bundles = Bundles::new(doc, renamed);
-    let wiring = Wiring::new(doc, &bundles);
+    let wiring = Wiring::new(doc, &bundles, added);
     connectors(doc, &bundles, frame, sheet, report);
     for run in &doc.harness.wires {
         for s in run.windows(2) {
@@ -85,7 +86,10 @@ pub(crate) fn convert(
         sheet.junctions.push(junction(frame.world(*at)));
     }
     if opts.port_scope == PortScope::Global {
-        let placer = labels::Placer::new(doc, &bundles, &wiring, &dots, frame, sheet);
+        // Every junction written besides the source's: the sheet's (#28) and
+        // the entries'.
+        let written = [added, &dots[..]].concat();
+        let placer = labels::Placer::new(doc, &bundles, &wiring, &written, frame, sheet);
         global_signals(doc, opts, &bundles, &wiring, placer, sheet, report);
     }
     members::of(doc, &bundles, port_labels, frame, sheet)

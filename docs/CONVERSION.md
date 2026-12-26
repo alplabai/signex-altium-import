@@ -37,7 +37,7 @@ Each approximation is also counted in the run's report.
 | Component | `Symbol` and an embedded `LibSymbol`. Designator → reference, `Value` (else resolved `Comment`) → value, current PCB footprint model → footprint, the other parameters → fields. |
 | Part *n* of a multi-part component | `unit` *n*. Graphics with `OwnerPartId` -1 are shared (unit 0). |
 | Pin | Pin at its electrical end, rotated to point at the body. Electrical type → `PinDirection`; clock and dot → `PinShapeStyle`. |
-| Wire, bus, bus entry, junction | the same object |
+| Wire, bus, bus entry, junction | the same object. The source joins a wire's end or bend point, the electrical end of a pin the symbol shows, and a power port's point (power symbol or off-sheet connector) to the middle of any wire it lies on, with or without a junction; Signex joins wires only end to end or at a junction. So each such point with no junction of the source gets one, once (#28; reported as info, `sch.junction_added`). A plain crossing, where neither wire has a point, gets none. A wire end on a crossing gets one, joining all three wires as the source does (detail `crossing`). **Open:** a port (a short wire between its ends in the source) on a crossing is left out: its label anchors to one wire only. |
 | Net label | `Label` (net) |
 | Power port | Power `Symbol` with `lib_id` `power:<style>` and the net name as value. |
 | Off-sheet connector | global `Label` |
@@ -150,13 +150,16 @@ display modes other than the one in use.
   harness for the one the entry carries. Moving the line clear of the entry
   would change the drawing, so it is written as drawn and reported
   (`sch.harness_line_over_entry`); moving it in Signex separates the two.
-- **Wires.** An entry on the middle of a wire gets a junction, since Signex
-  joins an entry only to a wire that ends on it. Where wires cross at an entry
-  without a junction, one would join them too, and whether the source does is
-  not known. None is written, the entry is joined to neither wire, only to a
-  third one that ends there, and it is reported with its place
-  (`sch.harness_entry_crossing`). On a flat design such an entry gets no global
-  label, so it is not joined to the other sheets.
+- **Wires.** The junctions the sheet gets where a wire end, pin or power port
+  lies on the middle of a wire (#28, "Wire, bus, bus entry, junction" above)
+  are added first, and the entries see them. An entry on the middle of a wire
+  gets a junction, since Signex joins an entry only to a wire that ends on it.
+  Where wires cross at an entry without a junction, one would join them too,
+  and whether the source does is not known. None is written, the entry is
+  joined to neither wire, and it is reported with its place
+  (`sch.harness_entry_crossing`); a third wire that ends there gets a junction
+  (#28), which joins the entry to all of them. On a flat design such an entry
+  gets no global label, so it is not joined to the other sheets.
 - **Buses.** An entry is one net in Signex, so a bus that ends on an entry
   joins nothing there (`sch.harness_bus_dropped`).
 - **Between sheets, flat.** Signex does not join harnesses by port name, so
@@ -599,6 +602,14 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Joins on the middle of a wire (#28).** A wire end or bend point, a shown
+  pin's end or a power port on the middle of a wire with no junction was
+  written as it is, so Signex split the net there or left the pin or port
+  unconnected. It now gets a junction, as the source joins it there,
+  reported as info (`sch.junction_added`). A wire end on a crossing joins all
+  three wires; a harness entry there is no longer reported as a crossing
+  (`sch.harness_entry_crossing`). Sheets whose every such point already has
+  a junction convert as before.
 - **A Comment of `=Value` with no Value (#56).** It was kept as the text
   `=Value`, which Signex reads as an expression on the part's own value, and
   reported as an unresolved reference. A library symbol now keeps the default
@@ -922,6 +933,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.bezier_polygon` | approximated | Sheet bezier imported as its control polygon |
 | `sch.image_dropped` | dropped | Embedded image not imported |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`) |
+| `sch.junction_added` | info | A junction added where a wire end, bend point, pin end or power port lies on the middle of a wire, which the source joins there (detail `x`, `y` in mm, `objects`, `wires`: the directions through the point, `crossing`: two or more, so all are one net) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
 | `sch.comment_value_unset` | info | A placed part's `Comment` refers to `Value` and nothing answers it, the source's "no value yet"; the Comment counts as blank (detail `owner`) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
@@ -934,7 +946,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
 | `sch.harness_bus_dropped` | dropped | A bus on a harness connector's entry is drawn but not joined to the entry (detail `harness`, `entry`) |
 | `sch.harness_entry_side` | dropped | A connector's entry touches nothing and a wire ends straight across the connector; the entry's side may be read wrongly (detail `harness`, `entry`, `side`) |
-| `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction; the entry is joined to none of them, only to another wire that ends there (detail `harness`, `entry`, `wire_ends`: whether one does, and the place `x`, `y` in mm) |
+| `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction, and none ends there; the entry is joined to none of them (detail `harness`, `entry`, `wire_ends`: false since a wire that ends there gets a junction, #28, and the place `x`, `y` in mm) |
 | `sch.harness_line_over_entry` | dropped | A line of another harness runs over a connector's entry; Signex joins the two, the source does not (detail `harness`, `entry`, `line`: the line's type) |
 | `sch.harness_entry_renamed` | approximated | A connector's entry got another name, since Signex would join it to another harness signal (detail `harness`, `entry`, `written`) |
 | `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
