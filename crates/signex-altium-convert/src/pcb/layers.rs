@@ -1,5 +1,8 @@
 //! The layer names of [`super`]: Altium layers to `.snxpcb` layer tokens.
 
+use signex_types::format::parse_pcb_layer;
+use signex_types::pcb_layer::PcbLayer;
+
 use super::*;
 
 /// Altium layer -> the layer name `.snxpcb` files use.
@@ -74,6 +77,57 @@ impl LayerNames {
             planes: Vec::new(),
             unmapped: RefCell::new(BTreeSet::new()),
         }
+    }
+
+    /// The board's mechanical layers as layer table rows (signex #3133), so
+    /// Signex counts them as the board's (lists them, and names none as
+    /// missing when a footprint is placed): every `MechanicalN` an item of
+    /// `board` is on, and every mechanical layer the source names other
+    /// than its default `Mechanical N` that stays a mechanical layer here,
+    /// lowest first, numbered on from the copper rows. Its display name is
+    /// the source's name, when the source gave it one of its own. As in a
+    /// native board, a non-copper row has no `layer_type`.
+    pub(crate) fn mechanical_rows(&self, board: &PcbBoard) -> Vec<LayerDef> {
+        let mut used: BTreeSet<u8> = BTreeSet::new();
+        let fp_layers = board
+            .footprints
+            .iter()
+            .flat_map(|fp| fp.graphics.iter().map(|g| g.layer.as_str()));
+        let layers = (board.graphics.iter().map(|g| g.layer.as_str()))
+            .chain(board.texts.iter().map(|t| t.layer.as_str()))
+            .chain(board.free.arcs.iter().map(|a| a.layer.as_str()))
+            .chain(board.free.dimensions.iter().map(|d| d.layer.as_str()))
+            .chain(fp_layers);
+        for token in layers {
+            if let Some(PcbLayer::Mechanical(m)) = parse_pcb_layer(token) {
+                used.insert(m.index());
+            }
+        }
+        let own_name = |n: u8| {
+            self.mech_names
+                .get(&n)
+                .map(|name| name.trim())
+                .filter(|name| !name.eq_ignore_ascii_case(&format!("Mechanical {n}")))
+                .filter(|name| !name.is_empty())
+        };
+        // A named layer this build reads as courtyard, fab or the outline
+        // is one of the board's technical layers, which every board has.
+        let named = (1..=16u8)
+            .filter(|&n| own_name(n).is_some() && self.mechanical(n) == format!("Mechanical{n}"));
+        used.extend(named);
+        let first = board.layers.iter().map(|l| u16::from(l.id) + 1).max();
+        let first = first.unwrap_or(0);
+        used.into_iter()
+            .zip(first..)
+            .filter_map(|(n, id)| {
+                Some(LayerDef {
+                    id: u8::try_from(id).ok()?,
+                    name: format!("Mechanical{n}"),
+                    layer_type: String::new(),
+                    display_name: own_name(n).unwrap_or_default().to_string(),
+                })
+            })
+            .collect()
     }
 
     /// One report line per source layer that had no Signex layer.
@@ -153,3 +207,7 @@ impl LayerNames {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "layer_rows_tests.rs"]
+mod layer_rows_tests;
