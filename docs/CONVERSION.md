@@ -429,7 +429,7 @@ They have no form a board places today:
 | Fill on the multi-layer, free or of a placed footprint (not a keepout) | Not imported, reported (`pcb.multilayer_fill_dropped`, detail `in_footprint`), as a plain region there: written on the multi-layer's token it would be top copper alone (#60). **Open:** which copper layers such a fill means is not known. |
 | Track, arc, text or polygon pour on the multi-layer, free or of a placed footprint (not a keepout; not a placed footprint's designator or comment string, nor an empty text) | Not imported, reported (`pcb.multilayer_item_dropped`, detail `kind`: `track`, `arc`, `text` or `pour`, and `in_footprint`; a pour is always free, so `false`), as fills there are (#68): written on the multi-layer's token it would be top copper alone. A keepout there keeps its own path: a keepout of every copper layer (#73, keepout rows); an empty text there draws nothing and is dropped without a report. **Open:** which copper layers such an item means is not known. |
 | Track on copper | `Segment`. Tracks on other layers (not the multi-layer, row above) become board or footprint graphics. |
-| Arc on copper | Straight segments, 10° per chord (reported). Other arcs become graphics. |
+| Arc on copper, free or of a placed footprint | A board arc (`TrackArc` in `free.arcs`) of its net and width, through the source arc's start, middle and end in the Y-down frame (#76); a full circle is two half arcs. A bottom-side part's copper arc is placed where the source has it, as its tracks are. An arc with no radius, one whose sweep is under 1 nm (its points meet in the board file's whole nanometres), or one on a layer Signex does not have is cut into straight segments, 10° per chord, instead, and reported with the reason (`pcb.copper_arc_flattened`). The board's track-end check counts an arc's two ends as track ends. A library footprint's copper arc is still refused, as its copper tracks are. Other arcs become graphics. |
 | Via | `Via`. Blind or buried when it does not span top to bottom. |
 | Polygon pour (not on the multi-layer, row above) | A pour (`fill_type = "pour"`) with the polygon's outline and net; Signex refills it. Altium pours the lowest `POURINDEX` first, Signex fills the highest priority first, so priority = the board's last pour index − `POURINDEX`. The clearance defers to the board's rule. Island removal (#3): `remove_dead_islands` from `REMOVEDEAD` (on unless set off; off for a pour with no net), `min_island_area` from `AREATHRESHOLD` (internal units squared, ×6.4516e-12 for mm²; 2500 mil² when absent) when `REMOVEISLANDSBYAREA` is on, as it is unless set off, else 0. An `AREATHRESHOLD` that is no number takes the default, reported (`pcb.pour_island_area_unread`). **Open:** the source's narrow-neck removal (`REMOVENECKS`, `NECKWIDTHTHRESHOLD`) has no Signex setting and is not carried; the source runs it first, and a neck it cuts can leave an island dead there, so Signex can keep copper the source removes. **Known gaps:** Signex measures an island's area with its holes subtracted, the source by its outer contour, so an island with holes can be removed that the source keeps; the limit is kept as set and the board says so once (`pcb.pour_island_area_measure`, signex #4322). Signex keeps an island that only touches copper of its net at a point, where the source needs more than 1 nm² of overlap. |
 | Fill on copper, free copper region | Solid copper (`fill_type = "solid"`) |
@@ -619,6 +619,12 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Copper arcs (#76).** A copper arc was cut into straight track
+  segments, 10° per chord, always reported (`pcb.copper_arc_flattened`).
+  It is now a Signex board arc of its net and width, a full circle two
+  half arcs; only an arc with no radius, a sweep under a nanometre or a
+  layer Signex does not have is still cut, reported with the reason. The
+  board's track-end check counts each copper arc's two ends.
 - **Pour island removal (#3).** A pour kept every island of its fill.
   It now takes the source's settings: islands touching no copper of its
   net are dropped unless the source turns that off, and islands under
@@ -1093,7 +1099,7 @@ contract's: `info` (nothing lost), `approximated` (written, approximately),
 | `pcb.component_uid_dropped` | dropped | Source-tool component unique id dropped |
 | `pcb.free_pad_holder` | approximated | Free pad imported into its own footprint |
 | `pcb.plane_split_line_dropped` | dropped | Plane split line not imported |
-| `pcb.copper_arc_flattened` | approximated | Copper arc imported as straight track segments |
+| `pcb.copper_arc_flattened` | approximated | Copper arc that cannot be a board arc imported as straight track segments (#76; detail `reason`: `zero_radius`, `zero_sweep` or `unmapped_layer`) |
 | `pcb.plane_void_keepout` | approximated | A plane void (fill or region on an internal plane) or a footprint cutout grown by the plane's pullback could not be a hole in the plane's pour, and is a keepout zone on the plane (detail `layer`, `kind`: `void` or `cutout`) |
 | `pcb.pour_hatch_solid` | approximated | Hatched polygon pour imported as a solid pour |
 | `pcb.pour_island_area_unread` | approximated | A pour's `AREATHRESHOLD` is no number: the default 2500 mil² is used (#3; detail `value`) |

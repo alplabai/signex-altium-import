@@ -39,12 +39,14 @@ use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
 
+mod copper_arcs;
 mod footprints;
 mod geometry;
 mod layers;
 mod planes;
 mod zones;
 
+use copper_arcs::add_copper_arc;
 #[cfg(test)]
 use footprints::rotate;
 use footprints::{convert_pad, footprint, free_pad_holder};
@@ -266,21 +268,7 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
         }
         let layer = names.of(a.common.layer);
         if a.common.layer.is_copper() {
-            report.warn(
-                "pcb.copper_arc_flattened",
-                "copper arc imported as straight track segments",
-            );
-            let pts = arc_polyline(a.center, a.radius, a.start, a.end);
-            for w in pts.windows(2) {
-                board.segments.push(segment(
-                    &frame,
-                    w[0],
-                    w[1],
-                    a.width,
-                    layer.clone(),
-                    a.common.net,
-                ));
-            }
+            add_copper_arc(&mut board, &frame, a, layer, report);
             continue;
         }
         let full = is_full(a.start, a.end);
