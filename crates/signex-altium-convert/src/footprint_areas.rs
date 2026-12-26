@@ -28,6 +28,11 @@ pub(crate) type ProveJoin<'a> = dyn Fn(&[String]) -> Option<JoinProof> + 'a;
 /// compare every edge with every other.
 const MAX_CORNERS: usize = 2000;
 
+const NAMED_OUTLINE: &str = "named outline region (kind 2) in a footprint not imported: the \
+     source does not draw it";
+const CAVITY: &str = "cavity region (kind 4) in a footprint not imported: Signex has no place \
+     for a cavity";
+
 /// Why paste windows refuse a footprint.
 const PASTE_WINDOWS: &str = "paste windows have no form a board places: a pad holds one paste opening of its own shape, a board does not take a pad's paste margin, and a pad on paste alone gets copper";
 
@@ -67,6 +72,24 @@ pub(crate) fn add_areas(
         // No mask report here: a keepout refuses a library footprint, and
         // a refused footprint's reports give way to its refusal.
         let name = format!("region {} on {}", i + 1, names.of(r.common.layer));
+        // A named outline (kind 2), which the source never draws, and a
+        // cavity (kind 4), which Signex has no place for, are left out and
+        // said, as on a board (#58): the footprint is still written. One
+        // flagged a board cutout may be a cutout stated oddly: confirmed.
+        if !r.params.bool("ISBOARDCUTOUT") {
+            let detail = serde_json::json!({ "region": name });
+            match r.stated_kind() {
+                Some(2) => {
+                    report.warn_detail("footprint.region_not_drawn", NAMED_OUTLINE, detail);
+                    continue;
+                }
+                Some(4) => {
+                    report.warn_detail("footprint.cavity_dropped", CAVITY, detail);
+                    continue;
+                }
+                _ => {}
+            }
+        }
         match confirmed(r) {
             Ok(link) => areas.push(Area {
                 common: &r.common,
@@ -166,7 +189,7 @@ pub(crate) fn add_areas(
         (
             "solder mask opening",
             masks,
-            "Signex refuses to place a footprint that holds a mask opening of its own",
+            "Signex refuses to place a footprint with a solder mask region or fill of its own (lines and text on the mask are drawn)",
         ),
     ] {
         if n > 0 {

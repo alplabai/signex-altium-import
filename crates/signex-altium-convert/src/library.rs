@@ -9,12 +9,15 @@ use altium_format::sch::{Component, Electrical, Pin as APin, PinSymbols, Pt, Sch
 use signex_library::param::{ParamMap, ParamValue};
 use signex_library::primitive::Footprint;
 use signex_library::primitive::footprint::{
-    Drill, FootprintFile, FpGraphic, FpGraphicKind, LayerId, Pad, PadKind, PadShape, Polygon,
+    Drill, FootprintFile, FpGraphic, FpGraphicKind, FpLayerGraphic, LayerId, Pad, PadKind,
+    PadShape, Polygon,
 };
 use signex_library::primitive::symbol::{
     PinDirection, PinOrientation, PinSymbolKind, Symbol, SymbolFile, SymbolGraphic,
     SymbolGraphicKind, SymbolPin,
 };
+use signex_types::format::parse_pcb_layer;
+use signex_types::pcb_layer::{PcbLayer, TechnicalLayer};
 
 use crate::board_bottom_mask::{Kept, bottom_outcome, report_bottom, with_bottom_value};
 use crate::board_hole_mask::library_hole_mask;
@@ -132,6 +135,27 @@ fn slot(layer: Layer, names: &LayerNames) -> Option<Slot> {
     }
 }
 
+/// The board layer a graphic on `layer` keeps in the footprint's own list
+/// of other layers (#3133): a mechanical layer, the drill drawing, notes,
+/// solder mask or paste, any layer Signex knows but copper, the board
+/// outline and its margin (a footprint does not draw the board's edge) and
+/// the keep-outs (rules, not drawings).
+/// `Err` says why a graphic there is dropped.
+fn other_layer(layer: Layer, names: &LayerNames) -> Result<PcbLayer, &'static str> {
+    use TechnicalLayer as T;
+    let board = parse_pcb_layer(&names.of(layer)).ok_or("no such layer")?;
+    match board {
+        PcbLayer::Technical(T::EdgeCuts | T::Margin) => {
+            Err("a footprint does not draw the board's edge")
+        }
+        PcbLayer::Technical(T::KeepoutTop | T::KeepoutBottom) => {
+            Err("a keep-out is a rule, not a drawing")
+        }
+        _ if board.is_copper() => Err("copper is a pad's, not a drawing's"),
+        _ => Ok(board),
+    }
+}
+
 fn footprint(
     f: &apcb::Footprint,
     names: &LayerNames,
@@ -197,15 +221,30 @@ fn footprint(
                 "footprint.courtyard_text_dropped",
                 "text on a courtyard layer not imported",
             ),
-            None => report.warn_detail(
-                "footprint.graphic_layer_unmapped",
-                format!(
-                    "graphic on {} dropped: Signex footprints have no such layer yet (signex #3133)",
-                    names.of(layer)
+            // Mechanical, assembly and the other layers (#3133).
+            None => match other_layer(layer, names) {
+                Ok(board) => fp.layer_graphics.push(FpLayerGraphic::new(board, g)),
+                Err(why) => report.warn_detail(
+                    "footprint.graphic_layer_unmapped",
+                    format!("graphic on {} dropped: {why}", names.of(layer)),
+                    serde_json::json!({ "layer": names.of(layer).to_string() }),
                 ),
-                serde_json::json!({ "layer": names.of(layer).to_string() }),
-            ),
+            },
         }
+    };
+    // A keepout track, arc or text off copper (flagged, or on the keep-out
+    // layer) is a rule, not a drawing: never drawn, on any layer (as on a
+    // board, where it becomes a keepout zone).
+    let keepout = |c: &apcb::Common, kind: &str, report: &mut Report| {
+        let found = crate::pcb::is_keepout(c);
+        if found {
+            report.warn_detail(
+                "footprint.keepout_line_dropped",
+                format!("keepout {kind} in a library footprint not imported: a keepout is a rule, not a drawing"),
+                serde_json::json!({ "kind": kind, "layer": names.of(c.layer).to_string() }),
+            );
+        }
+        found
     };
 
     for t in &p.tracks {
@@ -217,6 +256,9 @@ fn footprint(
         // land it adds would be lost.
         if t.common.layer.is_copper() || t.common.layer == Layer::MULTI_LAYER {
             copper_lines += 1;
+            continue;
+        }
+        if keepout(&t.common, "track", report) {
             continue;
         }
         let g = FpGraphic {
@@ -238,6 +280,9 @@ fn footprint(
         }
         if a.common.layer.is_copper() || a.common.layer == Layer::MULTI_LAYER {
             copper_lines += 1;
+            continue;
+        }
+        if keepout(&a.common, "arc", report) {
             continue;
         }
         let kind = if is_full(a.start, a.end) {
@@ -268,6 +313,9 @@ fn footprint(
         }
         if t.common.layer.is_copper() || t.common.layer == Layer::MULTI_LAYER {
             copper_lines += 1;
+            continue;
+        }
+        if keepout(&t.common, "text", report) {
             continue;
         }
         let g = FpGraphic {
