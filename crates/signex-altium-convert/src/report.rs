@@ -386,7 +386,11 @@ mod tests {
         let mut r = Report::default();
         r.warn_detail("pcb.pour_hatch_solid", "before", json!({ "fp": "U0" }));
         let from = r.items().len();
-        r.warn_detail("pcb.pour_hatch_solid", "both", json!({ "fp": "U1", "a": 2 }));
+        r.warn_detail(
+            "pcb.pour_hatch_solid",
+            "both",
+            json!({ "fp": "U1", "a": 2 }),
+        );
         r.warn_detail("pcb.pour_hatch_solid", "not an object", json!(7));
         r.untag_since(from, "fp");
         assert_eq!(r.items()[0].detail, json!({ "fp": "U0" }));
