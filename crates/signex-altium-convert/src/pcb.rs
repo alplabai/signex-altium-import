@@ -1080,9 +1080,13 @@ fn convert_pad(
             if outline_fault(&outline).is_none() {
                 PadShape::Custom
             } else {
-                report.warn(
+                report.warn_detail(
                     "pcb.pad_octagon_rect",
-                    "octagonal pad imported as a rectangle: its size gives no octagon outline the board can hold",
+                    format!(
+                        "octagonal pad {} imported as a rectangle: its size gives no octagon outline the board can hold",
+                        pad.name
+                    ),
+                    serde_json::json!({ "pad": pad.name }),
                 );
                 PadShape::Rect
             }

@@ -353,8 +353,31 @@ mod tests {
         let (pad, report) = converted(&shaped_board(APadShape::Octagonal, 0.0, 40.0));
         assert_eq!(pad.shape, PadShape::Rect);
         assert!(pad.custom_outline.is_empty());
-        assert!(codes(&report).contains(&"pcb.pad_octagon_rect"));
+        let rect: Vec<&crate::report::Item> = (report.items().iter())
+            .filter(|i| i.code == "pcb.pad_octagon_rect")
+            .collect();
+        assert_eq!(rect.len(), 1, "{:?}", codes(&report));
+        assert_eq!(rect[0].detail["pad"], "1");
         assert!(!codes(&report).contains(&"pcb.pad_octagon_custom"));
+    }
+
+    /// A surface octagon whose own paste value removes its paste but whose
+    /// mask stays open with a nonzero value: only the mask opening is one
+    /// the board cannot grow.
+    #[test]
+    fn an_octagon_without_paste_reports_its_mask_opening_only() {
+        let mut doc = shaped_board(APadShape::Octagonal, 20.0, 40.0);
+        let pad = &mut doc.primitives.pads[0];
+        (pad.mask_mode, pad.mask_expansion) = (Some(2), Some(2.0));
+        // -10 mil takes the 20 mil side's paste away.
+        (pad.paste_mode, pad.paste_expansion) = (Some(2), Some(-10.0));
+        let (pad, report) = converted(&doc);
+        assert!(!pad.layers.iter().any(|l| l.ends_with("Paste")));
+        let got: Vec<&str> = (report.items().iter())
+            .filter(|i| i.code == "pcb.pad_octagon_opening")
+            .map(|i| i.detail["opening"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(got, ["solder mask"]);
     }
 
     /// A drilled octagon with another bottom size keeps its per-layer
