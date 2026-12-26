@@ -73,10 +73,17 @@ pub(crate) fn report_rule_bottom_unheld(doc: &PcbDoc, why: Option<&str>, report:
     if let Some(why) = why {
         detail["why"] = why.into();
     }
+    // Under narrower rules some of them may be covered by another rule, so
+    // the count is an upper bound.
+    let take = if why.is_some() {
+        "may not take it there"
+    } else {
+        "do not take it there"
+    };
     report.warn_detail(
         "pcb.mask_rule_bottom_unheld",
         format!(
-            "the board-wide solder mask rule keeps a separate bottom value; it is not applied, so the {count} pad(s) with bottom copper that follow the rule do not take it there"
+            "the board-wide solder mask rule keeps a separate bottom value; it is not applied, so the {count} pad(s) with bottom copper that follow the rule {take}"
         ),
         detail,
     );
@@ -91,17 +98,17 @@ pub(crate) fn report_rule_bottom_unheld(doc: &PcbDoc, why: Option<&str>, report:
 /// both close it.
 pub(crate) fn report_drilled_bottom(src: &apcb::Pad, out: &Pad, report: &mut Report) {
     let copper = out.size_on(CopperLayer::Bottom);
-    let size = Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL);
-    let Some(outcome) = bottom_outcome(src, size) else {
+    let kept = Pt::new(copper.x / MM_PER_MIL, copper.y / MM_PER_MIL);
+    let Some(outcome) = bottom_outcome(src, src.size_bottom, kept) else {
         return;
     };
     let said = match outcome {
         BottomOutcome::Grown if is_board_octagon(out) => {
             "its bottom value is not carried (its opening is its outline, pcb.pad_octagon_opening)"
         }
-        _ => outcome.said("the board"),
+        _ => outcome.said(Kept::Board),
     };
-    report_bottom(src, "pcb", outcome, said, report);
+    report_bottom(src, Kept::Board, outcome, said, report);
 }
 
 /// What a drilled pad's separate bottom value does on the bottom face that
@@ -125,19 +132,19 @@ impl BottomOutcome {
         }
     }
 
-    /// What it says, `kept` naming what keeps the one value.
-    pub(crate) fn said(self, kept: &str) -> &'static str {
+    /// What it says, for the pad that keeps the one value.
+    pub(crate) fn said(self, kept: Kept) -> &'static str {
         match (self, kept) {
-            (BottomOutcome::Opened, "the board") => {
+            (BottomOutcome::Opened, Kept::Board) => {
                 "the source closes its bottom solder mask; the board opens it"
             }
-            (BottomOutcome::Closed, "the board") => {
+            (BottomOutcome::Closed, Kept::Board) => {
                 "the source opens its bottom solder mask; the board closes it"
             }
-            (BottomOutcome::Opened, _) => {
+            (BottomOutcome::Opened, Kept::Footprint) => {
                 "the source closes its bottom solder mask; the footprint pad opens it"
             }
-            (BottomOutcome::Closed, _) => {
+            (BottomOutcome::Closed, Kept::Footprint) => {
                 "the source opens its bottom solder mask; the footprint pad closes it"
             }
             (BottomOutcome::Grown, _) => "its bottom opening is grown by the top value",
@@ -145,12 +152,26 @@ impl BottomOutcome {
     }
 }
 
-/// How drilled pad `src`'s separate bottom value differs on its bottom
-/// face of copper `size` (mils) from its top value, which is kept: `None`
-/// when the values are equal, both close it, or the bottom is tented (the
-/// source opens nothing there whatever the value; a kept opening is
-/// `pcb.pad_tenting_lost`'s).
-pub(crate) fn bottom_outcome(src: &apcb::Pad, size: Pt) -> Option<BottomOutcome> {
+/// The pad that keeps the one solder mask value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// A board pad (`pcb.` codes).
+    Board,
+    /// A library footprint pad (`footprint.` codes).
+    Footprint,
+}
+
+/// How drilled pad `src`'s separate bottom value differs on its bottom face
+/// from its top value, which is kept: the source's opening judged on its
+/// bottom copper `source_size`, the kept pad's on its copper `kept_size`
+/// (mils). `None` when the values are equal, both close it, or the bottom
+/// is tented (the source opens nothing there whatever the value; a kept
+/// opening is `pcb.pad_tenting_lost`'s).
+pub(crate) fn bottom_outcome(
+    src: &apcb::Pad,
+    source_size: Pt,
+    kept_size: Pt,
+) -> Option<BottomOutcome> {
     let (Some(top), Some(bottom)) = (src.mask_expansion, src.mask_expansion_bottom) else {
         return None;
     };
@@ -162,8 +183,8 @@ pub(crate) fn bottom_outcome(src: &apcb::Pad, size: Pt) -> Option<BottomOutcome>
         ..src.clone()
     };
     let (source_open, kept_open) = (
-        decide(&source, size, false).mask,
-        decide(src, size, false).mask,
+        decide(&source, source_size, false).mask,
+        decide(src, kept_size, false).mask,
     );
     match (source_open, kept_open) {
         (false, true) => Some(BottomOutcome::Opened),
@@ -173,12 +194,12 @@ pub(crate) fn bottom_outcome(src: &apcb::Pad, size: Pt) -> Option<BottomOutcome>
     }
 }
 
-/// Report `outcome` for pad `src` under `area` (`pcb` or `footprint`):
-/// `<area>.pad_mask_bottom_lost` when opened or closed,
-/// `<area>.pad_mask_bottom_unheld` when grown.
+/// Report `outcome` for pad `src`, kept as `kept`: `.pad_mask_bottom_lost`
+/// when opened or closed, `.pad_mask_bottom_unheld` when grown, under
+/// `pcb.` or `footprint.`.
 pub(crate) fn report_bottom(
     src: &apcb::Pad,
-    area: &str,
+    kept: Kept,
     outcome: BottomOutcome,
     said: &str,
     report: &mut Report,
@@ -186,11 +207,11 @@ pub(crate) fn report_bottom(
     let (Some(top), Some(bottom)) = (src.mask_expansion, src.mask_expansion_bottom) else {
         return;
     };
-    let code = match (area, outcome) {
-        ("pcb", BottomOutcome::Grown) => "pcb.pad_mask_bottom_unheld",
-        ("pcb", _) => "pcb.pad_mask_bottom_lost",
-        (_, BottomOutcome::Grown) => "footprint.pad_mask_bottom_unheld",
-        _ => "footprint.pad_mask_bottom_lost",
+    let code = match (kept, outcome) {
+        (Kept::Board, BottomOutcome::Grown) => "pcb.pad_mask_bottom_unheld",
+        (Kept::Board, _) => "pcb.pad_mask_bottom_lost",
+        (Kept::Footprint, BottomOutcome::Grown) => "footprint.pad_mask_bottom_unheld",
+        (Kept::Footprint, _) => "footprint.pad_mask_bottom_lost",
     };
     report.warn_detail(
         code,

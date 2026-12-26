@@ -16,7 +16,7 @@ use signex_library::primitive::symbol::{
     SymbolGraphicKind, SymbolPin,
 };
 
-use crate::board_bottom_mask::{bottom_outcome, report_bottom, with_bottom_value};
+use crate::board_bottom_mask::{Kept, bottom_outcome, report_bottom, with_bottom_value};
 use crate::footprint_areas::{self, ProveJoin};
 use crate::octagon::octagon_corners;
 use crate::pad_joins::PadJoins;
@@ -1158,9 +1158,11 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     );
     // A drilled footprint pad has one solder mask margin, its top value: a
     // separate bottom value is classified as on a board (#44).
-    if drilled && let Some(outcome) = bottom_outcome(p, p.size_bottom) {
-        let said = outcome.said("the footprint pad");
-        report_bottom(p, "footprint", outcome, said, report);
+    // The source's bottom on its bottom copper; the footprint pad's on the
+    // one size it keeps.
+    if drilled && let Some(outcome) = bottom_outcome(p, p.size_bottom, size) {
+        let said = outcome.said(Kept::Footprint);
+        report_bottom(p, Kept::Footprint, outcome, said, report);
     }
     let slotted = drilled && p.hole_shape == apcb::HoleShape::Slot && p.slot_length > p.hole;
     let drill = drilled.then(|| Drill {

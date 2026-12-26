@@ -462,6 +462,24 @@ fn a_pad_mask_expansion_of_its_own_is_kept_and_reported() {
 /// #44: a footprint pad has one solder mask margin, the top one; a
 /// separate bottom value that differs is reported, an equal one is not.
 #[test]
+fn a_pad_bottom_value_is_judged_on_the_size_each_side_keeps() {
+    // The footprint pad keeps its top size, 40 x 60 mil, where -12 mil
+    // leaves the mask open; the source's bottom is 20 x 40 mil, open at
+    // +1. Both open: grown. Judged on the bottom copper alone, -12 would
+    // close the 20 mil side and say the footprint pad closes it.
+    let (_, report) = written(convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[1];
+        pad.common.layer = Layer::MULTI_LAYER;
+        (pad.hole, pad.plated) = (10.0, true);
+        (pad.size_top, pad.size_bottom) = (Pt::new(40.0, 60.0), Pt::new(20.0, 40.0));
+        pad.mask_expansion = Some(-12.0);
+        pad.mask_expansion_bottom = Some(1.0);
+    }));
+    assert!(codes(&report).contains(&"footprint.pad_mask_bottom_unheld"));
+    assert!(!codes(&report).contains(&"footprint.pad_mask_bottom_lost"));
+}
+
+#[test]
 fn a_pad_separate_bottom_mask_value_is_reported_not_carried() {
     // Pad 1 drilled, top +2 mil kept, a separate bottom value.
     let drilled = |bottom: f64| {
