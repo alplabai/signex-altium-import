@@ -21,7 +21,7 @@ fn kind_of(code: i64) -> Option<ClassKind> {
     }
 }
 
-/// A class with no name, which is left out.
+/// A class with a blank name, which is left out.
 fn unnamed(name: &str) -> bool {
     name.trim().is_empty()
 }
@@ -86,22 +86,27 @@ impl ClassMaps {
     }
 
     /// The class facts of pad `p` of `doc`, whose other facts are `f`: its
-    /// net's (none for no net or a blank name; not known for a net the
-    /// board does not list), its component's by designator (none for a
-    /// free pad; not known for a blank designator or a component the board
-    /// does not list), and its own as `<designator>-<pad>` (not known for a
-    /// free pad or a blank designator).
+    /// net's (none for no net or a blank name), its component's by
+    /// designator (none for a free pad; not known for a blank designator),
+    /// and its own as `<designator>-<pad>` (not known for a free pad or a
+    /// blank designator). A pad naming a net or component the board does
+    /// not list knows none of the three.
     pub(super) fn facts(
         &self,
         doc: &PcbDoc,
         p: &apcb::Pad,
         f: &PadFacts,
     ) -> [Option<ClassFact>; 3] {
-        let net = match p.common.net.map(|n| doc.nets.get(usize::from(n))) {
+        let net_name = p.common.net.map(|n| doc.nets.get(usize::from(n)));
+        // A net or component the board does not list: no class fact is
+        // known.
+        if matches!(net_name, Some(None)) || f.owner == Owner::Unknown {
+            return [None, None, None];
+        }
+        let net = match net_name.flatten() {
             None => Some(ClassFact::default()),
-            Some(None) => None,
-            Some(Some(name)) if name.trim().is_empty() => Some(ClassFact::default()),
-            Some(Some(name)) => Some(self.holding(ClassKind::Net, name)),
+            Some(name) if name.trim().is_empty() => Some(ClassFact::default()),
+            Some(name) => Some(self.holding(ClassKind::Net, name)),
         };
         let designator = match &f.owner {
             Owner::Placed(Some(d), _) => Some(d.as_str()),
@@ -117,8 +122,8 @@ impl ClassMaps {
 }
 
 /// Report a class stream that does not read (every class fact is then not
-/// known, so class-scoped rules skip), and the classes with no name, which
-/// are left out; once each.
+/// known, so class-scoped rules skip), and the net, component and pad
+/// classes with a blank name, which are left out; once each.
 pub(super) fn report_classes(classes: &Classes, report: &mut Report) {
     if classes.unread {
         report.warn_detail(
@@ -127,11 +132,15 @@ pub(super) fn report_classes(classes: &Classes, report: &mut Report) {
             serde_json::json!({ "error": classes.error }),
         );
     }
-    let count = classes.classes.iter().filter(|c| unnamed(&c.name)).count();
+    // Only the kinds the scopes read: the others are not used.
+    let read = |c: &&altium_format::pcb_classes::Class| kind_of(c.kind).is_some();
+    let count = (classes.classes.iter().filter(read))
+        .filter(|c| unnamed(&c.name))
+        .count();
     if count > 0 {
         report.warn_detail(
             "pcb.class_unnamed",
-            format!("{count} class(es) with no name are left out"),
+            format!("{count} net, component or pad class(es) with a blank name are left out"),
             serde_json::json!({ "count": count }),
         );
     }
@@ -160,7 +169,7 @@ mod tests {
 
     /// The one pad's board: pad "1" of component U1 on net GND, with a
     /// class of each kind holding it, the built-in classes, a computed
-    /// component class and a class with no name.
+    /// component class and classes with a blank name.
     fn board() -> PcbDoc {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
         doc.nets = vec!["GND".into()];
@@ -177,6 +186,8 @@ mod tests {
             class("", PAD_CLASS, &["U1-1"], false),
             // Not a class of these predicates: kept by number, not used.
             class("Layers", 2, &["GND"], false),
+            // Blank, but of a kind not read: not counted as unnamed.
+            class(" ", 2, &[], false),
         ];
         doc
     }
@@ -232,9 +243,16 @@ mod tests {
         assert!(holds(&doc, "InPadClass('Wide')").is_err());
         assert_eq!(holds(&doc, "InNetClass('Power')"), Ok(true));
 
+        // A net or component the board does not list: every class fact
+        // is unknown, the listed one's too.
         let mut doc = board();
         doc.primitives.pads[0].common.net = Some(7);
         assert!(holds(&doc, "InNetClass('All Nets')").is_err());
+        assert!(holds(&doc, "InComponentClass('ICs')").is_err());
+        assert!(holds(&doc, "InPadClass('Wide')").is_err());
+        let mut doc = board();
+        doc.primitives.pads[0].common.component = Some(9);
+        assert!(holds(&doc, "InNetClass('Power')").is_err());
     }
 
     /// A class stream that does not read leaves every class fact not
@@ -245,6 +263,8 @@ mod tests {
         report_classes(&board().classes, &mut report);
         let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
         assert_eq!(codes, ["pcb.class_unnamed"]);
+        // The pad class only; the blank class of kind 2 is not read.
+        assert_eq!(report.items()[0].detail["count"], 1);
 
         let mut doc = board();
         doc.classes.unread = true;

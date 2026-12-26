@@ -211,13 +211,10 @@ fn call(n: &str, args: &[Expr]) -> Result<Scope, Unsupported> {
         "hasfootprint" => Of::Footprint,
         _ => {
             let class = CLASS_CALLS.iter().find(|(c, _)| *c == folded);
-            let class = class.map(|(_, k)| *k);
             let unresolved = UNRESOLVED_CALLS.iter().find(|u| **u == folded);
-            let make: Box<dyn Fn(String) -> Scope> = match (class, unresolved) {
-                (Some(kind), _) => Box::new(move |name| Scope::Class(kind, name)),
-                (None, Some(u)) => Box::new(move |_| Scope::Unresolved(u)),
-                (None, None) => return Err(format!("the call {n}")),
-            };
+            if class.is_none() && unresolved.is_none() {
+                return Err(format!("the call {n}"));
+            }
             if args.len() != 1 {
                 return Err(format!("{n} with {} argument(s)", args.len()));
             }
@@ -226,7 +223,13 @@ fn call(n: &str, args: &[Expr]) -> Result<Scope, Unsupported> {
             let Arg::Quoted(name) = argument(n, &args[0])? else {
                 return Err(format!("an unquoted argument of {n}"));
             };
-            return Ok(make(name.to_ascii_lowercase()));
+            if let Some((_, kind)) = class {
+                return Ok(Scope::Class(*kind, name.to_ascii_lowercase()));
+            }
+            if let Some(u) = unresolved {
+                return Ok(Scope::Unresolved(u));
+            }
+            return Err(format!("the call {n}"));
         }
     };
     let args: Vec<Arg> = (args.iter())

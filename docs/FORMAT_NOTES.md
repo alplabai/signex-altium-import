@@ -585,8 +585,9 @@ or `<designator>-<pad>` (`U1-1`). `SUPERCLASS`, trimmed, `TRUE` (any
 case) marks a built-in class (All Nets, All Components, All Pads, …),
 recognised by that flag, not by its name, which holds every object of
 its kind and has no members. `ENABLED` is not read: a disabled class
-counts. Members are object names, never other classes. A class with no
-name is left out (`pcb.class_unnamed`); a stream that does not read
+counts. Members are object names, never other classes. A net, component
+or pad class with a blank name is left out (`pcb.class_unnamed`); a
+stream that does not read
 leaves every class fact unknown (`pcb.classes_unread`). The signal and
 net-group class families live in other streams and are not read.
 
@@ -596,8 +597,9 @@ the board does not have gives false. A net class holds a pad whose
 net is a member (a pad with no net, or a blank net name: false); a
 component class holds its component's designator (a free pad: false;
 a blank designator: unknown); a pad class holds `<designator>-<pad>`
-(a free pad or a blank designator: unknown; a via: false). A net or
-component the board does not list leaves its classes unknown.
+(a free pad or a blank designator: unknown; a via: false). A pad that
+names a net or component the board does not list leaves all class facts
+unknown (net, component and pad).
 
 - **Open:** a component class with no members that is not built-in is
   read as one whose members the original tool computes (the top-side,
