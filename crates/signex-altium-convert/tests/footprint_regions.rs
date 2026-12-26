@@ -1576,6 +1576,35 @@ fn a_keepout_line_on_silkscreen_is_not_drawn() {
     assert!(codes(&report).contains(&"footprint.keepout_line_dropped"));
 }
 
+/// A keepout-flagged line or arc on a courtyard layer (Mechanical 15 in
+/// the sample) is a rule: it does not join the courtyard outline.
+#[test]
+fn a_keepout_line_on_a_courtyard_layer_joins_no_courtyard() {
+    let before = written(convert_with("Four pads", |_| {})).0.courtyard;
+    let got = convert_with("Four pads", |f| {
+        f.primitives.tracks.push(track_on(Layer(71), true));
+        f.primitives.arcs.push(apcb::Arc {
+            common: Common {
+                layer: Layer(71),
+                keepout: true,
+                ..Default::default()
+            },
+            center: Pt::new(0.0, -80.0),
+            radius: 10.0,
+            start: 0.0,
+            end: 90.0,
+            width: 5.0,
+        });
+    });
+    let (fp, report) = written(got);
+    assert_eq!(fp.courtyard.points, before.points);
+    let dropped = codes(&report)
+        .into_iter()
+        .filter(|c| *c == "footprint.keepout_line_dropped")
+        .count();
+    assert_eq!(dropped, 2);
+}
+
 #[test]
 fn a_region_whose_outline_was_not_read_whole_is_not_written() {
     let mut r = region(Layer::TOP_OVERLAY, "|KIND=0|", &square(0.0, 0.0, 30.0));

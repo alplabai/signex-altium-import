@@ -257,11 +257,9 @@ fn footprint(
         found
     };
 
+    // A courtyard layer is no copper, so the copper check may come first;
+    // a keepout line joins no courtyard outline.
     for t in &p.tracks {
-        if matches!(slot(t.common.layer, names), Some(Slot::Courtyard)) {
-            courtyard.push((fxy(t.a), fxy(t.b)));
-            continue;
-        }
         // Copper drawn as a line has no place in a library footprint: the
         // land it adds would be lost.
         if t.common.layer.is_copper() || t.common.layer == Layer::MULTI_LAYER {
@@ -269,6 +267,10 @@ fn footprint(
             continue;
         }
         if keepout(&t.common, "track", report) {
+            continue;
+        }
+        if matches!(slot(t.common.layer, names), Some(Slot::Courtyard)) {
+            courtyard.push((fxy(t.a), fxy(t.b)));
             continue;
         }
         let g = FpGraphic {
@@ -283,16 +285,16 @@ fn footprint(
         push(&mut fp, t.common.layer, g, report);
     }
     for a in &p.arcs {
-        if matches!(slot(a.common.layer, names), Some(Slot::Courtyard)) {
-            let pts = arc_polyline(a.center, a.radius, a.start, a.end);
-            courtyard.extend(pts.windows(2).map(|w| (fxy(w[0]), fxy(w[1]))));
-            continue;
-        }
         if a.common.layer.is_copper() || a.common.layer == Layer::MULTI_LAYER {
             copper_lines += 1;
             continue;
         }
         if keepout(&a.common, "arc", report) {
+            continue;
+        }
+        if matches!(slot(a.common.layer, names), Some(Slot::Courtyard)) {
+            let pts = arc_polyline(a.center, a.radius, a.start, a.end);
+            courtyard.extend(pts.windows(2).map(|w| (fxy(w[0]), fxy(w[1]))));
             continue;
         }
         let kind = if is_full(a.start, a.end) {
