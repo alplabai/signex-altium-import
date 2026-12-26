@@ -856,7 +856,12 @@ gap is noted), and a row's Mid number gives no depth. Copper rows carry
 only. V8 goes on past the stack (drill guide, keep-out, the mechanical
 and system layers): the importer keeps the rows from the first to the
 last copper row, the surface rows above, and as many below as above,
-stopping at a mechanical row. The legacy chain follows `NEXT` while it
+stopping at any row that is no overlay, paste or mask (`0x01030006` to
+`0x0103000B`) or dielectric. A deciding key that is blank, or whose rows
+hold no copper, falls back to the first family with copper rows, V9
+first. A `LAYERID` listed twice keeps its first row. A plane row's
+`PULLBACKDISTANCE` gives the pullback of a plane past 16, which has no
+`PLANE<n>PULLBACK` key. The legacy chain follows `NEXT` while it
 names a copper or plane byte with a `COPTHICK` row, stops at anything
 else keeping what it reached, and is refused on a loop; the dielectric
 below layer n is `LAYER<n>DIEL*`. Where V9 is chosen and V8 lists other

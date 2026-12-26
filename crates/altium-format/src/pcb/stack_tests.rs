@@ -286,3 +286,109 @@ fn no_family_is_no_stack() {
     assert_eq!(s.family, None);
     assert!(s.rows.is_empty());
 }
+
+// ---- #86 review round 1 ------------------------------------------------
+
+/// A V9 key whose rows hold no copper falls back, with a note, to the
+/// first family that has copper rows.
+#[test]
+fn a_v9_key_without_copper_rows_falls_back() {
+    let text = format!(
+        "|V9_MASTERSTACK_ID={{M}}|{}",
+        v8(&[(TOP, "Top"), (mid(3), "M3"), (BOTTOM, "Bottom")])
+    );
+    let s = read(&text);
+    assert_eq!(s.family, Some(StackFamily::V8));
+    assert_eq!(copper(&s), [Layer::TOP, Layer(4), Layer::BOTTOM]);
+    assert!(
+        s.notes.iter().any(|n| n.contains("no copper")),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// A blank V9 key with V9 rows present: V9 is the first family with
+/// rows, so it is read, though the V8 key is set.
+#[test]
+fn a_blank_v9_key_still_reads_v9_rows_first() {
+    let rows = v9(&[(TOP, "Top"), (mid(2), "M2"), (BOTTOM, "Bottom")])
+        .replace("V9_MASTERSTACK_ID={M}", "V9_MASTERSTACK_ID=");
+    let text = format!("{rows}{}", v8(&[(TOP, "Top"), (BOTTOM, "Bottom")]));
+    let s = read(&text);
+    assert_eq!(s.family, Some(StackFamily::V9));
+    assert_eq!(copper(&s), [Layer::TOP, Layer(3), Layer::BOTTOM]);
+    assert!(s.notes.iter().any(|n| n.contains("blank")), "{:?}", s.notes);
+}
+
+/// A layer id listed twice: the first row is kept, the repeat noted.
+#[test]
+fn a_repeated_layer_id_keeps_its_first_row() {
+    let s = read(&v9(&[
+        (TOP, "Top"),
+        (mid(1), "first"),
+        (mid(1), "again"),
+        (BOTTOM, "Bottom"),
+    ]));
+    assert_eq!(copper(&s), [Layer::TOP, Layer(2), Layer::BOTTOM]);
+    assert_eq!(s.copper()[1].1, "first");
+    assert!(
+        s.notes.iter().any(|n| n.contains("repeats")),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// The V8 rows below the last copper stop at any system row that is no
+/// overlay, paste or mask.
+#[test]
+fn the_v8_cut_stops_at_a_system_row() {
+    let s = read(&v8(&[
+        (0x0103_0008, "Top Paste"),
+        (0x0103_000A, "Top Solder"),
+        (TOP, "Top"),
+        (0x0104_0001, "Core"),
+        (BOTTOM, "Bottom"),
+        (0x0103_000B, "Bottom Solder"),
+        (0x0103_000C, "Drill Guide"),
+    ]));
+    let names: Vec<&str> = s.rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Top Paste",
+            "Top Solder",
+            "Top",
+            "Core",
+            "Bottom",
+            "Bottom Solder"
+        ]
+    );
+}
+
+/// A legacy chain that ends before Bottom is noted; an empty name reads
+/// "Layer <n>".
+#[test]
+fn a_legacy_chain_short_of_bottom_is_noted() {
+    let s = read(
+        "|LAYER1NAME=|LAYER1NEXT=2|LAYER1COPTHICK=1mil|LAYER2NAME=M1|LAYER2NEXT=0|LAYER2COPTHICK=1mil|",
+    );
+    assert_eq!(copper(&s), [Layer::TOP, Layer(2)]);
+    assert_eq!(s.rows[0].name, "Layer 1");
+    assert!(
+        s.notes.iter().any(|n| n.contains("not at Bottom")),
+        "{:?}",
+        s.notes
+    );
+    let full = read(&legacy(&[1, 2, 32]));
+    assert!(full.notes.is_empty(), "{:?}", full.notes);
+}
+
+/// A plane row keeps its pullback.
+#[test]
+fn a_plane_row_keeps_its_pullback() {
+    let text = v9(&[(TOP, "Top"), (plane(17), "P17"), (BOTTOM, "Bottom")])
+        + "V9_STACK_LAYER1_PULLBACKDISTANCE=20mil|";
+    let s = read(&text);
+    assert_eq!(s.rows[1].layer, Some(Layer(0x0101_0011)));
+    assert_eq!(s.rows[1].pullback_mils, Some(20.0));
+}

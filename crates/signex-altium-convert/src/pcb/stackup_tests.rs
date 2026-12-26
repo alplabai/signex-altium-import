@@ -19,11 +19,20 @@ const V9: &str = "|V9_MASTERSTACK_ID={M}|\
     V9_STACK_LAYER5_LAYERID=16973835|V9_STACK_LAYER5_NAME=Bottom Solder|V9_STACK_LAYER5_DIELHEIGHT=0.4mil|V9_STACK_LAYER5_DIELCONST=3.5|\
     V9_STACK_LAYER6_LAYERID=16973833|V9_STACK_LAYER6_NAME=Bottom Paste|";
 
+const TWO: [Layer; 2] = [Layer::TOP, Layer::BOTTOM];
+
+fn two_tokens() -> [String; 2] {
+    ["TopCopper".to_string(), "BottomCopper".to_string()]
+}
+
+fn from(text: &str) -> Result<signex_types::pcb_stack::LayerStack, NoStack> {
+    let stack = read_stack(&Params::parse(text.as_bytes()));
+    stackup(&stack, &TWO, &two_tokens())
+}
+
 #[test]
 fn the_rows_become_signex_s_stack() {
-    let stack = read_stack(&Params::parse(V9.as_bytes()));
-    let copper = ["TopCopper".to_string(), "BottomCopper".to_string()];
-    let s = stackup(&stack, &copper).expect("a stack");
+    let s = from(V9).expect("a stack");
     let kinds: Vec<StackLayerKind> = s.layers.iter().map(|l| l.kind).collect();
     use StackLayerKind::*;
     assert_eq!(
@@ -52,11 +61,44 @@ fn the_rows_become_signex_s_stack() {
 fn rows_without_values_or_with_other_copper_give_no_stack() {
     let bare =
         "|V9_MASTERSTACK_ID={M}|V9_STACK_LAYER0_LAYERID=16777217|V9_STACK_LAYER1_LAYERID=16842751|";
-    let stack = read_stack(&Params::parse(bare.as_bytes()));
-    let copper = ["TopCopper".to_string(), "BottomCopper".to_string()];
-    assert!(stackup(&stack, &copper).is_none());
+    assert_eq!(from(bare).unwrap_err(), None, "nothing to say");
+    // The rows' copper must be the board's layers, not only as many.
     let stack = read_stack(&Params::parse(V9.as_bytes()));
-    assert!(stackup(&stack, &copper[..1]).is_none());
+    let other = [Layer::TOP, Layer(2)];
+    assert!(
+        stackup(&stack, &other, &two_tokens())
+            .unwrap_err()
+            .is_some()
+    );
+    assert!(
+        stackup(&stack, &TWO[..1], &two_tokens()[..1])
+            .unwrap_err()
+            .is_some()
+    );
+}
+
+/// #86 review: a gap between two copper rows with no dielectric height
+/// read gives no stack (the board keeps the default thickness), and says
+/// so, on every family.
+#[test]
+fn a_gap_without_a_dielectric_height_gives_no_stack() {
+    // V9: the dielectric row has no height.
+    let v9 = V9.replace("V9_STACK_LAYER3_DIELHEIGHT=12.6mil|", "");
+    let why = from(&v9).unwrap_err().expect("a reason");
+    assert!(why.contains("Top Layer and Bottom Layer"), "{why}");
+    // A height in a unit not read before (um) now reads.
+    assert!(from(&V9.replace("=12.6mil", "=320um")).is_ok());
+    // V8: no dielectric row at all.
+    let v8 = "|LAYERMASTERSTACK_V8ID={M}|\
+        LAYER_V8_0LAYERID=16777217|LAYER_V8_0NAME=Top|LAYER_V8_0COPTHICK=1.4mil|\
+        LAYER_V8_1LAYERID=16842751|LAYER_V8_1NAME=Bottom|LAYER_V8_1COPTHICK=1.4mil|";
+    assert!(from(v8).unwrap_err().is_some());
+    // Legacy: COPTHICK but no DIEL rows.
+    let legacy = "|LAYER1NAME=Top|LAYER1NEXT=32|LAYER1COPTHICK=1.4mil|\
+        LAYER32NAME=Bottom|LAYER32NEXT=0|LAYER32COPTHICK=1.4mil|";
+    assert!(from(legacy).unwrap_err().is_some());
+    let with_diel = format!("{legacy}LAYER1DIELHEIGHT=60mil|");
+    assert!(from(&with_diel).is_ok());
 }
 
 /// Spec test 6 on a board whose V9 rows hold Mid 31: a track on byte 31

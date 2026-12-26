@@ -78,7 +78,16 @@ pub fn convert(doc: &PcbDoc, report: &mut Report) -> Result<PcbBoard, ConvertErr
     let copper = names.copper_tokens();
     crate::overline::report_board(doc, report);
     // The source's physical stack, where its rows give thickness (#86).
-    let stackup = stackup::stackup(&doc.board.stack, &copper);
+    let board_copper: Vec<Layer> = doc.board.copper_stack.iter().map(|(l, _)| *l).collect();
+    let stackup = match stackup::stackup(&doc.board.stack, &board_copper, &copper) {
+        Ok(s) => Some(s),
+        Err(why) => {
+            if let Some(why) = why {
+                report.warn("pcb.stack_note", why);
+            }
+            None
+        }
+    };
     let thickness = (stackup.as_ref().map(|s| s.total_thickness_mm()))
         .filter(|t| t.is_finite() && *t > 0.0)
         .unwrap_or(signex_types::pcb::PCB_DEFAULT_THICKNESS_MM);

@@ -10,20 +10,39 @@ use crate::units::mm;
 /// Copper thickness of one ounce per square foot, mm.
 const MM_PER_OZ: f64 = 0.0348;
 
-/// The stack Signex holds for `stack`, whose copper rows are the board's
-/// layers `copper` (tokens, top to bottom): copper and dielectric
-/// thickness, dielectric constant and material, and the solder mask rows
-/// the source gives. Overlay and paste rows carry no thickness and are
-/// written as Signex's defaults. `None` when the rows hold no thickness,
-/// or when their copper is not the board's.
-pub(super) fn stackup(stack: &BoardStack, copper: &[String]) -> Option<LayerStack> {
+/// Why the rows give no stack Signex can hold: `None` when they hold no
+/// thickness at all (nothing to say), else the reason, for the report.
+pub(super) type NoStack = Option<String>;
+
+/// The stack Signex holds for `stack`, whose copper rows must be the
+/// board's copper layers `layers` with tokens `copper` (top to bottom):
+/// copper and dielectric thickness, dielectric constant and material, and
+/// the solder mask rows the source gives. Overlay and paste rows carry no
+/// thickness and are written as Signex's defaults. Taken only when every
+/// gap between two copper rows has a dielectric with a height above 0, so
+/// a missing or unread height can not make the board too thin.
+pub(super) fn stackup(
+    stack: &BoardStack,
+    layers_in: &[altium_format::pcb::Layer],
+    copper: &[String],
+) -> Result<LayerStack, NoStack> {
     let rows = &stack.rows;
     let has_values = rows
         .iter()
         .any(|r| r.copper_mils.is_some() || r.dielectric.is_some());
-    let copper_rows = rows.iter().filter(|r| r.layer.is_some()).count();
-    if !has_values || copper_rows != copper.len() {
-        return None;
+    if !has_values {
+        return Err(None);
+    }
+    let own: Vec<_> = rows.iter().filter_map(|r| r.layer).collect();
+    if own != layers_in || own.len() != copper.len() {
+        return Err(Some(
+            "the stack rows' copper is not the board's copper layers; the stack's thickness is not used".into(),
+        ));
+    }
+    if let Some(gap) = gap_without_height(rows) {
+        return Err(Some(format!(
+            "no dielectric height is read between {gap}; the stack's thickness is not used and the board keeps the default thickness"
+        )));
     }
     let mut tokens = copper.iter();
     let mut layers = vec![
@@ -53,10 +72,34 @@ pub(super) fn stackup(stack: &BoardStack, copper: &[String]) -> Option<LayerStac
         finish: None,
         via_types: Vec::new(),
     };
-    out.layers
-        .iter()
-        .all(StackLayer::numbers_valid)
-        .then_some(out)
+    if !out.layers.iter().all(StackLayer::numbers_valid) {
+        return Err(Some(
+            "a stack row's number is not a length or constant; the stack's thickness is not used"
+                .into(),
+        ));
+    }
+    Ok(out)
+}
+
+/// The first two copper rows with no dielectric of a height above 0
+/// between them, named; `None` when every gap has one.
+fn gap_without_height(rows: &[StackRow]) -> Option<String> {
+    let mut last_copper: Option<&StackRow> = None;
+    let mut filled = false;
+    for r in rows {
+        if r.layer.is_some() {
+            if let Some(prev) = last_copper.filter(|_| !filled) {
+                return Some(format!("{} and {}", prev.name, r.name));
+            }
+            last_copper = Some(r);
+            filled = false;
+        } else if r.kind == StackRowKind::Dielectric
+            && r.dielectric.as_ref().is_some_and(|d| d.height_mils > 0.0)
+        {
+            filled = true;
+        }
+    }
+    None
 }
 
 /// One source row as a Signex stack row; `None` for a surface row with no

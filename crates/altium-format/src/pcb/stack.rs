@@ -62,6 +62,8 @@ pub struct StackRow {
     /// The copper layer, for a signal or plane row.
     pub layer: Option<Layer>,
     pub copper_mils: Option<f64>,
+    /// A plane row's pullback from the board edge (`PULLBACKDISTANCE`).
+    pub pullback_mils: Option<f64>,
     pub dielectric: Option<Dielectric>,
 }
 
@@ -93,43 +95,72 @@ type Keys<'a> = HashMap<String, &'a str>;
 /// legacy chain); the chosen family alone supplies it.
 pub fn read_stack(p: &Params) -> BoardStack {
     let keys: Keys = p.iter().map(|(k, v)| (k.to_ascii_uppercase(), v)).collect();
-    let has = |k: &str| keys.contains_key(k);
-    let blank = |k: &str| keys.get(k).is_some_and(|v| v.trim().is_empty());
     let mut notes: Vec<String> = Vec::new();
-    let mut stack = if has("V9_MASTERSTACK_ID") && !blank("V9_MASTERSTACK_ID") {
-        from_rows(StackFamily::V9, indexed(&keys, "V9_STACK_LAYER", "_"))
-    } else if has("LAYERMASTERSTACK_V8ID") && !blank("LAYERMASTERSTACK_V8ID") {
-        from_rows(StackFamily::V8, cut_v8(indexed(&keys, "LAYER_V8_", "")))
-    } else if has("LAYER1NAME") {
-        legacy(p)
-    } else {
-        BoardStack::default()
-    };
-    if blank("V9_MASTERSTACK_ID") || blank("LAYERMASTERSTACK_V8ID") {
-        notes.push(
-            "a stack family's deciding key is blank; the next family with rows is used".into(),
-        );
-        if stack.rows.is_empty() {
-            stack = first_with_rows(&keys, p);
+    // The first deciding key present decides; a blank one, or one whose
+    // family holds no copper rows, falls back to the first family (newest
+    // first) that has them.
+    let deciding = [
+        ("V9_MASTERSTACK_ID", StackFamily::V9),
+        ("LAYERMASTERSTACK_V8ID", StackFamily::V8),
+    ];
+    let mut chosen = None;
+    let mut fall_back = false;
+    for (key, family) in deciding {
+        let Some(value) = keys.get(key) else {
+            continue;
+        };
+        let rows = family_rows(family, &keys);
+        if value.trim().is_empty() {
+            notes.push(format!(
+                "{key} is blank; the first stack family with copper rows is used"
+            ));
+            fall_back = true;
+        } else if rows.copper().is_empty() {
+            notes.push(format!(
+                "{key} is set but the {} rows hold no copper; the first stack family with copper rows is used",
+                family.as_str()
+            ));
+            fall_back = true;
+        } else {
+            chosen = Some(rows);
         }
+        break;
     }
+    let mut stack = match chosen {
+        Some(s) => s,
+        None if fall_back => first_with_rows(&keys, p),
+        None if keys.contains_key("LAYER1NAME") => legacy(p),
+        None => BoardStack::default(),
+    };
     notes.append(&mut stack.notes);
     stack.notes = notes;
     compare(&mut stack, &keys, p);
     stack
 }
 
-/// The first family, newest first, that has any rows.
+/// The stack of a V9 or V8 family as its rows give it.
+fn family_rows(family: StackFamily, keys: &Keys) -> BoardStack {
+    match family {
+        StackFamily::V9 => from_rows(family, indexed(keys, "V9_STACK_LAYER", "_")),
+        StackFamily::V8 => from_rows(family, cut_v8(indexed(keys, "LAYER_V8_", ""))),
+        StackFamily::Legacy => BoardStack::default(),
+    }
+}
+
+/// The first family, newest first, whose rows hold copper; the legacy
+/// chain when neither does and it is present.
 fn first_with_rows(keys: &Keys, p: &Params) -> BoardStack {
-    let v9 = indexed(keys, "V9_STACK_LAYER", "_");
-    if !v9.is_empty() {
-        return from_rows(StackFamily::V9, v9);
+    for family in [StackFamily::V9, StackFamily::V8] {
+        let s = family_rows(family, keys);
+        if !s.copper().is_empty() {
+            return s;
+        }
     }
-    let v8 = cut_v8(indexed(keys, "LAYER_V8_", ""));
-    if !v8.is_empty() {
-        return from_rows(StackFamily::V8, v8);
+    if keys.contains_key("LAYER1NAME") {
+        legacy(p)
+    } else {
+        BoardStack::default()
     }
-    legacy(p)
 }
 
 /// One indexed row's fields: index N -> field -> value.
@@ -170,32 +201,41 @@ fn row_id(fields: &HashMap<String, &str>) -> Option<u32> {
         .and_then(|v| v.trim().parse::<u32>().ok())
 }
 
+/// The surface system layers a stack has above and below its copper:
+/// overlay, paste and solder mask, top and bottom (`0x01030006` to
+/// `0x0103000B`).
+fn is_surface_id(id: u32) -> bool {
+    (0x0103_0006..=0x0103_000B).contains(&id)
+}
+
 /// V8 lists the stack, then rows that are not in it (drill guide,
 /// keep-out, the mechanical and system layers). The stack is the rows from
 /// the first to the last copper row, the surface rows above the first,
 /// and as many below the last as there are above (mirrored), stopping at
-/// a mechanical row.
+/// any row that is no surface (overlay, paste, mask) or dielectric row.
 fn cut_v8(rows: Rows) -> Rows {
-    let ids: Vec<(u32, Option<u32>)> = (rows.iter())
-        .map(|(n, f)| (*n, row_id(f).and_then(id_family)))
-        .collect();
-    let copper = |f: &Option<u32>| matches!(f, Some(0 | 1));
+    let ids: Vec<(u32, Option<u32>)> = (rows.iter()).map(|(n, f)| (*n, row_id(f))).collect();
+    let copper = |id: &Option<u32>| matches!(id.and_then(id_family), Some(0 | 1));
+    let around = |id: &Option<u32>| match id {
+        Some(i) => is_surface_id(*i) || id_family(*i) == Some(4),
+        None => false,
+    };
     let (Some(first), Some(last)) = (
-        ids.iter().position(|(_, f)| copper(f)),
-        ids.iter().rposition(|(_, f)| copper(f)),
+        ids.iter().position(|(_, i)| copper(i)),
+        ids.iter().rposition(|(_, i)| copper(i)),
     ) else {
         return Rows::new();
     };
     let above = ids[..first]
         .iter()
         .rev()
-        .take_while(|(_, f)| *f != Some(2))
+        .take_while(|(_, i)| around(i))
         .count();
     let start = first - above;
     let below = ids[last + 1..]
         .iter()
         .take(above)
-        .take_while(|(_, f)| *f != Some(2))
+        .take_while(|(_, i)| around(i))
         .count();
     let keep: Vec<u32> = ids[start..=last + below].iter().map(|(n, _)| *n).collect();
     rows.into_iter().filter(|(n, _)| keep.contains(n)).collect()
@@ -208,6 +248,7 @@ fn from_rows(family: StackFamily, rows: Rows) -> BoardStack {
         ..Default::default()
     };
     let mut expected = rows.keys().next().copied().unwrap_or(0);
+    let mut seen: Vec<u32> = Vec::new();
     for (n, fields) in rows {
         if n != expected {
             out.notes.push(format!(
@@ -223,6 +264,16 @@ fn from_rows(family: StackFamily, rows: Rows) -> BoardStack {
             ));
             continue;
         };
+        // A layer listed twice: the first row is kept, so copper can not
+        // land on the later one's place.
+        if seen.contains(&id) {
+            out.notes.push(format!(
+                "{} stack row {n} repeats layer id {id:#010x}; the first row with it is used",
+                family.as_str()
+            ));
+            continue;
+        }
+        seen.push(id);
         let text = |f: &str| fields.get(f).map(|v| v.trim()).unwrap_or("");
         let length = |f: &str| parse_length_mils(text(f));
         let layer = Layer::of_saved_id(id).filter(|l| l.is_copper());
@@ -230,8 +281,8 @@ fn from_rows(family: StackFamily, rows: Rows) -> BoardStack {
             Some(0) if layer.is_some() => StackRowKind::Signal,
             Some(1) if layer.is_some() => StackRowKind::Plane,
             Some(4) => StackRowKind::Dielectric,
-            Some(3) if length("DIELHEIGHT").is_some() => StackRowKind::Mask,
-            Some(3) => StackRowKind::Surface,
+            Some(3) if is_surface_id(id) && length("DIELHEIGHT").is_some() => StackRowKind::Mask,
+            Some(3) if is_surface_id(id) => StackRowKind::Surface,
             _ => {
                 out.notes.push(format!(
                     "{} stack row {n} names layer id {id:#010x}, which is no stack layer; it is skipped",
@@ -254,6 +305,7 @@ fn from_rows(family: StackFamily, rows: Rows) -> BoardStack {
             kind,
             layer,
             copper_mils: layer.and(length("COPTHICK")),
+            pullback_mils: layer.and(length("PULLBACKDISTANCE")),
             dielectric,
         });
     }
@@ -287,7 +339,9 @@ fn legacy(p: &Params) -> BoardStack {
         }
         walked.push(at);
         let index = out.rows.len() as u32;
-        let name = p.string(&format!("LAYER{at}NAME"));
+        let name = Some(p.string(&format!("LAYER{at}NAME")))
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| format!("Layer {at}"));
         out.rows.push(StackRow {
             index,
             name,
@@ -299,17 +353,24 @@ fn legacy(p: &Params) -> BoardStack {
             },
             layer: Some(Layer(at)),
             copper_mils: p.pcb_mils(&format!("LAYER{at}COPTHICK")),
+            pullback_mils: None,
             dielectric: None,
         });
         let next = p
             .i64(&format!("LAYER{at}NEXT"))
             .and_then(|n| u32::try_from(n).ok());
-        let Some(next) = next.filter(|&n| copper_byte(n)) else {
+        let next = next
+            .filter(|&n| copper_byte(n))
+            .filter(|&n| p.get(&format!("LAYER{n}COPTHICK")).is_some());
+        let Some(next) = next else {
+            if at != Layer::BOTTOM.0 {
+                out.notes.push(format!(
+                    "the legacy layer chain ends at {}, not at Bottom; the stack is what it reached, and Bottom items are still placed on the bottom layer",
+                    Layer(at).named()
+                ));
+            }
             break;
         };
-        if p.get(&format!("LAYER{next}COPTHICK")).is_none() {
-            break;
-        }
         // The dielectric between this layer and the next.
         let key = |f: &str| format!("LAYER{at}DIEL{f}");
         if let Some(height) = p.pcb_mils(&key("HEIGHT")) {
@@ -320,6 +381,7 @@ fn legacy(p: &Params) -> BoardStack {
                 kind: StackRowKind::Dielectric,
                 layer: None,
                 copper_mils: None,
+                pullback_mils: None,
                 dielectric: Some(Dielectric {
                     kind: p.i64(&key("TYPE")).unwrap_or(0),
                     constant: p.f64(&key("CONST")).unwrap_or(0.0),
