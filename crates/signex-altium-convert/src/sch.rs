@@ -624,12 +624,15 @@ fn component(
         datasheet: &datasheet,
         designator: &designator,
     };
+    let kept = part_texts::Kept {
+        drawn: value_source,
+        fields: &fields,
+        built_in: &built_in,
+    };
     let field_texts = part_texts::shown_texts(
         comp,
         params,
-        value_source,
-        &fields,
-        &built_in,
+        &kept,
         field,
         |t, name, report| style(t, "parameter", name, report),
         report,

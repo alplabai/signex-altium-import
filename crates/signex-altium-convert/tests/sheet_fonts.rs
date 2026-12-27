@@ -453,8 +453,9 @@ fn with_no_default_font_and_no_font_one_no_family_is_carried() {
 }
 
 /// Our sample: its off-sheet connector `IN2` is in font 1 (Times New
-/// Roman, not the default Calibri) and carries it; its only italic text, a
-/// 6 pt text frame in font 6, keeps its size and reports the italic.
+/// Roman, not the default Calibri) and carries it. Its only italic text, a
+/// text frame in font 6, belongs to the sheet template (the title block's
+/// artwork, not imported), so nothing reports its italic.
 #[test]
 fn the_sample_sheet_carries_its_fonts() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -464,16 +465,10 @@ fn the_sample_sheet_carries_its_fonts() {
     let (sheet, report) = run(&doc);
     let in2 = sheet.labels.iter().find(|l| l.text == "IN2").unwrap();
     assert_eq!(in2.font_family.as_deref(), Some("Times New Roman"));
-    let frame = (sheet.text_notes.iter())
-        .find(|n| n.text.starts_with("Notice:"))
-        .unwrap();
-    let six_pt = 6.0 * signex_types::schematic::SCHEMATIC_PT_TO_MM;
     assert!(
-        (frame.font_size - six_pt).abs() < 1e-9,
-        "{}",
-        frame.font_size
+        !(sheet.text_notes.iter()).any(|n| n.text.starts_with("Notice:")),
+        "the template's text frame is not imported"
     );
-    assert_eq!(frame.font_family, None, "Calibri is the default");
     let italic = line("text frame", &["italic"]);
-    assert!(lost(&report).contains(&italic), "{:?}", lost(&report));
+    assert!(!lost(&report).contains(&italic), "{:?}", lost(&report));
 }

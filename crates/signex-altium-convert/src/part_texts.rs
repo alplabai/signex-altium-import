@@ -61,21 +61,32 @@ fn not_drawn(report: &mut Report, owner: &str, parameter: &str, why: &str) {
     );
 }
 
-/// The shown texts of `comp`'s visible parameters. `drawn` is the text the
-/// value took, `fields` the part's fields as the converter keeps them,
-/// `built_in` what the part itself shows, `field` places a source text as
-/// the designator's is placed, and `style` reports what a drawn text's font
-/// loses (#106).
+/// What a part already holds before its parameter texts are drawn.
+pub(crate) struct Kept<'a> {
+    /// The text the value took.
+    pub drawn: Option<&'a Text>,
+    /// The part's fields as the converter keeps them.
+    pub fields: &'a HashMap<String, String>,
+    /// What the part itself shows.
+    pub built_in: &'a BuiltIn<'a>,
+}
+
+/// The shown texts of `comp`'s visible parameters, past what `holds` keeps.
+/// `field` places a source text as the designator's is placed, and `style`
+/// reports what a drawn text's font loses (#106).
 pub(crate) fn shown_texts(
     comp: &Component,
     params: &Params,
-    drawn: Option<&Text>,
-    fields: &HashMap<String, String>,
-    built_in: &BuiltIn<'_>,
+    holds: &Kept<'_>,
     field: impl Fn(&Text) -> TextProp,
     style: impl Fn(&Text, &str, &mut Report),
     report: &mut Report,
 ) -> Vec<SymbolFieldText> {
+    let Kept {
+        drawn,
+        fields,
+        built_in,
+    } = *holds;
     let owner = comp.designator.as_ref().map_or("", |d| d.text.as_str());
     let mut shown: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
