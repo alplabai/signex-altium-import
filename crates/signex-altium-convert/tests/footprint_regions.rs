@@ -1442,14 +1442,12 @@ fn courtyard_arcs_with_every_chord_left_over_stay_arcs() {
         FpGraphicKind::Arc { start_deg, end_deg, .. }
             if (start_deg - 270.0).abs() < 1e-6 && end_deg.abs() < 1e-6
     )));
-    // The circle is a second closed outline; the quarter arc is loose.
-    assert_eq!(
-        items_of(&report, "footprint.courtyard_second_outline").len(),
-        1
-    );
+    // A circle alone is no second outline: it and the quarter arc are two
+    // drawings.
+    assert!(items_of(&report, "footprint.courtyard_second_outline").is_empty());
     let loose = items_of(&report, "footprint.courtyard_lines_drawn");
     assert_eq!(loose.len(), 1);
-    assert_eq!(loose[0].detail["segments"], 1);
+    assert_eq!(loose[0].detail["segments"], 2);
 }
 
 // ---- refusals: none of these is written ----------------------------------

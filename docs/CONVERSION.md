@@ -351,7 +351,9 @@ order and names.
     as drawings on their own courtyard layer (the footprint's other-layer
     drawings; a region or fill stays filled, an arc whole stays an arc),
     not part of the courtyard outline; on a board the courtyard box
-    includes them (#114; see "Other layers").
+    includes them (#114; see "Other layers"). A circle drawn alone (a
+    pin-1 mark) is a drawing, not a second outline; a round loop of
+    several arcs or tracks is a second outline.
   - **Layer roles:** the file's `LayerKindMapping` decides each mechanical
     layer's role first, and the layer's name second.
 - **Display modes** become body styles: mode 0 is the normal body
@@ -485,7 +487,8 @@ Reported and written:
 - courtyard lines and arcs outside the largest closed courtyard loop (the
   largest closed loop is the outline), kept as drawings on their courtyard
   layer, not part of the courtyard outline (on a board the courtyard box
-  includes them) (`footprint.courtyard_lines_drawn`); each further closed
+  includes them) (`footprint.courtyard_lines_drawn`; a circle drawn alone
+  counts here, not as a loop); each further closed
   loop among them is said apart, one item each
   (`footprint.courtyard_second_outline`).
 
@@ -1462,7 +1465,7 @@ rule; a free pad names none.
 | `footprint.pad_paste_removed` | approximated | Pads whose own paste expansion takes their paste opening away; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away, once per pad with no face, a drilled one included; for a mask measured from the hole (#47), the disk of no size, with the file's value (detail `pad`, `expansion_mm`; `disk_mm`, `from_hole` then) |
 | `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them (#114; detail `footprint`, `segments`) |
-| `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop, one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it (#114; detail `footprint`, `outline`, `corners`) |
+| `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it (#114; detail `footprint`, `outline`, `corners`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline, each corner cut by a quarter of its shorter side (the cut is not read from the file) |
 | `footprint.pad_paste_margin_board_rule` | approximated | Pads whose own paste expansion is written as their paste margin, but a board uses its own paste rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |

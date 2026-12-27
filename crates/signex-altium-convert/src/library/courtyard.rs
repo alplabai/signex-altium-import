@@ -165,12 +165,7 @@ impl Courtyard {
         report: &mut Report,
     ) {
         let drawn = self.drawable(rest, names, report);
-        let mut corners: Vec<usize> = Vec::new();
-        let mut loose = drawn.clone();
-        while let Some((points, left)) = self.take_loop(&loose) {
-            corners.push(points.len());
-            loose = left;
-        }
+        let (corners, loose) = self.further_outlines(&drawn);
         let units = self.units(&drawn);
         for &unit in &units {
             if let Some((layer, g)) = self.graphic(unit)
@@ -184,6 +179,38 @@ impl Courtyard {
             .filter(|&&unit| self.is_loose(unit, &loose))
             .count();
         report_kept(&fp.name, &corners, lines, report);
+    }
+
+    /// The closed loops among the lines `drawn`, taken until none closes:
+    /// the corner count of each further outline, and the lines that are in
+    /// none. A loop made of one circle alone is no outline: its lines stay
+    /// with the loose ones, counted as a drawing.
+    fn further_outlines(&self, drawn: &[usize]) -> (Vec<usize>, Vec<usize>) {
+        let mut corners: Vec<usize> = Vec::new();
+        let mut round: Vec<usize> = Vec::new();
+        let mut rest = drawn.to_vec();
+        while let Some((points, left)) = self.take_loop(&rest) {
+            let members: Vec<usize> = (rest.iter().copied())
+                .filter(|i| !left.contains(i))
+                .collect();
+            if self.is_one_circle(&members) {
+                round.extend(members);
+            } else {
+                corners.push(points.len());
+            }
+            rest = left;
+        }
+        rest.extend(round);
+        (corners, rest)
+    }
+
+    /// Whether every line of `members` is a chord of the same circle.
+    fn is_one_circle(&self, members: &[usize]) -> bool {
+        let Some(k) = members.first().and_then(|&i| self.from[i].whole) else {
+            return false;
+        };
+        matches!(self.wholes[k].kind, FpGraphicKind::Circle { .. })
+            && members.iter().all(|&i| self.from[i].whole == Some(k))
     }
 
     /// The lines of `rest` whose layer is a drawing layer; a courtyard
@@ -488,5 +515,27 @@ mod tests {
         assert_eq!((g.kind, g.stroke_width, g.filled), (circle, 0.2, false));
         // With a chord in the outline the others stay lines.
         assert_eq!(cy.units(&[1, 2]), [Unit::Line(1), Unit::Line(2)]);
+        // A circle alone is no further outline: its lines stay loose.
+        let (corners, loose) = cy.further_outlines(&[0, 1, 2]);
+        assert!(corners.is_empty());
+        assert_eq!(loose.len(), 3);
+    }
+
+    #[test]
+    fn two_half_circles_forming_a_round_loop_are_an_outline() {
+        let mut cy = Courtyard::default();
+        let half = |start_deg: f64, end_deg: f64| FpGraphicKind::Arc {
+            center: [0.0, 0.0],
+            radius: 1.0,
+            start_deg,
+            end_deg,
+        };
+        let upper = vec![([1.0, 0.0], [0.0, 1.0]), ([0.0, 1.0], [-1.0, 0.0])];
+        let lower = vec![([-1.0, 0.0], [0.0, -1.0]), ([0.0, -1.0], [1.0, 0.0])];
+        cy.add_arc(Layer(71), 0.2, half(0.0, 180.0), upper);
+        cy.add_arc(Layer(71), 0.2, half(180.0, 360.0), lower);
+        let (corners, loose) = cy.further_outlines(&[0, 1, 2, 3]);
+        assert_eq!(corners, [4]);
+        assert!(loose.is_empty());
     }
 }
