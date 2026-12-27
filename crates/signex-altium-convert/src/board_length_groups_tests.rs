@@ -80,7 +80,7 @@ fn a_rule_becomes_a_skew_group_of_its_class_pairs_nets() {
     assert_eq!(g.name, "USB_MATCH");
     assert_eq!(g.members, ["USB1_D_P", "USB1_D_N", "USB2_D_P", "USB2_D_N"]);
     let skew = g.skew_mm.expect("a skew");
-    assert!((skew - 0.254).abs() < 1e-9, "{skew}");
+    assert_eq!(skew, 0.254);
     assert_eq!(
         (g.target_mm, g.tolerance_mm),
         (SKEW_ONLY_BAND_MM, SKEW_ONLY_BAND_MM)
@@ -136,16 +136,99 @@ fn a_rule_that_cannot_be_a_group_is_reported() {
              SCOPE1EXPRESSION=InDifferentialPairClass('CP')|SCOPE2EXPRESSION=All|\
              TOLERANCE=10mil",
         ),
+        rule(
+            "RULEKIND=MatchedLengths|ENABLED=FALSE|\
+             SCOPE1EXPRESSION=InDifferentialPairClass('CP')|SCOPE2EXPRESSION=All|\
+             TOLERANCE=10mil",
+        ),
+        rule(
+            "RULEKIND=MatchedLengths|NAME=ODD|ENABLED=MAYBE|\
+             SCOPE1EXPRESSION=InDifferentialPairClass('CP')|SCOPE2EXPRESSION=All|\
+             TOLERANCE=10mil",
+        ),
+        matched("EMPTY", "EMPTY", ""),
+        rule(
+            "RULEKIND=MatchedLengths|NAME=NEG|ENABLED=TRUE|\
+             SCOPE1EXPRESSION=InDifferentialPairClass('CP')|SCOPE2EXPRESSION=All|\
+             TOLERANCE=-1mil",
+        ),
     ];
     let mut doc = board_with(rules);
     doc.classes.classes.push(missing);
+    doc.classes.classes.push(pair_class("EMPTY", &[]));
     let mut report = Report::default();
     let board = convert(&doc, &mut report).expect("converts");
     assert!(board.options.length_groups.is_empty());
-    let named: Vec<&str> = (with_code(&report, "pcb.length_rule_not_carried").iter())
-        .map(|i| i.detail["rule"].as_str().unwrap())
+    let lines = with_code(&report, "pcb.length_rule_not_carried");
+    let named: Vec<(&str, &str)> = (lines.iter())
+        .map(|i| {
+            (
+                i.detail["rule"].as_str().unwrap(),
+                i.detail["why"].as_str().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(named, ["NETS", "TWO", "GHOSTS", "NOTOL", "OFF"]);
+    let rules: Vec<&str> = named.iter().map(|(r, _)| *r).collect();
+    assert_eq!(
+        rules,
+        [
+            "NETS",
+            "TWO",
+            "GHOSTS",
+            "NOTOL",
+            "OFF",
+            "MatchedLengths6",
+            "ODD",
+            "EMPTY",
+            "NEG"
+        ]
+    );
+    let why = |rule: &str| named.iter().find(|(r, _)| *r == rule).unwrap().1;
+    assert_eq!(why("OFF"), "it is not enabled");
+    assert_eq!(why("ODD"), "its ENABLED does not read as true or false");
+    assert_eq!(why("EMPTY"), "its class EMPTY has no net");
+    assert_eq!(why("NEG"), "its TOLERANCE is negative");
+    assert!(with_code(&report, "pcb.length_rule_renamed").is_empty());
+}
+
+/// Classes or pairs that do not read leave every rule's pairs unknown:
+/// not imported, the pairs' fault named.
+#[test]
+fn unread_classes_or_pairs_leave_a_rule_not_imported() {
+    let mut doc = board_with(vec![matched("USB_MATCH", "USB", "")]);
+    doc.classes.unread = true;
+    let mut report = Report::default();
+    convert(&doc, &mut report).expect("converts");
+    let lines = with_code(&report, "pcb.length_rule_not_carried");
+    assert_eq!(lines[0].detail["why"], "the board's classes do not read");
+
+    let mut doc = board_with(vec![matched("USB_MATCH", "USB", "")]);
+    doc.diff_pairs.unread = true;
+    doc.diff_pairs.error = Some("cut short".into());
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    assert!(board.options.length_groups.is_empty());
+    let lines = with_code(&report, "pcb.length_rule_not_carried");
+    assert_eq!(
+        lines[0].detail["why"],
+        "the board's differential pairs do not read (cut short)"
+    );
+}
+
+/// A rule whose nets are all in an earlier group builds no group and
+/// takes no name.
+#[test]
+fn a_rule_left_with_no_net_of_its_own_is_not_imported() {
+    let (groups, report) = run(vec![
+        matched("ALL", "All Differential Pairs", ""),
+        matched("ALL", "CP", ""),
+    ]);
+    assert_eq!(groups.len(), 1);
+    let lines = with_code(&report, "pcb.length_rule_not_carried");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].detail["why"], "every net is in an earlier group");
+    assert!(with_code(&report, "pcb.length_rule_renamed").is_empty());
+    assert!(with_code(&report, "pcb.length_rule_net_shared").is_empty());
 }
 
 /// A net is in one group only: a later rule over the same pairs leaves it
@@ -170,7 +253,11 @@ fn other_rule_kinds_are_reported_once_per_kind() {
     let (_, report) = run(vec![
         rule("RULEKIND=Clearance|NAME=A|ENABLED=TRUE"),
         rule("RULEKIND=Clearance|NAME=B|ENABLED=TRUE"),
+        // Kinds compare in any case, as `is_kind` does.
+        rule("RULEKIND= clearance |NAME=C|ENABLED=TRUE"),
         rule("RULEKIND=Width|NAME=W|ENABLED=TRUE"),
+        // A record with no kind is said too.
+        rule("NAME=K|ENABLED=TRUE"),
         rule("RULEKIND=SolderMaskExpansion|NAME=M|ENABLED=TRUE|SCOPE1EXPRESSION=All"),
         matched("USB_MATCH", "USB", ""),
     ]);
@@ -182,6 +269,10 @@ fn other_rule_kinds_are_reported_once_per_kind() {
         .collect();
     assert_eq!(
         kinds,
-        [("Clearance".to_owned(), 2), ("Width".to_owned(), 1)]
+        [
+            ("(none)".to_owned(), 1),
+            ("Clearance".to_owned(), 3),
+            ("Width".to_owned(), 1)
+        ]
     );
 }

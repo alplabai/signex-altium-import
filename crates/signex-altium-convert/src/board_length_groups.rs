@@ -16,15 +16,13 @@ use signex_types::pcb_length::{LengthGroup, LengthTopology};
 use uuid::Uuid;
 
 use crate::report::Report;
+use crate::units::mm;
 
 /// The target and tolerance of a group made from a matched-length rule,
 /// which checks only the spread of its nets: a band from 0 to 1 m that no
 /// routed net falls outside, so only the skew is checked
 /// (`docs/PCB_LENGTH_MATCHING.md`, "Skew").
 pub(crate) const SKEW_ONLY_BAND_MM: f64 = 500.0;
-
-/// Millimetres per mil.
-const MM_PER_MIL: f64 = 0.0254;
 
 /// The rule flags a group does not model: reported when `TRUE`.
 const CHECK_FLAGS: [&str; 4] = [
@@ -45,40 +43,64 @@ pub(crate) fn length_groups(doc: &PcbDoc, report: &mut Report) -> Vec<LengthGrou
     let mut taken: HashSet<String> = HashSet::new();
     let rules = (doc.rules.rules.iter()).filter(|r| r.is_kind(MATCHED_LENGTHS));
     for (k, rule) in rules.enumerate() {
-        if !rule.enabled() {
+        let base = rule_name(rule, k);
+        match rule.enabled_value() {
+            Some(true) => {}
             // Signex has no disabled group: an off rule checks nothing.
-            not_carried(report, rule.params.str("NAME").trim(), "it is not enabled");
-            continue;
+            Some(false) => {
+                not_carried(report, &base, "it is not enabled");
+                continue;
+            }
+            None => {
+                not_carried(report, &base, "its ENABLED does not read as true or false");
+                continue;
+            }
         }
-        let name = group_name(rule, k, &groups, report);
         let nets = match rule_nets(doc, rule) {
             Ok(nets) => nets,
             Err(why) => {
-                not_carried(report, &name, &why);
+                not_carried(report, &base, &why);
                 continue;
             }
         };
-        let Some(skew) = rule
-            .params
-            .pcb_mils("TOLERANCE")
-            .filter(|t| t.is_finite() && *t >= 0.0)
-        else {
-            not_carried(report, &name, "its TOLERANCE does not read as a length");
-            continue;
+        let skew = match rule.params.pcb_mils("TOLERANCE").filter(|t| t.is_finite()) {
+            Some(t) if t >= 0.0 => mm(t),
+            Some(_) => {
+                not_carried(report, &base, "its TOLERANCE is negative");
+                continue;
+            }
+            None => {
+                not_carried(report, &base, "its TOLERANCE does not read as a length");
+                continue;
+            }
         };
         let mut members = Vec::new();
+        let mut shared = Vec::new();
         for net in nets {
             if taken.contains(&net) {
-                report.warn_detail(
-                    "pcb.length_rule_net_shared",
-                    format!(
-                        "net {net} left out of length group {name}: it is in an earlier matched-length rule's group, and a net is in one group only"
-                    ),
-                    serde_json::json!({ "group": name, "net": net }),
-                );
+                shared.push(net);
             } else if !members.contains(&net) {
                 members.push(net);
             }
+        }
+        // A skew needs two nets to measure.
+        if members.len() < 2 {
+            let why = match members.len() {
+                0 => "every net is in an earlier group",
+                _ => "every net but one is in an earlier group",
+            };
+            not_carried(report, &base, why);
+            continue;
+        }
+        let name = group_name(&base, &groups, report);
+        for net in shared {
+            report.warn_detail(
+                "pcb.length_rule_net_shared",
+                format!(
+                    "net {net} left out of length group {name}: it is in an earlier matched-length rule's group, and a net is in one group only"
+                ),
+                serde_json::json!({ "group": name, "net": net }),
+            );
         }
         taken.extend(members.iter().cloned());
         report_flags(rule, &name, report);
@@ -89,24 +111,29 @@ pub(crate) fn length_groups(doc: &PcbDoc, report: &mut Report) -> Vec<LengthGrou
             tolerance_mm: SKEW_ONLY_BAND_MM,
             topology: LengthTopology::default(),
             members,
-            skew_mm: Some(skew * MM_PER_MIL),
+            skew_mm: Some(skew),
         });
     }
     groups
 }
 
-/// The group's name: the rule's `NAME`, or `MatchedLengths<k>` with none;
-/// a name an earlier group has takes a number, said once.
-fn group_name(rule: &Rule, k: usize, groups: &[LengthGroup], report: &mut Report) -> String {
-    let own = rule.params.str("NAME").trim().to_string();
-    let base = if own.is_empty() {
+/// The rule's `NAME`, or `MatchedLengths<k>` with none (`k` from 1, the
+/// rule's place among the matched-length rules).
+fn rule_name(rule: &Rule, k: usize) -> String {
+    let own = rule.params.str("NAME").trim();
+    if own.is_empty() {
         format!("{MATCHED_LENGTHS}{}", k + 1)
     } else {
-        own
-    };
+        own.to_string()
+    }
+}
+
+/// The group's name: `base`, or with a number when an earlier group has
+/// it, said once.
+fn group_name(base: &str, groups: &[LengthGroup], report: &mut Report) -> String {
     let used = |n: &str| groups.iter().any(|g| g.name == n);
-    if !used(&base) {
-        return base;
+    if !used(base) {
+        return base.to_string();
     }
     let name = (2..)
         .map(|i| format!("{base} ({i})"))
@@ -140,7 +167,10 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<Vec<String>, String> {
         return Err("the board's classes do not read".into());
     }
     if doc.diff_pairs.unread {
-        return Err("the board's differential pairs do not read".into());
+        let error = doc.diff_pairs.error.as_deref().unwrap_or("not known");
+        return Err(format!(
+            "the board's differential pairs do not read ({error})"
+        ));
     }
     let class = (doc.classes.classes.iter())
         .find(|c| c.kind == DIFF_PAIR_CLASS && c.name == class_name)
@@ -222,15 +252,23 @@ fn report_flags(rule: &Rule, name: &str, report: &mut Report) {
 /// Each kind of rule the importer does not read, once, with how many rules
 /// of it the board has; in kind order.
 fn report_other_kinds(rules: &[Rule], report: &mut Report) {
-    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    // By kind in any case, as `Rule::is_kind` compares; shown as first
+    // written. A rule with no kind is "(none)".
+    let mut kinds: BTreeMap<String, (String, usize)> = BTreeMap::new();
     for rule in rules {
-        let kind = rule.params.str("RULEKIND").trim().to_string();
-        if kind.is_empty() || READ_KINDS.iter().any(|k| rule.is_kind(k)) {
+        if READ_KINDS.iter().any(|k| rule.is_kind(k)) {
             continue;
         }
-        *kinds.entry(kind).or_default() += 1;
+        let written = rule.params.str("RULEKIND").trim();
+        let kind = if written.is_empty() {
+            "(none)"
+        } else {
+            written
+        };
+        let entry = kinds.entry(kind.to_ascii_lowercase());
+        entry.or_insert_with(|| (kind.to_string(), 0)).1 += 1;
     }
-    for (kind, n) in kinds {
+    for (kind, n) in kinds.into_values() {
         report.warn_detail(
             "pcb.rule_kind_not_imported",
             format!("design rules of kind {kind} not imported ({n})"),

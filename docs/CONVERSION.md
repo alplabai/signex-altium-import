@@ -611,10 +611,18 @@ that an earlier group holds is left out (`pcb.length_rule_net_shared`).
 What the rule's `CHECKDIFFPAIRVSDIFFPAIR`, `CHECKNETSINDIFFPAIR`,
 `CHECKOTHERS` and `CHECKXSIGNALS` flags ask for is not known from our
 files: the group checks the skew over all its nets, and each flag that is
-`TRUE` is reported per rule (`pcb.length_rule_flags`). A rule that is not
-enabled, whose scopes are another form, whose class is not a pair class
-the board has or names a pair it lacks, or whose tolerance does not read
-is not imported, with why (`pcb.length_rule_not_carried`).
+`TRUE` is reported per rule (`pcb.length_rule_flags`). A rule is not
+imported, with why (`pcb.length_rule_not_carried`), when it is not
+enabled or its `ENABLED` does not read; when its scopes are another form;
+when the board's classes or its differential pairs do not read (the
+pairs' fault named); when its class is not a pair class the board has,
+names a pair the board lacks, or has no net; when its tolerance does not
+read or is negative; or when fewer than two of its nets are left once
+the nets earlier groups hold are taken out (a skew needs two). A rule
+with no `NAME` is named `MatchedLengths<k>`, `k` its place among the
+matched-length rules; a group is named only once it is built. Rule kinds
+are counted in any case, as they are matched; a rule with no kind counts
+as `(none)`.
 
 **Not imported:** 3D bodies, dimensions of the kinds Signex does not hold (row "Dimension" above), board cutouts outside a footprint,
 design rules other than the solder mask, paste and matched-length ones
@@ -1558,8 +1566,8 @@ rule; a free pad names none.
 | `pcb.mask_rule_tenting` | dropped | The board-wide solder mask rule tents the objects it covers. Pads that follow the rule take its tenting where it is the rule that covers them (#41; `pcb.rule_tenting_unused` where that is not known, `pcb.pad_tenting_lost` where a pad cannot hold it); other objects (vias, tracks) are not tented and keep their openings (detail `rule`) |
 | `pcb.mask_rule_unread` | dropped | The board-wide solder mask or paste rule has no value that reads or can be stored; the board's value for it is no expansion, and board pads in mode 1 take their saved values (`pcb.rule_cache_used`) (detail `rule`, `expansion`) |
 | `pcb.rules_unread` | dropped | The board's design rules do not read whole: the stream does not read, or ends in a record that does not; the rules not read are not imported, board pads in mode 1 take their saved mask and paste values (`pcb.rule_cache_used`), and the board still converts (detail `error`: the fault's text) |
-| `pcb.rule_kind_not_imported` | dropped | The board has design rules of a kind the importer does not read (all but the solder mask, paste and matched-length kinds); once per kind (#107; detail `kind`, `count`) |
-| `pcb.length_rule_not_carried` | dropped | A matched-length rule that does not become a length group: not enabled, scopes of another form than a pair class and `All`, a class the board does not have or one naming a pair it lacks, a class with no net, or a tolerance that does not read (#107; detail `rule`, `why`) |
+| `pcb.rule_kind_not_imported` | dropped | The board has design rules of a kind the importer does not read (all but the solder mask, paste and matched-length kinds); once per kind, compared in any case, a rule with no kind as `(none)` (#107; detail `kind`, `count`) |
+| `pcb.length_rule_not_carried` | dropped | A matched-length rule that does not become a length group: not enabled or `ENABLED` unreadable, scopes of another form than a pair class and `All`, the board's classes or differential pairs unreadable, a class the board does not have, one naming a pair it lacks or one with no net, a tolerance that does not read or is negative, or fewer than two nets left once earlier groups' nets are taken out (#107; detail `rule`, `why`) |
 | `pcb.length_rule_flags` | approximated | A matched-length rule with `CHECK*` flags set `TRUE`: the group checks the skew over all its nets, and what the flags ask for is not modelled (#107; detail `rule`, `flags`) |
 | `pcb.length_rule_net_shared` | approximated | A net of a matched-length rule that an earlier rule's group holds, left out of this group: a net is in one group only (#107; detail `group`, `net`) |
 | `pcb.length_rule_renamed` | info | A matched-length rule whose name an earlier group has: its group takes a number (#107; detail `rule`, `group`) |
