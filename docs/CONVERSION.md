@@ -346,10 +346,12 @@ order and names.
     unplated hole.
   - **Graphics:** overlay goes to silkscreen. Assembly layers go to fab.
   - **Courtyard:** the courtyard layer becomes the courtyard outline. If it
-    doesn't close, its bounding box is used, and that is reported. Lines
-    outside the largest closed outline are drawn as lines on their own
-    courtyard layer (the footprint's other-layer drawings), not checked
-    as courtyard, as Signex checks one outline per footprint (#114).
+    doesn't close, its bounding box is used, and that is reported. Lines,
+    arcs, regions and fills outside the largest closed outline are kept
+    as drawings on their own courtyard layer (the footprint's other-layer
+    drawings; a region or fill stays filled, an arc whole stays an arc),
+    not part of the courtyard outline; on a board the courtyard box
+    includes them (#114; see "Other layers").
   - **Layer roles:** the file's `LayerKindMapping` decides each mechanical
     layer's role first, and the layer's name second.
 - **Display modes** become body styles: mode 0 is the normal body
@@ -375,7 +377,10 @@ order and names.
   and lines, arcs and text on solder mask or paste, are the footprint's own
   layer graphics (`layer_graphics`) on that board layer, and a placed
   footprint draws them there; a footprint with any is written as
-  `snxfpt/1.7`. A region or fill there is a filled polygon. (A region or
+  `snxfpt/1.7`. A region or fill there is a filled polygon. Courtyard
+  lines, arcs, regions and fills outside the courtyard outline are kept
+  the same way, on their courtyard layer (#114; see "Courtyard" above).
+  (A region or
   fill on solder mask or paste is a paste window or mask opening: see
   "Footprint regions and fills".)
 - **Not imported, with its own code:** graphics, regions and fills on a
@@ -477,10 +482,11 @@ Reported and written:
 - an unplated hole whose copper has corners reaching outside the hole,
   once per footprint (`footprint.unplated_corners_dropped`): the
   corners past the hole are not written;
-- courtyard lines outside the largest closed courtyard loop (the largest
-  closed loop is the outline), drawn on their courtyard layer and not
-  checked as courtyard (`footprint.courtyard_lines_drawn`); a second
-  closed loop among them is said apart
+- courtyard lines and arcs outside the largest closed courtyard loop (the
+  largest closed loop is the outline), kept as drawings on their courtyard
+  layer, not part of the courtyard outline (on a board the courtyard box
+  includes them) (`footprint.courtyard_lines_drawn`); each further closed
+  loop among them is said apart, one item each
   (`footprint.courtyard_second_outline`).
 
 A part that names a footprint that was not written is skipped with
@@ -770,10 +776,14 @@ requires parameters the part lacks, one `info` item lists them
 
 - **Courtyard lines kept as drawings (#114).** Courtyard lines outside a
   library footprint's largest closed outline were dropped
-  (`footprint.courtyard_segments_dropped`). They are now drawn on their
-  courtyard layer, not checked as courtyard, and reported as
-  `footprint.courtyard_lines_drawn`, or `footprint.courtyard_second_outline`
-  for a second closed loop; the old code is gone.
+  (`footprint.courtyard_segments_dropped`). They are now kept as drawings
+  on their courtyard layer, not part of the courtyard outline (on a board
+  the courtyard box includes them): a line stays a line, a region or fill
+  a filled polygon, an arc whole an arc, and the loose ones are reported
+  as `footprint.courtyard_lines_drawn`, each further closed loop as
+  `footprint.courtyard_second_outline`; the old code is gone. A footprint
+  that gains such drawings is written as `snxfpt/1.7`, which older builds
+  refuse by name (as for the other layers of #3133).
 - **Parameter-set looks (#102).** Every parameter set was reported once
   ("parameter set imported as a directive without its flag's
   orientation, style, colour or label", `sch.directive_not_carried`),
@@ -1451,8 +1461,8 @@ rule; a free pad names none.
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
 | `footprint.pad_paste_removed` | approximated | Pads whose own paste expansion takes their paste opening away; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away, once per pad with no face, a drilled one included; for a mask measured from the hole (#47), the disk of no size, with the file's value (detail `pad`, `expansion_mm`; `disk_mm`, `from_hole` then) |
-| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines outside the closed courtyard outline (and outside a second closed loop) drawn as lines on their courtyard layer, not checked as courtyard (#114; detail `footprint`, `segments`) |
-| `footprint.courtyard_second_outline` | approximated | A second closed courtyard loop drawn as lines on its courtyard layer: Signex checks one courtyard outline per footprint (#114; detail `footprint`) |
+| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them (#114; detail `footprint`, `segments`) |
+| `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop, one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it (#114; detail `footprint`, `outline`, `corners`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline, each corner cut by a quarter of its shorter side (the cut is not read from the file) |
 | `footprint.pad_paste_margin_board_rule` | approximated | Pads whose own paste expansion is written as their paste margin, but a board uses its own paste rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |

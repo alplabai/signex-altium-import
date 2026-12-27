@@ -1,0 +1,492 @@
+//! The courtyard of a library footprint: the largest closed loop of the
+//! lines, arcs, regions and fills on its courtyard layers is the outline
+//! (Signex checks one outline per footprint). Everything else there is
+//! kept as a drawing on its own courtyard layer, not part of the outline;
+//! on a board the courtyard box includes it (#114).
+
+use super::*;
+
+/// A courtyard line: its two ends, footprint mm.
+type Seg = ([f64; 2], [f64; 2]);
+
+/// Courtyard lines (tracks, arc chords, and the edges of courtyard regions
+/// and fills) past which the loop search is not run and the courtyard is
+/// their bounding box, reported: the search grows with the cube of the
+/// lines, so this keeps it near 1e8 steps.
+pub(super) const MAX_COURTYARD_SEGMENTS: usize = 500;
+
+/// Where one courtyard line came from: its layer and stroke width, and the
+/// arc, region or fill it is an edge or chord of.
+struct Source {
+    layer: Layer,
+    width: f64,
+    whole: Option<usize>,
+}
+
+/// An arc (or circle), region or fill whose edges or chords are courtyard
+/// lines: written as itself when none of its lines is in the outline.
+struct Whole {
+    kind: FpGraphicKind,
+    filled: bool,
+}
+
+/// One drawing kept: a courtyard line (by index), or a whole arc, region
+/// or fill (by index into the wholes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unit {
+    Line(usize),
+    Whole(usize),
+}
+
+/// The courtyard lines of one footprint, in the order they were read.
+#[derive(Default)]
+pub(super) struct Courtyard {
+    segs: Vec<Seg>,
+    from: Vec<Source>,
+    wholes: Vec<Whole>,
+}
+
+impl Courtyard {
+    pub(super) fn is_empty(&self) -> bool {
+        self.segs.is_empty()
+    }
+
+    pub(super) fn add_line(&mut self, layer: Layer, width: f64, seg: Seg) {
+        self.segs.push(seg);
+        self.from.push(Source {
+            layer,
+            width,
+            whole: None,
+        });
+    }
+
+    /// An arc or circle (`kind`) drawn as its `chords`.
+    pub(super) fn add_arc(
+        &mut self,
+        layer: Layer,
+        width: f64,
+        kind: FpGraphicKind,
+        chords: Vec<Seg>,
+    ) {
+        self.add_whole(
+            layer,
+            width,
+            Whole {
+                kind,
+                filled: false,
+            },
+            chords,
+        );
+    }
+
+    /// A filled region or fill, drawn as its edges.
+    pub(super) fn add_polygon(&mut self, layer: Layer, width: f64, vertices: &[[f64; 2]]) {
+        let n = vertices.len();
+        let edges = (0..n).map(|i| (vertices[i], vertices[(i + 1) % n]));
+        let kind = FpGraphicKind::Polygon {
+            vertices: vertices.to_vec(),
+        };
+        self.add_whole(layer, width, Whole { kind, filled: true }, edges);
+    }
+
+    fn add_whole(
+        &mut self,
+        layer: Layer,
+        width: f64,
+        whole: Whole,
+        lines: impl IntoIterator<Item = Seg>,
+    ) {
+        let k = self.wholes.len();
+        self.wholes.push(whole);
+        for seg in lines {
+            self.add_line(layer, width, seg);
+            if let Some(source) = self.from.last_mut() {
+                source.whole = Some(k);
+            }
+        }
+    }
+
+    /// The footprint's courtyard: the largest closed loop, the rest kept
+    /// as drawings; an outline that does not close (or too many lines to
+    /// search) is replaced by the bounding box, reported.
+    pub(super) fn resolve(&self, fp: &mut Footprint, names: &LayerNames, report: &mut Report) {
+        if self.is_empty() {
+            return;
+        }
+        let all: Vec<usize> = (0..self.segs.len()).collect();
+        match self.take_loop(&all) {
+            Some((points, rest)) => {
+                fp.courtyard = Polygon::new(points);
+                self.keep_as_drawings(&rest, fp, names, report);
+            }
+            None => self.open_bounding_box(fp, report),
+        }
+    }
+
+    fn open_bounding_box(&self, fp: &mut Footprint, report: &mut Report) {
+        let lines = self.segs.len();
+        let message = if lines > MAX_COURTYARD_SEGMENTS {
+            format!(
+                "courtyard of {lines} lines, more than the {MAX_COURTYARD_SEGMENTS} that are searched for an outline, replaced by its bounding box"
+            )
+        } else {
+            format!("open courtyard outline of {lines} lines replaced by its bounding box")
+        };
+        report.warn_detail(
+            "footprint.courtyard_open_bbox",
+            message,
+            serde_json::json!({ "lines": lines, "limit": MAX_COURTYARD_SEGMENTS }),
+        );
+        fp.courtyard = Polygon::new(bounding_box(&self.segs));
+    }
+
+    /// The largest closed loop of the lines `among` (indices), and the
+    /// lines of `among` that are not its edges. `None` when none closes,
+    /// or `among` is past the search limit.
+    fn take_loop(&self, among: &[usize]) -> Option<(Vec<[f64; 2]>, Vec<usize>)> {
+        if among.len() > MAX_COURTYARD_SEGMENTS {
+            return None;
+        }
+        let segs: Vec<Seg> = among.iter().map(|&i| self.segs[i]).collect();
+        let points = chain(&segs)?;
+        let left = left_of_outline(&segs, &points);
+        // A loop that took no edge would be found again for ever.
+        (left.len() < segs.len()).then(|| (points, left.into_iter().map(|k| among[k]).collect()))
+    }
+
+    /// Keep the lines `rest` (not in the outline) as drawings on their
+    /// courtyard layers, and say what they were: each further closed
+    /// outline, and the loose lines.
+    fn keep_as_drawings(
+        &self,
+        rest: &[usize],
+        fp: &mut Footprint,
+        names: &LayerNames,
+        report: &mut Report,
+    ) {
+        let drawn = self.drawable(rest, names, report);
+        let mut corners: Vec<usize> = Vec::new();
+        let mut loose = drawn.clone();
+        while let Some((points, left)) = self.take_loop(&loose) {
+            corners.push(points.len());
+            loose = left;
+        }
+        let units = self.units(&drawn);
+        for &unit in &units {
+            if let Some((layer, g)) = self.graphic(unit)
+                && let Ok(board) = other_layer(layer, names)
+            {
+                fp.layer_graphics.push(FpLayerGraphic::new(board, g));
+            }
+        }
+        let lines = units
+            .iter()
+            .filter(|&&unit| self.is_loose(unit, &loose))
+            .count();
+        report_kept(&fp.name, &corners, lines, report);
+    }
+
+    /// The lines of `rest` whose layer is a drawing layer; a courtyard
+    /// layer should be one, and one that is not is said, never silent.
+    fn drawable(&self, rest: &[usize], names: &LayerNames, report: &mut Report) -> Vec<usize> {
+        let mut said: Vec<usize> = Vec::new();
+        let mut kept = Vec::new();
+        for &i in rest {
+            let layer = self.from[i].layer;
+            let Err(why) = other_layer(layer, names) else {
+                kept.push(i);
+                continue;
+            };
+            // An arc or region is said once, not once per chord or edge.
+            let first = match self.from[i].whole {
+                Some(k) if said.contains(&k) => false,
+                Some(k) => {
+                    said.push(k);
+                    true
+                }
+                None => true,
+            };
+            if first {
+                report.warn_detail(
+                    "footprint.graphic_layer_unmapped",
+                    format!("graphic on {} dropped: {why}", names.of(layer)),
+                    serde_json::json!({ "layer": names.of(layer).to_string() }),
+                );
+            }
+        }
+        kept
+    }
+
+    /// The indices of the lines of the arc, region or fill `k`.
+    fn lines_of(&self, k: usize) -> impl Iterator<Item = usize> + '_ {
+        (0..self.from.len()).filter(move |&j| self.from[j].whole == Some(k))
+    }
+
+    /// What to write for the lines `drawn`: an arc, region or fill all of
+    /// whose lines are among them is written whole (a filled region keeps
+    /// its fill, a circle stays a circle); the other lines stay lines.
+    fn units(&self, drawn: &[usize]) -> Vec<Unit> {
+        let mut units = Vec::new();
+        let mut seen: Vec<usize> = Vec::new();
+        for &i in drawn {
+            match self.from[i].whole {
+                Some(k) if self.lines_of(k).all(|j| drawn.contains(&j)) => {
+                    if !seen.contains(&k) {
+                        seen.push(k);
+                        units.push(Unit::Whole(k));
+                    }
+                }
+                _ => units.push(Unit::Line(i)),
+            }
+        }
+        units
+    }
+
+    /// The layer and graphic of a unit.
+    fn graphic(&self, unit: Unit) -> Option<(Layer, FpGraphic)> {
+        let (i, kind, filled) = match unit {
+            Unit::Line(i) => {
+                let (from, to) = self.segs[i];
+                (i, FpGraphicKind::Line { from, to }, false)
+            }
+            Unit::Whole(k) => {
+                let whole = &self.wholes[k];
+                (self.lines_of(k).next()?, whole.kind.clone(), whole.filled)
+            }
+        };
+        let source = &self.from[i];
+        let g = FpGraphic {
+            sketch_entity: None,
+            kind,
+            stroke_width: source.width,
+            filled,
+        };
+        Some((source.layer, g))
+    }
+
+    /// Whether every line of `unit` is among `loose`.
+    fn is_loose(&self, unit: Unit, loose: &[usize]) -> bool {
+        match unit {
+            Unit::Line(i) => loose.contains(&i),
+            Unit::Whole(k) => self.lines_of(k).all(|j| loose.contains(&j)),
+        }
+    }
+}
+
+/// Say what was kept: each closed outline besides the footprint's own
+/// (`corners` each), and `lines` loose lines or arcs.
+fn report_kept(footprint: &str, corners: &[usize], lines: usize, report: &mut Report) {
+    for (n, corners) in corners.iter().enumerate() {
+        report.warn_detail(
+            "footprint.courtyard_second_outline",
+            "a courtyard outline besides the largest kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it",
+            serde_json::json!({ "footprint": footprint, "outline": n + 2, "corners": corners }),
+        );
+    }
+    if lines > 0 {
+        report.warn_detail(
+            "footprint.courtyard_lines_drawn",
+            format!(
+                "{lines} courtyard line(s) or arc(s) outside the closed outline kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them"
+            ),
+            serde_json::json!({ "footprint": footprint, "segments": lines }),
+        );
+    }
+}
+
+/// The largest closed loop the segments form, ignoring strays such as a
+/// centre cross drawn on the courtyard layer.
+fn chain(segs: &[Seg]) -> Option<Vec<[f64; 2]>> {
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+    let mut best: Option<(f64, Vec<[f64; 2]>)> = None;
+    for first in 0..segs.len() {
+        let mut used = vec![false; segs.len()];
+        used[first] = true;
+        let (start, mut at) = segs[first];
+        let mut points = vec![start];
+        let closed = loop {
+            if near(at, start) {
+                break true;
+            }
+            let Some(i) =
+                (0..segs.len()).find(|&i| !used[i] && (near(segs[i].0, at) || near(segs[i].1, at)))
+            else {
+                break false;
+            };
+            used[i] = true;
+            points.push(at);
+            at = if near(segs[i].0, at) {
+                segs[i].1
+            } else {
+                segs[i].0
+            };
+        };
+        if closed && points.len() >= 3 {
+            let area = shoelace(&points).abs();
+            if best.as_ref().is_none_or(|(a, _)| area > *a) {
+                best = Some((area, points));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// The indices of `segs` that are not an edge of the closed `outline`
+/// (its corners in order, the last joined to the first), at `chain`'s
+/// tolerance.
+fn left_of_outline(segs: &[Seg], outline: &[[f64; 2]]) -> Vec<usize> {
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+    let n = outline.len();
+    let mut edges: Vec<Seg> = (0..n).map(|i| (outline[i], outline[(i + 1) % n])).collect();
+    let mut left = Vec::new();
+    for (i, &(a, b)) in segs.iter().enumerate() {
+        // Each outline edge stands for one segment: a repeated line is
+        // left over.
+        let hit = edges
+            .iter()
+            .position(|&(p, q)| (near(a, p) && near(b, q)) || (near(a, q) && near(b, p)));
+        match hit {
+            Some(k) => {
+                edges.swap_remove(k);
+            }
+            None => left.push(i),
+        }
+    }
+    left
+}
+
+fn shoelace(p: &[[f64; 2]]) -> f64 {
+    let n = p.len();
+    (0..n)
+        .map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1])
+        .sum::<f64>()
+        / 2.0
+}
+
+fn bounding_box(segs: &[Seg]) -> Vec<[f64; 2]> {
+    let pts = segs.iter().flat_map(|(a, b)| [*a, *b]);
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for [x, y] in pts {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square(o: f64, s: f64) -> [Seg; 4] {
+        [
+            ([o, o], [o + s, o]),
+            ([o + s, o], [o + s, o + s]),
+            ([o + s, o + s], [o, o + s]),
+            ([o, o + s], [o, o]),
+        ]
+    }
+
+    fn all(cy: &Courtyard) -> Vec<usize> {
+        (0..cy.segs.len()).collect()
+    }
+
+    #[test]
+    fn chain_closes_a_rectangle_in_any_segment_order() {
+        let segs = [
+            ([0.0, 0.0], [1.0, 0.0]),
+            ([1.0, 1.0], [0.0, 1.0]),
+            ([1.0, 0.0], [1.0, 1.0]),
+            ([0.0, 0.0], [0.0, 1.0]),
+        ];
+        let pts = chain(&segs).unwrap();
+        assert_eq!(pts.len(), 4);
+    }
+
+    #[test]
+    fn chain_ignores_a_centre_cross() {
+        let segs = [
+            ([0.0, 0.0], [2.0, 0.0]),
+            ([0.9, 1.0], [1.1, 1.0]),
+            ([2.0, 0.0], [2.0, 2.0]),
+            ([1.0, 0.9], [1.0, 1.1]),
+            ([2.0, 2.0], [0.0, 2.0]),
+            ([0.0, 2.0], [0.0, 0.0]),
+        ];
+        assert_eq!(chain(&segs).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn chain_rejects_an_open_outline() {
+        assert!(chain(&[([0.0, 0.0], [1.0, 0.0]), ([1.0, 0.0], [1.0, 1.0])]).is_none());
+    }
+
+    #[test]
+    fn the_segments_left_of_two_squares_are_the_second_loop() {
+        let mut segs: Vec<Seg> = square(0.0, 4.0).to_vec();
+        segs.extend(square(10.0, 1.0));
+        segs.push(([1.0, 2.0], [3.0, 2.0]));
+        let outline = chain(&segs).expect("a loop");
+        let left = left_of_outline(&segs, &outline);
+        assert_eq!(left, [4, 5, 6, 7, 8]);
+        let rest: Vec<_> = left.iter().map(|&i| segs[i]).collect();
+        let second = chain(&rest).expect("a second loop");
+        assert_eq!(left_of_outline(&rest, &second), [4]);
+    }
+
+    #[test]
+    fn loops_are_taken_until_none_closes() {
+        let mut cy = Courtyard::default();
+        for (o, s) in [(0.0, 4.0), (10.0, 1.0), (20.0, 2.0)] {
+            for seg in square(o, s) {
+                cy.add_line(Layer(71), 0.1, seg);
+            }
+        }
+        cy.add_line(Layer(71), 0.1, ([1.0, 2.0], [3.0, 2.0]));
+        let (outline, rest) = cy.take_loop(&all(&cy)).expect("the largest");
+        assert_eq!((outline.len(), rest.len()), (4, 9));
+        let (second, rest) = cy.take_loop(&rest).expect("the next");
+        assert_eq!((second.len(), rest.len()), (4, 5));
+        let (third, rest) = cy.take_loop(&rest).expect("the last");
+        assert_eq!((third.len(), rest.len()), (4, 1));
+        assert!(cy.take_loop(&rest).is_none());
+    }
+
+    #[test]
+    fn a_region_with_every_edge_left_over_is_one_filled_polygon() {
+        let mut cy = Courtyard::default();
+        for seg in square(0.0, 4.0) {
+            cy.add_line(Layer(71), 0.1, seg);
+        }
+        let corners = [[10.0, 10.0], [11.0, 10.0], [11.0, 11.0], [10.0, 11.0]];
+        cy.add_polygon(Layer(71), 0.0, &corners);
+        let (_, rest) = cy.take_loop(&all(&cy)).expect("the square");
+        assert_eq!(cy.units(&rest), [Unit::Whole(0)]);
+        let (_, g) = cy.graphic(Unit::Whole(0)).expect("a graphic");
+        assert!(g.filled);
+        assert_eq!(
+            g.kind,
+            FpGraphicKind::Polygon {
+                vertices: corners.to_vec()
+            }
+        );
+    }
+
+    #[test]
+    fn a_circle_with_every_chord_left_over_stays_a_circle() {
+        let mut cy = Courtyard::default();
+        let chords = vec![
+            ([1.0, 0.0], [-0.5, 0.8]),
+            ([-0.5, 0.8], [-0.5, -0.8]),
+            ([-0.5, -0.8], [1.0, 0.0]),
+        ];
+        let circle = FpGraphicKind::Circle {
+            center: [0.0, 0.0],
+            radius: 1.0,
+        };
+        cy.add_arc(Layer(71), 0.2, circle.clone(), chords);
+        assert_eq!(cy.units(&[0, 1, 2]), [Unit::Whole(0)]);
+        let (_, g) = cy.graphic(Unit::Whole(0)).expect("a graphic");
+        assert_eq!((g.kind, g.stroke_width, g.filled), (circle, 0.2, false));
+        // With a chord in the outline the others stay lines.
+        assert_eq!(cy.units(&[1, 2]), [Unit::Line(1), Unit::Line(2)]);
+    }
+}
