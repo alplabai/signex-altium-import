@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use altium_format::pcb::{Layer, PcbDoc};
 use altium_format::pcb_dimensions::{DimRef, DimText, Dimension, DimensionStorage, RefObject};
 use altium_format::sch::Pt;
-use signex_types::pcb_dimension::{DIMENSION_MAX_PRECISION, LinearDimension};
+use signex_types::pcb_dimension::{BoardDimension, DIMENSION_MAX_PRECISION};
 use signex_types::pcb_dimension_kind::DimensionKind;
 use signex_types::pcb_dimension_style::{
     ArrowStyle, BoardFont, DimensionStyle, DimensionTextPosition, DimensionUnits,
@@ -53,7 +53,7 @@ pub(super) fn add_dimensions(
     doc: &PcbDoc,
     frame: &Frame,
     names: &LayerNames,
-    dimensions: &mut Vec<LinearDimension>,
+    dimensions: &mut Vec<BoardDimension>,
     report: &mut Report,
 ) {
     report_storage(&doc.dimension_storage, report);
@@ -126,8 +126,8 @@ pub(super) fn add_dimensions(
                 "does not follow its arc or pad after the import: Signex keeps no link to it",
             ));
         }
-        let mut dim = LinearDimension::new(Uuid::new_v4(), start, end, 0.0);
-        dim.kind = kind_of;
+        let mut dim = BoardDimension::new(Uuid::new_v4(), start, end, 0.0);
+        dim.set_kind(kind_of);
         dim.layer = names.of(layer);
         dim.locked = d.locked;
         if kind_of != DimensionKind::Radial
@@ -279,7 +279,7 @@ fn radial(d: &Dimension, doc: &PcbDoc, frame: &Frame) -> Placed {
 fn apply_look(
     d: &Dimension,
     kind: &'static str,
-    dim: &mut LinearDimension,
+    dim: &mut BoardDimension,
     looks: &mut BTreeSet<(&'static str, &'static str)>,
 ) {
     let mm_of = |v: Option<f64>| v.map(mm).filter(|v| v.is_finite() && *v > 0.0);
@@ -368,7 +368,7 @@ fn place_text(
     d: &Dimension,
     frame: &Frame,
     kind: &'static str,
-    dim: &mut LinearDimension,
+    dim: &mut BoardDimension,
     looks: &mut BTreeSet<(&'static str, &'static str)>,
 ) {
     let position = d.text_position.trim().to_ascii_lowercase();
@@ -402,8 +402,8 @@ fn place_text(
         dim.text_at = dim.above_text_at();
         return;
     }
-    let (Some(t), Some((along, length))) = (first_text(d), dim.kind.measure(dim.start, dim.end))
-    else {
+    let measured = (dim.effective_kind()).and_then(|k| k.measure(dim.start, dim.end));
+    let (Some(t), Some((along, length))) = (first_text(d), measured) else {
         dim.text_at = dim.above_text_at();
         return;
     };

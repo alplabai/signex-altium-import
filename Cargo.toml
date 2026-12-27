@@ -42,6 +42,8 @@ cfb = "0.10"
 flate2 = "1"
 base64 = "0.22"
 encoding_rs = "0.8"
+# JSON schemas of signex-types' agent-facing types (vendored). MIT.
+schemars = { version = "1.2", default-features = false, features = ["derive", "std"] }
 
 signex-expr = { path = "crates/signex-expr" }
 signex-types = { path = "crates/signex-types" }

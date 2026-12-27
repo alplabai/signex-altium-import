@@ -52,7 +52,7 @@ mod zones;
 use copper_arcs::add_copper_arc;
 #[cfg(test)]
 use footprints::rotate;
-use footprints::{convert_pad, footprint, free_pad_holder};
+use footprints::{convert_pad, footprint, free_pad_holder, lift_free_pads};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
 pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
@@ -157,6 +157,7 @@ fn convert_board(
             track_min_width: signex_types::pcb::PCB_TRACK_MIN_MM,
             via_min_diameter: signex_types::pcb::PCB_VIA_MIN_DIAMETER_MM,
             via_min_drill: signex_types::pcb::PCB_VIA_MIN_DRILL_MM,
+            pour_clearance: None,
         }),
         nets: doc
             .nets
@@ -218,10 +219,8 @@ fn convert_board(
                 board.footprints[slot].pads.push(pad);
             }
             None => {
-                report.warn(
-                    "pcb.free_pad_holder",
-                    "free pad (not in a component) imported into its own footprint",
-                );
+                // The holder only serves the passes below, which address a
+                // pad by slot; `lift_free_pads` removes it at the end.
                 let mut fp = free_pad_holder(pad, &frame);
                 // By its pad's place in the file, so a re-import keeps it.
                 fp.uuid = free_ids.indexed(i);
@@ -298,6 +297,7 @@ fn convert_board(
                 points: Vec::new(),
                 locked: false,
                 end_cap: Default::default(),
+                filled: false,
             });
         }
     }
@@ -361,6 +361,7 @@ fn convert_board(
                 points: Vec::new(),
                 locked: false,
                 end_cap: Default::default(),
+                filled: false,
             });
         }
     }
@@ -374,6 +375,7 @@ fn convert_board(
         board.vias.push(Via {
             attributes: Default::default(),
             layer_sizes: None,
+            removed_rings: Vec::new(),
             locked: false,
             uuid: Uuid::new_v4(),
             position: frame.world(v.position),
@@ -569,6 +571,8 @@ fn convert_board(
     // Its mechanical layers, after the copper (signex #3133).
     let mechanical = names.mechanical_rows(&board);
     board.layers.extend(mechanical);
+    // Last: every pass above addresses a pad by its slot.
+    lift_free_pads(&mut board, report);
     Ok(board)
 }
 
@@ -777,12 +781,7 @@ pub(crate) mod tests {
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
         assert_eq!(board.generator, crate::GENERATOR);
-        assert!(
-            board
-                .footprints
-                .iter()
-                .any(|f| f.footprint_id == FREE_PAD_FOOTPRINT)
-        );
+        assert_eq!(board.free.pads.len(), 1);
         assert!(board.graphics.iter().any(|g| g.layer == "Unmapped80"));
         assert!(
             board.footprints[0]
@@ -805,6 +804,141 @@ pub(crate) mod tests {
         assert!(!messages.iter().any(|m| m.contains("unique id dropped")));
         let want = crate::source_ids::SourceIds::new("", "footprint").id("ABCDEFGH", "", 0);
         assert_eq!(footprint_id, want);
+    }
+
+    /// A board of one free pad `F` on net 1 at (1100, 2050) mil, turned 90
+    /// degrees, with a track from (1000, 2150) mil ending on it.
+    fn free_pad_doc() -> PcbDoc {
+        let mut pad = apcb::Pad {
+            name: "F".into(),
+            position: Pt::new(1100.0, 2050.0),
+            size_top: Pt::new(20.0, 40.0),
+            size_bottom: Pt::new(20.0, 40.0),
+            rotation: 90.0,
+            ..Default::default()
+        };
+        pad.common.layer = Layer::TOP;
+        pad.common.net = Some(0);
+        let track = apcb::Track {
+            common: apcb::Common {
+                layer: Layer::TOP,
+                net: Some(0),
+                ..Default::default()
+            },
+            a: Pt::new(1000.0, 2150.0),
+            b: Pt::new(1100.0, 2050.0),
+            width: 10.0,
+        };
+        PcbDoc {
+            nets: vec!["N1".into()],
+            primitives: apcb::Primitives {
+                pads: vec![pad],
+                tracks: vec![track],
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// A free pad is a free primitive of the board at its board position
+    /// and turn, on its net, with no holder footprint and no report of one.
+    #[test]
+    fn a_free_pad_lands_in_the_boards_free_pads() {
+        let doc = free_pad_doc();
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert!(board.footprints.is_empty());
+        assert_eq!(board.free.pads.len(), 1);
+        let pad = &board.free.pads[0];
+        let want = world_of(&doc, doc.primitives.pads[0].position);
+        assert!((pad.position.x - want.x).abs() < 1e-9, "{:?}", pad.position);
+        assert!((pad.position.y - want.y).abs() < 1e-9, "{:?}", pad.position);
+        assert!(want.x > 1.0 && want.y > 1.0, "{want:?}");
+        // The source turn counter-clockwise, as a board turn.
+        assert!((pad.rotation - deg(-90.0)).abs() < 1e-9, "{}", pad.rotation);
+        assert_eq!(pad.number, "F");
+        assert_eq!(pad.net.as_ref().map(|n| n.number), Some(1));
+        assert!(
+            report
+                .items()
+                .iter()
+                .all(|i| i.code != "pcb.free_pad_holder")
+        );
+    }
+
+    /// The board with a free pad saves, and its free pad reads back with
+    /// its position, turn, layers, net and rule-following mask.
+    #[test]
+    fn a_board_with_a_free_pad_saves_and_reads_back() {
+        let board = convert(&free_pad_doc(), &mut Report::default()).expect("converts");
+        let want = board.free.pads[0].clone();
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let back = signex_types::format::SnxPcb::parse(&text)
+            .expect("reads back")
+            .board;
+        assert!(back.footprints.is_empty());
+        assert_eq!(back.free.pads.len(), 1);
+        let got = &back.free.pads[0];
+        assert!((got.position.x - want.position.x).abs() < 1e-6);
+        assert!((got.position.y - want.position.y).abs() < 1e-6);
+        assert!((got.rotation - want.rotation).abs() < 1e-9);
+        assert_eq!(got.layers, want.layers);
+        assert_eq!(got.net.as_ref().map(|n| n.number), Some(1));
+        assert_eq!(got.number, "F");
+        assert_eq!(got.shape, want.shape);
+        assert!(got.mask.is_rule());
+        assert_eq!(got.uuid, want.uuid);
+    }
+
+    /// A free pad kept in its holder (its own paste value) saves too.
+    #[test]
+    fn a_board_with_a_free_pad_kept_in_its_holder_saves() {
+        let mut doc = free_pad_doc();
+        doc.primitives.pads[0].paste_expansion = Some(-10.0);
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        assert!(board.free.pads.is_empty());
+        assert_eq!(board.footprints.len(), 1);
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let back = signex_types::format::SnxPcb::parse(&text)
+            .expect("reads back")
+            .board;
+        assert_eq!(back.footprints.len(), 1);
+        assert_eq!(back.footprints[0].pads[0].number, "F");
+    }
+
+    /// A component's pad stays in its footprint beside a free pad.
+    #[test]
+    fn a_component_pad_and_a_free_pad_give_one_footprint_and_one_free_pad() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        let mut free = doc.primitives.pads[0].clone();
+        free.common.component = None;
+        free.name = "F".into();
+        doc.primitives.pads.push(free);
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        assert_eq!(board.footprints.len(), 1);
+        assert_eq!(board.footprints[0].footprint_id, "SOT23");
+        assert_eq!(board.footprints[0].pads.len(), 1);
+        assert_eq!(board.footprints[0].pads[0].number, "1");
+        assert_eq!(board.free.pads.len(), 1);
+        assert_eq!(board.free.pads[0].number, "F");
+        let want = world_of(&doc, doc.primitives.pads[1].position);
+        assert!((board.free.pads[0].position.x - want.x).abs() < 1e-9);
+        assert!((board.free.pads[0].position.y - want.y).abs() < 1e-9);
+    }
+
+    /// A track ending on a free pad counts as an end on its pad, placed
+    /// where the pad holds its board position.
+    #[test]
+    fn a_track_end_counts_on_a_free_pad() {
+        let board = convert(&free_pad_doc(), &mut Report::default()).expect("converts");
+        let check = crate::check::track_ends(&board);
+        assert_eq!(check.ends, 2);
+        assert_eq!(check.on_own_net_pad, 1);
+        assert_eq!(check.on_other_net_pad, 0);
     }
 
     #[test]
@@ -1258,7 +1392,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A free pad's openings are reported once, from its holder footprint.
+    /// A free pad's openings are reported once. Its own paste value has no
+    /// place on a free pad, so it stays in its own footprint, reported.
     #[test]
     fn a_free_pad_with_its_paste_removed_is_reported_once() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -1270,12 +1405,28 @@ pub(crate) mod tests {
         doc.primitives.pads.push(free);
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
+        assert!(board.free.pads.is_empty());
         let holder = board
             .footprints
             .iter()
             .find(|f| f.footprint_id == FREE_PAD_FOOTPRINT)
-            .expect("the free pad's holder");
+            .expect("the free pad stays in its holder");
         assert_eq!(holder.pads[0].layers, ["TopCopper", "TopSolderMask"]);
+        let kept: Vec<&crate::report::Item> = report
+            .items()
+            .iter()
+            .filter(|i| i.code == "pcb.free_pad_kept_in_holder")
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].detail["pad"], "F");
+        assert_eq!(
+            kept[0].detail["reasons"],
+            serde_json::json!(["its own mask or paste value has no place on a free pad"])
+        );
+        assert_eq!(
+            kept[0].message,
+            "free pad kept in its own footprint: its own mask or paste value has no place on a free pad"
+        );
         let removed: Vec<&crate::report::Item> = report
             .items()
             .iter()
@@ -1490,8 +1641,10 @@ pub(crate) mod tests {
         );
         // Its mask opening is the 20 x 40 mil copper, grown by no value.
         let pad = &board.footprints[0].pads[0];
+        let top = signex_types::pcb_layer::CopperLayer::Top;
+        let opening = board.pad_box_opening_on(pad, MaskKind::Solder, top);
         assert_eq!(
-            board.pad_opening(pad, MaskKind::Solder).size,
+            opening.expect("a solder mask opening").size,
             Point::new(mm(20.0), mm(40.0))
         );
 
@@ -1518,8 +1671,11 @@ pub(crate) mod tests {
         assert!(codes.contains(&"pcb.pad_mask_removed"), "{codes:?}");
         // Listing no opening, the pad gets both by default; its own values
         // shrink each to nothing, so it opens neither, as in the source.
+        // No opening on the pad's face is `None` (signex #4298).
+        let top = signex_types::pcb_layer::CopperLayer::Top;
         for kind in [MaskKind::Solder, MaskKind::Paste] {
-            assert_eq!(board.pad_opening(pad, kind).size.x, 0.0, "{kind:?}");
+            let opening = board.pad_box_opening_on(pad, kind, top);
+            assert!(opening.is_none(), "{kind:?}: {opening:?}");
         }
         // The netlist still marks it open (signex #4298): reported once.
         let open: Vec<_> = report
@@ -1617,7 +1773,11 @@ pub(crate) mod tests {
         let pad = &board.footprints[0].pads[0];
         assert_eq!(pad.layers, ["TopCopper", "BottomCopper"]);
         assert_eq!(pad.mask.solder, Some(MaskValue::Length { mm: mm(-12.0) }));
-        assert_eq!(board.pad_opening(pad, MaskKind::Solder).size.x, 0.0);
+        use signex_types::pcb_layer::CopperLayer;
+        for face in [CopperLayer::Top, CopperLayer::Bottom] {
+            let opening = board.pad_box_opening_on(pad, MaskKind::Solder, face);
+            assert!(opening.is_none(), "{face:?}: {opening:?}");
+        }
         let faces = |code: &str| -> Vec<String> {
             report
                 .items()

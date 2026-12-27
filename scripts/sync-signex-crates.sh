@@ -13,7 +13,10 @@
 # signex-library is trimmed on the way in (scripts/trim_manifest.py): its
 # optional adapters (search index, git, database, distributors) and their
 # dependencies are dropped, and so are its dev-dependencies and tests, which
-# the main repo already runs. Only the file formats are needed here.
+# the main repo already runs. Only the file formats are needed here. Every
+# trimmed crate's unit tests (the `#[cfg(test)]` modules in src) are turned
+# off too (`[lib] test = false`): they need the dropped dev-dependencies, and
+# they run on signex trunk, not here.
 set -euo pipefail
 SRC="${1:?usage: $0 <path-to-signex-checkout>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

@@ -21,3 +21,6 @@ workspace = true
 
 [package.metadata.signex]
 role = "domain"
+
+[lib]
+test = false

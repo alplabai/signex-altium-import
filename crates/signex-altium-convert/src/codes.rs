@@ -24,6 +24,7 @@ pub const CODES: &[(&str, Severity)] = &[
     // Schematic sheets.
     ("sch.rounded_rect_square", A),
     ("sch.bezier_polygon", A),
+    ("sch.image_border_style", A),
     ("sch.image_dropped", D),
     ("sch.image_linked", D),
     ("sch.image_preview", A),
@@ -115,7 +116,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.part_link_channel", D),
     ("pcb.part_link_missing", D),
     ("sch.source_id_fallback", I),
-    ("pcb.free_pad_holder", A),
+    ("pcb.free_pad_kept_in_holder", A),
     ("pcb.plane_split_line_dropped", D),
     ("pcb.copper_arc_flattened", A),
     ("pcb.plane_void_keepout", A),

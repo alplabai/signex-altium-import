@@ -47,6 +47,7 @@ pub(super) fn child_sheet(s: &SheetSymbol, frame: &Frame, opts: &SchOptions) -> 
         fields_autoplaced: false,
         pins,
         instances: Vec::new(),
+        library_sheet: None,
     }
 }
 

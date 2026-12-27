@@ -129,6 +129,31 @@ fn a_built_in_name_is_drawn_only_when_the_part_shows_the_same_words() {
     let names: Vec<&str> = s.field_texts.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["Datasheet"]);
     assert!(parameter_codes(&report).is_empty());
+
+    // In any case: an upper-case DATASHEET is the same built-in name.
+    let (s, report) = part(vec![
+        parameter("HelpURL", "http://help", true, false),
+        parameter("DATASHEET", "http://sheet", false, false),
+    ]);
+    assert!(s.field_texts.is_empty(), "{:?}", s.field_texts);
+    assert_eq!(parameter_codes(&report), ["sch.parameter_not_drawn"]);
+
+    // A visible Designator or Reference is drawn when its field is the
+    // part's own designator, and reported when it says something else.
+    for name in ["Designator", "Reference"] {
+        let (s, report) = part(vec![parameter(name, "U1", false, false)]);
+        let names: Vec<&str> = s.field_texts.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, [name], "{name}");
+        assert!(parameter_codes(&report).is_empty(), "{name}");
+
+        let (s, report) = part(vec![parameter(name, "IC9", false, false)]);
+        assert!(s.field_texts.is_empty(), "{name}");
+        assert_eq!(
+            parameter_codes(&report),
+            ["sch.parameter_not_drawn"],
+            "{name}"
+        );
+    }
 }
 
 /// Signex keeps one text per name and never draws other words than the
@@ -137,12 +162,24 @@ fn a_built_in_name_is_drawn_only_when_the_part_shows_the_same_words() {
 /// the part overrides is reported.
 #[test]
 fn one_text_per_name_and_never_other_words() {
+    let at = |x: f64, p: Parameter| Parameter {
+        text: Text {
+            location: Pt::new(x, 250.0),
+            ..p.text
+        },
+        ..p
+    };
     let (s, report) = part(vec![
-        parameter("Tolerance", "1%", false, false),
-        parameter("Tolerance", "5%", false, false),
+        at(140.0, parameter("Tolerance", "1%", false, false)),
+        at(180.0, parameter("Tolerance", "5%", false, false)),
     ]);
     assert_eq!(s.field_texts.len(), 1);
     assert_eq!(s.field_texts[0].name, "Tolerance");
+    let (alone, _) = part(vec![at(180.0, parameter("Tolerance", "5%", false, false))]);
+    assert_eq!(
+        s.field_texts[0].text, alone.field_texts[0].text,
+        "drawn at the 5% record's place"
+    );
     assert_eq!(parameter_codes(&report), ["sch.parameter_not_drawn"]);
 
     let id = parameter("DesignItemId", "MINE", false, false);
@@ -166,13 +203,14 @@ fn an_unresolved_reference_is_not_drawn_and_is_reported() {
 /// field's stored name.
 #[test]
 fn an_upper_case_comment_shows_the_comment_field() {
-    let (s, _) = part(vec![
+    let (s, report) = part(vec![
         parameter("Value", "10k", false, false),
         parameter("COMMENT", "Precision", false, false),
     ]);
     assert_eq!(s.fields["Comment"], "Precision");
     let names: Vec<&str> = s.field_texts.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["Comment"]);
+    assert!(parameter_codes(&report).is_empty(), "{:?}", codes(&report));
 }
 
 #[test]

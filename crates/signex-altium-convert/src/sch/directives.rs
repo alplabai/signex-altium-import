@@ -134,6 +134,7 @@ fn net_parameters(
         diff_pair_class,
         rules: Default::default(),
         show_on_flag,
+        display: Default::default(),
     }
 }
 

@@ -15,12 +15,10 @@ use uuid::Uuid;
 use crate::refs::Params;
 use crate::report::Report;
 
-/// The names Signex answers from the part itself, never from its fields
-/// (`signex_types::part_fields::part_field_text`), compared in any case.
-const BUILT_IN: [&str; 5] = ["value", "footprint", "datasheet", "designator", "reference"];
-
 /// What the part shows for a built-in name: its value, footprint, datasheet
-/// and designator, as the converter writes them on the Symbol.
+/// and designator, as the converter writes them on the Symbol. These are
+/// the names Signex answers from the part itself, never from its fields
+/// (`signex_types::part_fields::part_field_text`), compared in any case.
 pub(crate) struct BuiltIn<'a> {
     pub value: &'a str,
     pub footprint: &'a str,
@@ -102,9 +100,7 @@ pub(crate) fn shown_texts(
             continue;
         };
         // Signex draws a built-in name from the part, not from the field.
-        if BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(key))
-            && built_in.text(key) != Some(kept.as_str())
-        {
+        if built_in.text(key).is_some_and(|own| own != kept.as_str()) {
             let why = "Signex shows the part's own text for that name";
             not_drawn(report, owner, &p.name, why);
             continue;
