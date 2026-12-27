@@ -748,7 +748,10 @@ mod tests {
     /// free filled shape stays an outline, and says so (#113).
     #[test]
     fn a_filled_shape_on_the_board_outline_layer_stays_an_outline() {
-        let mut board = PcbBoard::default();
+        // A converted board (PcbBoard has no Default), its own drawings
+        // cleared, so only the two shapes below are there.
+        let (mut board, _) = converted(&one_pad_board(Layer::TOP, 0.0));
+        board.graphics.clear();
         let mut report = Report::default();
         let world = vec![
             Point::new(0.0, 0.0),
