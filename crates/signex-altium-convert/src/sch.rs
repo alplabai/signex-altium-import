@@ -543,7 +543,21 @@ fn component(
     let turn = placement(comp.orientation, comp.mirrored);
     let (rotation, mirror_x, mirror_y) = turn;
     let field = |t: &Text| sheet_text::field(t, turn, frame, setup);
-    let field_texts = part_texts::shown_texts(comp, params, value_source, &fields, field, report);
+    let built_in = part_texts::BuiltIn {
+        value: &value,
+        footprint: &footprint,
+        datasheet: &datasheet,
+        designator: &designator,
+    };
+    let field_texts = part_texts::shown_texts(
+        comp,
+        params,
+        value_source,
+        &fields,
+        &built_in,
+        field,
+        report,
+    );
     Symbol {
         uuid: Uuid::new_v4(),
         lib_id,

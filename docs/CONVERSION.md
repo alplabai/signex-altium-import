@@ -101,17 +101,31 @@ once per library or sheet naming the symbols or parts
   takes the place, angle, size and justification a designator would take
   (see *Angle*), and its words are the field's value. Hidden parameters
   stay fields only. A sheet with no visible parameter writes no
-  `field_texts` and keeps its bytes. Reported per parameter:
-  - a visible parameter the part keeps no field for (a `Comment` that is the
-    value, a text that resolves to nothing) is not drawn
-    (`sch.parameter_not_drawn`);
+  `field_texts` and keeps its bytes. A text is drawn only where Signex
+  draws that parameter's own words; otherwise it is not drawn and reported
+  (`sch.parameter_not_drawn`, the message says why):
+  - its reference resolves to nothing;
+  - the part keeps no field of that name (a `Comment` that is the value);
+  - its name is one Signex answers from the part itself (`Value`,
+    `Footprint`, `Datasheet`, `Designator`, `Reference`, in any case) and
+    the part shows other words, such as a `Datasheet` while a `HelpURL`
+    gave the part its datasheet;
+  - the field of that name holds other words, as when two visible records
+    share a name (the one whose words the field keeps is drawn) or the
+    importer writes the field itself (`DesignItemId`);
+  - a text of that name is drawn already: Signex keeps one per name.
+  A name is matched in any case, and the text takes the field's stored
+  name (`COMMENT` shows the `Comment` field). Also reported:
   - `IsMirrored` is not carried: the text is drawn unmirrored
     (`sch.parameter_mirror_not_carried`).
   `NotAutoPosition` needs nothing: every imported text keeps the place the
   source gives it. The source's name-shown flag is not read: no record we
   hold carries a key for it (a scan of 937 visible parameter records found
   none), so `show_name` is always off and the value alone is drawn. The
-  record's keys are read in any case.
+  record's keys are read in any case. Known gap: a parameter text, like the
+  designator and the value, carries its font's size only, not its family,
+  bold or italic, and this is not reported yet. A text's id is fresh on
+  each import, as every sheet object's is.
 - *Angle.* The source turns text counter-clockwise on the sheet, whatever the
   turn of its part. Signex turns and mirrors a part's text with the part, so
   the angle and justification written for a field or a text in a symbol's
@@ -1423,7 +1437,7 @@ rule; a free pad names none.
 | `sch.comment_value_unset` | info | Placed parts whose `Comment` refers to `Value` and which have no Value of their own, the source's "no value yet"; the Comment counts as blank. One line per sheet naming them, the units of one part once (#100; detail `owners`, `owner` for one, `items` counting the units) |
 | `sch.value_from_comment` | approximated | A part's visible `Comment` differs from its hidden `Value` and became the value (detail `owner`, `value`, `hidden`) |
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
-| `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is not drawn: the part keeps no field of that name (detail `owner`, `parameter`) |
+| `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is not drawn: its reference resolves to nothing, the part keeps no field of that name, Signex shows other words for that name, or a text of that name is drawn already; the message says which (detail `owner`, `parameter`) |
 | `sch.parameter_mirror_not_carried` | approximated | A visible parameter marked mirrored is drawn unmirrored (#105; detail `owner`, `parameter`) |
 | `sch.additional_unreadable` | dropped | The stream that holds the sheet's harnesses is damaged; no harness imported |
 | `sch.harness_type_missing` | approximated | A harness object without a type imported as `HARNESS` |

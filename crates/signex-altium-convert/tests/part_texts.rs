@@ -66,29 +66,113 @@ fn part(parameters: Vec<Parameter>) -> (Symbol, Report) {
     (sheet.symbols[0].clone(), report)
 }
 
-/// In all 8 placements a parameter text is placed exactly as a designator
-/// with the same source text is: position, angle, size and justification.
+/// In all 8 placements a parameter text lands exactly where a designator
+/// carrying the parameter's own source text would. The parameter has its
+/// own place, angle and justification, unlike the part's designator, and the
+/// expected text comes from a second run that gives the designator those.
 #[test]
-fn a_parameter_text_is_placed_as_the_designator_in_all_eight_placements() {
+fn a_parameter_text_is_placed_from_its_own_source_text_in_all_eight_placements() {
+    let own = Text {
+        location: Pt::new(170.0, 230.0),
+        orientation: 2,
+        justification: Justification(6),
+        ..text("1%", false)
+    };
     for orientation in 0..4u8 {
         for mirrored in [false, true] {
-            let tolerance = parameter("Tolerance", "1%", false, false);
+            let tolerance = Parameter {
+                text: own.clone(),
+                ..parameter("Tolerance", "1%", false, false)
+            };
             let (sheet, report) = run(
                 vec![component(orientation, mirrored, vec![tolerance])],
                 Vec::new(),
             );
+            let mut alone = component(orientation, mirrored, Vec::new());
+            alone.designator = Some(own.clone());
+            let (expected, _) = run(vec![alone], Vec::new());
             let what = format!("{orientation} {mirrored}");
             let s = &sheet.symbols[0];
             assert_eq!(s.field_texts.len(), 1, "{what}");
             let shown = &s.field_texts[0];
             assert_eq!(shown.name, "Tolerance");
             assert!(!shown.show_name, "no name-shown flag is read");
-            assert_eq!(Some(&shown.text), s.ref_text.as_ref(), "{what}");
+            let want = expected.symbols[0].ref_text.as_ref();
+            assert_eq!(Some(&shown.text), want, "{what}");
+            let designator = s.ref_text.as_ref();
+            assert_ne!(Some(&shown.text), designator, "{what}: its own place");
             assert_eq!(s.fields["Tolerance"], "1%");
             let lines = parameter_codes(&report);
             assert!(lines.is_empty(), "{what}: {lines:?}");
         }
     }
+}
+
+/// Signex draws `Footprint`, `Datasheet`, `Designator` and `Value` from the
+/// part, not its fields: a visible one is drawn only when the part shows the
+/// same words, else reported.
+#[test]
+fn a_built_in_name_is_drawn_only_when_the_part_shows_the_same_words() {
+    let (s, report) = part(vec![
+        parameter("HelpURL", "http://help", true, false),
+        parameter("Datasheet", "http://sheet", false, false),
+        parameter("Footprint", "R0805", false, false),
+    ]);
+    assert!(s.field_texts.is_empty(), "{:?}", s.field_texts);
+    assert_eq!(
+        parameter_codes(&report),
+        ["sch.parameter_not_drawn", "sch.parameter_not_drawn"]
+    );
+
+    let (s, report) = part(vec![parameter("Datasheet", "http://sheet", false, false)]);
+    assert_eq!(s.datasheet, "http://sheet");
+    let names: Vec<&str> = s.field_texts.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Datasheet"]);
+    assert!(parameter_codes(&report).is_empty());
+}
+
+/// Signex keeps one text per name and never draws other words than the
+/// parameter's own: of two visible records of one name, the one whose words
+/// the field holds is drawn and the other reported; a visible DesignItemId
+/// the part overrides is reported.
+#[test]
+fn one_text_per_name_and_never_other_words() {
+    let (s, report) = part(vec![
+        parameter("Tolerance", "1%", false, false),
+        parameter("Tolerance", "5%", false, false),
+    ]);
+    assert_eq!(s.field_texts.len(), 1);
+    assert_eq!(s.field_texts[0].name, "Tolerance");
+    assert_eq!(parameter_codes(&report), ["sch.parameter_not_drawn"]);
+
+    let id = parameter("DesignItemId", "MINE", false, false);
+    let mut comp = component(0, false, vec![id]);
+    comp.design_item_id = "CMP-1".into();
+    let (sheet, report) = run(vec![comp], Vec::new());
+    assert!(sheet.symbols[0].field_texts.is_empty());
+    assert_eq!(parameter_codes(&report), ["sch.parameter_not_drawn"]);
+}
+
+/// A parameter whose reference resolves to nothing is not drawn and is
+/// reported.
+#[test]
+fn an_unresolved_reference_is_not_drawn_and_is_reported() {
+    let (s, report) = part(vec![parameter("Voltage", "=Missing", false, false)]);
+    assert!(s.field_texts.is_empty());
+    assert!(parameter_codes(&report).contains(&"sch.parameter_not_drawn"));
+}
+
+/// A key written in upper case finds the field, and the text takes the
+/// field's stored name.
+#[test]
+fn an_upper_case_comment_shows_the_comment_field() {
+    let (s, _) = part(vec![
+        parameter("Value", "10k", false, false),
+        parameter("COMMENT", "Precision", false, false),
+    ]);
+    assert_eq!(s.fields["Comment"], "Precision");
+    let names: Vec<&str> = s.field_texts.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Comment"]);
 }
 
 #[test]
