@@ -205,8 +205,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.mask_rule_unread", D),
     ("pcb.rules_unread", D),
     // Matched-length rules and the rule kinds not imported (#107).
-    ("pcb.rule_kind_not_imported", A),
-    ("pcb.length_rule_not_carried", A),
+    ("pcb.rule_kind_not_imported", D),
+    ("pcb.length_rule_not_carried", D),
     ("pcb.length_rule_flags", A),
     ("pcb.length_rule_net_shared", A),
     ("pcb.length_rule_renamed", I),

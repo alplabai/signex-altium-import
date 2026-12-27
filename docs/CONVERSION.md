@@ -787,6 +787,17 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Design rules said (#107).** A board's design rules other than the
+  solder mask and paste rules went unreported. Matched-length rules now
+  become length groups, and every rule kind the importer does not read
+  is reported once with its count (`pcb.rule_kind_not_imported`), as is
+  a matched-length rule that does not become a group
+  (`pcb.length_rule_not_carried`); both are *dropped*, since such a rule
+  does not arrive. A board with design rules therefore reports a dropped
+  item. The `library` command's exit status follows the worst item, but
+  it converts libraries, which hold no design rules; the single-file
+  command exits 0 whatever it reports, so the legacy `simple.PcbDoc` run
+  still exits 0, and its golden gains the 29 rule-kind lines.
 - **Parameter-set looks (#102).** Every parameter set was reported once
   ("parameter set imported as a directive without its flag's
   orientation, style, colour or label", `sch.directive_not_carried`),
@@ -1547,8 +1558,8 @@ rule; a free pad names none.
 | `pcb.mask_rule_tenting` | dropped | The board-wide solder mask rule tents the objects it covers. Pads that follow the rule take its tenting where it is the rule that covers them (#41; `pcb.rule_tenting_unused` where that is not known, `pcb.pad_tenting_lost` where a pad cannot hold it); other objects (vias, tracks) are not tented and keep their openings (detail `rule`) |
 | `pcb.mask_rule_unread` | dropped | The board-wide solder mask or paste rule has no value that reads or can be stored; the board's value for it is no expansion, and board pads in mode 1 take their saved values (`pcb.rule_cache_used`) (detail `rule`, `expansion`) |
 | `pcb.rules_unread` | dropped | The board's design rules do not read whole: the stream does not read, or ends in a record that does not; the rules not read are not imported, board pads in mode 1 take their saved mask and paste values (`pcb.rule_cache_used`), and the board still converts (detail `error`: the fault's text) |
-| `pcb.rule_kind_not_imported` | approximated | The board has design rules of a kind the importer does not read (all but the solder mask, paste and matched-length kinds); once per kind (#107; detail `kind`, `count`) |
-| `pcb.length_rule_not_carried` | approximated | A matched-length rule that does not become a length group: not enabled, scopes of another form than a pair class and `All`, a class the board does not have or one naming a pair it lacks, a class with no net, or a tolerance that does not read (#107; detail `rule`, `why`) |
+| `pcb.rule_kind_not_imported` | dropped | The board has design rules of a kind the importer does not read (all but the solder mask, paste and matched-length kinds); once per kind (#107; detail `kind`, `count`) |
+| `pcb.length_rule_not_carried` | dropped | A matched-length rule that does not become a length group: not enabled, scopes of another form than a pair class and `All`, a class the board does not have or one naming a pair it lacks, a class with no net, or a tolerance that does not read (#107; detail `rule`, `why`) |
 | `pcb.length_rule_flags` | approximated | A matched-length rule with `CHECK*` flags set `TRUE`: the group checks the skew over all its nets, and what the flags ask for is not modelled (#107; detail `rule`, `flags`) |
 | `pcb.length_rule_net_shared` | approximated | A net of a matched-length rule that an earlier rule's group holds, left out of this group: a net is in one group only (#107; detail `group`, `net`) |
 | `pcb.length_rule_renamed` | info | A matched-length rule whose name an earlier group has: its group takes a number (#107; detail `rule`, `group`) |
