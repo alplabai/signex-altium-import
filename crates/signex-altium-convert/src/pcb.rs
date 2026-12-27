@@ -568,7 +568,7 @@ fn convert_board(
     let mechanical = names.mechanical_rows(&board);
     board.layers.extend(mechanical);
     // Last: every pass above addresses a pad by its slot.
-    lift_free_pads(&mut board);
+    lift_free_pads(&mut board, report);
     Ok(board)
 }
 
@@ -860,6 +860,50 @@ pub(crate) mod tests {
                 .iter()
                 .all(|i| i.code != "pcb.free_pad_holder")
         );
+    }
+
+    /// The board with a free pad saves, and its free pad reads back with
+    /// its position, turn, layers, net and rule-following mask.
+    #[test]
+    fn a_board_with_a_free_pad_saves_and_reads_back() {
+        let board = convert(&free_pad_doc(), &mut Report::default()).expect("converts");
+        let want = board.free.pads[0].clone();
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let back = signex_types::format::SnxPcb::parse(&text)
+            .expect("reads back")
+            .board;
+        assert!(back.footprints.is_empty());
+        assert_eq!(back.free.pads.len(), 1);
+        let got = &back.free.pads[0];
+        assert!((got.position.x - want.position.x).abs() < 1e-6);
+        assert!((got.position.y - want.position.y).abs() < 1e-6);
+        assert!((got.rotation - want.rotation).abs() < 1e-9);
+        assert_eq!(got.layers, want.layers);
+        assert_eq!(got.net.as_ref().map(|n| n.number), Some(1));
+        assert_eq!(got.number, "F");
+        assert_eq!(got.shape, want.shape);
+        assert!(got.mask.is_rule());
+        assert_eq!(got.uuid, want.uuid);
+    }
+
+    /// A free pad kept in its holder (its own paste value) saves too.
+    #[test]
+    fn a_board_with_a_free_pad_kept_in_its_holder_saves() {
+        let mut doc = free_pad_doc();
+        doc.primitives.pads[0].paste_expansion = Some(-10.0);
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        assert!(board.free.pads.is_empty());
+        assert_eq!(board.footprints.len(), 1);
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let back = signex_types::format::SnxPcb::parse(&text)
+            .expect("reads back")
+            .board;
+        assert_eq!(back.footprints.len(), 1);
+        assert_eq!(back.footprints[0].pads[0].number, "F");
     }
 
     /// A component's pad stays in its footprint beside a free pad.
@@ -1344,7 +1388,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A free pad's openings are reported once.
+    /// A free pad's openings are reported once. Its own paste value has no
+    /// place on a free pad, so it stays in its own footprint, reported.
     #[test]
     fn a_free_pad_with_its_paste_removed_is_reported_once() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -1356,8 +1401,28 @@ pub(crate) mod tests {
         doc.primitives.pads.push(free);
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
-        assert_eq!(board.free.pads.len(), 1);
-        assert_eq!(board.free.pads[0].layers, ["TopCopper", "TopSolderMask"]);
+        assert!(board.free.pads.is_empty());
+        let holder = board
+            .footprints
+            .iter()
+            .find(|f| f.footprint_id == FREE_PAD_FOOTPRINT)
+            .expect("the free pad stays in its holder");
+        assert_eq!(holder.pads[0].layers, ["TopCopper", "TopSolderMask"]);
+        let kept: Vec<&crate::report::Item> = report
+            .items()
+            .iter()
+            .filter(|i| i.code == "pcb.free_pad_kept_in_holder")
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].detail["pad"], "F");
+        assert_eq!(
+            kept[0].detail["reasons"],
+            serde_json::json!(["its own mask or paste value has no place on a free pad"])
+        );
+        assert_eq!(
+            kept[0].message,
+            "free pad kept in its own footprint: its own mask or paste value has no place on a free pad"
+        );
         let removed: Vec<&crate::report::Item> = report
             .items()
             .iter()
@@ -1366,8 +1431,7 @@ pub(crate) mod tests {
         assert_eq!(removed.len(), 1);
         // The board's one line for its pads (#91) names the pad.
         assert_eq!(removed[0].detail["pads"], serde_json::json!(["F"]));
-        // Its holder's importer id (the holder is gone by now) is not
-        // shown, nor the board slot.
+        // Its holder's importer id is not shown, nor the board slot.
         assert!(
             removed[0].message.starts_with("pad F has no paste opening"),
             "{}",

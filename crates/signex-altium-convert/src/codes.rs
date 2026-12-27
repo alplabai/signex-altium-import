@@ -112,6 +112,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.part_link_channel", D),
     ("pcb.part_link_missing", D),
     ("sch.source_id_fallback", I),
+    ("pcb.free_pad_kept_in_holder", A),
     ("pcb.plane_split_line_dropped", D),
     ("pcb.copper_arc_flattened", A),
     ("pcb.plane_void_keepout", A),
