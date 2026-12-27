@@ -208,7 +208,14 @@ pub(super) fn report_stack(stack: &BoardStack, report: &mut Report) {
         ),
     }
     for note in &stack.notes {
-        report.warn("pcb.stack_note", note.clone());
+        // The description naming the rows in another order loses nothing:
+        // the rows are used (#116).
+        let code = if note == altium_format::pcb::CUSTOM_DATA_ORDER_NOTE {
+            "pcb.stack_description_order"
+        } else {
+            "pcb.stack_note"
+        };
+        report.warn(code, note.clone());
     }
     if let Some(why) = &stack.refused {
         report.warn_detail(

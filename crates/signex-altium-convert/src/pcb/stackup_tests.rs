@@ -421,3 +421,25 @@ fn a_via_on_byte_31_stays_on_mid_30_when_the_stack_holds_it() {
     let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
     assert!(codes.contains(&"pcb.via_span_ambiguous"), "{codes:?}");
 }
+
+/// #116: the embedded description naming the rows in another order loses
+/// nothing (the rows are used), so it is info; the other stack notes stay
+/// approximations.
+#[test]
+fn a_description_in_another_order_is_info() {
+    let stack = altium_format::pcb::BoardStack {
+        notes: vec![
+            apcb::CUSTOM_DATA_ORDER_NOTE.to_string(),
+            "the embedded stack description does not inflate; it is not read".to_string(),
+        ],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    report_stack(&stack, &mut report);
+    let of = |code: &str| report.items().iter().find(|i| i.code == code).unwrap();
+    let order = of("pcb.stack_description_order");
+    assert_eq!(order.message, apcb::CUSTOM_DATA_ORDER_NOTE);
+    assert_eq!(order.severity, crate::report::Severity::Info);
+    let other = of("pcb.stack_note");
+    assert_eq!(other.severity, crate::report::Severity::Approximated);
+}
