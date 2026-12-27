@@ -174,6 +174,9 @@ The sample sheet's logo is owned by its template link, record 1.
 
 - `Location` and `Corner`: two opposite corners of the box, in any order.
 - `KeepAspect`, `EmbedImage`, `IsSolid` (a border): `T`/`F`, absent false.
+- `LineWidth`: the border's width step, 0 (smallest) to 3, absent 0;
+  `Color`: the border's colour, `0x00BBGGRR`, absent 0 (black). Read for
+  a bordered image only (#108).
 - `FileName`: the original path; the image's name in reports.
 - `Orientation`: quarter turns, 0 to 3; `RotationAngle`: free degrees.
 - `EmbedImage=F` is a linked image: the file the path names is not read.

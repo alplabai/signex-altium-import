@@ -24,6 +24,7 @@ pub const CODES: &[(&str, Severity)] = &[
     // Schematic sheets.
     ("sch.rounded_rect_square", A),
     ("sch.bezier_polygon", A),
+    ("sch.image_border_style", A),
     ("sch.image_dropped", D),
     ("sch.image_linked", D),
     ("sch.image_preview", A),
