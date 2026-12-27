@@ -122,10 +122,21 @@ once per library or sheet naming the symbols or parts
   source gives it. The source's name-shown flag is not read: no record we
   hold carries a key for it (a scan of 937 visible parameter records found
   none), so `show_name` is always off and the value alone is drawn. The
-  record's keys are read in any case. Known gap: a parameter text, like the
-  designator and the value, carries its font's size only, not its family,
-  bold or italic, and this is not reported yet. A text's id is fresh on
-  each import, as every sheet object's is.
+  record's keys are read in any case. A text's id is fresh on each import,
+  as every sheet object's is.
+- *Fonts* (#106). The sheet header's font table gives each `FontID` its
+  size, family (`FontName<n>`), bold, italic, underline and rotation, and
+  `SystemFont` names the default font (in our sample, the font most texts
+  use). A designator, value, shown parameter text, net label, free text
+  and note carries its font's family as `font_family` when it differs from
+  the default font's family (case ignored); a default-family text writes
+  none, so a sheet whose texts all use it keeps its bytes. A sheet that
+  names no default font carries no family. Signex's sheet texts hold no
+  bold or italic, and a symbol body's text holds bold and italic but no
+  family; what a text cannot hold, and any underline or font rotation, is
+  reported per text (`sch.text_style_not_carried`, detail `kind`, `text`,
+  `font`, `lost`). Texts the converter writes at a fixed size (a text
+  frame, a port, a power port's name) do not read the font table.
 - *Angle.* The source turns text counter-clockwise on the sheet, whatever the
   turn of its part. Signex turns and mirrors a part's text with the part, so
   the angle and justification written for a field or a text in a symbol's
@@ -1439,6 +1450,7 @@ rule; a free pad names none.
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
 | `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is not drawn: its reference resolves to nothing, the part keeps no field of that name, Signex shows other words for that name, or a text of that name is drawn already; the message says which (detail `owner`, `parameter`) |
 | `sch.parameter_mirror_not_carried` | approximated | A visible parameter marked mirrored is drawn unmirrored (#105; detail `owner`, `parameter`) |
+| `sch.text_style_not_carried` | approximated | A text's font style Signex cannot hold: bold or italic on a sheet text, the family on a symbol body's text, underline, a font rotation (#106; detail `kind`, `text`, `font`, `lost`) |
 | `sch.additional_unreadable` | dropped | The stream that holds the sheet's harnesses is damaged; no harness imported |
 | `sch.harness_type_missing` | approximated | A harness object without a type imported as `HARNESS` |
 | `sch.harness_connector_split` | approximated | A connector with unevenly spaced entries imported as several on one harness (detail `harness`, `connectors`) |

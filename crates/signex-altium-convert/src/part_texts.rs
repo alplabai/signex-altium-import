@@ -65,8 +65,9 @@ fn not_drawn(report: &mut Report, owner: &str, parameter: &str, why: &str) {
 
 /// The shown texts of `comp`'s visible parameters. `drawn` is the text the
 /// value took, `fields` the part's fields as the converter keeps them,
-/// `built_in` what the part itself shows, and `field` places a source text
-/// as the designator's is placed.
+/// `built_in` what the part itself shows, `field` places a source text as
+/// the designator's is placed, and `style` reports what a drawn text's font
+/// loses (#106).
 pub(crate) fn shown_texts(
     comp: &Component,
     params: &Params,
@@ -74,6 +75,7 @@ pub(crate) fn shown_texts(
     fields: &HashMap<String, String>,
     built_in: &BuiltIn<'_>,
     field: impl Fn(&Text) -> TextProp,
+    style: impl Fn(&Text, &str, &mut Report),
     report: &mut Report,
 ) -> Vec<SymbolFieldText> {
     let owner = comp.designator.as_ref().map_or("", |d| d.text.as_str());
@@ -124,6 +126,7 @@ pub(crate) fn shown_texts(
                 serde_json::json!({ "owner": owner, "parameter": p.name }),
             );
         }
+        style(&p.text, &p.name, report);
         out.push(SymbolFieldText {
             // Sheet ids are fresh on each import, as for every sheet object.
             uuid: Uuid::new_v4(),

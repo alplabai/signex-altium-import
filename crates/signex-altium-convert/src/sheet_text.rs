@@ -93,7 +93,7 @@ pub(crate) fn flag(turns: u8) -> (f64, HAlign) {
 pub(crate) fn field(t: &Text, turn: Turn, frame: &Frame, setup: &SheetSetup) -> TextProp {
     let (rotation, justify_h, justify_v) = on_part(t, turn);
     TextProp {
-        font_family: None,
+        font_family: family(setup, t.font_id),
         position: frame.world(t.location),
         rotation,
         font_size: setup.font_size(t.font_id) * MM_PER_PT,
@@ -101,6 +101,62 @@ pub(crate) fn field(t: &Text, turn: Turn, frame: &Frame, setup: &SheetSetup) -> 
         justify_v,
         hidden: t.hidden,
     }
+}
+
+/// The family a text written in font `font_id` carries: `None` for the
+/// sheet's default family, so a default-font text keeps its bytes (#106).
+pub(crate) fn family(setup: &SheetSetup, font_id: i64) -> Option<String> {
+    setup.font_family(font_id).map(str::to_owned)
+}
+
+/// What a Signex text can hold of its source font besides the size.
+#[derive(Clone, Copy)]
+pub(crate) enum Holds {
+    /// A `TextProp`, a label or a note: the family, not bold or italic.
+    Family,
+    /// A symbol body's text: bold and italic, not the family.
+    BoldItalic,
+}
+
+/// Report, for one text, the style of its font that Signex cannot hold:
+/// bold, italic or the family (per `holds`), underline, and a font
+/// rotation. `kind` names the text (`designator`, `net label`), `words` is
+/// what it says.
+pub(crate) fn report_style(
+    setup: &SheetSetup,
+    font_id: i64,
+    holds: Holds,
+    (kind, words): (&str, &str),
+    report: &mut crate::report::Report,
+) {
+    let Some(font) = setup.font(font_id) else {
+        return;
+    };
+    let mut lost = Vec::new();
+    match holds {
+        Holds::Family => {
+            lost.extend(font.bold.then_some("bold"));
+            lost.extend(font.italic.then_some("italic"));
+        }
+        Holds::BoldItalic => {
+            lost.extend(setup.font_family(font_id).map(|_| "family"));
+        }
+    }
+    lost.extend(font.underline.then_some("underline"));
+    lost.extend((font.rotation != 0).then_some("rotation"));
+    if lost.is_empty() {
+        return;
+    }
+    report.warn_detail(
+        "sch.text_style_not_carried",
+        format!("text style not carried: {}", lost.join(", ")),
+        serde_json::json!({
+            "kind": kind,
+            "text": words,
+            "font": font.family,
+            "lost": lost,
+        }),
+    );
 }
 
 #[cfg(test)]

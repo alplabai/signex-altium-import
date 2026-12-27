@@ -158,13 +158,23 @@ pub(super) fn lib_graphic(
         Shape::Label(t) => {
             let turn = placement(place.quarter_turns, place.mirrored);
             let (rotation, h, v) = sheet_text::on_part(t, turn);
+            // A body text holds bold and italic, not the family (#106).
+            let holds = sheet_text::Holds::BoldItalic;
+            sheet_text::report_style(
+                setup,
+                t.font_id,
+                holds,
+                ("symbol text", t.text.as_str()),
+                report,
+            );
+            let font = setup.font(t.font_id);
             Graphic::Text {
                 text: t.text.clone(),
                 position: l(t.location),
                 rotation,
                 font_size: setup.font_size(t.font_id) * MM_PER_PT,
-                bold: false,
-                italic: false,
+                bold: font.is_some_and(|f| f.bold),
+                italic: font.is_some_and(|f| f.italic),
                 justify_h: h,
                 justify_v: v,
             }

@@ -186,6 +186,9 @@ fn convert_sheet(
         sheet
             .labels
             .push(label(nl, LabelType::Net, "", &frame, &doc.setup));
+        let what = ("net label", nl.text.as_str());
+        let holds = sheet_text::Holds::Family;
+        sheet_text::report_style(&doc.setup, nl.font_id, holds, what, report);
     }
     for pp in doc.power_ports.iter().filter(|p| p.cross_sheet) {
         let (rotation, justify) = sheet_text::flag(pp.orientation);
@@ -543,6 +546,19 @@ fn component(
     let turn = placement(comp.orientation, comp.mirrored);
     let (rotation, mirror_x, mirror_y) = turn;
     let field = |t: &Text| sheet_text::field(t, turn, frame, setup);
+    // What a shown part text's font loses in Signex, per text (#106).
+    let style = |t: &Text, kind: &str, words: &str, report: &mut Report| {
+        if !t.hidden {
+            let holds = sheet_text::Holds::Family;
+            sheet_text::report_style(setup, t.font_id, holds, (kind, words), report);
+        }
+    };
+    if let Some(d) = comp.designator.as_ref() {
+        style(d, "designator", &designator, report);
+    }
+    if let Some(v) = value_source {
+        style(v, "value", &value, report);
+    }
     let built_in = part_texts::BuiltIn {
         value: &value,
         footprint: &footprint,
@@ -556,6 +572,7 @@ fn component(
         &fields,
         &built_in,
         field,
+        |t, name, report| style(t, "parameter", name, report),
         report,
     );
     Symbol {
@@ -761,7 +778,7 @@ fn label(
 ) -> Label {
     let (rotation, h, v) = sheet_text::free(t);
     Label {
-        font_family: None,
+        font_family: sheet_text::family(setup, t.font_id),
         locked: false,
         uuid: Uuid::new_v4(),
         text: overline::name(&t.text),

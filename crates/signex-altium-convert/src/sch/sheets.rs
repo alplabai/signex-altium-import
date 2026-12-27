@@ -213,8 +213,10 @@ pub(super) fn sheet_shape(
         }
         Shape::Label(t) => {
             let (rotation, h, v) = sheet_text::free(t);
+            let holds = sheet_text::Holds::Family;
+            sheet_text::report_style(setup, t.font_id, holds, ("text", t.text.as_str()), report);
             sheet.text_notes.push(TextNote {
-                font_family: None,
+                font_family: sheet_text::family(setup, t.font_id),
                 locked: false,
                 uuid: id(),
                 text: t.text.clone(),
