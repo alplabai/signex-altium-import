@@ -594,8 +594,32 @@ They have no form a board places today:
   octagon" above), with what the board cannot hold reported.
 - Hatched pours become solid.
 
+**Matched-length rules** (#107). Each `MatchedLengths` rule becomes a
+length-matching group of the board (`BoardOptions::length_groups`,
+signex #4365), named after the rule (a name an earlier group has takes a
+number, `pcb.length_rule_renamed`, info). Its first scope must be
+`InDifferentialPairClass('<class>')` (the function name in any case) and
+its second `All`: the members are the positive then negative net of each
+differential pair the class lists (`DifferentialPairs6/Data`, every pair
+for the built-in all-pairs class), in the class's order. Its `TOLERANCE`
+becomes the group's skew: the longest and shortest routed member may be
+that far apart. A rule checks no target length, but a Signex group always
+has a band, so the group's target and tolerance are both 500 mm
+(`SKEW_ONLY_BAND_MM`): a band from 0 to 1 m that no routed net leaves, so
+only the skew is checked. A net is in one group only: a later rule's net
+that an earlier group holds is left out (`pcb.length_rule_net_shared`).
+What the rule's `CHECKDIFFPAIRVSDIFFPAIR`, `CHECKNETSINDIFFPAIR`,
+`CHECKOTHERS` and `CHECKXSIGNALS` flags ask for is not known from our
+files: the group checks the skew over all its nets, and each flag that is
+`TRUE` is reported per rule (`pcb.length_rule_flags`). A rule that is not
+enabled, whose scopes are another form, whose class is not a pair class
+the board has or names a pair it lacks, or whose tolerance does not read
+is not imported, with why (`pcb.length_rule_not_carried`).
+
 **Not imported:** 3D bodies, dimensions of the kinds Signex does not hold (row "Dimension" above), board cutouts outside a footprint,
-design rules and classes. Recheck clearances in Signex before you send a board out.
+design rules other than the solder mask, paste and matched-length ones
+(each kind reported once with its count, `pcb.rule_kind_not_imported`),
+and classes. Recheck clearances in Signex before you send a board out.
 
 ## Output
 
@@ -1523,6 +1547,11 @@ rule; a free pad names none.
 | `pcb.mask_rule_tenting` | dropped | The board-wide solder mask rule tents the objects it covers. Pads that follow the rule take its tenting where it is the rule that covers them (#41; `pcb.rule_tenting_unused` where that is not known, `pcb.pad_tenting_lost` where a pad cannot hold it); other objects (vias, tracks) are not tented and keep their openings (detail `rule`) |
 | `pcb.mask_rule_unread` | dropped | The board-wide solder mask or paste rule has no value that reads or can be stored; the board's value for it is no expansion, and board pads in mode 1 take their saved values (`pcb.rule_cache_used`) (detail `rule`, `expansion`) |
 | `pcb.rules_unread` | dropped | The board's design rules do not read whole: the stream does not read, or ends in a record that does not; the rules not read are not imported, board pads in mode 1 take their saved mask and paste values (`pcb.rule_cache_used`), and the board still converts (detail `error`: the fault's text) |
+| `pcb.rule_kind_not_imported` | approximated | The board has design rules of a kind the importer does not read (all but the solder mask, paste and matched-length kinds); once per kind (#107; detail `kind`, `count`) |
+| `pcb.length_rule_not_carried` | approximated | A matched-length rule that does not become a length group: not enabled, scopes of another form than a pair class and `All`, a class the board does not have or one naming a pair it lacks, a class with no net, or a tolerance that does not read (#107; detail `rule`, `why`) |
+| `pcb.length_rule_flags` | approximated | A matched-length rule with `CHECK*` flags set `TRUE`: the group checks the skew over all its nets, and what the flags ask for is not modelled (#107; detail `rule`, `flags`) |
+| `pcb.length_rule_net_shared` | approximated | A net of a matched-length rule that an earlier rule's group holds, left out of this group: a net is in one group only (#107; detail `group`, `net`) |
+| `pcb.length_rule_renamed` | info | A matched-length rule whose name an earlier group has: its group takes a number (#107; detail `rule`, `group`) |
 | `pcb.opening_fill_outline` | dropped | A fill on a mask or paste layer outside a footprint is drawn as an outline (detail `layer`) |
 | `pcb.board_fill_outline` | dropped | A fill on another non-copper layer outside a footprint is drawn as an outline (detail `layer`) |
 | `pcb.overline_names_joined` | approximated | Two board net names written as one overlined name (`N\`, `N\\`), so Signex joins nets the source keeps apart (#30; detail `written`, `names`) |
