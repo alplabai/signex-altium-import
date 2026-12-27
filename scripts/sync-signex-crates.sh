@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Re-vendor signex-expr, signex-types, signex-sketch and signex-library from a checkout
-# of alplabai/signex:
+# Re-vendor signex-expr, signex-types, signex-sketch and signex-library, with
+# signex-library's own dependencies (pcb-geom, signex-drc, signex-bom,
+# signex-i18n-ids, signex-3d-model-importer), from a checkout of
+# alplabai/signex:
 #
 #   scripts/sync-signex-crates.sh ../signex
 #
@@ -17,12 +19,16 @@ SRC="${1:?usage: $0 <path-to-signex-checkout>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 test -f "$SRC/crates/signex-types/Cargo.toml" || { echo "not a signex checkout: $SRC" >&2; exit 1; }
 COMMIT="$(git -C "$SRC" rev-parse HEAD)"
-for crate in signex-expr signex-types signex-sketch signex-library; do
+# signex-library's own non-optional dependencies (its 3D model reader, the
+# DRC body models and their geometry, the BOM books, the message ids),
+# vendored and trimmed like it.
+LIBRARY_DEPS="pcb-geom signex-drc signex-bom signex-i18n-ids signex-3d-model-importer"
+for crate in signex-expr signex-types signex-sketch signex-library $LIBRARY_DEPS; do
   rm -rf "$ROOT/crates/$crate"
   cp -r "$SRC/crates/$crate" "$ROOT/crates/$crate"
   echo "$COMMIT" > "$ROOT/crates/$crate/UPSTREAM_COMMIT"
 done
-for crate in signex-expr signex-sketch signex-library; do
+for crate in signex-expr signex-sketch signex-library $LIBRARY_DEPS; do
   rm -rf "$ROOT/crates/$crate/tests" "$ROOT/crates/$crate/benches" "$ROOT/crates/$crate/examples"
   python3 "$ROOT/scripts/trim_manifest.py" "$ROOT/crates/$crate/Cargo.toml"
 done
@@ -30,7 +36,7 @@ done
 # would warn about them under -D warnings. Upstream lints them in full; here
 # the two lints are allowed inside the trimmed crates only (a [lints] table
 # would be overridden by the workspace one).
-for crate in signex-expr signex-sketch signex-library; do
+for crate in signex-expr signex-sketch signex-library $LIBRARY_DEPS; do
   lib="$ROOT/crates/$crate/src/lib.rs"
   { printf '%s\n' '// Added by scripts/sync-signex-crates.sh: trim_manifest.py drops the optional' \
       '// adapters, which leaves some imports and items without users.' \
@@ -42,4 +48,4 @@ done
 ASSET=crates/signex-app/assets/sample-project/linear-regulator.snxsch
 mkdir -p "$ROOT/$(dirname "$ASSET")"
 cp "$SRC/$ASSET" "$ROOT/$ASSET"
-echo "vendored signex-expr, signex-types, signex-sketch, signex-library @ $COMMIT"
+echo "vendored signex-expr, signex-types, signex-sketch, signex-library, $LIBRARY_DEPS @ $COMMIT"

@@ -8,6 +8,11 @@ members = [
     "crates/signex-types",
     "crates/signex-sketch",
     "crates/signex-library",
+    "crates/pcb-geom",
+    "crates/signex-drc",
+    "crates/signex-bom",
+    "crates/signex-i18n-ids",
+    "crates/signex-3d-model-importer",
 ]
 
 [workspace.package]
@@ -42,6 +47,12 @@ signex-expr = { path = "crates/signex-expr" }
 signex-types = { path = "crates/signex-types" }
 signex-sketch = { path = "crates/signex-sketch" }
 signex-library = { path = "crates/signex-library" }
+# signex-library's own dependencies, vendored with it.
+pcb-geom = { path = "crates/pcb-geom" }
+signex-drc = { path = "crates/signex-drc" }
+signex-bom = { path = "crates/signex-bom" }
+signex-i18n-ids = { path = "crates/signex-i18n-ids" }
+signex-3d-model-importer = { path = "crates/signex-3d-model-importer" }
 altium-format = { path = "crates/altium-format" }
 signex-altium-convert = { path = "crates/signex-altium-convert" }
 
