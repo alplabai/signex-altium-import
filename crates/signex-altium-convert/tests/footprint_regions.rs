@@ -1336,8 +1336,13 @@ fn drawn_on<'a>(fp: &'a Footprint, layer: &str) -> Vec<&'a FpGraphic> {
         .collect()
 }
 
+/// The items of `code` about the edited footprint: the whole sample
+/// library is converted, and its other footprints report their own
+/// courtyard lines (CAPC1608X09L draws two).
 fn items_of<'a>(report: &'a Report, code: &str) -> Vec<&'a signex_altium_convert::report::Item> {
-    report.items().iter().filter(|i| i.code == code).collect()
+    (report.items().iter())
+        .filter(|i| i.code == code && i.detail["footprint"] == "Four pads")
+        .collect()
 }
 
 #[test]
@@ -1422,7 +1427,6 @@ fn courtyard_arcs_with_every_chord_left_over_stay_arcs() {
             start: 0.0,
             end,
             width: 8.0,
-            ..Default::default()
         };
         // A pin-1 circle, and a quarter arc that closes nothing.
         f.primitives.arcs.push(arc(Pt::new(3000.0, 0.0), 360.0));
