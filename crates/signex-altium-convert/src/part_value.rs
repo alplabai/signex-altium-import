@@ -77,7 +77,7 @@ fn find<'a>(comp: &'a Component, name: &str) -> Option<&'a Parameter> {
         .find(|p| p.name.eq_ignore_ascii_case(name))
 }
 
-fn is_blank(text: &str) -> bool {
+pub(crate) fn is_blank(text: &str) -> bool {
     text.is_empty() || text == "*"
 }
 
@@ -240,29 +240,4 @@ pub(crate) fn keep_source_value(fields: &mut HashMap<String, String>, value: Str
         }
     }
     fields.insert(name, value);
-}
-
-/// Signex draws no field but the designator and the value. Report the other
-/// texts the source shows on the part; `drawn` is the one the value took.
-pub(crate) fn report_undrawn(
-    comp: &Component,
-    params: &Params,
-    drawn: Option<&Text>,
-    report: &mut Report,
-) {
-    for p in &comp.parameters {
-        let text = params
-            .find(&p.text.text, Some(comp))
-            .unwrap_or(&p.text.text);
-        let is_drawn = drawn.is_some_and(|d| std::ptr::eq(d, &p.text));
-        if p.text.hidden || is_drawn || is_blank(text) {
-            continue;
-        }
-        let owner = comp.designator.as_ref().map_or("", |d| d.text.as_str());
-        report.warn_detail(
-            "sch.parameter_not_drawn",
-            "visible parameter kept as a field, not drawn: Signex shows only the designator and the value of a part",
-            serde_json::json!({ "owner": owner, "parameter": p.name }),
-        );
-    }
 }
