@@ -261,7 +261,8 @@ fn every_sheet_text_reports_what_its_font_loses() {
 #[test]
 fn a_fixed_size_text_reports_another_font_size() {
     let mut doc = every_text(2);
-    doc.setup.fonts.get_mut(&2).unwrap().size = 10.0;
+    // 8 pt, not the fixed 10 pt (`fixed_pt`).
+    doc.setup.fonts.get_mut(&2).unwrap().size = 8.0;
     doc.sheet_symbols = vec![SheetSymbol {
         name: "Power".into(),
         file_name: "Power.SchDoc".into(),
