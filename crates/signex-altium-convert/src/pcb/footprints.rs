@@ -128,7 +128,8 @@ pub(super) fn free_pad_holder(pad: &apcb::Pad, frame: &Frame) -> Footprint {
 
 const OWN_MASK: &str = "its own mask or paste value has no place on a free pad";
 const OWN_THERMAL: &str = "its own thermal relief values have no place on a free pad";
-const BAD_SHAPE: &str = "its shape cannot be saved on a free pad";
+const BAD_SHAPE: &str =
+    "its shape cannot be saved, on a free pad or in a footprint: the board does not save";
 const HOLDS_DRAWINGS: &str = "its holder footprint holds drawings or cutouts";
 
 /// Why a free pad (`[free.pads]`) cannot hold `pad`: it has no key for a

@@ -773,10 +773,11 @@ requires parameters the part lacks, one `info` item lists them
   the file. The importer's own checks (a track end on a pad) count free
   pads where they sit. Exception: a `[free]` pad has no key for a pad's
   own mask or paste value or thermal values, and a board holding one
-  would not save, so a free pad with such a value (or a shape the format
-  cannot save) stays in its own footprint, reported once
-  (`pcb.free_pad_kept_in_holder`, approximated; detail `pad` and
-  `reasons`).
+  would not save, so a free pad with such a value stays in its own
+  footprint, reported once (`pcb.free_pad_kept_in_holder`, approximated;
+  detail `pad` and `reasons`). A pad whose shape the format cannot save
+  is kept there too and its reason says so, but the board still does
+  not save: a footprint pad of that shape is refused the same way.
 
 - **Parameter-set looks (#102).** Every parameter set was reported once
   ("parameter set imported as a directive without its flag's
@@ -1476,7 +1477,7 @@ rule; a free pad names none.
 | `pcb.part_link_channel` | dropped | Footprints in a repeated channel not linked because Signex cannot tell the channel apart: a repeat form only one side reads, or two repeats of one name placing one sheet (#94; detail `footprints`) |
 | `pcb.part_link_missing` | dropped | Footprints not linked: never synced, no part has their keys, or the sheets are too many or too deep to match by own id or designator (#94; detail `footprints`) |
 | `sch.source_id_fallback` | info | Symbols or child sheets with no source id of their own, or a repeated one, take their id from their place in the file; once per sheet and kind (detail `kind`, `count`) |
-| `pcb.free_pad_kept_in_holder` | approximated | Free pad kept in its own footprint: it has its own mask, paste or thermal value, or a shape a free pad cannot save (detail `pad`, `reasons`) |
+| `pcb.free_pad_kept_in_holder` | approximated | Free pad kept in its own footprint: it has its own mask, paste or thermal value (detail `pad`, `reasons`). A shape the format cannot save is named among the reasons too, but such a board does not save either way |
 | `pcb.plane_split_line_dropped` | dropped | Plane split line not imported |
 | `pcb.copper_arc_flattened` | approximated | Copper arc that cannot be a board arc imported as straight track segments (#76; detail `reason`: `zero_radius`, `zero_sweep` or `unmapped_layer`) |
 | `pcb.plane_void_keepout` | approximated | A plane void (fill or region on an internal plane) or a footprint cutout grown by the plane's pullback could not be a hole in the plane's pour, and is a keepout zone on the plane (detail `layer`, `kind`: `void` or `cutout`; each kind has its own message). The hole goes in the plane's own pour, never in a polygon pour on the plane layer. |
