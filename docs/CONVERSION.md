@@ -382,9 +382,8 @@ order and names.
   `snxfpt/1.7`. A region or fill there is a filled polygon. Courtyard
   lines, arcs, regions and fills outside the courtyard outline are kept
   the same way, on their courtyard layer (#114; see "Courtyard" above).
-  (A region or
-  fill on solder mask or paste is a paste window or mask opening: see
-  "Footprint regions and fills".)
+  (A region or fill on solder mask or paste is a paste window or mask
+  opening: see "Footprint regions and fills".)
 - **Not imported, with its own code:** graphics, regions and fills on a
   layer Signex does not know (a mechanical layer past 16, read as
   `Unmapped<n>`: "no such layer") or on the board outline or its margin
@@ -1464,9 +1463,9 @@ rule; a free pad names none.
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
 | `footprint.pad_paste_removed` | approximated | Pads whose own paste expansion takes their paste opening away; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away, once per pad with no face, a drilled one included; for a mask measured from the hole (#47), the disk of no size, with the file's value (detail `pad`, `expansion_mm`; `disk_mm`, `from_hole` then) |
-| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them (#114; detail `footprint`, `segments`) |
+| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them (#114; detail `footprint`, `segments`, `search_stopped`: the search for further outlines ran out of its work budget, see `footprint.courtyard_open_bbox`) |
 | `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it (#114; detail `footprint`, `outline`, `corners`) |
-| `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal |
+| `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal. All the loop searches of one footprint (the outline's and each further outline's) share the 200 000 000-step budget of the footprint checks, a search counted as its lines cubed; when it is spent no further closed outline is looked for and the lines left are drawings, said by `search_stopped` on `footprint.courtyard_lines_drawn` |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline, each corner cut by a quarter of its shorter side (the cut is not read from the file) |
 | `footprint.pad_paste_margin_board_rule` | approximated | Pads whose own paste expansion is written as their paste margin, but a board uses its own paste rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
 | `footprint.pad_mask_margin_board_rule` | approximated | Pads whose own solder mask expansion is written as their mask margin, but a board uses its own mask rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |

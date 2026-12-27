@@ -12,8 +12,17 @@ type Seg = ([f64; 2], [f64; 2]);
 /// Courtyard lines (tracks, arc chords, and the edges of courtyard regions
 /// and fills) past which the loop search is not run and the courtyard is
 /// their bounding box, reported: the search grows with the cube of the
-/// lines, so this keeps it near 1e8 steps.
+/// lines, so one search stays near 1e8 steps.
 pub(super) const MAX_COURTYARD_SEGMENTS: usize = 500;
+
+/// The steps a loop search over `lines` courtyard lines is counted as
+/// (the cube). Every search of a footprint, the first included, takes
+/// them off one budget, `super::MAX_WORK`; once it is spent no further
+/// loop is searched for and the lines left are loose (reported in
+/// `search_stopped`).
+fn search_steps(lines: usize) -> u128 {
+    (lines as u128).pow(3)
+}
 
 /// Where one courtyard line came from: its layer and stroke width, and the
 /// arc, region or fill it is an edge or chord of.
@@ -114,10 +123,12 @@ impl Courtyard {
             return;
         }
         let all: Vec<usize> = (0..self.segs.len()).collect();
-        match self.take_loop(&all) {
+        // One budget for every loop search of the footprint.
+        let mut work = super::MAX_WORK;
+        match self.take_loop(&all, &mut work) {
             Some((points, rest)) => {
                 fp.courtyard = Polygon::new(points);
-                self.keep_as_drawings(&rest, fp, names, report);
+                self.keep_as_drawings(&rest, &mut work, fp, names, report);
             }
             None => self.open_bounding_box(fp, report),
         }
@@ -142,11 +153,13 @@ impl Courtyard {
 
     /// The largest closed loop of the lines `among` (indices), and the
     /// lines of `among` that are not its edges. `None` when none closes,
-    /// or `among` is past the search limit.
-    fn take_loop(&self, among: &[usize]) -> Option<(Vec<[f64; 2]>, Vec<usize>)> {
-        if among.len() > MAX_COURTYARD_SEGMENTS {
+    /// or `among` is past the search limit or the `work` left; a search
+    /// that runs takes its steps off `work`.
+    fn take_loop(&self, among: &[usize], work: &mut u128) -> Option<(Vec<[f64; 2]>, Vec<usize>)> {
+        if among.len() > MAX_COURTYARD_SEGMENTS || search_steps(among.len()) > *work {
             return None;
         }
+        *work -= search_steps(among.len());
         let segs: Vec<Seg> = among.iter().map(|&i| self.segs[i]).collect();
         let points = chain(&segs)?;
         let left = left_of_outline(&segs, &points);
@@ -160,12 +173,13 @@ impl Courtyard {
     fn keep_as_drawings(
         &self,
         rest: &[usize],
+        work: &mut u128,
         fp: &mut Footprint,
         names: &LayerNames,
         report: &mut Report,
     ) {
         let drawn = self.drawable(rest, names, report);
-        let (corners, loose) = self.further_outlines(&drawn);
+        let (corners, loose, stopped) = self.further_outlines(&drawn, work);
         let units = self.units(&drawn);
         for &unit in &units {
             if let Some((layer, g)) = self.graphic(unit)
@@ -178,18 +192,20 @@ impl Courtyard {
             .iter()
             .filter(|&&unit| self.is_loose(unit, &loose))
             .count();
-        report_kept(&fp.name, &corners, lines, report);
+        report_kept(&fp.name, &corners, lines, stopped, report);
     }
 
     /// The closed loops among the lines `drawn`, taken until none closes:
     /// the corner count of each further outline, and the lines that are in
     /// none. A loop made of one circle alone is no outline: its lines stay
-    /// with the loose ones, counted as a drawing.
-    fn further_outlines(&self, drawn: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    /// with the loose ones, counted as a drawing. The searches take their
+    /// steps off `work`; when it is spent the rest stay loose and the last
+    /// value says so.
+    fn further_outlines(&self, drawn: &[usize], work: &mut u128) -> (Vec<usize>, Vec<usize>, bool) {
         let mut corners: Vec<usize> = Vec::new();
         let mut round: Vec<usize> = Vec::new();
         let mut rest = drawn.to_vec();
-        while let Some((points, left)) = self.take_loop(&rest) {
+        while let Some((points, left)) = self.take_loop(&rest, work) {
             let members: Vec<usize> = (rest.iter().copied())
                 .filter(|i| !left.contains(i))
                 .collect();
@@ -200,8 +216,13 @@ impl Courtyard {
             }
             rest = left;
         }
+        // A loop may still close in what is left, but it is not searched
+        // for: a loop needs 3 lines.
+        let stopped = rest.len() >= 3
+            && rest.len() <= MAX_COURTYARD_SEGMENTS
+            && search_steps(rest.len()) > *work;
         rest.extend(round);
-        (corners, rest)
+        (corners, rest, stopped)
     }
 
     /// Whether every line of `members` is a chord of the same circle.
@@ -302,7 +323,13 @@ impl Courtyard {
 
 /// Say what was kept: each closed outline besides the footprint's own
 /// (`corners` each), and `lines` loose lines or arcs.
-fn report_kept(footprint: &str, corners: &[usize], lines: usize, report: &mut Report) {
+fn report_kept(
+    footprint: &str,
+    corners: &[usize],
+    lines: usize,
+    stopped: bool,
+    report: &mut Report,
+) {
     for (n, corners) in corners.iter().enumerate() {
         report.warn_detail(
             "footprint.courtyard_second_outline",
@@ -311,12 +338,17 @@ fn report_kept(footprint: &str, corners: &[usize], lines: usize, report: &mut Re
         );
     }
     if lines > 0 {
+        let stop = if stopped {
+            "; the search for further closed outlines stopped at the work budget"
+        } else {
+            ""
+        };
         report.warn_detail(
             "footprint.courtyard_lines_drawn",
             format!(
-                "{lines} courtyard line(s) or arc(s) outside the closed outline kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them"
+                "{lines} courtyard line(s) or arc(s) outside the closed outline kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them{stop}"
             ),
-            serde_json::json!({ "footprint": footprint, "segments": lines }),
+            serde_json::json!({ "footprint": footprint, "segments": lines, "search_stopped": stopped }),
         );
     }
 }
@@ -468,13 +500,13 @@ mod tests {
             }
         }
         cy.add_line(Layer(71), 0.1, ([1.0, 2.0], [3.0, 2.0]));
-        let (outline, rest) = cy.take_loop(&all(&cy)).expect("the largest");
+        let (outline, rest) = cy.take_loop(&all(&cy), &mut big()).expect("the largest");
         assert_eq!((outline.len(), rest.len()), (4, 9));
-        let (second, rest) = cy.take_loop(&rest).expect("the next");
+        let (second, rest) = cy.take_loop(&rest, &mut big()).expect("the next");
         assert_eq!((second.len(), rest.len()), (4, 5));
-        let (third, rest) = cy.take_loop(&rest).expect("the last");
+        let (third, rest) = cy.take_loop(&rest, &mut big()).expect("the last");
         assert_eq!((third.len(), rest.len()), (4, 1));
-        assert!(cy.take_loop(&rest).is_none());
+        assert!(cy.take_loop(&rest, &mut big()).is_none());
     }
 
     #[test]
@@ -485,7 +517,7 @@ mod tests {
         }
         let corners = [[10.0, 10.0], [11.0, 10.0], [11.0, 11.0], [10.0, 11.0]];
         cy.add_polygon(Layer(71), 0.0, &corners);
-        let (_, rest) = cy.take_loop(&all(&cy)).expect("the square");
+        let (_, rest) = cy.take_loop(&all(&cy), &mut big()).expect("the square");
         assert_eq!(cy.units(&rest), [Unit::Whole(0)]);
         let (_, g) = cy.graphic(Unit::Whole(0)).expect("a graphic");
         assert!(g.filled);
@@ -516,8 +548,8 @@ mod tests {
         // With a chord in the outline the others stay lines.
         assert_eq!(cy.units(&[1, 2]), [Unit::Line(1), Unit::Line(2)]);
         // A circle alone is no further outline: its lines stay loose.
-        let (corners, loose) = cy.further_outlines(&[0, 1, 2]);
-        assert!(corners.is_empty());
+        let (corners, loose, stopped) = cy.further_outlines(&[0, 1, 2], &mut big());
+        assert!(corners.is_empty() && !stopped);
         assert_eq!(loose.len(), 3);
     }
 
@@ -534,8 +566,35 @@ mod tests {
         let lower = vec![([-1.0, 0.0], [0.0, -1.0]), ([0.0, -1.0], [1.0, 0.0])];
         cy.add_arc(Layer(71), 0.2, half(0.0, 180.0), upper);
         cy.add_arc(Layer(71), 0.2, half(180.0, 360.0), lower);
-        let (corners, loose) = cy.further_outlines(&[0, 1, 2, 3]);
+        let (corners, loose, _) = cy.further_outlines(&[0, 1, 2, 3], &mut big());
         assert_eq!(corners, [4]);
         assert!(loose.is_empty());
+    }
+
+    #[test]
+    fn a_spent_work_budget_stops_the_search_and_leaves_the_rest_loose() {
+        // 100 separate triangles, the last the largest.
+        let mut cy = Courtyard::default();
+        for i in 0..100 {
+            let (o, s) = (10.0 * f64::from(i), 1.0 + 0.001 * f64::from(i));
+            cy.add_line(Layer(71), 0.1, ([o, 0.0], [o + s, 0.0]));
+            cy.add_line(Layer(71), 0.1, ([o + s, 0.0], [o, s]));
+            cy.add_line(Layer(71), 0.1, ([o, s], [o, 0.0]));
+        }
+        // Enough for the first search (300 lines) and not for a second.
+        let mut work = search_steps(300) + search_steps(297) - 1;
+        let (outline, rest) = cy.take_loop(&all(&cy), &mut work).expect("a triangle");
+        assert_eq!((outline.len(), rest.len()), (3, 297));
+        let (corners, loose, stopped) = cy.further_outlines(&rest, &mut work);
+        assert!(stopped);
+        assert!(corners.is_empty());
+        assert_eq!(loose.len(), 297);
+        // With the work to spare every triangle is found.
+        let (corners, loose, stopped) = cy.further_outlines(&rest, &mut big());
+        assert_eq!((corners.len(), loose.len(), stopped), (99, 0, false));
+    }
+
+    fn big() -> u128 {
+        u128::MAX
     }
 }
