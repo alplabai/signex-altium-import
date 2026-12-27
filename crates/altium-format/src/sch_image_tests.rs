@@ -88,6 +88,14 @@ fn the_record_reads_its_corners_and_switches() {
     // Absent switches are off; a linked image has no row to look up.
     let linked = image("|RECORD=30|FileName=x.png|");
     assert!(!linked.embedded && !linked.keep_aspect && !linked.border);
+    assert_eq!((linked.border_width, linked.border_color), (0, 0));
+}
+
+#[test]
+fn the_border_reads_its_width_and_colour() {
+    let i = image("|RECORD=30|IsSolid=T|LineWidth=2|Color=255|FileName=x.png|");
+    assert!(i.border);
+    assert_eq!((i.border_width, i.border_color), (2, 255));
 }
 
 #[test]

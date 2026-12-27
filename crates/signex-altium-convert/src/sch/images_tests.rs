@@ -300,6 +300,29 @@ fn a_turned_image_is_placed_unturned_and_reported() {
     assert_eq!(placed(&sheet).len(), 3);
 }
 
+/// A border keeps its switch; a width or colour the source sets is said,
+/// and a border at the smallest width in black, or none, says nothing.
+#[test]
+fn a_border_width_or_colour_is_reported() {
+    let mut wide = image("w.png", stored(0, png()));
+    (wide.border, wide.border_width) = (true, 3);
+    let mut red = image("r.png", stored(0, png()));
+    (red.border, red.border_color) = (true, 255);
+    let mut plain = image("p.png", stored(0, png()));
+    plain.border = true;
+    let mut off = image("o.png", stored(0, png()));
+    off.border_width = 2;
+    let (sheet, _, report) = run(vec![wide, red, plain, off]);
+    assert_eq!(
+        codes(&report),
+        ["sch.image_border_style", "sch.image_border_style"]
+    );
+    assert_eq!(report.items()[0].detail["width"], 3);
+    assert_eq!(report.items()[1].detail["color"], 255);
+    let borders: Vec<bool> = placed(&sheet).iter().map(|i| i.border).collect();
+    assert_eq!(borders, [true, true, true, false]);
+}
+
 /// An image inside a part is dropped, naming the part; the template's
 /// images are its artwork, left out like the rest of it.
 #[test]

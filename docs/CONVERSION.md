@@ -210,8 +210,11 @@ pictures may inflate to 64 MiB together. Reported: a linked image
 (`sch.image_linked`, the file it names is not read), an image with no
 usable picture (`sch.image_dropped`, saying why), one placed from its
 stored preview (`sch.image_preview`: a metafile, or native bytes that do
-not read), and a turned one, placed unturned
-(`sch.image_rotation_dropped`). An image inside a placed part is not
+not read), a turned one, placed unturned
+(`sch.image_rotation_dropped`), and a bordered one whose border sets a
+width or a colour (`sch.image_border_style`, #108): Signex's border is
+one line of its own, so the switch is kept and the width and colour are
+not; a border at the smallest width in black says nothing. An image inside a placed part is not
 placed (`sch.image_dropped`, "inside part U7's symbol"), and one in a
 library symbol is reported (`symbol.record_dropped`): a Signex symbol
 holds no images. The template's images are its artwork, not imported
@@ -786,6 +789,10 @@ requires parameters the part lacks, one `info` item lists them
   `footprint.courtyard_second_outline`; the old code is gone. A footprint
   that gains such drawings is written as `snxfpt/1.7`, which older builds
   refuse by name (as for the other layers of #3133).
+- **Image borders (#108).** A bordered image's width and colour were
+  never read, so a thick or coloured border became Signex's plain line
+  without a word. Both are read now, and a border that sets either is
+  reported (`sch.image_border_style`).
 - **Parameter-set looks (#102).** Every parameter set was reported once
   ("parameter set imported as a directive without its flag's
   orientation, style, colour or label", `sch.directive_not_carried`),
@@ -1403,6 +1410,7 @@ rule; a free pad names none.
 | `part.pin_map_unread` | error | A footprint model has a pin map this reader cannot decode; part skipped |
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
 | `sch.bezier_polygon` | approximated | Sheet bezier imported as its control polygon |
+| `sch.image_border_style` | approximated | A bordered image whose border sets a width (`LineWidth` above 0) or a colour (`Color` not black): the border is placed as Signex's line, without them (#108; detail `file`, `width`, `color`) |
 | `sch.image_dropped` | dropped | An embedded image not imported: no stored bytes, bytes that do not inflate or read, or a picture Signex does not place (#92; detail `file`) |
 | `sch.image_linked` | dropped | A linked image not imported: the file it names is not read (#92; detail `file`) |
 | `sch.image_preview` | approximated | An image placed from its stored preview, at the preview's size: a metafile, or native bytes that do not read (#92; detail `file`) |
