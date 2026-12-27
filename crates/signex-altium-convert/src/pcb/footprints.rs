@@ -197,6 +197,7 @@ pub(super) fn convert_pad(
     Pad {
         custom_outline,
         layer_sizes,
+        removed_rings: Vec::new(),
         net_locked: false,
         rotation,
         trapezoid_delta: Point::new(0.0, 0.0),

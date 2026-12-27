@@ -12,6 +12,9 @@ description = "BOM engine for Signex EDA"
 serde = { workspace = true }
 signex-types = { path = "../signex-types" }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [lints]
 workspace = true
 

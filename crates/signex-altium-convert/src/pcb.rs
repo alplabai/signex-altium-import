@@ -157,6 +157,7 @@ fn convert_board(
             track_min_width: signex_types::pcb::PCB_TRACK_MIN_MM,
             via_min_diameter: signex_types::pcb::PCB_VIA_MIN_DIAMETER_MM,
             via_min_drill: signex_types::pcb::PCB_VIA_MIN_DRILL_MM,
+            pour_clearance: None,
         }),
         nets: doc
             .nets
@@ -298,6 +299,7 @@ fn convert_board(
                 points: Vec::new(),
                 locked: false,
                 end_cap: Default::default(),
+                filled: false,
             });
         }
     }
@@ -361,6 +363,7 @@ fn convert_board(
                 points: Vec::new(),
                 locked: false,
                 end_cap: Default::default(),
+                filled: false,
             });
         }
     }
@@ -374,6 +377,7 @@ fn convert_board(
         board.vias.push(Via {
             attributes: Default::default(),
             layer_sizes: None,
+            removed_rings: Vec::new(),
             locked: false,
             uuid: Uuid::new_v4(),
             position: frame.world(v.position),
