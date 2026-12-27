@@ -165,6 +165,19 @@ pub(crate) fn add_images(
                 }),
             );
         }
+        // Signex's border is one line of its own (None / Line): a width
+        // or colour the source sets is not kept.
+        if image.border && (image.border_width != 0 || image.border_color != 0) {
+            report.warn_detail(
+                "sch.image_border_style",
+                format!("image {name}'s border drawn as Signex's line: its width and colour are not kept"),
+                serde_json::json!({
+                    "file": name,
+                    "width": image.border_width,
+                    "color": image.border_color,
+                }),
+            );
+        }
         let (top_left, size) = placed(image, frame);
         let path = ready.path.clone();
         let mut placed = SchImage::new(Uuid::new_v4(), top_left, size, path, ready.hash.clone());

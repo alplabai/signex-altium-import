@@ -102,6 +102,8 @@ pub(super) fn footprint(index: u16, c: &apcb::Component, doc: &PcbDoc, frame: &F
     }
 }
 
+/// The footprint a free pad is built in, so the per-pad passes address it
+/// by slot like any pad; [`lift_free_pads`] takes it out at the end.
 pub(super) fn free_pad_holder(pad: &apcb::Pad, frame: &Frame) -> Footprint {
     Footprint {
         component: Default::default(),
@@ -122,6 +124,69 @@ pub(super) fn free_pad_holder(pad: &apcb::Pad, frame: &Frame) -> Footprint {
         unknown: Default::default(),
         unknown_columns: Default::default(),
     }
+}
+
+const OWN_MASK: &str = "its own mask or paste value has no place on a free pad";
+const OWN_THERMAL: &str = "its own thermal relief values have no place on a free pad";
+const BAD_SHAPE: &str =
+    "its shape cannot be saved, on a free pad or in a footprint: the board does not save";
+const HOLDS_DRAWINGS: &str = "its holder footprint holds drawings or cutouts";
+
+/// Why a free pad (`[free.pads]`) cannot hold `pad`: it has no key for a
+/// pad's own mask or paste values or thermal relief values, and refuses a
+/// shape the format cannot save. Empty when the pad can be lifted.
+fn free_pad_refusals(pad: &Pad) -> Vec<&'static str> {
+    let mut why = Vec::new();
+    if !pad.mask.is_rule() {
+        why.push(OWN_MASK);
+    }
+    if !pad.thermal.is_rule() {
+        why.push(OWN_THERMAL);
+    }
+    if signex_types::pcb_pad_shape::pad_shape_fault(pad).is_some() {
+        why.push(BAD_SHAPE);
+    }
+    why
+}
+
+/// Move each free pad out of its holder footprint into `board.free.pads`,
+/// at its board position (the holder's, plus the pad's own offset turned by
+/// the holder, which is not turned) and with the turn it has, then drop the
+/// holders. A holder whose pad a free pad cannot hold (see
+/// [`free_pad_refusals`]), or that holds drawings or cutouts, stays as the
+/// pad's own footprint, reported (`pcb.free_pad_kept_in_holder`).
+pub(super) fn lift_free_pads(board: &mut PcbBoard, report: &mut Report) {
+    let mut kept = Vec::with_capacity(board.footprints.len());
+    for fp in std::mem::take(&mut board.footprints) {
+        if fp.footprint_id != FREE_PAD_FOOTPRINT {
+            kept.push(fp);
+            continue;
+        }
+        let mut reasons: Vec<&'static str> = fp.pads.iter().flat_map(free_pad_refusals).collect();
+        if !fp.graphics.is_empty() || !fp.cutouts.is_empty() {
+            reasons.push(HOLDS_DRAWINGS);
+        }
+        if !reasons.is_empty() {
+            reasons.dedup();
+            let pad = fp.pads.first().map(|p| p.number.clone());
+            report.warn_detail(
+                "pcb.free_pad_kept_in_holder",
+                format!("free pad kept in its own footprint: {}", reasons.join("; ")),
+                serde_json::json!({ "pad": pad, "reasons": reasons }),
+            );
+            kept.push(fp);
+            continue;
+        }
+        let (origin, turn, id) = (fp.position, fp.rotation, fp.uuid);
+        for mut pad in fp.pads {
+            let at = rotate(pad.position, turn);
+            pad.position = Point::new(origin.x + at.x, origin.y + at.y);
+            // The holder's id came from the pad's place in the file.
+            pad.uuid = id;
+            board.free.pads.push(pad);
+        }
+    }
+    board.footprints = kept;
 }
 
 pub(super) fn convert_pad(
