@@ -1,0 +1,18 @@
+[package]
+name = "signex-i18n-ids"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+description = "Signex message ids and the values that carry them, with no locale dependency"
+
+[lints]
+workspace = true
+
+[package.metadata.signex]
+role = "domain"
+
+[features]
+test-support = []
