@@ -211,6 +211,15 @@ pub struct Packaging {
     pub clear_folder: bool,
 }
 
+impl Packaging {
+    /// Whether the zip goes beside the run's folder, in its parent: with no
+    /// release folder, when the folder is below the job file's (with one,
+    /// it goes beside the release folder, inside the run's folder).
+    pub fn zips_beside_folder(&self) -> bool {
+        self.zip && !self.release_folder
+    }
+}
+
 /// What a run asks for.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RunRequest<'a> {
@@ -267,6 +276,28 @@ impl OutputJob {
 
     /// What `request` runs, with default files named from `stem`.
     pub fn run_plan(&self, stem: &str, request: &RunRequest<'_>) -> Result<RunPlan, PlanProblem> {
+        self.run_plan_with(stem, request, false)
+    }
+
+    /// [`Self::run_plan`] for a run that reports an enabled output of a kind
+    /// this build does not know as an incomplete result (`signex-batch`,
+    /// #4014): a job whose ticked enabled outputs are all of such kinds
+    /// plans nothing to write, with them skipped, instead of
+    /// [`PlanProblem::Nothing`]. A job with no enabled output still fails.
+    pub fn run_plan_listing_unknown(
+        &self,
+        stem: &str,
+        request: &RunRequest<'_>,
+    ) -> Result<RunPlan, PlanProblem> {
+        self.run_plan_with(stem, request, true)
+    }
+
+    fn run_plan_with(
+        &self,
+        stem: &str,
+        request: &RunRequest<'_>,
+        keep_unknown_only: bool,
+    ) -> Result<RunPlan, PlanProblem> {
         let profile = match request.profile.map(str::trim).filter(|p| !p.is_empty()) {
             Some(name) => Some(
                 self.profile(name)
@@ -275,7 +306,7 @@ impl OutputJob {
             None => self.default_profile(),
         };
         let Some(profile) = profile else {
-            let plan = self.plan_among(stem, request.only, request.among)?;
+            let plan = self.plan_selected(stem, request.only, request.among, keep_unknown_only)?;
             return Ok(RunPlan {
                 profile: None,
                 plan,
@@ -298,7 +329,8 @@ impl OutputJob {
                 .cloned()
                 .collect(),
         };
-        let plan = match self.plan_among(stem, request.only, Some(ticked.as_slice())) {
+        let selected = Some(ticked.as_slice());
+        let plan = match self.plan_selected(stem, request.only, selected, keep_unknown_only) {
             Err(PlanProblem::Nothing) => {
                 return Err(PlanProblem::NothingTicked(profile.name.clone()));
             }
@@ -378,6 +410,17 @@ pub fn expand_naming(pattern: &str, project: &str, rev: &str, variant: &str) -> 
     } else {
         out
     }
+}
+
+/// The revision a project names in its parameters (`Revision` or `Rev`, any
+/// case), trimmed; empty when it has none. Shared by the app's run and the
+/// headless runner, so both name a release folder alike.
+pub fn project_revision(parameters: &std::collections::BTreeMap<String, String>) -> String {
+    parameters
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("revision") || key.eq_ignore_ascii_case("rev"))
+        .map(|(_, value)| value.trim().to_string())
+        .unwrap_or_default()
 }
 
 /// The release folder of a run on `date` (`YYYY-MM-DD`): `<stem>-rev<R>-<date>`,

@@ -110,7 +110,7 @@ fn a_shape_change_without_a_schema_bump_is_kept_not_applied() {
 
 #[test]
 fn a_newer_schema_is_kept_not_applied_even_when_its_values_parse() {
-    let text = project_with_rules(r#"{"schema":3,"erc":{"severity":{"unused_pin":"error"}}}"#);
+    let text = project_with_rules(r#"{"schema":4,"erc":{"severity":{"unused_pin":"error"}}}"#);
     let (data, saved) = open_and_resave(&text);
     assert!(data.rules.is_none(), "v3 meaning must not be read as v2");
     assert_eq!(saved["rules"], rules_of(&text));
@@ -327,6 +327,58 @@ fn a_malformed_drc_section_is_kept_and_marks_the_rules_unreadable() {
         assert!(data.has_unreadable_rules(), "{drc}");
         assert_eq!(saved["rules"], rules_of(&text), "{drc}");
     }
+}
+
+/// #4303: a rule set limit no limit field of this build knows is opened and
+/// saved back as it was read: the file keeps it until the set is changed.
+#[test]
+fn an_unknown_rule_set_limit_is_saved_back_as_read() {
+    let text = project_with_rules(
+        r#"{"schema":1,"drc":{"sets":{"HV":{"limits":
+            {"creepage_min":"2.0mm","min_clearance":"0.8mm"}}}}}"#,
+    );
+    let (data, saved) = open_and_resave(&text);
+    let rules = data.rules.as_ref().expect("the rules are read");
+    assert_eq!(rules.drc.sets["HV"].limits["creepage_min"], "2.0mm");
+    assert_eq!(
+        saved["rules"]["drc"]["sets"]["HV"]["limits"],
+        rules_of(&text)["drc"]["sets"]["HV"]["limits"]
+    );
+}
+
+/// #4305: a known limit of a board-wide kind in a rule set, which no set
+/// applies, is opened and saved back as it was read.
+#[test]
+fn a_board_wide_rule_set_limit_is_saved_back_as_read() {
+    let text = project_with_rules(
+        r#"{"schema":1,"drc":{"sets":{"HV":{"limits":
+            {"min_silk_pad":"0.1mm","min_clearance":"0.8mm"}}}}}"#,
+    );
+    let (data, saved) = open_and_resave(&text);
+    let rules = data.rules.as_ref().expect("the rules are read");
+    assert_eq!(rules.drc.sets["HV"].limits["min_silk_pad"], "0.1mm");
+    assert_eq!(
+        saved["rules"]["drc"]["sets"]["HV"]["limits"],
+        rules_of(&text)["drc"]["sets"]["HV"]["limits"]
+    );
+}
+
+/// #4310: a track limit of a set used between two classes, which that use
+/// does not apply, is opened and saved back as it was read.
+#[test]
+fn a_pair_use_track_limit_is_saved_back_as_read() {
+    let text = project_with_rules(
+        r#"{"schema":1,"drc":{"sets":{"HV":{"limits":
+            {"min_width":"0.2mm","min_clearance":"0.8mm"},
+            "uses":[{"scope":"class == \"HV\" and other_class == \"LV\""}]}}}}"#,
+    );
+    let (data, saved) = open_and_resave(&text);
+    let rules = data.rules.as_ref().expect("the rules are read");
+    assert_eq!(rules.drc.sets["HV"].limits["min_width"], "0.2mm");
+    assert_eq!(
+        saved["rules"]["drc"]["sets"]["HV"],
+        rules_of(&text)["drc"]["sets"]["HV"]
+    );
 }
 
 /// #2398: named rule sets ride in `drc.sets`, keep keys a newer build

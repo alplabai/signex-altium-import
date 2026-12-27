@@ -45,11 +45,37 @@ pub const SNXPRJ_FORMAT_LIB_SYMBOLS_NO_FILL: &str = "snxprj/1.4";
 /// for byte.
 pub const SNXPRJ_FORMAT_PIN_INSIDE_MARKS: &str = "snxprj/1.5";
 
+/// Written when the project numbers by sheet prefix or stores a sheet
+/// prefix (`annotation.numbering = "sheet_prefix"`, `sheet_prefixes`,
+/// #3458; Caner, 2026-12-02). A build that reads up to 1.5 reads the scheme
+/// as unknown and would replace the whole annotation section, prefixes
+/// included, on its next annotation edit; it opens 1.6 read-only instead.
+/// A project without either keeps its lower token, byte for byte.
+pub const SNXPRJ_FORMAT_SHEET_PREFIXES: &str = "snxprj/1.6";
+
+/// Written when the project holds a To-Do list (`tasks`, #3505; Caner,
+/// 2026-12-03), readable or not. A build that reads up to 1.6 would keep
+/// the key in its unknown-key bag but never show, follow or edit a task;
+/// it opens 1.7 read-only instead, so no task is dropped or left stale. A
+/// project without tasks keeps its lower token, byte for byte.
+pub const SNXPRJ_FORMAT_TASKS: &str = "snxprj/1.7";
+
+/// Written when a BOM line keeps a pick rule, a fixed cell or a variant
+/// override (`pick`, `fixed` and `variants` on a `bom_alternates` line,
+/// #2793). A build that reads up to 1.7 keeps these keys in the line's
+/// unknown-key bag but never follows them, and the line would be bought by
+/// the default rule; it opens 1.8 read-only instead. BOM Studio's overages
+/// and Build quantity (a line's `overage`, the top-level `bom_overage` and
+/// `bom_build_quantity`, #3715) write it too, so a build that would price
+/// with other numbers only reads them. A project without any keeps its
+/// lower token, byte for byte.
+pub const SNXPRJ_FORMAT_BOM_PICKS: &str = "snxprj/1.8";
+
 /// `.snxprj` version policy: a newer minor opens read-only, a newer major
 /// is refused, a missing token reads as `snxprj/1`. A save writes the
 /// lowest token its content needs ([`snxprj_token`]).
 pub const SNXPRJ_VERSION: FormatVersion = FormatVersion {
-    current: SNXPRJ_FORMAT_PIN_INSIDE_MARKS,
+    current: SNXPRJ_FORMAT_BOM_PICKS,
     readable: &[
         SNXPRJ_FORMAT_V1,
         SNXPRJ_FORMAT_V1_1,
@@ -57,12 +83,20 @@ pub const SNXPRJ_VERSION: FormatVersion = FormatVersion {
         SNXPRJ_FORMAT_LIB_SYMBOLS,
         SNXPRJ_FORMAT_LIB_SYMBOLS_NO_FILL,
         SNXPRJ_FORMAT_PIN_INSIDE_MARKS,
+        SNXPRJ_FORMAT_SHEET_PREFIXES,
+        SNXPRJ_FORMAT_TASKS,
+        SNXPRJ_FORMAT_BOM_PICKS,
     ],
     newer_minor: NewerMinor::ReadOnly,
     missing: MissingToken::ReadAs(SNXPRJ_FORMAT_V1),
 };
 
-/// The token a save of `data` writes: [`SNXPRJ_FORMAT_PIN_INSIDE_MARKS`] when
+/// The token a save of `data` writes: [`SNXPRJ_FORMAT_BOM_PICKS`] when a
+/// BOM line keeps a pick rule, a fixed cell or an overage, or the project
+/// keeps a BOM overage or Build quantity, else [`SNXPRJ_FORMAT_TASKS`]
+/// when the project holds a To-Do list, else [`SNXPRJ_FORMAT_SHEET_PREFIXES`] when
+/// the project numbers by sheet prefix or stores one, else
+/// [`SNXPRJ_FORMAT_PIN_INSIDE_MARKS`] when
 /// a table body has a pin with a second inside-edge mark, else
 /// [`SNXPRJ_FORMAT_LIB_SYMBOLS_NO_FILL`] when a table body has an explicit No
 /// fill, else
@@ -73,7 +107,13 @@ pub const SNXPRJ_VERSION: FormatVersion = FormatVersion {
 /// unknown-key bag), else [`SNXPRJ_FORMAT_V1`]. From content, so a project
 /// whose table is emptied goes back to the lower token.
 pub fn snxprj_token(data: &ProjectData) -> &'static str {
-    if data.lib_symbols.has_pin_inside_marks() {
+    if data.holds_bom_picks() || data.holds_bom_settings() {
+        SNXPRJ_FORMAT_BOM_PICKS
+    } else if data.holds_tasks() {
+        SNXPRJ_FORMAT_TASKS
+    } else if data.holds_sheet_prefix_numbering() {
+        SNXPRJ_FORMAT_SHEET_PREFIXES
+    } else if data.lib_symbols.has_pin_inside_marks() {
         SNXPRJ_FORMAT_PIN_INSIDE_MARKS
     } else if data.lib_symbols.has_explicit_no_fill() {
         SNXPRJ_FORMAT_LIB_SYMBOLS_NO_FILL
@@ -98,6 +138,12 @@ impl ProjectData {
     /// is refused.
     pub fn is_from_newer_minor(&self) -> bool {
         self.unknown.newer_minor_source.is_some()
+    }
+
+    /// The fingerprint of the file bytes this copy was read from; `None` for
+    /// a project no file was read for.
+    pub fn source_hash(&self) -> Option<[u8; 32]> {
+        self.unknown.source_hash.as_deref().copied()
     }
 
     /// [`FormatVersion::refuse_save`] for the token the project was read as.

@@ -60,6 +60,7 @@ fn every_field_is_accounted_for() {
         font_family: _,
         typst_release: _,
         root_sheet_page: _,
+        grid_mm: _,
         symbols: _,
         wires: _,
         junctions: _,
@@ -80,9 +81,11 @@ fn every_field_is_accounted_for() {
         text_widths: _,
         text_extents: _,
         net_colors: _,
+        net_parameters: _,
         drawing_placements: _,
         frame: _,
         page: _,
+        page_template: _,
         unknown: _,
     } = SchematicSheet::default();
     let Symbol {
@@ -102,6 +105,7 @@ fn every_field_is_accounted_for() {
         is_power: _,
         ref_text: _,
         val_text: _,
+        field_texts: _,
         fields_autoplaced: _,
         fields_user_placed: _,
         dnp: _,

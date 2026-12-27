@@ -10,10 +10,10 @@ use crate::property::SchematicProperty;
 // Schematic text constants
 // ---------------------------------------------------------------------------
 
-/// Default schematic text height: 1.27 mm = 50 mils = 10 Altium pt.
+/// Default schematic text height: 1.27 mm = 50 mils = 10 schematic pt.
 pub const SCHEMATIC_TEXT_MM: f64 = 1.27;
 
-/// Altium schematic point → mm: 1 pt = 0.127 mm (10 pt = 1.27 mm).
+/// Schematic font point → mm: 1 pt = 0.127 mm (10 pt = 1.27 mm).
 pub const SCHEMATIC_PT_TO_MM: f64 = 0.127;
 
 /// Schematic coarse grid step: 2.54 mm = 100 mils. Used as pin length,
@@ -691,6 +691,9 @@ pub struct Symbol {
     pub is_power: bool,
     pub ref_text: Option<TextProp>,
     pub val_text: Option<TextProp>,
+    /// Texts of other parameters on the sheet (#4070, `field_text`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_texts: Vec<SymbolFieldText>,
     #[serde(default)]
     pub fields_autoplaced: bool,
     /// `true` when the user has manually placed at least one field on
@@ -792,6 +795,7 @@ impl Default for Symbol {
             is_power: false,
             ref_text: None,
             val_text: None,
+            field_texts: Vec::new(),
             fields_autoplaced: false,
             fields_user_placed: false,
             dnp: false,
@@ -827,9 +831,13 @@ pub use bus_entry::*;
 mod bus_name;
 pub use bus_name::*;
 mod bus_style;
+mod field_anchor;
 mod field_style;
+mod field_text;
 mod instance_path;
+pub use field_anchor::FieldAnchors;
 pub use field_style::{field_effective_style, readable_text_style};
+pub use field_text::SymbolFieldText;
 pub use instance_path::InstancePath;
 
 mod lib_symbol_version;
@@ -843,11 +851,21 @@ mod lib_symbol_version_tests;
 mod row_stamp;
 #[cfg(test)]
 mod row_stamp_tests;
+#[cfg(test)]
+mod um_key_tests;
 pub use row_stamp::{
     LinkStamp, RowStamp, StampField, StampValues, Theirs, Verdict, base_of, resolve,
 };
+mod label_name;
+pub use label_name::{join_key_or_self, net_join_key, net_label_name, same_net_name};
+mod library_sheet;
+pub use library_sheet::LibrarySheetLink;
+mod port_flag;
+pub use port_flag::*;
+mod net_params;
 mod pin_map;
 mod pin_token;
+pub use net_params::{NetParameter, merge_net_parameters};
 pub use pin_map::{PinMapping, PinMatchedBy, PinPair, map_pins, pin_key};
 mod directive;
 #[cfg(test)]
@@ -857,14 +875,18 @@ pub use directive::{
     parse_erc_exclusions,
 };
 pub use directive::{
-    BlanketBoardPour, BlanketPour, DIFF_PAIR_SUFFIX_PAIRS, DiffPairHalves, NetRules,
-    diff_pair_halves,
+    BlanketBoardPour, BlanketPour, DIFF_PAIR_SUFFIX_PAIRS, DiffPairHalves, DirectiveDisplay,
+    NetRules, diff_pair_candidates, diff_pair_halves, diff_pair_halves_present,
 };
 mod directive_flag;
 pub use directive_flag::{
     DIRECTIVE_FLAG_LINE_MM, DIRECTIVE_FLAG_PAD_MM, DIRECTIVE_FLAG_TEXT_MM, DirectiveFlag,
     directive_flag, directive_flag_line_origin, directive_flag_lines,
 };
+mod directive_drawing;
+#[cfg(test)]
+mod directive_drawing_tests;
+pub use directive_drawing::{DirectiveDrawing, DirectiveText, directive_drawing};
 mod no_erc;
 pub use no_erc::{NoErcDirective, canonical_no_erc_rules, no_erc_rules_suppress};
 mod not_fitted;
@@ -885,12 +907,21 @@ pub use rich_note_layout::{
 };
 mod selected_objects;
 pub use selected_objects::selected_objects;
+mod border;
+pub use border::LAYOUT_TOUCH_MM;
 mod sheet;
 pub use sheet::*;
+mod sheet_entry_shape;
+pub use sheet_entry_shape::*;
+mod font_uses;
+pub use font_uses::FontUses;
+#[cfg(test)]
+mod font_uses_tests;
 mod sheet_frame;
-pub use sheet_frame::{MAX_ZONES, SheetFrameSettings};
+pub use sheet_frame::{MAX_ZONES, SheetFrameSettings, UnreadFrameValue};
+pub(crate) use sheet_frame::{SHEET_FRAME_KEYS, StoredRead};
 mod sheet_page;
-pub use sheet_page::{PageOrigin, SheetPageSettings, paper_height_mm};
+pub use sheet_page::{PageFormatMode, PageOrigin, SheetPageSettings, paper_height_mm};
 mod defaults;
 mod sheet_size;
 mod stroke;
@@ -903,8 +934,8 @@ pub use stroke::*;
 pub use wire_width::WireWidthPreset;
 mod hotspot;
 pub use hotspot::{
-    MoveHotspots, SCHEMATIC_HOTSPOT_RADIUS_MM, hotspot_capture_radius, snap_move_to_hotspot,
-    snap_to_hotspot,
+    DEFAULT_SHEET_GRID_MM, MoveHotspots, SCHEMATIC_HOTSPOT_RADIUS_MM, hotspot_capture_radius,
+    snap_move_to_hotspot, snap_to_hotspot,
 };
 mod junction_color;
 pub use junction_color::junction_wire_colors;
@@ -941,8 +972,9 @@ mod text_extents;
 mod text_widths;
 pub use symbol_geometry::{
     SymbolPrimitive, arc_polyline, body_bounds, instance_pins, lower_placed_symbol, lower_symbol,
-    pin_direction, pin_tips, primitives_bounds, primitives_bounds_in, segment_crosses_interior,
-    symbol_crossed_by, text_aabb, text_aabb_lines, text_aabb_with_width, text_height_mm,
+    pin_direction, pin_outward, pin_tips, primitives_bounds, primitives_bounds_in,
+    segment_crosses_interior, symbol_crossed_by, text_aabb, text_aabb_lines, text_aabb_with_width,
+    text_height_mm,
 };
 pub use text_extents::{
     StoredTextExtent, TextExtents, TextProbe, decide_width_mm, face_is_available, probes, text_hash,
@@ -986,6 +1018,13 @@ pub use sch_table::{
 mod drawing_kinds_tests;
 mod sch_image;
 pub use sch_image::{SchImage, first_size_mm, free_area_mm};
+mod sch_timing;
+#[cfg(test)]
+mod sch_timing_tests;
+pub use sch_timing::{
+    LaneBinding, SchTimingDiagram, TIMING_SCALE_FULL_PERCENT, TIMING_SCALE_MAX_PERCENT,
+    TIMING_SCALE_MIN_PERCENT, timing_point_on_sheet,
+};
 mod sch_image_edit;
 pub use sch_image_edit::{
     IMAGE_MAX_EDGE_MM, ImageEdit, ImageEditRefusal, ImageHandle, resized_by_handle,
@@ -1004,6 +1043,8 @@ pub use repeat::{
 };
 mod harness_ops;
 pub use harness_ops::*;
+mod shape_grips;
+pub use shape_grips::{BoxSide, ShapeGrip};
 
 #[cfg(test)]
 mod default_tests;
