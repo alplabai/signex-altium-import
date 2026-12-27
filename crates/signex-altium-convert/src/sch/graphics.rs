@@ -158,15 +158,8 @@ pub(super) fn lib_graphic(
         Shape::Label(t) => {
             let turn = placement(place.quarter_turns, place.mirrored);
             let (rotation, h, v) = sheet_text::on_part(t, turn);
-            // A body text holds bold and italic, not the family (#106).
-            let holds = sheet_text::Holds::BoldItalic;
-            sheet_text::report_style(
-                setup,
-                t.font_id,
-                holds,
-                ("symbol text", t.text.as_str()),
-                report,
-            );
+            // A body text holds bold and italic, not the family; what it
+            // loses is reported once per library body (#106, sch.rs).
             let font = setup.font(t.font_id);
             Graphic::Text {
                 text: t.text.clone(),
@@ -179,16 +172,23 @@ pub(super) fn lib_graphic(
                 justify_v: v,
             }
         }
-        Shape::TextFrame { a, b, text, filled } => {
+        Shape::TextFrame {
+            a,
+            b,
+            text,
+            filled,
+            font_id,
+        } => {
             let (la, lb) = (l(*a), l(*b));
+            let font = setup.font(*font_id);
             Graphic::TextBox {
                 text: text.clone(),
                 position: Point::new(la.x.min(lb.x), la.y.max(lb.y)),
                 rotation: 0.0,
                 size: Point::new((lb.x - la.x).abs(), (lb.y - la.y).abs()),
-                font_size: signex_types::schematic::SCHEMATIC_TEXT_MM,
-                bold: false,
-                italic: false,
+                font_size: setup.font_size(*font_id) * MM_PER_PT,
+                bold: font.is_some_and(|f| f.bold),
+                italic: font.is_some_and(|f| f.italic),
                 width: 0.0,
                 fill: fill(*filled),
             }

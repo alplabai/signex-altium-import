@@ -302,14 +302,19 @@ pub(crate) fn resolve_shape<'a>(
             text: resolve(&t.text),
             ..t.clone()
         })),
-        Shape::TextFrame { a, b, text, filled } if name_of(text).is_some() => {
-            Cow::Owned(Shape::TextFrame {
-                a: *a,
-                b: *b,
-                text: resolve(text),
-                filled: *filled,
-            })
-        }
+        Shape::TextFrame {
+            a,
+            b,
+            text,
+            filled,
+            font_id,
+        } if name_of(text).is_some() => Cow::Owned(Shape::TextFrame {
+            a: *a,
+            b: *b,
+            text: resolve(text),
+            filled: *filled,
+            font_id: *font_id,
+        }),
         _ => Cow::Borrowed(shape),
     }
 }

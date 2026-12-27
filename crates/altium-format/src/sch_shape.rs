@@ -78,6 +78,7 @@ pub(crate) fn shape(rec: i64, p: &Params) -> Option<Shape> {
             b: loc(p, "Corner"),
             text: p.string("Text").replace("~1", "\n"),
             filled,
+            font_id: p.i64("FontID").unwrap_or(1),
         },
         _ => return None,
     })

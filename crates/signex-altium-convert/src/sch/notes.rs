@@ -34,7 +34,8 @@ pub(super) fn add_notes(
     for n in notes {
         sheet.text_notes.push(text_note(n, setup, frame));
         let holds = crate::sheet_text::Holds::Family;
-        crate::sheet_text::report_style(setup, n.font_id, holds, ("note", n.text.as_str()), report);
+        let what = ("note", n.text.as_str());
+        crate::sheet_text::report_style(setup, n.font_id, holds, what, report);
         if n.text.contains('\t') {
             report.warn_detail("sch.note_tabs", NOTE_TABS, serde_json::json!({}));
         }

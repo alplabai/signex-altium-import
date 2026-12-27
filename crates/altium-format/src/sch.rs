@@ -381,6 +381,8 @@ pub enum Shape {
         b: Pt,
         text: String,
         filled: bool,
+        /// `FontID` (#106).
+        font_id: i64,
     },
 }
 
@@ -460,6 +462,8 @@ pub struct SheetEntry {
     pub io_type: u8,
     /// The harness type of an entry that carries a harness.
     pub harness_type: Option<String>,
+    /// `TextFontID`: the font of the entry's name (#106).
+    pub font_id: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -469,6 +473,9 @@ pub struct SheetSymbol {
     pub size: Pt,
     pub name: String,
     pub file_name: String,
+    /// The `FontID` of the sheet name and of the file name records (#106).
+    pub name_font_id: i64,
+    pub file_name_font_id: i64,
     pub entries: Vec<SheetEntry>,
     /// The record's `UniqueID`, the source's id for this placement.
     pub unique_id: String,
@@ -485,6 +492,8 @@ pub struct PowerPort {
     pub cross_sheet: bool,
     /// The record's `UniqueID`, the source's id for this port.
     pub unique_id: String,
+    /// `FontID` (#106).
+    pub font_id: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -499,6 +508,8 @@ pub struct Port {
     pub style: i64,
     /// The harness type of a port that carries a harness.
     pub harness_type: Option<String>,
+    /// `FontID` (#106).
+    pub font_id: i64,
 }
 
 /// Page setup from the `RECORD=31` sheet record.
@@ -550,11 +561,25 @@ impl SheetSetup {
         self.fonts.get(&id)
     }
 
+    /// Whether `SystemFont` names a font of the table. When it does not
+    /// (missing, or no such font), font 1 is taken as the default, as a
+    /// record without `FontID` takes font 1.
+    pub fn names_default_font(&self) -> bool {
+        self.system_font
+            .is_some_and(|id| self.fonts.contains_key(&id))
+    }
+
+    /// The default font: `SystemFont`'s, else font 1.
+    pub fn default_font(&self) -> Option<&Font> {
+        let named = self.system_font.and_then(|id| self.font(id));
+        named.or_else(|| self.font(1))
+    }
+
     /// The family of a `FontID` when it is not the default font's family;
-    /// `None` for the default family, an unnamed font, or a sheet that names
-    /// no default font.
+    /// `None` for the default family, an unnamed font, or a table with no
+    /// default font at all.
     pub fn font_family(&self, id: i64) -> Option<&str> {
-        let default = self.font(self.system_font?)?;
+        let default = self.default_font()?;
         let family = self.font(id)?.family.trim();
         (!family.is_empty() && !family.eq_ignore_ascii_case(default.family.trim()))
             .then_some(family)
@@ -786,6 +811,7 @@ impl SchDoc {
                     show_net_name: p.bool("ShowNetName"),
                     cross_sheet: p.bool("IsCrossSheetConnector"),
                     unique_id: p.string("UniqueID"),
+                    font_id: p.i64("FontID").unwrap_or(1),
                 }),
                 kind::PORT => doc.ports.push(Port {
                     name: p.string("Name"),
@@ -795,6 +821,7 @@ impl SchDoc {
                     io_type: p.i64("IOType").unwrap_or(0) as u8,
                     style: p.i64("Style").unwrap_or(0),
                     harness_type: harness_type(p),
+                    font_id: p.i64("FontID").unwrap_or(1),
                 }),
                 kind::SHEET_SYMBOL => {
                     sheet_slot.insert(index, doc.sheet_symbols.len());
@@ -817,9 +844,16 @@ impl SchDoc {
                             distance: distance_from_top(p),
                             io_type: p.i64("IOType").unwrap_or(0) as u8,
                             harness_type: harness_type(p),
+                            font_id: p.i64("TextFontID").unwrap_or(1),
                         }),
-                        kind::SHEET_NAME => s.name = p.string("Text"),
-                        _ => s.file_name = p.string("Text"),
+                        kind::SHEET_NAME => {
+                            s.name = p.string("Text");
+                            s.name_font_id = p.i64("FontID").unwrap_or(1);
+                        }
+                        _ => {
+                            s.file_name = p.string("Text");
+                            s.file_name_font_id = p.i64("FontID").unwrap_or(1);
+                        }
                     }
                 }
                 kind::SHEET => doc.setup = sheet_setup(p),
@@ -1121,8 +1155,17 @@ mod tests {
         assert_eq!(setup.font_family(3), None, "the default family, any case");
         assert_eq!(setup.font_family(9), None, "no such font");
 
-        let no_default = sheet_setup(&Params::parse(b"|FontIdCount=1|FontName1=Arial|"));
-        assert_eq!(no_default.font_family(1), None, "no default font named");
+        // No SystemFont, or one the table lacks: font 1 is the default.
+        for header in [
+            "|FontIdCount=2|FontName1=Arial|FontName2=Calibri|",
+            "|FontIdCount=2|FontName1=Arial|FontName2=Calibri|SystemFont=9|",
+        ] {
+            let fallback = sheet_setup(&Params::parse(header.as_bytes()));
+            assert!(!fallback.names_default_font(), "{header}");
+            assert_eq!(fallback.font_family(1), None, "{header}");
+            assert_eq!(fallback.font_family(2), Some("Calibri"), "{header}");
+        }
+        assert!(setup.names_default_font());
     }
 
     /// #105: a parameter record's mirror flag and place are read, in either

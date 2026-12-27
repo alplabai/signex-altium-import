@@ -214,7 +214,8 @@ pub(super) fn sheet_shape(
         Shape::Label(t) => {
             let (rotation, h, v) = sheet_text::free(t);
             let holds = sheet_text::Holds::Family;
-            sheet_text::report_style(setup, t.font_id, holds, ("text", t.text.as_str()), report);
+            let what = ("text", t.text.as_str());
+            sheet_text::report_style(setup, t.font_id, holds, what, report);
             sheet.text_notes.push(TextNote {
                 font_family: sheet_text::family(setup, t.font_id),
                 locked: false,
@@ -230,16 +231,25 @@ pub(super) fn sheet_shape(
             });
             return;
         }
-        Shape::TextFrame { a, b, text, .. } => {
+        Shape::TextFrame {
+            a,
+            b,
+            text,
+            font_id,
+            ..
+        } => {
             let top_left = Pt::new(a.x.min(b.x), a.y.max(b.y));
+            let holds = sheet_text::Holds::Family;
+            let what = ("text frame", text.as_str());
+            sheet_text::report_style(setup, *font_id, holds, what, report);
             sheet.text_notes.push(TextNote {
-                font_family: None,
+                font_family: sheet_text::family(setup, *font_id),
                 locked: false,
                 uuid: id(),
                 text: text.clone(),
                 position: w(top_left),
                 rotation: 0.0,
-                font_size: signex_types::schematic::SCHEMATIC_TEXT_MM,
+                font_size: setup.font_size(*font_id) * MM_PER_PT,
                 justify_h: HAlign::Left,
                 justify_v: VAlign::Top,
                 format: Default::default(),

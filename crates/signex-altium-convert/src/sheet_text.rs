@@ -116,6 +116,8 @@ pub(crate) enum Holds {
     Family,
     /// A symbol body's text: bold and italic, not the family.
     BoldItalic,
+    /// A sheet symbol's name, file name or entry: no style at all.
+    Nothing,
 }
 
 /// Report, for one text, the style of its font that Signex cannot hold:
@@ -140,6 +142,11 @@ pub(crate) fn report_style(
         }
         Holds::BoldItalic => {
             lost.extend(setup.font_family(font_id).map(|_| "family"));
+        }
+        Holds::Nothing => {
+            lost.extend(setup.font_family(font_id).map(|_| "family"));
+            lost.extend(font.bold.then_some("bold"));
+            lost.extend(font.italic.then_some("italic"));
         }
     }
     lost.extend(font.underline.then_some("underline"));

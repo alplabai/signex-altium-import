@@ -120,6 +120,16 @@ fn convert_sheet(
     };
     let params = Params::new(doc, opts);
     sheet.title_block = title_block(&params);
+    // With no `SystemFont`, or one the table lacks, font 1 stands for the
+    // default font when families are compared; said once per sheet (#106).
+    if !doc.setup.fonts.is_empty() && !doc.setup.names_default_font() {
+        let assumed = doc.setup.font(1).map_or("", |f| f.family.as_str());
+        report.warn_detail(
+            "sch.default_font_assumed",
+            "the sheet names no default font: font 1 is taken as the default",
+            serde_json::json!({ "system_font": doc.setup.system_font, "font": assumed }),
+        );
+    }
 
     let parts = match &opts.part_values {
         Some(values) => values.clone(),
@@ -144,6 +154,16 @@ fn convert_sheet(
     {
         let mut symbol = power_port(pp, &frame, &mut libs);
         symbol.uuid = power_ids.id(&pp.unique_id, "", i);
+        // The net name keeps its fixed size; its family and style follow
+        // the port's font (#106).
+        if let Some(text) = symbol.val_text.as_mut() {
+            text.font_family = sheet_text::family(&doc.setup, pp.font_id);
+        }
+        if pp.show_net_name {
+            let what = ("power port", pp.text.as_str());
+            let holds = sheet_text::Holds::Family;
+            sheet_text::report_style(&doc.setup, pp.font_id, holds, what, report);
+        }
         sheet.symbols.push(symbol);
     }
     power_ids.report("sch.source_id_fallback", "power port", report);
@@ -192,8 +212,11 @@ fn convert_sheet(
     }
     for pp in doc.power_ports.iter().filter(|p| p.cross_sheet) {
         let (rotation, justify) = sheet_text::flag(pp.orientation);
+        let what = ("off-sheet connector", pp.text.as_str());
+        let holds = sheet_text::Holds::Family;
+        sheet_text::report_style(&doc.setup, pp.font_id, holds, what, report);
         sheet.labels.push(Label {
-            font_family: None,
+            font_family: sheet_text::family(&doc.setup, pp.font_id),
             locked: false,
             uuid: Uuid::new_v4(),
             text: overline::name(&pp.text),
@@ -210,7 +233,11 @@ fn convert_sheet(
     let contacts = Contacts::new(doc);
     let mut port_labels = Vec::new();
     for port in &doc.ports {
-        let label = port_label(port, opts.port_scope, &contacts, &frame);
+        let mut label = port_label(port, opts.port_scope, &contacts, &frame);
+        label.font_family = sheet_text::family(&doc.setup, port.font_id);
+        let what = ("port", port.name.as_str());
+        let holds = sheet_text::Holds::Family;
+        sheet_text::report_style(&doc.setup, port.font_id, holds, what, report);
         crate::port_end::report_miss(port, &contacts, &frame, report);
         port_labels.push(label.uuid);
         sheet.labels.push(label);
@@ -227,6 +254,16 @@ fn convert_sheet(
         let mut child = child_sheet(s, &frame, opts);
         child.uuid = uuid;
         sheet.child_sheets.push(child);
+        // A sheet symbol's texts hold no font in Signex (#106).
+        let nothing = sheet_text::Holds::Nothing;
+        let name = ("sheet name", s.name.as_str());
+        sheet_text::report_style(&doc.setup, s.name_font_id, nothing, name, report);
+        let file = ("sheet file name", s.file_name.as_str());
+        sheet_text::report_style(&doc.setup, s.file_name_font_id, nothing, file, report);
+        for e in &s.entries {
+            let entry = ("sheet entry", e.name.as_str());
+            sheet_text::report_style(&doc.setup, e.font_id, nothing, entry, report);
+        }
     }
     sheet_ids.report("sch.source_id_fallback", "child sheet", report);
     let on_harness =
@@ -507,7 +544,11 @@ fn component(
         pin_name_offset: 0.0,
     };
     let base = format!("import:{}", comp.lib_reference);
+    let bodies = libs.symbols.len();
     let lib_id = libs.intern(&base, lib);
+    if libs.symbols.len() > bodies {
+        report_body_styles(comp, setup, report);
+    }
 
     let mut fields = HashMap::new();
     let mut datasheet = String::new();
@@ -596,6 +637,30 @@ fn component(
         fields,
         field_texts,
         ..Default::default()
+    }
+}
+
+/// What the texts of a new library body lose of their fonts: a body text
+/// holds bold and italic, not the family (#106). Said once per body, not
+/// per unit or placement.
+fn report_body_styles(
+    comp: &Component,
+    setup: &altium_format::sch::SheetSetup,
+    report: &mut Report,
+) {
+    let holds = sheet_text::Holds::BoldItalic;
+    for (_, mode, shape) in &comp.shapes {
+        if *mode != comp.display_mode {
+            continue;
+        }
+        let (font_id, what) = match shape {
+            Shape::Label(t) => (t.font_id, ("symbol text", t.text.as_str())),
+            Shape::TextFrame { font_id, text, .. } => {
+                (*font_id, ("symbol text frame", text.as_str()))
+            }
+            _ => continue,
+        };
+        sheet_text::report_style(setup, font_id, holds, what, report);
     }
 }
 
