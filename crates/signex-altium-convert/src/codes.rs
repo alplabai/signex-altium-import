@@ -85,7 +85,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("footprint.keepout_flag_unexpected", A),
     ("footprint.not_written", E),
     ("footprint.via_dropped", D),
-    ("footprint.courtyard_segments_dropped", D),
+    ("footprint.courtyard_lines_drawn", A),
+    ("footprint.courtyard_second_outline", A),
     ("footprint.courtyard_open_bbox", A),
     ("footprint.pad_octagon_custom", A),
     ("footprint.pad_paste_margin_board_rule", A),
@@ -152,6 +153,7 @@ pub const CODES: &[(&str, Severity)] = &[
     // The layer stack (#86).
     ("pcb.stack_read", I),
     ("pcb.stack_note", A),
+    ("pcb.stack_description_order", I),
     ("pcb.stack_refused", A),
     ("pcb.via_span_provisional", A),
     ("pcb.via_span_ambiguous", A),

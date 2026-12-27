@@ -9,7 +9,9 @@
 
 use serde_json::{Value, json};
 
+use crate::board_paste::is_no_paste;
 use crate::report::{Item, Report};
+use crate::units::MM_PER_MIL;
 
 /// The families merged, by code: (code, the value's detail key).
 const FAMILIES: [(&str, &str); 4] = [
@@ -94,7 +96,7 @@ fn line(code: &str, value_key: &str, footprint: Option<&str>, group: &[Item]) ->
     } else {
         format!("{pad_word} {named}")
     };
-    let values = format!("{} mm", shown_values(&values).join(", "));
+    let values = shown_text(&values);
     let message = match code {
         "footprint.pad_mask_margin_board_rule" => format!(
             "{prefix}{subject} {has} {its} own solder mask expansion ({values}); it is kept in the library, but a board uses its own solder mask rule"
@@ -112,6 +114,23 @@ fn line(code: &str, value_key: &str, footprint: Option<&str>, group: &[Item]) ->
         }
     };
     (message, detail)
+}
+
+/// The sorted `values` (mm) as a message shows them: the lengths as
+/// [`shown_values`] gives them, then " mm"; the format's no-paste value
+/// (#116) reads "no paste", with no length, first as it sorts first (the
+/// detail keeps the exact values).
+fn shown_text(values: &[f64]) -> String {
+    let no_paste = |v: &f64| is_no_paste(v / MM_PER_MIL);
+    let lengths: Vec<f64> = values.iter().copied().filter(|v| !no_paste(v)).collect();
+    let mut parts = Vec::new();
+    if values.iter().any(no_paste) {
+        parts.push("no paste".to_string());
+    }
+    if !lengths.is_empty() {
+        parts.push(format!("{} mm", shown_values(&lengths).join(", ")));
+    }
+    parts.join(", ")
 }
 
 /// The sorted `values` as a person reads them: to 0.1 µm, each once, and
@@ -242,6 +261,31 @@ mod tests {
                 .iter()
                 .all(|i| i.detail.get("footprint_slot").is_none())
         );
+    }
+
+    /// #116: the format's no-paste value (-99999 mil, or -1000 mm) reads
+    /// "no paste" with no length; a real negative expansion keeps its
+    /// length, beside it when a footprint has both.
+    #[test]
+    fn the_no_paste_value_reads_no_paste() {
+        let sentinel = -99999.0 * MM_PER_MIL;
+        let mut r = Report::default();
+        paste(&mut r, "1", sentinel);
+        paste(&mut r, "2", -1000.0);
+        merge_pad_lines(&mut r, 0, Some("J1"));
+        assert_eq!(
+            r.items()[0].message,
+            "footprint J1: pads 1, 2 have no paste opening: their own paste expansion (no paste) removes it"
+        );
+        let mut r = Report::default();
+        paste(&mut r, "1", sentinel);
+        paste(&mut r, "2", -1.016);
+        merge_pad_lines(&mut r, 0, Some("J2"));
+        assert_eq!(
+            r.items()[0].message,
+            "footprint J2: pads 1, 2 have no paste opening: their own paste expansion (no paste, -1.016 mm) removes it"
+        );
+        assert_eq!(shown_text(&[-999.0]), "-999 mm");
     }
 
     #[test]

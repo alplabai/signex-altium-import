@@ -32,9 +32,11 @@ use crate::refs::{comment_unset_in_library, resolve_in_library, resolve_shape};
 use crate::report::Report;
 use crate::units::{MM_PER_PT, deg, mm};
 
+mod courtyard;
 mod pad_faults;
 mod symbols;
 
+use courtyard::Courtyard;
 use pad_faults::{
     ANGLE_TOL, land_faults, near_angle, offset_from_hole, place_faults, unplated_corners_lost,
 };
@@ -226,7 +228,9 @@ fn footprint(
         );
     }
 
-    let mut courtyard: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    // Each courtyard line keeps its layer, stroke width and source shape: a
+    // line left out of the outline is drawn there (#114).
+    let mut courtyard = Courtyard::default();
     let mut copper_lines = 0usize;
     let push = |fp: &mut Footprint, layer: Layer, g: FpGraphic, report: &mut Report| {
         match slot(layer, names) {
@@ -279,7 +283,7 @@ fn footprint(
             continue;
         }
         if matches!(slot(t.common.layer, names), Some(Slot::Courtyard)) {
-            courtyard.push((fxy(t.a), fxy(t.b)));
+            courtyard.add_line(t.common.layer, mm(t.width), (fxy(t.a), fxy(t.b)));
             continue;
         }
         let g = FpGraphic {
@@ -301,11 +305,6 @@ fn footprint(
         if keepout(&a.common, "arc", report) {
             continue;
         }
-        if matches!(slot(a.common.layer, names), Some(Slot::Courtyard)) {
-            let pts = arc_polyline(a.center, a.radius, a.start, a.end);
-            courtyard.extend(pts.windows(2).map(|w| (fxy(w[0]), fxy(w[1]))));
-            continue;
-        }
         let kind = if is_full(a.start, a.end) {
             FpGraphicKind::Circle {
                 center: fxy(a.center),
@@ -320,6 +319,14 @@ fn footprint(
                 end_deg: deg(-a.start),
             }
         };
+        if matches!(slot(a.common.layer, names), Some(Slot::Courtyard)) {
+            // Its chords join the outline search; one left over whole is
+            // written as this arc again (#114).
+            let pts = arc_polyline(a.center, a.radius, a.start, a.end);
+            let chords = pts.windows(2).map(|w| (fxy(w[0]), fxy(w[1]))).collect();
+            courtyard.add_arc(a.common.layer, mm(a.width), kind, chords);
+            continue;
+        }
         let g = FpGraphic {
             sketch_entity: None,
             kind,
@@ -365,51 +372,14 @@ fn footprint(
         if matches!(slot(layer, names), Some(Slot::Courtyard))
             && let FpGraphicKind::Polygon { vertices } = &g.kind
         {
-            let n = vertices.len();
-            courtyard.extend((0..n).map(|i| (vertices[i], vertices[(i + 1) % n])));
+            courtyard.add_polygon(layer, g.stroke_width, vertices);
             continue;
         }
         push(&mut fp, layer, g, report);
     }
-    if !courtyard.is_empty() {
-        // The search for loops tries every start: past a cap it is not run.
-        let found = (courtyard.len() <= MAX_COURTYARD_SEGMENTS)
-            .then(|| chain(&courtyard))
-            .flatten();
-        match found {
-            Some(points) => {
-                // A loop of n corners uses n segments; the rest (a centre
-                // cross, a second loop) are not in the outline.
-                let left = courtyard.len().saturating_sub(points.len());
-                if left > 0 {
-                    report.warn_detail(
-                        "footprint.courtyard_segments_dropped",
-                        format!(
-                            "{left} courtyard line(s) outside the largest closed outline not imported"
-                        ),
-                        serde_json::json!({ "segments": left }),
-                    );
-                }
-                fp.courtyard = Polygon::new(points);
-            }
-            None => {
-                let lines = courtyard.len();
-                let message = if lines > MAX_COURTYARD_SEGMENTS {
-                    format!(
-                        "courtyard of {lines} lines, more than the {MAX_COURTYARD_SEGMENTS} that are searched for an outline, replaced by its bounding box"
-                    )
-                } else {
-                    format!("open courtyard outline of {lines} lines replaced by its bounding box")
-                };
-                report.warn_detail(
-                    "footprint.courtyard_open_bbox",
-                    message,
-                    serde_json::json!({ "lines": lines, "limit": MAX_COURTYARD_SEGMENTS }),
-                );
-                fp.courtyard = Polygon::new(bounding_box(&courtyard));
-            }
-        }
-    }
+    // The largest closed loop is the outline; the rest are drawings, a
+    // loop that does not close is its bounding box (#114).
+    courtyard.resolve(&mut fp, names, report);
     sanitize_footprint(&mut fp, report);
     if fp
         .pads
@@ -449,9 +419,11 @@ const MAX_WORK: u128 = 200_000_000;
 /// A rough count of the steps the checks of `f` take: the pairwise tests
 /// of region and fill outlines with each other and with the pads, the
 /// outline checks, and the via tests. Counted before any of them runs. The
-/// courtyard is not in it: its loop search (cubic in its lines, courtyard
-/// regions' and fills' edges included) is bounded by
-/// [`MAX_COURTYARD_SEGMENTS`], past which its bounding box is used.
+/// courtyard is not in it: its loop searches (each cubic in its lines,
+/// courtyard regions' and fills' edges included) share a budget of their
+/// own, as large as [`MAX_WORK`], per footprint, and one search is limited to
+/// [`courtyard::MAX_COURTYARD_SEGMENTS`] lines, past which its bounding
+/// box is used.
 fn check_work(f: &apcb::Footprint) -> u128 {
     let p = &f.primitives;
     let corners: u128 = p
@@ -476,12 +448,6 @@ fn too_large_detail(name: &str, work: u128) -> serde_json::Value {
     })
 }
 
-/// Courtyard lines (tracks, arc chords, and the edges of courtyard regions
-/// and fills) past which the loop search is not run and the courtyard is
-/// their bounding box, reported: the search grows with the cube of the
-/// lines, so this keeps it near 1e8 steps.
-const MAX_COURTYARD_SEGMENTS: usize = 500;
-
 /// Records the footprint stream holds that are not read refuse it: data
 /// after the stream's end marker, and any record type not read (it may be
 /// copper). Bodies are read as 3D models elsewhere; vias are judged by
@@ -496,60 +462,6 @@ fn unread_primitives(p: &apcb::Primitives, refusals: &mut Vec<String>) {
             _ => refusals.push(format!("{n} record(s) of type {ty}, which is not read")),
         }
     }
-}
-
-/// The largest closed loop the segments form, ignoring strays such as a
-/// centre cross drawn on the courtyard layer.
-fn chain(segs: &[([f64; 2], [f64; 2])]) -> Option<Vec<[f64; 2]>> {
-    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
-    let mut best: Option<(f64, Vec<[f64; 2]>)> = None;
-    for first in 0..segs.len() {
-        let mut used = vec![false; segs.len()];
-        used[first] = true;
-        let (start, mut at) = segs[first];
-        let mut points = vec![start];
-        let closed = loop {
-            if near(at, start) {
-                break true;
-            }
-            let Some(i) =
-                (0..segs.len()).find(|&i| !used[i] && (near(segs[i].0, at) || near(segs[i].1, at)))
-            else {
-                break false;
-            };
-            used[i] = true;
-            points.push(at);
-            at = if near(segs[i].0, at) {
-                segs[i].1
-            } else {
-                segs[i].0
-            };
-        };
-        if closed && points.len() >= 3 {
-            let area = shoelace(&points).abs();
-            if best.as_ref().is_none_or(|(a, _)| area > *a) {
-                best = Some((area, points));
-            }
-        }
-    }
-    best.map(|(_, p)| p)
-}
-
-fn shoelace(p: &[[f64; 2]]) -> f64 {
-    let n = p.len();
-    (0..n)
-        .map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1])
-        .sum::<f64>()
-        / 2.0
-}
-
-fn bounding_box(segs: &[([f64; 2], [f64; 2])]) -> Vec<[f64; 2]> {
-    let pts = segs.iter().flat_map(|(a, b)| [*a, *b]);
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for [x, y] in pts {
-        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-    }
-    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 }
 
 fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
@@ -721,41 +633,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chain_closes_a_rectangle_in_any_segment_order() {
-        let segs = [
-            ([0.0, 0.0], [1.0, 0.0]),
-            ([1.0, 1.0], [0.0, 1.0]),
-            ([1.0, 0.0], [1.0, 1.0]),
-            ([0.0, 0.0], [0.0, 1.0]),
-        ];
-        let pts = chain(&segs).unwrap();
-        assert_eq!(pts.len(), 4);
-    }
-
-    #[test]
-    fn chain_ignores_a_centre_cross() {
-        let segs = [
-            ([0.0, 0.0], [2.0, 0.0]),
-            ([0.9, 1.0], [1.1, 1.0]),
-            ([2.0, 0.0], [2.0, 2.0]),
-            ([1.0, 0.9], [1.0, 1.1]),
-            ([2.0, 2.0], [0.0, 2.0]),
-            ([0.0, 2.0], [0.0, 0.0]),
-        ];
-        assert_eq!(chain(&segs).unwrap().len(), 4);
-    }
-
-    #[test]
     fn a_step_count_past_u64_is_written_as_the_largest_u64() {
         let d = too_large_detail("X", u128::MAX);
         assert_eq!(d["steps"], u64::MAX);
         assert!(d.to_string().contains("18446744073709551615"));
         let d = too_large_detail("X", 300_000_000);
         assert_eq!(d["steps"], 300_000_000u64);
-    }
-
-    #[test]
-    fn chain_rejects_an_open_outline() {
-        assert!(chain(&[([0.0, 0.0], [1.0, 0.0]), ([1.0, 0.0], [1.0, 1.0])]).is_none());
     }
 }
