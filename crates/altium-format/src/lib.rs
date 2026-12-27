@@ -32,6 +32,7 @@ pub mod sch_directives;
 pub mod sch_harness;
 pub mod sch_image;
 pub mod sch_image_png;
+mod sch_setup;
 mod sch_shape;
 pub mod sch_stream;
 

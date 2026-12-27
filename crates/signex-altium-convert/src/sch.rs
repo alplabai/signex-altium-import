@@ -98,6 +98,11 @@ pub fn convert_with_images(
     convert_sheet(doc, opts, names, true, report)
 }
 
+/// The size Signex writes a port, a power port's net name and an
+/// off-sheet connector at, and draws a sheet symbol's texts at: a source
+/// font of another size is reported as lost (#106).
+const FIXED: Option<f64> = Some(signex_types::schematic::SCHEMATIC_TEXT_MM);
+
 /// The sheet of `doc`; images placed (and their files returned) when
 /// `place_images`.
 fn convert_sheet(
@@ -123,10 +128,19 @@ fn convert_sheet(
     // With no `SystemFont`, or one the table lacks, font 1 stands for the
     // default font when families are compared; said once per sheet (#106).
     if !doc.setup.fonts.is_empty() && !doc.setup.names_default_font() {
-        let assumed = doc.setup.font(1).map_or("", |f| f.family.as_str());
+        let (assumed, message) = match doc.setup.font(1) {
+            Some(f) => (
+                f.family.as_str(),
+                "the sheet names no default font: font 1 is taken as the default",
+            ),
+            None => (
+                "",
+                "the sheet names no default font and has no font 1: no font family is carried",
+            ),
+        };
         report.warn_detail(
             "sch.default_font_assumed",
-            "the sheet names no default font: font 1 is taken as the default",
+            message,
             serde_json::json!({ "system_font": doc.setup.system_font, "font": assumed }),
         );
     }
@@ -162,7 +176,7 @@ fn convert_sheet(
         if pp.show_net_name {
             let what = ("power port", pp.text.as_str());
             let holds = sheet_text::Holds::Family;
-            sheet_text::report_style(&doc.setup, pp.font_id, holds, what, report);
+            sheet_text::report_style_fixed(&doc.setup, pp.font_id, holds, FIXED, what, report);
         }
         sheet.symbols.push(symbol);
     }
@@ -214,7 +228,7 @@ fn convert_sheet(
         let (rotation, justify) = sheet_text::flag(pp.orientation);
         let what = ("off-sheet connector", pp.text.as_str());
         let holds = sheet_text::Holds::Family;
-        sheet_text::report_style(&doc.setup, pp.font_id, holds, what, report);
+        sheet_text::report_style_fixed(&doc.setup, pp.font_id, holds, FIXED, what, report);
         sheet.labels.push(Label {
             font_family: sheet_text::family(&doc.setup, pp.font_id),
             locked: false,
@@ -237,7 +251,7 @@ fn convert_sheet(
         label.font_family = sheet_text::family(&doc.setup, port.font_id);
         let what = ("port", port.name.as_str());
         let holds = sheet_text::Holds::Family;
-        sheet_text::report_style(&doc.setup, port.font_id, holds, what, report);
+        sheet_text::report_style_fixed(&doc.setup, port.font_id, holds, FIXED, what, report);
         crate::port_end::report_miss(port, &contacts, &frame, report);
         port_labels.push(label.uuid);
         sheet.labels.push(label);
@@ -255,14 +269,18 @@ fn convert_sheet(
         child.uuid = uuid;
         sheet.child_sheets.push(child);
         // A sheet symbol's texts hold no font in Signex (#106).
-        let nothing = sheet_text::Holds::Nothing;
-        let name = ("sheet name", s.name.as_str());
-        sheet_text::report_style(&doc.setup, s.name_font_id, nothing, name, report);
-        let file = ("sheet file name", s.file_name.as_str());
-        sheet_text::report_style(&doc.setup, s.file_name_font_id, nothing, file, report);
+        let style = |font_id: i64, what: (&str, &str), report: &mut Report| {
+            let nothing = sheet_text::Holds::Nothing;
+            sheet_text::report_style_fixed(&doc.setup, font_id, nothing, FIXED, what, report);
+        };
+        style(s.name_font_id, ("sheet name", s.name.as_str()), report);
+        style(
+            s.file_name_font_id,
+            ("sheet file name", s.file_name.as_str()),
+            report,
+        );
         for e in &s.entries {
-            let entry = ("sheet entry", e.name.as_str());
-            sheet_text::report_style(&doc.setup, e.font_id, nothing, entry, report);
+            style(e.font_id, ("sheet entry", e.name.as_str()), report);
         }
     }
     sheet_ids.report("sch.source_id_fallback", "child sheet", report);
@@ -547,7 +565,7 @@ fn component(
     let bodies = libs.symbols.len();
     let lib_id = libs.intern(&base, lib);
     if libs.symbols.len() > bodies {
-        report_body_styles(comp, setup, report);
+        report_body_styles(comp, params, setup, report);
     }
 
     let mut fields = HashMap::new();
@@ -645,6 +663,7 @@ fn component(
 /// per unit or placement.
 fn report_body_styles(
     comp: &Component,
+    params: &Params,
     setup: &altium_format::sch::SheetSetup,
     report: &mut Report,
 ) {
@@ -653,7 +672,13 @@ fn report_body_styles(
         if *mode != comp.display_mode {
             continue;
         }
-        let (font_id, what) = match shape {
+        // The words the body shows, as `component` resolves them; a
+        // reference that does not resolve was reported there already.
+        let shape = resolve_shape(shape, |t| {
+            params.find(t, Some(comp)).unwrap_or(t).to_string()
+        });
+        let (font_id, what) = match &*shape {
+            Shape::Label(t) if t.hidden => continue,
             Shape::Label(t) => (t.font_id, ("symbol text", t.text.as_str())),
             Shape::TextFrame { font_id, text, .. } => {
                 (*font_id, ("symbol text frame", text.as_str()))

@@ -129,16 +129,17 @@ once per library or sheet naming the symbols or parts
   `SystemFont` names the default font (in our sample, the font most texts
   use). A sheet with no `SystemFont`, or one its table lacks, takes font 1
   as the default, as a record without `FontID` takes font 1, and says so
-  once (`sch.default_font_assumed`, info).
+  once (`sch.default_font_assumed`, info); with no font 1 either, the line
+  says that no family is carried.
   - Carried as `font_family` when it differs from the default font's
     family (case ignored): a designator, value and shown parameter text,
     a net label, an off-sheet connector, a port, a power port's net name,
     free text, a text frame and a note. A default-family text writes none,
     so a sheet whose texts all use the default family keeps its bytes.
   - Size: from the font for every text above but a port, an off-sheet
-    connector and a power port's net name, which keep Signex's text size.
-    A text frame on the sheet and in a symbol body now takes its font's
-    size.
+    connector and a power port's net name, which keep Signex's text size
+    (1.27 mm), as a sheet symbol's texts are drawn at it. A text frame on
+    the sheet and in a symbol body takes its font's size.
   - A symbol body's text and text frame keep bold and italic; they hold no
     family.
   - A sheet symbol's name, file name (`FontID`) and entries
@@ -146,9 +147,13 @@ once per library or sheet naming the symbols or parts
   - Reported per text (`sch.text_style_not_carried`, detail `kind`,
     `text`, `font`, `lost`): bold and italic on a sheet text; the family on
     a body text (once per library body, not per unit or placement); a
-    non-default family, bold or italic on a sheet symbol's texts; and
-    underline or a font rotation on any of them. A hidden text is not
-    reported.
+    non-default family, bold or italic on a sheet symbol's texts; the
+    size where a fixed-size text (above) has a font of another size; and
+    underline or a font rotation on any of them. A body text is reported
+    with the words it shows (a reference resolved). A hidden designator,
+    value, parameter or body text and a power port with its net name
+    hidden are not reported; a sheet symbol's name and file name are
+    reported as they are, since our records carry no hidden flag for them.
   - A harness signal's global label is the converter's own text (its
     harness records carry no font) and takes Signex's text size and the
     default family.
@@ -1465,8 +1470,8 @@ rule; a free pad names none.
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
 | `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is not drawn: its reference resolves to nothing, the part keeps no field of that name, Signex shows other words for that name, or a text of that name is drawn already; the message says which (detail `owner`, `parameter`) |
 | `sch.parameter_mirror_not_carried` | approximated | A visible parameter marked mirrored is drawn unmirrored (#105; detail `owner`, `parameter`) |
-| `sch.text_style_not_carried` | approximated | A text's font style Signex cannot hold: bold or italic on a sheet text, the family on a symbol body's text (once per library body), a non-default family, bold or italic on a sheet symbol's name, file name or entry, underline, a font rotation (#106; detail `kind`, `text`, `font`, `lost`) |
-| `sch.default_font_assumed` | info | The sheet names no default font (`SystemFont` missing, or naming no font of the table): font 1 is taken as the default when families are compared, once per sheet (#106; detail `system_font`, `font`) |
+| `sch.text_style_not_carried` | approximated | A text's font style Signex cannot hold: bold or italic on a sheet text, the family on a symbol body's text (once per library body), a non-default family, bold or italic on a sheet symbol's name, file name or entry, a font size other than the fixed 1.27 mm on a port, power port net name, off-sheet connector or sheet symbol text, underline, a font rotation (#106; detail `kind`, `text`, `font`, `lost`) |
+| `sch.default_font_assumed` | info | The sheet names no default font (`SystemFont` missing, or naming no font of the table): font 1 is taken as the default when families are compared, or, with no font 1, no family is carried; once per sheet (#106; detail `system_font`, `font`) |
 | `sch.additional_unreadable` | dropped | The stream that holds the sheet's harnesses is damaged; no harness imported |
 | `sch.harness_type_missing` | approximated | A harness object without a type imported as `HARNESS` |
 | `sch.harness_connector_split` | approximated | A connector with unevenly spaced entries imported as several on one harness (detail `harness`, `connectors`) |

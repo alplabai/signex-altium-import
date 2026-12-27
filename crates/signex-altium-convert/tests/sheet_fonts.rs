@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use altium_format::sch::{
-    Component, Font, Parameter, PowerPort, Pt, SchDoc, Shape, SheetEntry, SheetSetup, SheetSymbol,
-    Text,
+    Component, Font, Parameter, Port, PowerPort, Pt, SchDoc, Shape, SheetEntry, SheetSetup,
+    SheetSymbol, Text,
 };
 use altium_format::sch_directives::Note;
 use signex_altium_convert::Report;
@@ -16,11 +16,18 @@ use signex_altium_convert::sch::{SchOptions, convert};
 use signex_types::format::SnxSchematic;
 use signex_types::schematic::{Graphic, SchematicSheet};
 
+/// The point size Signex writes a port, a power port's net name and an
+/// off-sheet connector at: a font of this size loses no size there.
+fn fixed_pt() -> f64 {
+    signex_types::schematic::SCHEMATIC_TEXT_MM / signex_types::schematic::SCHEMATIC_PT_TO_MM
+}
+
 /// Font 1 Times New Roman bold, font 2 Calibri (the default), font 3 Arial
-/// italic, underlined and turned, font 4 calibri bold italic.
+/// italic, underlined and turned, font 4 calibri bold italic; all at the
+/// fixed size, so only a test that wants it reports a size.
 fn setup() -> SheetSetup {
     let font = |family: &str| Font {
-        size: 10.0,
+        size: fixed_pt(),
         family: family.into(),
         ..Default::default()
     };
@@ -154,14 +161,30 @@ fn every_text(font_id: i64) -> SchDoc {
             },
         ],
         notes: vec![note(font_id)],
-        power_ports: vec![PowerPort {
-            text: "IN2".into(),
-            location: Pt::new(400.0, 400.0),
-            show_net_name: true,
-            cross_sheet: true,
+        power_ports: vec![
+            power_port("IN2", true, true, font_id),
+            power_port("VCC", false, true, font_id),
+            power_port("GND", false, false, font_id),
+        ],
+        ports: vec![Port {
+            name: "DATA".into(),
+            location: Pt::new(600.0, 300.0),
+            width: 500.0,
+            height: 100.0,
             font_id,
             ..Default::default()
         }],
+        ..Default::default()
+    }
+}
+
+fn power_port(net: &str, cross_sheet: bool, show_net_name: bool, font_id: i64) -> PowerPort {
+    PowerPort {
+        text: net.into(),
+        location: Pt::new(400.0, 400.0),
+        show_net_name,
+        cross_sheet,
+        font_id,
         ..Default::default()
     }
 }
@@ -181,12 +204,24 @@ fn every_sheet_text_carries_a_non_default_family() {
             .iter()
             .all(|l| l.font_family.as_deref() == arial)
     );
+    assert_eq!(
+        sheet.labels.len(),
+        3,
+        "net label, off-sheet connector, port"
+    );
     assert_eq!(sheet.text_notes.len(), 3, "free text, frame, note");
     assert!(
         sheet
             .text_notes
             .iter()
             .all(|n| n.font_family.as_deref() == arial)
+    );
+    let power_names = (sheet.symbols.iter().skip(1)).map(|p| p.val_text.as_ref().unwrap());
+    assert!(power_names.clone().count() == 2, "two power port symbols");
+    assert!(
+        power_names
+            .into_iter()
+            .all(|t| t.font_family.as_deref() == arial)
     );
 }
 
@@ -202,9 +237,53 @@ fn every_sheet_text_reports_what_its_font_loses() {
         line("parameter", &three),
         line("net label", &three),
         line("off-sheet connector", &three),
+        line("power port", &three),
+        line("port", &three),
         line("text", &three),
         line("text frame", &three),
         line("note", &three),
+    ];
+    want.sort();
+    assert_eq!(
+        kinds, want,
+        "a power port with a hidden net name says nothing"
+    );
+    let port = (report.items().iter())
+        .find(|i| i.code == "sch.text_style_not_carried" && i.detail["kind"] == "port")
+        .unwrap();
+    assert_eq!(port.detail["text"], "DATA");
+    assert_eq!(port.detail["font"], "Arial");
+}
+
+/// A port, a power port's net name, an off-sheet connector and a sheet
+/// symbol's texts are written at a fixed size: a font of another size
+/// reports its size as lost; a text that takes its font's size does not.
+#[test]
+fn a_fixed_size_text_reports_another_font_size() {
+    let mut doc = every_text(2);
+    doc.setup.fonts.get_mut(&2).unwrap().size = 10.0;
+    doc.sheet_symbols = vec![SheetSymbol {
+        name: "Power".into(),
+        file_name: "Power.SchDoc".into(),
+        name_font_id: 2,
+        file_name_font_id: 2,
+        entries: vec![SheetEntry {
+            name: "VIN".into(),
+            font_id: 2,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    let (_, report) = run(&doc);
+    let mut kinds = lost(&report);
+    kinds.sort();
+    let mut want = vec![
+        line("off-sheet connector", &["size"]),
+        line("power port", &["size"]),
+        line("port", &["size"]),
+        line("sheet name", &["size"]),
+        line("sheet file name", &["size"]),
+        line("sheet entry", &["size"]),
     ];
     want.sort();
     assert_eq!(kinds, want);
@@ -351,6 +430,25 @@ fn with_no_default_font_named_font_one_is_the_default() {
             "{system_font:?}: font 1 is Times New Roman"
         );
     }
+}
+
+/// With no default font named and no font 1 either, no family is carried,
+/// and the one line says so.
+#[test]
+fn with_no_default_font_and_no_font_one_no_family_is_carried() {
+    let mut doc = every_text(3);
+    doc.setup.system_font = None;
+    doc.setup.fonts.remove(&1);
+    let (sheet, report) = run(&doc);
+    assert!(sheet.labels.iter().all(|l| l.font_family.is_none()));
+    let line = (report.items().iter())
+        .find(|i| i.code == "sch.default_font_assumed")
+        .unwrap();
+    assert!(
+        line.message.contains("no font family is carried"),
+        "{}",
+        line.message
+    );
 }
 
 /// Our sample: its off-sheet connector `IN2` is in font 1 (Times New

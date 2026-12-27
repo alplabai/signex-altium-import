@@ -128,6 +128,20 @@ pub(crate) fn report_style(
     setup: &SheetSetup,
     font_id: i64,
     holds: Holds,
+    what: (&str, &str),
+    report: &mut crate::report::Report,
+) {
+    report_style_fixed(setup, font_id, holds, None, what, report);
+}
+
+/// [`report_style`] for a text Signex writes at the fixed size `fixed_mm`
+/// (a port, a power port's net name, an off-sheet connector, a sheet
+/// symbol's texts): the source size is lost too where it differs.
+pub(crate) fn report_style_fixed(
+    setup: &SheetSetup,
+    font_id: i64,
+    holds: Holds,
+    fixed_mm: Option<f64>,
     (kind, words): (&str, &str),
     report: &mut crate::report::Report,
 ) {
@@ -135,6 +149,12 @@ pub(crate) fn report_style(
         return;
     };
     let mut lost = Vec::new();
+    let size_mm = font.size * MM_PER_PT;
+    lost.extend(
+        fixed_mm
+            .is_some_and(|f| (size_mm - f).abs() > 1e-6)
+            .then_some("size"),
+    );
     match holds {
         Holds::Family => {
             lost.extend(font.bold.then_some("bold"));
