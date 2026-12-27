@@ -19,7 +19,9 @@ mod records;
 mod stack;
 mod stack_extra;
 
-pub use stack_extra::{DrillPair, ViaSpan, check_custom_data, drill_pairs, resolve_via};
+pub use stack_extra::{
+    CUSTOM_DATA_ORDER_NOTE, DrillPair, ViaSpan, check_custom_data, drill_pairs, resolve_via,
+};
 
 pub use stack::{BoardStack, Dielectric, StackFamily, StackRow, StackRowKind, read_stack};
 

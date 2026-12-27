@@ -152,6 +152,7 @@ pub const CODES: &[(&str, Severity)] = &[
     // The layer stack (#86).
     ("pcb.stack_read", I),
     ("pcb.stack_note", A),
+    ("pcb.stack_description_order", I),
     ("pcb.stack_refused", A),
     ("pcb.via_span_provisional", A),
     ("pcb.via_span_ambiguous", A),

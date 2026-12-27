@@ -779,6 +779,14 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Report texts (#116).** A pad whose own paste value is the format's
+  no-paste value (-99999 mil, or -1000 mm and below) read as a length,
+  "their own paste expansion (-2539.9746 mm) removes it"; it now reads
+  "(no paste)", and a footprint with both shows "(no paste, -1.016 mm)".
+  A real negative expansion keeps its length. The note that the embedded
+  stack description names the stack rows in another order (the rows are
+  used) is now its own info line, `pcb.stack_description_order`, not an
+  approximated `pcb.stack_note`.
 - **Courtyard lines kept as drawings (#114).** Courtyard lines outside a
   library footprint's largest closed outline were dropped
   (`footprint.courtyard_segments_dropped`). They are now kept as drawings
@@ -1594,7 +1602,8 @@ rule; a free pad names none.
 | `layer.id_disagrees` | approximated | Items whose side layer id names another signal, plane or mechanical layer than their layer byte; the byte places them (detail `layer_id`, `layer`: the item's layer by name, `id_layer`: the layer the id names, `count`) |
 | `pcb.copper_layer_unheld` | approximated | A board's copper is on Mid 31 and up or Plane 17 and up, which no copper stack the importer reads names; it is on `UnmappedMid<m>` / `UnmappedPlane<m>`, not on another copper layer, and in no fabrication output, DRC or connectivity until the layer is assigned in Signex; once per layer (detail `layer`). Since #86 only for a layer the board's stack does not list |
 | `pcb.stack_read` | info | Which row family the board's layer stack was read from and its copper count, or that the header holds no stack rows (detail `family`, `copper`) |
-| `pcb.stack_note` | approximated | Something about the stack rows to check: an older family that lists other copper than the one read, a gap in the row indexes, a row with no layer id or one that names no stack layer, a repeated layer id (the first row is kept), a blank deciding key or one whose rows hold no copper, a mask the rows leave out or give no height (Signex's default mask is used), a system row skipped (the board thickness leaves it out), and a stack whose thickness is not used (a gap between copper rows with no dielectric height, or rows whose copper is not the board's), and an embedded stack description that does not decode or does not name the rows in their order |
+| `pcb.stack_note` | approximated | Something about the stack rows to check: an older family that lists other copper than the one read, a gap in the row indexes, a row with no layer id or one that names no stack layer, a repeated layer id (the first row is kept), a blank deciding key or one whose rows hold no copper, a mask the rows leave out or give no height (Signex's default mask is used), a system row skipped (the board thickness leaves it out), and a stack whose thickness is not used (a gap between copper rows with no dielectric height, or rows whose copper is not the board's), and an embedded stack description that does not decode |
+| `pcb.stack_description_order` | info | The embedded stack description names the stack rows in another order; the rows are used, so nothing is lost (#116) |
 | `pcb.stack_refused` | approximated | The legacy layer chain loops, or the stack does not run from Top to Bottom (a chain that stops early, rows with no Bottom row: its last layer would take the Bottom layer and the real Bottom copper would merge into it), so no stack is read: a two-layer board is assumed, copper on other layers is on Unmapped layers, and internal planes are not poured |
 | `pcb.plane_not_poured` | dropped | An internal plane of a refused stack: no stack holds it, so it is not poured and its copper is missing; once per plane (detail `layer`) |
 | `pcb.via_span_provisional` | approximated | Vias with an end on a placeholder byte (31, 54) take the one drill pair that fits, whose span differs from their bytes; once per pair (detail `pair`, `low`, `high`, `count`) |
