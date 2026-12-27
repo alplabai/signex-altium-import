@@ -5,7 +5,8 @@
 //! layer counts: a track on the bottom crossing under a top pad is not an
 //! end on it.
 
-use signex_types::pcb::{Footprint, PadType, PcbBoard, Point};
+use signex_types::pcb::{Footprint, Pad, PadType, PcbBoard, Point};
+use signex_types::pcb_free::free_pad_frame;
 
 /// Counts of track ends by what they land on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -45,21 +46,29 @@ pub fn signex_world(fp: &Footprint, local: Point) -> Point {
     )
 }
 
+/// `pad` as placed in `frame` (its footprint, or the free-pad frame), when
+/// it has a net.
+fn placed<'a>(frame: &Footprint, pad: &'a Pad) -> Option<PlacedPad<'a>> {
+    let net = pad.net.as_ref()?.number;
+    Some(PlacedPad {
+        center: signex_world(frame, pad.position),
+        reach: pad.size.x.abs().min(pad.size.y.abs()) / 2.0,
+        net,
+        layers: (pad.pad_type != PadType::Thru).then_some(pad.layers.as_slice()),
+    })
+}
+
 pub fn track_ends(board: &PcbBoard) -> EndCheck {
-    let mut pads: Vec<PlacedPad<'_>> = board
+    // A free pad holds its board position: it is placed in the frame at the
+    // board origin with no turn.
+    let free = free_pad_frame();
+    let footprint_pads = board
         .footprints
         .iter()
-        .flat_map(|fp| {
-            fp.pads.iter().filter_map(move |pad| {
-                let net = pad.net.as_ref()?.number;
-                Some(PlacedPad {
-                    center: signex_world(fp, pad.position),
-                    reach: pad.size.x.abs().min(pad.size.y.abs()) / 2.0,
-                    net,
-                    layers: (pad.pad_type != PadType::Thru).then_some(pad.layers.as_slice()),
-                })
-            })
-        })
+        .flat_map(|fp| fp.pads.iter().filter_map(move |pad| placed(fp, pad)));
+    let free_pads = board.free.pads.iter().filter_map(|pad| placed(&free, pad));
+    let mut pads: Vec<PlacedPad<'_>> = footprint_pads
+        .chain(free_pads)
         .filter(|p| p.net != 0)
         .collect();
     pads.sort_by(|a, b| a.center.x.total_cmp(&b.center.x));
