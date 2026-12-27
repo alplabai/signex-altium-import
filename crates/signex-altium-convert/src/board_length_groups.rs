@@ -56,13 +56,23 @@ pub(crate) fn length_groups(doc: &PcbDoc, report: &mut Report) -> Vec<LengthGrou
                 continue;
             }
         }
-        let nets = match rule_nets(doc, rule) {
-            Ok(nets) => nets,
+        let RuleNets { nets, blank } = match rule_nets(doc, rule) {
+            Ok(found) => found,
             Err(why) => {
                 not_carried(report, &base, &why);
                 continue;
             }
         };
+        // A pair with a blank net name gives that side to no group.
+        for (pair, side) in blank {
+            report.warn_detail(
+                "pcb.length_rule_pair_net_missing",
+                format!(
+                    "matched-length rule {base}: differential pair {pair} names no {side} net, so the group lacks it"
+                ),
+                serde_json::json!({ "rule": base, "pair": pair, "side": side }),
+            );
+        }
         let skew = match rule.params.pcb_mils("TOLERANCE").filter(|t| t.is_finite()) {
             Some(t) if t >= 0.0 => mm(t),
             Some(_) => {
@@ -85,9 +95,12 @@ pub(crate) fn length_groups(doc: &PcbDoc, report: &mut Report) -> Vec<LengthGrou
         }
         // A skew needs two nets to measure.
         if members.len() < 2 {
-            let why = match members.len() {
-                0 => "every net is in an earlier group",
-                _ => "every net but one is in an earlier group",
+            let why = match (shared.is_empty(), members.len()) {
+                // Nothing taken: a blank net, or a pair whose two names
+                // are one net.
+                (true, _) => "its class has fewer than two distinct nets",
+                (false, 0) => "every net is in an earlier group",
+                (false, _) => "every net but one is in an earlier group",
             };
             not_carried(report, &base, why);
             continue;
@@ -152,7 +165,7 @@ fn group_name(base: &str, groups: &[LengthGroup], report: &mut Report) -> String
 /// The nets of the pairs in the class `rule`'s first scope names, positive
 /// then negative, in the class's order; why when the rule's scope is not
 /// one the importer reads or its pairs are not known.
-fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<Vec<String>, String> {
+fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
     let scope1 = rule.params.str("SCOPE1EXPRESSION");
     let Some(class_name) = pair_class_scope(scope1) else {
         return Err(format!(
@@ -186,10 +199,17 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<Vec<String>, String> {
     };
     let mut nets = Vec::new();
     let mut missing = Vec::new();
+    let mut blank = Vec::new();
     for name in names {
         match doc.diff_pairs.pairs.iter().find(|p| p.name == name) {
             Some(pair) => {
-                nets.extend([pair.positive.clone(), pair.negative.clone()]);
+                for (net, side) in [(&pair.positive, "positive"), (&pair.negative, "negative")] {
+                    if net.trim().is_empty() {
+                        blank.push((pair.name.clone(), side));
+                    } else {
+                        nets.push(net.clone());
+                    }
+                }
             }
             None => missing.push(name.to_string()),
         }
@@ -200,11 +220,17 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<Vec<String>, String> {
             missing.join(", ")
         ));
     }
-    let nets: Vec<String> = nets.into_iter().filter(|n| !n.trim().is_empty()).collect();
     if nets.is_empty() {
         return Err(format!("its class {class_name} has no net"));
     }
-    Ok(nets)
+    Ok(RuleNets { nets, blank })
+}
+
+/// The nets a rule's pair class gives, and each (pair, side) whose net name
+/// is blank, which no group can hold.
+struct RuleNets {
+    nets: Vec<String>,
+    blank: Vec<(String, &'static str)>,
 }
 
 /// The class name of an `InDifferentialPairClass('<name>')` scope, the

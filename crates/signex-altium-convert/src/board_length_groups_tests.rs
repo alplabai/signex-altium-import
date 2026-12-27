@@ -215,6 +215,49 @@ fn unread_classes_or_pairs_leave_a_rule_not_imported() {
     );
 }
 
+/// A pair with a blank net name is said per pair; with a pair whose two
+/// names are one net, or one net left, the class has fewer than two
+/// distinct nets and no group is built.
+#[test]
+fn a_blank_or_repeated_pair_net_is_said_and_leaves_too_few_nets() {
+    let half = DiffPair {
+        name: "HALF_D".into(),
+        positive: "H_P".into(),
+        negative: " ".into(),
+    };
+    let same = DiffPair {
+        name: "SAME_D".into(),
+        positive: "S".into(),
+        negative: "S".into(),
+    };
+    let mut doc = board_with(vec![
+        matched("HALF", "HALF", ""),
+        matched("SAME", "SAME", ""),
+    ]);
+    doc.diff_pairs.pairs.extend([half, same]);
+    doc.classes.classes.push(pair_class("HALF", &["HALF_D"]));
+    doc.classes.classes.push(pair_class("SAME", &["SAME_D"]));
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    assert!(board.options.length_groups.is_empty());
+    let missing = with_code(&report, "pcb.length_rule_pair_net_missing");
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].detail["pair"], "HALF_D");
+    assert_eq!(missing[0].detail["side"], "negative");
+    let lines = with_code(&report, "pcb.length_rule_not_carried");
+    let whys: Vec<&str> = lines
+        .iter()
+        .map(|i| i.detail["why"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        whys,
+        [
+            "its class has fewer than two distinct nets",
+            "its class has fewer than two distinct nets"
+        ]
+    );
+}
+
 /// A rule whose nets are all in an earlier group builds no group and
 /// takes no name.
 #[test]
