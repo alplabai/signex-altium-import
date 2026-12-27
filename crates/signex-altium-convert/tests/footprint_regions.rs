@@ -1268,17 +1268,27 @@ fn data_after_the_end_of_the_primitive_list_is_not_written() {
 }
 
 #[test]
-fn courtyard_lines_outside_the_outline_are_reported() {
+fn courtyard_lines_outside_the_outline_are_drawn_and_reported() {
     // The sample's chip footprint draws six courtyard lines; the outline
-    // is the rectangle of four.
+    // is the rectangle of four, and the other two are drawn on their
+    // courtyard layer (#114).
     let (fp, report) = written(convert_with("CAPC1608X09L", |_| {}));
     assert_eq!(fp.courtyard.points.len(), 4);
+    let drawn = (fp.layer_graphics.iter())
+        .filter(|g| g.layer.as_str().contains("Courtyard"))
+        .count();
+    assert_eq!(drawn, 2);
     let item = report
         .items()
         .iter()
-        .find(|i| i.code == "footprint.courtyard_segments_dropped")
+        .find(|i| i.code == "footprint.courtyard_lines_drawn")
         .unwrap();
     assert_eq!(item.detail["segments"], 2);
+    assert!(
+        codes(&report)
+            .iter()
+            .all(|c| *c != "footprint.courtyard_second_outline")
+    );
 }
 
 // ---- refusals: none of these is written ----------------------------------
