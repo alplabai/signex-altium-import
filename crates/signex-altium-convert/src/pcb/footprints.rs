@@ -102,6 +102,8 @@ pub(super) fn footprint(index: u16, c: &apcb::Component, doc: &PcbDoc, frame: &F
     }
 }
 
+/// The footprint a free pad is built in, so the per-pad passes address it
+/// by slot like any pad; [`lift_free_pads`] takes it out at the end.
 pub(super) fn free_pad_holder(pad: &apcb::Pad, frame: &Frame) -> Footprint {
     Footprint {
         component: Default::default(),
@@ -122,6 +124,31 @@ pub(super) fn free_pad_holder(pad: &apcb::Pad, frame: &Frame) -> Footprint {
         unknown: Default::default(),
         unknown_columns: Default::default(),
     }
+}
+
+/// Move each free pad out of its holder footprint into `board.free.pads`,
+/// at its board position (the holder's, plus the pad's own offset turned by
+/// the holder, which is not turned) and with the turn it has, then drop the
+/// holders. A holder gets no graphics or cutouts: the passes that add those
+/// act on a component's footprint only.
+pub(super) fn lift_free_pads(board: &mut PcbBoard) {
+    let mut kept = Vec::with_capacity(board.footprints.len());
+    for fp in std::mem::take(&mut board.footprints) {
+        if fp.footprint_id != FREE_PAD_FOOTPRINT {
+            kept.push(fp);
+            continue;
+        }
+        debug_assert!(fp.graphics.is_empty() && fp.cutouts.is_empty());
+        let (origin, turn, id) = (fp.position, fp.rotation, fp.uuid);
+        for mut pad in fp.pads {
+            let at = rotate(pad.position, turn);
+            pad.position = Point::new(origin.x + at.x, origin.y + at.y);
+            // The holder's id came from the pad's place in the file.
+            pad.uuid = id;
+            board.free.pads.push(pad);
+        }
+    }
+    board.footprints = kept;
 }
 
 pub(super) fn convert_pad(

@@ -52,7 +52,7 @@ mod zones;
 use copper_arcs::add_copper_arc;
 #[cfg(test)]
 use footprints::rotate;
-use footprints::{convert_pad, footprint, free_pad_holder};
+use footprints::{convert_pad, footprint, free_pad_holder, lift_free_pads};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
 pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
@@ -218,10 +218,8 @@ fn convert_board(
                 board.footprints[slot].pads.push(pad);
             }
             None => {
-                report.warn(
-                    "pcb.free_pad_holder",
-                    "free pad (not in a component) imported into its own footprint",
-                );
+                // The holder only serves the passes below, which address a
+                // pad by slot; `lift_free_pads` removes it at the end.
                 let mut fp = free_pad_holder(pad, &frame);
                 // By its pad's place in the file, so a re-import keeps it.
                 fp.uuid = free_ids.indexed(i);
@@ -569,6 +567,8 @@ fn convert_board(
     // Its mechanical layers, after the copper (signex #3133).
     let mechanical = names.mechanical_rows(&board);
     board.layers.extend(mechanical);
+    // Last: every pass above addresses a pad by its slot.
+    lift_free_pads(&mut board);
     Ok(board)
 }
 
@@ -777,12 +777,7 @@ pub(crate) mod tests {
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
         assert_eq!(board.generator, crate::GENERATOR);
-        assert!(
-            board
-                .footprints
-                .iter()
-                .any(|f| f.footprint_id == FREE_PAD_FOOTPRINT)
-        );
+        assert_eq!(board.free.pads.len(), 1);
         assert!(board.graphics.iter().any(|g| g.layer == "Unmapped80"));
         assert!(
             board.footprints[0]
@@ -805,6 +800,97 @@ pub(crate) mod tests {
         assert!(!messages.iter().any(|m| m.contains("unique id dropped")));
         let want = crate::source_ids::SourceIds::new("", "footprint").id("ABCDEFGH", "", 0);
         assert_eq!(footprint_id, want);
+    }
+
+    /// A board of one free pad `F` on net 1 at (1100, 2050) mil, turned 90
+    /// degrees, with a track from (1000, 2150) mil ending on it.
+    fn free_pad_doc() -> PcbDoc {
+        let mut pad = apcb::Pad {
+            name: "F".into(),
+            position: Pt::new(1100.0, 2050.0),
+            size_top: Pt::new(20.0, 40.0),
+            size_bottom: Pt::new(20.0, 40.0),
+            rotation: 90.0,
+            ..Default::default()
+        };
+        pad.common.layer = Layer::TOP;
+        pad.common.net = Some(0);
+        let track = apcb::Track {
+            common: apcb::Common {
+                layer: Layer::TOP,
+                net: Some(0),
+                ..Default::default()
+            },
+            a: Pt::new(1000.0, 2150.0),
+            b: Pt::new(1100.0, 2050.0),
+            width: 10.0,
+        };
+        PcbDoc {
+            nets: vec!["N1".into()],
+            primitives: apcb::Primitives {
+                pads: vec![pad],
+                tracks: vec![track],
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// A free pad is a free primitive of the board at its board position
+    /// and turn, on its net, with no holder footprint and no report of one.
+    #[test]
+    fn a_free_pad_lands_in_the_boards_free_pads() {
+        let doc = free_pad_doc();
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert!(board.footprints.is_empty());
+        assert_eq!(board.free.pads.len(), 1);
+        let pad = &board.free.pads[0];
+        let want = world_of(&doc, doc.primitives.pads[0].position);
+        assert!((pad.position.x - want.x).abs() < 1e-9, "{:?}", pad.position);
+        assert!((pad.position.y - want.y).abs() < 1e-9, "{:?}", pad.position);
+        assert!(want.x > 1.0 && want.y > 1.0, "{want:?}");
+        // The source turn counter-clockwise, as a board turn.
+        assert!((pad.rotation - deg(-90.0)).abs() < 1e-9, "{}", pad.rotation);
+        assert_eq!(pad.number, "F");
+        assert_eq!(pad.net.as_ref().map(|n| n.number), Some(1));
+        assert!(
+            report
+                .items()
+                .iter()
+                .all(|i| i.code != "pcb.free_pad_holder")
+        );
+    }
+
+    /// A component's pad stays in its footprint beside a free pad.
+    #[test]
+    fn a_component_pad_and_a_free_pad_give_one_footprint_and_one_free_pad() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        let mut free = doc.primitives.pads[0].clone();
+        free.common.component = None;
+        free.name = "F".into();
+        doc.primitives.pads.push(free);
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        assert_eq!(board.footprints.len(), 1);
+        assert_eq!(board.footprints[0].footprint_id, "SOT23");
+        assert_eq!(board.footprints[0].pads.len(), 1);
+        assert_eq!(board.footprints[0].pads[0].number, "1");
+        assert_eq!(board.free.pads.len(), 1);
+        assert_eq!(board.free.pads[0].number, "F");
+        let want = world_of(&doc, doc.primitives.pads[1].position);
+        assert!((board.free.pads[0].position.x - want.x).abs() < 1e-9);
+        assert!((board.free.pads[0].position.y - want.y).abs() < 1e-9);
+    }
+
+    /// A track ending on a free pad counts as an end on its pad, placed
+    /// where the pad holds its board position.
+    #[test]
+    fn a_track_end_counts_on_a_free_pad() {
+        let board = convert(&free_pad_doc(), &mut Report::default()).expect("converts");
+        let check = crate::check::track_ends(&board);
+        assert_eq!(check.ends, 2);
+        assert_eq!(check.on_own_net_pad, 1);
+        assert_eq!(check.on_other_net_pad, 0);
     }
 
     #[test]
@@ -1258,7 +1344,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// A free pad's openings are reported once, from its holder footprint.
+    /// A free pad's openings are reported once.
     #[test]
     fn a_free_pad_with_its_paste_removed_is_reported_once() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -1270,12 +1356,8 @@ pub(crate) mod tests {
         doc.primitives.pads.push(free);
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
-        let holder = board
-            .footprints
-            .iter()
-            .find(|f| f.footprint_id == FREE_PAD_FOOTPRINT)
-            .expect("the free pad's holder");
-        assert_eq!(holder.pads[0].layers, ["TopCopper", "TopSolderMask"]);
+        assert_eq!(board.free.pads.len(), 1);
+        assert_eq!(board.free.pads[0].layers, ["TopCopper", "TopSolderMask"]);
         let removed: Vec<&crate::report::Item> = report
             .items()
             .iter()
@@ -1284,7 +1366,8 @@ pub(crate) mod tests {
         assert_eq!(removed.len(), 1);
         // The board's one line for its pads (#91) names the pad.
         assert_eq!(removed[0].detail["pads"], serde_json::json!(["F"]));
-        // Its holder's importer id is not shown, nor the board slot.
+        // Its holder's importer id (the holder is gone by now) is not
+        // shown, nor the board slot.
         assert!(
             removed[0].message.starts_with("pad F has no paste opening"),
             "{}",
