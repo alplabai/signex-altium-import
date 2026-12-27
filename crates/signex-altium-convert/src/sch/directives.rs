@@ -264,6 +264,7 @@ mod tests {
                 hidden,
                 ..Default::default()
             },
+            mirrored: false,
         }
     }
 
