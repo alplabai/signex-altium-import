@@ -420,8 +420,8 @@ const MAX_WORK: u128 = 200_000_000;
 /// of region and fill outlines with each other and with the pads, the
 /// outline checks, and the via tests. Counted before any of them runs. The
 /// courtyard is not in it: its loop searches (each cubic in its lines,
-/// courtyard regions' and fills' edges included) take their own steps off
-/// one [`MAX_WORK`] budget per footprint, and one search is limited to
+/// courtyard regions' and fills' edges included) share a budget of their
+/// own, as large as [`MAX_WORK`], per footprint, and one search is limited to
 /// [`courtyard::MAX_COURTYARD_SEGMENTS`] lines, past which its bounding
 /// box is used.
 fn check_work(f: &apcb::Footprint) -> u128 {

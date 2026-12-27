@@ -15,11 +15,24 @@ type Seg = ([f64; 2], [f64; 2]);
 /// lines, so one search stays near 1e8 steps.
 pub(super) const MAX_COURTYARD_SEGMENTS: usize = 500;
 
+/// What a loop search found.
+enum Search {
+    /// The largest loop's corners, and the lines that are not its edges.
+    Found(Vec<[f64; 2]>, Vec<usize>),
+    /// The search ran (or had too few or too many lines) and none closes.
+    NoLoop,
+    /// The search was not run: its steps are more than the work left.
+    OverBudget,
+}
+
 /// The steps a loop search over `lines` courtyard lines is counted as
 /// (the cube). Every search of a footprint, the first included, takes
-/// them off one budget, `super::MAX_WORK`; once it is spent no further
-/// loop is searched for and the lines left are loose (reported in
-/// `search_stopped`).
+/// them off one budget of the size of `super::MAX_WORK` (200 000 000
+/// steps), started afresh for the courtyard, not what `check_work` left;
+/// once it is spent no further loop is searched for and the lines left
+/// are loose (reported in `search_stopped`). The work of `units`,
+/// `is_loose` and the `contains` calls is not charged: at most about
+/// 1.6e8 steps, the same order.
 fn search_steps(lines: usize) -> u128 {
     (lines as u128).pow(3)
 }
@@ -123,7 +136,8 @@ impl Courtyard {
             return;
         }
         let all: Vec<usize> = (0..self.segs.len()).collect();
-        // One budget for every loop search of the footprint.
+        // One budget for every loop search of the footprint, as large as
+        // the footprint checks' (not what they left).
         let mut work = super::MAX_WORK;
         match self.take_loop(&all, &mut work) {
             Some((points, rest)) => {
@@ -153,18 +167,37 @@ impl Courtyard {
 
     /// The largest closed loop of the lines `among` (indices), and the
     /// lines of `among` that are not its edges. `None` when none closes,
-    /// or `among` is past the search limit or the `work` left; a search
-    /// that runs takes its steps off `work`.
+    /// or the search was not run (see [`Self::search`]).
     fn take_loop(&self, among: &[usize], work: &mut u128) -> Option<(Vec<[f64; 2]>, Vec<usize>)> {
-        if among.len() > MAX_COURTYARD_SEGMENTS || search_steps(among.len()) > *work {
-            return None;
+        match self.search(among, work) {
+            Search::Found(points, left) => Some((points, left)),
+            Search::NoLoop | Search::OverBudget => None,
         }
-        *work -= search_steps(among.len());
+    }
+
+    /// Search `among` for its largest closed loop. A search that runs
+    /// takes its steps off `work`; one past the `work` left is not run
+    /// (`OverBudget`), as is one past the search limit or of fewer than 3
+    /// lines (`NoLoop`).
+    fn search(&self, among: &[usize], work: &mut u128) -> Search {
+        let steps = search_steps(among.len());
+        if among.len() < 3 || among.len() > MAX_COURTYARD_SEGMENTS {
+            return Search::NoLoop;
+        }
+        if steps > *work {
+            return Search::OverBudget;
+        }
+        *work -= steps;
         let segs: Vec<Seg> = among.iter().map(|&i| self.segs[i]).collect();
-        let points = chain(&segs)?;
+        let Some(points) = chain(&segs) else {
+            return Search::NoLoop;
+        };
         let left = left_of_outline(&segs, &points);
         // A loop that took no edge would be found again for ever.
-        (left.len() < segs.len()).then(|| (points, left.into_iter().map(|k| among[k]).collect()))
+        if left.len() >= segs.len() {
+            return Search::NoLoop;
+        }
+        Search::Found(points, left.into_iter().map(|k| among[k]).collect())
     }
 
     /// Keep the lines `rest` (not in the outline) as drawings on their
@@ -205,7 +238,16 @@ impl Courtyard {
         let mut corners: Vec<usize> = Vec::new();
         let mut round: Vec<usize> = Vec::new();
         let mut rest = drawn.to_vec();
-        while let Some((points, left)) = self.take_loop(&rest, work) {
+        let mut stopped = false;
+        loop {
+            let (points, left) = match self.search(&rest, work) {
+                Search::Found(points, left) => (points, left),
+                Search::NoLoop => break,
+                Search::OverBudget => {
+                    stopped = true;
+                    break;
+                }
+            };
             let members: Vec<usize> = (rest.iter().copied())
                 .filter(|i| !left.contains(i))
                 .collect();
@@ -216,11 +258,6 @@ impl Courtyard {
             }
             rest = left;
         }
-        // A loop may still close in what is left, but it is not searched
-        // for: a loop needs 3 lines.
-        let stopped = rest.len() >= 3
-            && rest.len() <= MAX_COURTYARD_SEGMENTS
-            && search_steps(rest.len()) > *work;
         rest.extend(round);
         (corners, rest, stopped)
     }
@@ -592,6 +629,27 @@ mod tests {
         // With the work to spare every triangle is found.
         let (corners, loose, stopped) = cy.further_outlines(&rest, &mut big());
         assert_eq!((corners.len(), loose.len(), stopped), (99, 0, false));
+    }
+
+    #[test]
+    fn a_search_that_ran_and_found_nothing_is_not_a_stopped_search() {
+        // An open chain of 5 lines: no loop closes.
+        let mut cy = Courtyard::default();
+        for i in 0..5 {
+            let x = f64::from(i);
+            cy.add_line(Layer(71), 0.1, ([x, 0.0], [x + 1.0, 0.0]));
+        }
+        let lines: Vec<usize> = all(&cy);
+        // Exactly the steps of that one search: it runs, finds none.
+        let mut work = search_steps(5);
+        let (corners, loose, stopped) = cy.further_outlines(&lines, &mut work);
+        assert_eq!((corners.len(), loose.len(), stopped), (0, 5, false));
+        assert_eq!(work, 0);
+        // One step short: the search is not run.
+        let mut work = search_steps(5) - 1;
+        let (_, loose, stopped) = cy.further_outlines(&lines, &mut work);
+        assert_eq!((loose.len(), stopped), (5, true));
+        assert_eq!(work, search_steps(5) - 1);
     }
 
     fn big() -> u128 {
