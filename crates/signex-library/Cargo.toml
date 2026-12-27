@@ -70,16 +70,14 @@ tracing = { workspace = true }
 # `crypto-rust`), so no libdbus / libsecret / OpenSSL is needed at build time.
 # Deliberately NOT `linux-native-*-persistent`: its keyutils layer would keep
 # working with no Secret Service and silently lose secrets on reboot.
-
-# The tests' temporary folders (footprint models, the local-git adapter).
-[dev-dependencies]
-tempfile = "3"
-
 [lints]
 workspace = true
 
 [package.metadata.signex]
 role = "domain"
+
+[lib]
+test = false
 
 [features]
 default = []

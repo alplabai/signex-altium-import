@@ -1,7 +1,8 @@
 """Trim a vendored crate manifest to what the importer needs.
 
 Drops optional and target-specific dependencies, dev-dependencies, and
-[[test]] / [[bench]] / [[example]] targets. Feature names stay, with empty
+[[test]] / [[bench]] / [[example]] targets, and turns the library's own
+unit tests off (`[lib] test = false`). Feature names stay, with empty
 lists, so `cfg(feature = ...)` code compiles out without unknown-cfg lints.
 """
 import re
@@ -28,6 +29,11 @@ for line in open(path, encoding="utf-8").read().splitlines():
         continue
     if section in ("package", "dependencies", "lints") or (section or "").startswith("package."):
         out.append(line)
+# The crate's own unit tests need the dev-dependencies dropped above; they
+# run on signex trunk, so they are not built here.
+out.append("")
+out.append("[lib]")
+out.append("test = false")
 if features:
     out.append("")
     out.append("[features]")

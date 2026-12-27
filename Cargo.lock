@@ -1243,7 +1243,6 @@ dependencies = [
  "sha2",
  "signex-sketch",
  "signex-types",
- "tempfile",
  "thiserror",
 ]
 
@@ -1289,7 +1288,6 @@ name = "signex-bom"
 version = "0.15.0"
 dependencies = [
  "serde",
- "serde_json",
  "signex-types",
 ]
 
@@ -1334,7 +1332,6 @@ dependencies = [
  "signex-i18n-ids",
  "signex-sketch",
  "signex-types",
- "tempfile",
  "thiserror",
  "toml",
  "toml_edit",
