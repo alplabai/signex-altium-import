@@ -1243,6 +1243,7 @@ dependencies = [
  "sha2",
  "signex-sketch",
  "signex-types",
+ "tempfile",
  "thiserror",
 ]
 
@@ -1333,6 +1334,7 @@ dependencies = [
  "signex-i18n-ids",
  "signex-sketch",
  "signex-types",
+ "tempfile",
  "thiserror",
  "toml",
  "toml_edit",
