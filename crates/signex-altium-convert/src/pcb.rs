@@ -45,6 +45,7 @@ mod footprints;
 mod geometry;
 mod layers;
 mod planes;
+mod pour_rules;
 mod stackup;
 mod vias;
 mod zones;
@@ -58,6 +59,8 @@ pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
 pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pairs};
 use planes::{cut_planes, plane_pours};
+use pour_rules::PourRules;
+pub use pour_rules::{outline_rule_text, report_outline_rule_without_project};
 pub(crate) use zones::zone;
 use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
 
@@ -459,6 +462,7 @@ fn convert_board(
         .unwrap_or(0)
         .max(0);
     let mut necks = 0;
+    let mut pour_rules = PourRules::read(doc);
     for poly in &doc.polygons {
         let pts: Vec<Point> = outline(&poly.vertices)
             .into_iter()
@@ -475,15 +479,11 @@ fn convert_board(
             );
         }
         necks += usize::from(removes_necks(poly));
-        board.zones.push(pour(
-            doc,
-            poly,
-            last_pour,
-            names.of(poly.layer),
-            pts,
-            report,
-        ));
+        let mut zone = pour(doc, poly, last_pour, names.of(poly.layer), pts, report);
+        pour_rules.apply(&mut zone);
+        board.zones.push(zone);
     }
+    pour_rules.report(report);
     report_island_measure(&board.zones, report);
     report_neck_removal(necks, report);
     let planes = plane_pours(doc, &names, &board.outline, &split_planes, report);
