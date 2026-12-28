@@ -161,6 +161,11 @@ pub fn resolve_via(start: Layer, end: Layer, pairs: &[DrillPair], stack: &[Layer
 /// The most an embedded stack description may inflate to.
 const MAX_CUSTOM_DATA: u64 = 16 << 20;
 
+/// The note when the embedded stack description names the rows in another
+/// order: the rows are used, so nothing is lost (#116, reported as info).
+pub const CUSTOM_DATA_ORDER_NOTE: &str =
+    "the embedded stack description does not name the stack rows in their order; the rows are used";
+
 /// Check the embedded stack description against the V9 `rows` whose row
 /// GUIDs are `guids` (in row order): it must decode (base64, then zlib),
 /// and name each row's GUID, in order. It adds no layer and changes no
@@ -199,11 +204,7 @@ pub fn check_custom_data(p: &Params, guids: &[String]) -> Option<String> {
         }
         match find_token(&text, &id, at) {
             Some(end) => at = end,
-            None => {
-                return Some(
-                    "the embedded stack description does not name the stack rows in their order; the rows are used".into(),
-                );
-            }
+            None => return Some(CUSTOM_DATA_ORDER_NOTE.into()),
         }
     }
     None

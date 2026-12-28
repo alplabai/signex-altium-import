@@ -1268,17 +1268,190 @@ fn data_after_the_end_of_the_primitive_list_is_not_written() {
 }
 
 #[test]
-fn courtyard_lines_outside_the_outline_are_reported() {
+fn courtyard_lines_outside_the_outline_are_drawn_and_reported() {
     // The sample's chip footprint draws six courtyard lines; the outline
-    // is the rectangle of four.
+    // is the rectangle of four, and the other two are drawn on their
+    // courtyard layer (#114).
     let (fp, report) = written(convert_with("CAPC1608X09L", |_| {}));
     assert_eq!(fp.courtyard.points.len(), 4);
+    let drawn = (fp.layer_graphics.iter())
+        .filter(|g| g.layer.as_str().contains("Courtyard"))
+        .count();
+    assert_eq!(drawn, 2);
     let item = report
         .items()
         .iter()
-        .find(|i| i.code == "footprint.courtyard_segments_dropped")
+        .find(|i| i.code == "footprint.courtyard_lines_drawn")
         .unwrap();
     assert_eq!(item.detail["segments"], 2);
+    assert!(
+        codes(&report)
+            .iter()
+            .all(|c| *c != "footprint.courtyard_second_outline")
+    );
+}
+
+/// "Four pads" with Mechanical 40 the top courtyard and Mechanical 41 the
+/// bottom one, after `edit` (it is given both layers).
+fn with_courtyards(edit: impl FnOnce(&mut apcb::Footprint, Layer, Layer)) -> (Footprint, Report) {
+    let (top, bottom) = (Layer::mechanical_n(40), Layer::mechanical_n(41));
+    let mut lib = sample_lib();
+    lib.layer_kinds.insert(top, apcb::LayerKind::CourtyardTop);
+    lib.layer_kinds
+        .insert(bottom, apcb::LayerKind::CourtyardBottom);
+    let f = lib
+        .footprints
+        .iter_mut()
+        .find(|f| f.name == "Four pads")
+        .unwrap();
+    edit(f, top, bottom);
+    written(convert_lib(&lib, "Four pads"))
+}
+
+fn track(layer: Layer, a: (f64, f64), b: (f64, f64), width: f64) -> apcb::Track {
+    apcb::Track {
+        common: Common {
+            layer,
+            ..Default::default()
+        },
+        a: Pt::new(a.0, a.1),
+        b: Pt::new(b.0, b.1),
+        width,
+    }
+}
+
+/// The closed `corners` as tracks of `width` mils on `layer`.
+fn outline_tracks(layer: Layer, corners: &[(f64, f64)], width: f64) -> Vec<apcb::Track> {
+    (corners.iter())
+        .zip(corners.iter().cycle().skip(1))
+        .map(|(&a, &b)| track(layer, a, b, width))
+        .collect()
+}
+
+/// The footprint's other-layer graphics on `layer` (a board layer token).
+fn drawn_on<'a>(fp: &'a Footprint, layer: &str) -> Vec<&'a FpGraphic> {
+    (fp.layer_graphics.iter())
+        .filter(|g| g.layer.as_str() == layer)
+        .map(|g| &g.graphic)
+        .collect()
+}
+
+/// The items of `code` about the edited footprint: the whole sample
+/// library is converted, and its other footprints report their own
+/// courtyard lines (CAPC1608X09L draws two).
+fn items_of<'a>(report: &'a Report, code: &str) -> Vec<&'a signex_altium_convert::report::Item> {
+    (report.items().iter())
+        .filter(|i| i.code == code && i.detail["footprint"] == "Four pads")
+        .collect()
+}
+
+#[test]
+fn a_second_courtyard_outline_and_a_cross_are_drawn_on_their_own_layers() {
+    let (fp, report) = with_courtyards(|f, top, bottom| {
+        // The largest closed outline is the courtyard; a smaller one on
+        // the same layer is its second outline; the cross is on the
+        // bottom courtyard layer.
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(3000.0, 0.0, 200.0), 6.0));
+        f.primitives
+            .tracks
+            .push(track(bottom, (-100.0, 0.0), (100.0, 0.0), 4.0));
+        f.primitives
+            .tracks
+            .push(track(bottom, (0.0, -100.0), (0.0, 100.0), 4.0));
+    });
+    assert_eq!(fp.courtyard.points.len(), 4);
+    for p in &fp.courtyard.points {
+        assert!((p[0].abs() - 25.4).abs() < 1e-6, "{p:?}");
+    }
+    let second = items_of(&report, "footprint.courtyard_second_outline");
+    assert_eq!(second.len(), 1, "{:?}", codes(&report));
+    assert_eq!(second[0].detail["footprint"], "Four pads");
+    assert_eq!(second[0].detail["outline"], 2);
+    assert_eq!(second[0].detail["corners"], 4);
+    let loose = items_of(&report, "footprint.courtyard_lines_drawn");
+    assert_eq!(loose.len(), 1, "{:?}", codes(&report));
+    assert_eq!(loose[0].detail["segments"], 2);
+    // The second rectangle stays on the top layer at its own width (6 mil).
+    let top = drawn_on(&fp, "TopCourtyard");
+    assert_eq!(top.len(), 4);
+    for g in &top {
+        assert!(matches!(g.kind, FpGraphicKind::Line { .. }), "{g:?}");
+        assert!((g.stroke_width - 0.1524).abs() < 1e-6, "{g:?}");
+    }
+    // The cross is two lines, still on the bottom layer, 4 mil wide.
+    let bottom = drawn_on(&fp, "BottomCourtyard");
+    assert_eq!(bottom.len(), 2);
+    for g in &bottom {
+        assert!((g.stroke_width - 0.1016).abs() < 1e-6, "{g:?}");
+    }
+}
+
+#[test]
+fn a_courtyard_region_that_is_not_the_outline_keeps_its_fill() {
+    let inner = square(3000.0, 0.0, 200.0);
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives.regions.push(region(top, "|KIND=0|", &inner));
+    });
+    assert_eq!(fp.courtyard.points.len(), 4);
+    let top = drawn_on(&fp, "TopCourtyard");
+    assert_eq!(top.len(), 1, "{top:?}");
+    assert_same(filled_polygon(top[0]), &ats(&inner));
+    assert_eq!(
+        items_of(&report, "footprint.courtyard_second_outline").len(),
+        1
+    );
+    assert!(items_of(&report, "footprint.courtyard_lines_drawn").is_empty());
+}
+
+#[test]
+fn courtyard_arcs_with_every_chord_left_over_stay_arcs() {
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        let arc = |center: Pt, end: f64| apcb::Arc {
+            common: Common {
+                layer: top,
+                ..Default::default()
+            },
+            center,
+            radius: 100.0,
+            start: 0.0,
+            end,
+            width: 8.0,
+        };
+        // A pin-1 circle, and a quarter arc that closes nothing.
+        f.primitives.arcs.push(arc(Pt::new(3000.0, 0.0), 360.0));
+        f.primitives.arcs.push(arc(Pt::new(0.0, 3000.0), 90.0));
+    });
+    let top = drawn_on(&fp, "TopCourtyard");
+    assert_eq!(top.len(), 2, "{top:?}");
+    for g in &top {
+        assert!((g.stroke_width - 0.2032).abs() < 1e-6, "{g:?}");
+    }
+    assert!(top.iter().any(|g| matches!(
+        &g.kind,
+        FpGraphicKind::Circle { radius, .. } if (radius - 2.54).abs() < 1e-6
+    )));
+    assert!(top.iter().any(|g| matches!(
+        &g.kind,
+        FpGraphicKind::Arc { start_deg, end_deg, .. }
+            if (start_deg - 270.0).abs() < 1e-6 && end_deg.abs() < 1e-6
+    )));
+    // A circle alone is no second outline: it and the quarter arc are two
+    // drawings.
+    assert!(items_of(&report, "footprint.courtyard_second_outline").is_empty());
+    let loose = items_of(&report, "footprint.courtyard_lines_drawn");
+    assert_eq!(loose.len(), 1);
+    assert_eq!(loose[0].detail["segments"], 2);
 }
 
 // ---- refusals: none of these is written ----------------------------------

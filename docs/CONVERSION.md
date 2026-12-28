@@ -407,7 +407,14 @@ order and names.
     unplated hole.
   - **Graphics:** overlay goes to silkscreen. Assembly layers go to fab.
   - **Courtyard:** the courtyard layer becomes the courtyard outline. If it
-    doesn't close, its bounding box is used, and that is reported.
+    doesn't close, its bounding box is used, and that is reported. Lines,
+    arcs, regions and fills outside the largest closed outline are kept
+    as drawings on their own courtyard layer (the footprint's other-layer
+    drawings; a region or fill stays filled, an arc whole stays an arc),
+    not part of the courtyard outline; on a board the courtyard box
+    includes them (#114; see "Other layers"). A circle drawn alone (a
+    pin-1 mark) is a drawing, not a second outline; a round loop of
+    several arcs or tracks is a second outline.
   - **Layer roles:** the file's `LayerKindMapping` decides each mechanical
     layer's role first, and the layer's name second.
 - **Display modes** become body styles: mode 0 is the normal body
@@ -433,9 +440,11 @@ order and names.
   and lines, arcs and text on solder mask or paste, are the footprint's own
   layer graphics (`layer_graphics`) on that board layer, and a placed
   footprint draws them there; a footprint with any is written as
-  `snxfpt/1.7`. A region or fill there is a filled polygon. (A region or
-  fill on solder mask or paste is a paste window or mask opening: see
-  "Footprint regions and fills".)
+  `snxfpt/1.7`. A region or fill there is a filled polygon. Courtyard
+  lines, arcs, regions and fills outside the courtyard outline are kept
+  the same way, on their courtyard layer (#114; see "Courtyard" above).
+  (A region or fill on solder mask or paste is a paste window or mask
+  opening: see "Footprint regions and fills".)
 - **Not imported, with its own code:** graphics, regions and fills on a
   layer Signex does not know (a mechanical layer past 16, read as
   `Unmapped<n>`: "no such layer") or on the board outline or its margin
@@ -535,9 +544,13 @@ Reported and written:
 - an unplated hole whose copper has corners reaching outside the hole,
   once per footprint (`footprint.unplated_corners_dropped`): the
   corners past the hole are not written;
-- courtyard lines outside the largest closed courtyard loop
-  (`footprint.courtyard_segments_dropped`; the largest closed loop is the
-  outline).
+- courtyard lines and arcs outside the largest closed courtyard loop (the
+  largest closed loop is the outline), kept as drawings on their courtyard
+  layer, not part of the courtyard outline (on a board the courtyard box
+  includes them) (`footprint.courtyard_lines_drawn`; a circle drawn alone
+  counts here, not as a loop); each further closed
+  loop among them is said apart, one item each
+  (`footprint.courtyard_second_outline`).
 
 A part that names a footprint that was not written is skipped with
 `part.footprint_not_written`; it never binds another library's footprint
@@ -824,6 +837,24 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Report texts (#116).** A pad whose own paste value is the format's
+  no-paste value (-99999 mil, or -1000 mm and below) read as a length,
+  "their own paste expansion (-2539.9746 mm) removes it"; it now reads
+  "(no paste)", and a footprint with both shows "(no paste, -1.016 mm)".
+  A real negative expansion keeps its length. The note that the embedded
+  stack description names the stack rows in another order (the rows are
+  used) is now its own info line, `pcb.stack_description_order`, not an
+  approximated `pcb.stack_note`.
+- **Courtyard lines kept as drawings (#114).** Courtyard lines outside a
+  library footprint's largest closed outline were dropped
+  (`footprint.courtyard_segments_dropped`). They are now kept as drawings
+  on their courtyard layer, not part of the courtyard outline (on a board
+  the courtyard box includes them): a line stays a line, a region or fill
+  a filled polygon, an arc whole an arc, and the loose ones are reported
+  as `footprint.courtyard_lines_drawn`, each further closed loop as
+  `footprint.courtyard_second_outline`; the old code is gone. A footprint
+  that gains such drawings is written as `snxfpt/1.7`, which older builds
+  refuse by name (as for the other layers of #3133).
 - **Free pads are board primitives (#112).** A free pad (a pad in no
   component) was imported into a footprint of its own, `import:free-pad`,
   at the pad's position, and reported once
@@ -1524,8 +1555,9 @@ rule; a free pad names none.
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
 | `footprint.pad_paste_removed` | approximated | Pads whose own paste expansion takes their paste opening away; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away, once per pad with no face, a drilled one included; for a mask measured from the hole (#47), the disk of no size, with the file's value (detail `pad`, `expansion_mm`; `disk_mm`, `from_hole` then) |
-| `footprint.courtyard_segments_dropped` | dropped | Courtyard lines outside the largest closed courtyard loop not imported (detail `segments`) |
-| `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal |
+| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them (#114; detail `footprint`, `segments`, `search_stopped`: the search for further outlines ran out of its work budget, see `footprint.courtyard_open_bbox`) |
+| `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it (#114; detail `footprint`, `outline`, `corners`) |
+| `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal. All the loop searches of one footprint (the outline's and each further outline's) share a budget of 200 000 000 steps, the same size as the footprint checks', a search counted as its lines cubed; when it is spent no further closed outline is looked for and the lines left are drawings, said by `search_stopped` on `footprint.courtyard_lines_drawn` |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline, each corner cut by a quarter of its shorter side (the cut is not read from the file) |
 | `footprint.pad_paste_margin_board_rule` | approximated | Pads whose own paste expansion is written as their paste margin, but a board uses its own paste rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
 | `footprint.pad_mask_margin_board_rule` | approximated | Pads whose own solder mask expansion is written as their mask margin, but a board uses its own mask rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
@@ -1631,7 +1663,8 @@ rule; a free pad names none.
 | `layer.id_disagrees` | approximated | Items whose side layer id names another signal, plane or mechanical layer than their layer byte; the byte places them (detail `layer_id`, `layer`: the item's layer by name, `id_layer`: the layer the id names, `count`) |
 | `pcb.copper_layer_unheld` | approximated | A board's copper is on Mid 31 and up or Plane 17 and up, which no copper stack the importer reads names; it is on `UnmappedMid<m>` / `UnmappedPlane<m>`, not on another copper layer, and in no fabrication output, DRC or connectivity until the layer is assigned in Signex; once per layer (detail `layer`). Since #86 only for a layer the board's stack does not list |
 | `pcb.stack_read` | info | Which row family the board's layer stack was read from and its copper count, or that the header holds no stack rows (detail `family`, `copper`) |
-| `pcb.stack_note` | approximated | Something about the stack rows to check: an older family that lists other copper than the one read, a gap in the row indexes, a row with no layer id or one that names no stack layer, a repeated layer id (the first row is kept), a blank deciding key or one whose rows hold no copper, a mask the rows leave out or give no height (Signex's default mask is used), a system row skipped (the board thickness leaves it out), and a stack whose thickness is not used (a gap between copper rows with no dielectric height, or rows whose copper is not the board's), and an embedded stack description that does not decode or does not name the rows in their order |
+| `pcb.stack_note` | approximated | Something about the stack rows to check: an older family that lists other copper than the one read, a gap in the row indexes, a row with no layer id or one that names no stack layer, a repeated layer id (the first row is kept), a blank deciding key or one whose rows hold no copper, a mask the rows leave out or give no height (Signex's default mask is used), a system row skipped (the board thickness leaves it out), and a stack whose thickness is not used (a gap between copper rows with no dielectric height, or rows whose copper is not the board's), and an embedded stack description that does not decode |
+| `pcb.stack_description_order` | info | The embedded stack description names the stack rows in another order; the rows are used, so nothing is lost (#116) |
 | `pcb.stack_refused` | approximated | The legacy layer chain loops, or the stack does not run from Top to Bottom (a chain that stops early, rows with no Bottom row: its last layer would take the Bottom layer and the real Bottom copper would merge into it), so no stack is read: a two-layer board is assumed, copper on other layers is on Unmapped layers, and internal planes are not poured |
 | `pcb.plane_not_poured` | dropped | An internal plane of a refused stack: no stack holds it, so it is not poured and its copper is missing; once per plane (detail `layer`) |
 | `pcb.via_span_provisional` | approximated | Vias with an end on a placeholder byte (31, 54) take the one drill pair that fits, whose span differs from their bytes; once per pair (detail `pair`, `low`, `high`, `count`) |
