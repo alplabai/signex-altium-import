@@ -59,10 +59,7 @@ pub(crate) const FOOTPRINT_COPPER_ZONE: &str = "copper region inside a placed fo
 
 pub(crate) const FOOTPRINT_FILL_ZONE: &str = "copper fill inside a placed footprint imported as board copper that does not move with the footprint";
 
-pub(crate) const OPENING_FILL_OUTLINE: &str =
-    "a filled shape on a mask or paste layer outside a footprint is drawn as an outline";
-
-const BOARD_FILL_OUTLINE: &str = "a filled shape outside a footprint is drawn as an outline";
+pub(crate) const BOARD_FILL_OUTLINE: &str = "a filled shape outside a footprint on a layer Signex draws as lines only (the board outline or its margin) is drawn as an outline";
 
 const MULTILAYER_FILL: &str =
     "fill on the multi-layer not imported: which copper layers it means is not known";
@@ -280,25 +277,28 @@ pub(crate) fn place_fill(
         fp.graphics.push(g);
         return;
     }
-    board_outline(layer, token, world, board, report);
+    board_outline(token, world, board, report);
 }
 
-/// A filled shape outside a footprint on `layer` (not copper), outline
-/// `world` (board frame): a board outline, as the format has no filled
-/// board drawing, reported.
+/// A filled shape outside a footprint on a layer that is not copper,
+/// outline `world` (board frame, one whole ring): a filled board drawing
+/// (signex #4324, #113), on a mask or paste layer an opening, on silk a
+/// block. Where Signex draws only lines (the board outline, its margin:
+/// `takes_fill`) it stays an outline, reported.
 pub(crate) fn board_outline(
-    layer: Layer,
     token: String,
     world: Vec<Point>,
     board: &mut PcbBoard,
     report: &mut Report,
 ) {
-    let (code, what) = if is_opening_layer(layer) {
-        ("pcb.opening_fill_outline", OPENING_FILL_OUTLINE)
-    } else {
-        ("pcb.board_fill_outline", BOARD_FILL_OUTLINE)
-    };
-    report.warn_detail(code, what, serde_json::json!({ "layer": token }));
+    let filled = signex_types::pcb_graphic::takes_fill("poly", &token);
+    if !filled {
+        report.warn_detail(
+            "pcb.board_fill_outline",
+            BOARD_FILL_OUTLINE,
+            serde_json::json!({ "layer": token }),
+        );
+    }
     board.graphics.push(BoardGraphic {
         uuid: Uuid::new_v4(),
         text: String::new(),
@@ -313,9 +313,7 @@ pub(crate) fn board_outline(
         points: world,
         locked: false,
         end_cap: Default::default(),
-        // An outline, as reported above; Signex can now fill a drawing
-        // (signex #4324), a follow-up.
-        filled: false,
+        filled,
     });
 }
 
