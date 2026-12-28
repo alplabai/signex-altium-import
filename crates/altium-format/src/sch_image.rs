@@ -48,6 +48,12 @@ pub struct SchImage {
     pub file_name_ansi: Option<String>,
     /// A border is drawn (`IsSolid`).
     pub border: bool,
+    /// The border's width step, 0 (smallest) to 3 (`LineWidth`), 0 when
+    /// absent.
+    pub border_width: i64,
+    /// The border's colour as stored, `0x00BBGGRR` (`Color`), 0 (black)
+    /// when absent.
+    pub border_color: i64,
     /// Quarter turns, 0..3.
     pub orientation: i64,
     /// A free rotation angle in degrees, 0 when absent.
@@ -71,6 +77,8 @@ impl SchImage {
             file_name: p.string("FileName"),
             file_name_ansi: p.ansi_form("FileName").map(str::to_string),
             border: p.bool("IsSolid"),
+            border_width: p.i64("LineWidth").unwrap_or(0),
+            border_color: p.i64("Color").unwrap_or(0),
             orientation: p.i64("Orientation").unwrap_or(0),
             rotation: p.f64("RotationAngle").unwrap_or(0.0),
             unique_id: p.string("UniqueID"),
