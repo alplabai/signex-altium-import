@@ -593,6 +593,31 @@ draw it, but the source's outputs do not.
   happens to lie under it, links the wrong pad, whose paste opening it
   then replaces.
 
+### Removed pad and via rings
+
+"Legacy copper index" means 0 = top, 1..30 = Mid 1..30, 31 = bottom (#125).
+
+- **Via** (`Vias6/Data`, type byte 3, one length-prefixed block): the
+  removed-ring map is 32 bytes at 209..240 of the block, one per legacy
+  copper index. A byte that is not 0 means the ring is removed. Bytes
+  past the block's length read as 0. Byte 241 that follows is not part
+  of the map.
+- **Pad** (`Pads6/Data`): the map is 32 bytes at 596..627 of the sixth
+  block (the per-layer size-and-shape block), right after its 596-byte
+  geometry part. The encoding is the same. A block of 0 or 596 bytes
+  holds no map, and a partial one reads the bytes it holds.
+- **Confirmed** for vias on three corpus boards with removed rings
+  (bunny_brain, loz-old-man, hydroscope). Their bytes fall on inner
+  indexes only: hydroscope's 290 vias all have index 1 (Mid 1), the one
+  inner signal layer above its plane.
+- **Not confirmed:**
+  - which inner layer each byte names on a bottom-side pad (the map
+    follows the side flip);
+  - whether the stack-table rows written after a via with removed rings
+    must be read;
+  - what the templates' `REMOVEUNUSED` key does.
+  No corpus pad has a ring removed.
+
 ### Board dimensions
 
 From the clean-side spec of #97 (`crates/altium-format/src/pcb_dimensions.rs`).

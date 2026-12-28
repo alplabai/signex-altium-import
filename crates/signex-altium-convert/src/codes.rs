@@ -167,6 +167,10 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.stack_refused", A),
     ("pcb.via_span_provisional", A),
     ("pcb.via_span_ambiguous", A),
+    ("pcb.removed_rings", I),
+    ("pcb.removed_ring_off_stack", D),
+    ("pcb.removed_ring_outer_pad", A),
+    ("pcb.removed_ring_flipped_pad", D),
     ("pcb.plane_not_poured", D),
     // Mechanical layer pairs (#84).
     ("layer.mechanical_pairs_not_carried", I),
