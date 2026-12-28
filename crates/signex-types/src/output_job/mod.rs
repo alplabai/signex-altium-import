@@ -9,7 +9,23 @@
 mod gerber;
 mod history;
 mod kind;
+mod placement;
 mod profile;
+mod run_policy;
+mod run_report;
+
+pub use placement::{
+    DocumentFolder, MAX_SAME_DAY, PROJECT_OWNED, PlaceRefusal, PlacedName, document_folder,
+    free_release_name, is_design_file, is_kept, is_owned_folder, place_name, plain_relative,
+    release_candidates,
+};
+pub use run_policy::{
+    AT_PACKAGE, AT_STOP, AT_VALIDATE, STOPPED_BY_REQUEST, ValidateDecision, policy_stop_reason,
+    question_stop_reason, stopped_text, validate_decision,
+};
+pub use run_report::{
+    CheckCounts, JobReport, MAX_VALIDATE_LINES, SkippedOutput, ValidateOutcome, WrittenOutput,
+};
 
 pub use gerber::{
     GERBER_ALL_COPPER, GERBER_DECIMAL_DIGITS, GERBER_INTEGER_DIGITS, GerberApertures, GerberFormat,
@@ -22,7 +38,8 @@ pub use history::{
 pub use kind::{OutputGroup, OutputKind};
 pub use profile::{
     BeforeClose, DEFAULT_SAVE_WAIT_SECONDS, JobProfile, JobTriggers, MAX_SAVE_WAIT_SECONDS,
-    OnErrors, OnWarnings, Packaging, RunPlan, RunRequest, expand_naming, release_folder_name,
+    OnErrors, OnWarnings, Packaging, RunPlan, RunRequest, expand_naming, project_revision,
+    release_folder_name,
 };
 
 use std::collections::BTreeSet;
@@ -399,6 +416,19 @@ impl OutputJob {
         only: Option<&str>,
         among: Option<&[String]>,
     ) -> Result<JobPlan, PlanProblem> {
+        self.plan_selected(stem, only, among, false)
+    }
+
+    /// [`Self::plan_among`]; with `keep_unknown_only`, outputs that are all
+    /// of kinds this build does not know make a plan with nothing to write
+    /// and those outputs skipped, not [`PlanProblem::Nothing`].
+    pub(super) fn plan_selected(
+        &self,
+        stem: &str,
+        only: Option<&str>,
+        among: Option<&[String]>,
+        keep_unknown_only: bool,
+    ) -> Result<JobPlan, PlanProblem> {
         if let Some(fault) = self.fault() {
             return Err(fault.into());
         }
@@ -472,7 +502,9 @@ impl OutputJob {
             Some(only) if plan.outputs.is_empty() => {
                 Err(PlanProblem::NoSuchOutput(only.to_string()))
             }
-            None if plan.outputs.is_empty() => Err(PlanProblem::Nothing),
+            None if plan.outputs.is_empty() && !(keep_unknown_only && !plan.skipped.is_empty()) => {
+                Err(PlanProblem::Nothing)
+            }
             _ => Ok(plan),
         }
     }

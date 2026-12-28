@@ -1,0 +1,27 @@
+[package]
+name = "signex-3d-model-importer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "STEP / VRML / GLTF → GLB conversion pipeline for signex-renderer"
+
+[dependencies]
+thiserror.workspace = true
+signex-types.workspace = true
+signex-sketch.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+base64 = "0.22"
+log = "0.4"
+
+[lints]
+workspace = true
+
+[package.metadata.signex]
+role = "domain"
+
+[lib]
+test = false

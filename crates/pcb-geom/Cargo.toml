@@ -1,0 +1,24 @@
+[package]
+name = "pcb-geom"
+description = "Integer-nanometre board geometry: R-tree index, hit-test, union-find, spanning tree, polygon booleans and pour fills"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# UI-free: reads the f64-mm board model, computes in integer nm.
+[dependencies]
+i_overlay = { version = "9.1", default-features = false }
+rstar = "0.12"
+serde.workspace = true
+signex-types.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.signex]
+role = "domain"
+
+[lib]
+test = false

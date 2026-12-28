@@ -18,7 +18,8 @@ use signex_types::schematic::{
 use uuid::Uuid;
 
 use crate::overline;
-use crate::part_value::{PartValue, keep_source_value, report_undrawn};
+use crate::part_texts;
+use crate::part_value::{PartValue, keep_source_value};
 pub use crate::part_value::{PartValues, part_values};
 use crate::pin_numbers;
 use crate::port_end::Contacts;
@@ -481,7 +482,6 @@ fn component(
         comment,
         replaced,
     } = PartValue::of(comp, params, parts, report);
-    report_undrawn(comp, params, value_source, report);
     let footprint = comp.footprint().unwrap_or_default().to_string();
 
     let lib = LibSymbol {
@@ -543,6 +543,21 @@ fn component(
     let turn = placement(comp.orientation, comp.mirrored);
     let (rotation, mirror_x, mirror_y) = turn;
     let field = |t: &Text| sheet_text::field(t, turn, frame, setup);
+    let built_in = part_texts::BuiltIn {
+        value: &value,
+        footprint: &footprint,
+        datasheet: &datasheet,
+        designator: &designator,
+    };
+    let field_texts = part_texts::shown_texts(
+        comp,
+        params,
+        value_source,
+        &fields,
+        &built_in,
+        field,
+        report,
+    );
     Symbol {
         uuid: Uuid::new_v4(),
         lib_id,
@@ -562,6 +577,7 @@ fn component(
         val_text: value_source.map(field),
         fields_user_placed: true,
         fields,
+        field_texts,
         ..Default::default()
     }
 }

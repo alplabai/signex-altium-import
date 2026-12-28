@@ -3,7 +3,9 @@
 //! A `.snxsch` / `.snxpcb` written by a newer Signex may carry keys the
 //! current schema has never heard of. Without a catch-all, serde drops
 //! them at parse time and the next save silently destroys them.
-//! [`UnknownFields`] is that catch-all.
+//! [`UnknownFields`] is that catch-all. The page and frame bags also hold a
+//! known setting's value this build cannot use as written (#2034, #4304),
+//! kept so a save writes it back.
 //!
 //! # Contract
 //!
@@ -51,6 +53,11 @@ impl UnknownFields {
         self.0.iter()
     }
 
+    /// The raw value captured under `key`.
+    pub(crate) fn get(&self, key: &str) -> Option<&toml::Value> {
+        self.0.get(key)
+    }
+
     /// Whether `key` was captured.
     pub fn contains_key(&self, key: &str) -> bool {
         self.0.contains_key(key)
@@ -78,7 +85,8 @@ pub struct SheetUnknown {
     /// Keys inside `[extras.sheet]`.
     #[serde(default, skip_serializing_if = "UnknownFields::is_empty")]
     pub extras: UnknownFields,
-    /// Keys inside `[extras.sheet.frame]` (#1134).
+    /// Keys inside `[extras.sheet.frame]` (#1134), and a frame setting's
+    /// value this build cannot use as written, kept as read (#4304).
     #[serde(default, skip_serializing_if = "UnknownFields::is_empty")]
     pub frame: UnknownFields,
     /// Keys inside `[extras.sheet.page]` (#2034).
@@ -116,6 +124,10 @@ pub struct SheetUnknown {
     /// relative to the sheet's folder (`body_table` in the manifest).
     #[serde(skip)]
     pub body_table: Option<String>,
+    /// The library a device sheet was opened from by Open Device Sheet
+    /// (#3511): the sheet is read-only while it is set. Never written.
+    #[serde(skip)]
+    pub library_device: Option<String>,
     /// Entries of `[extras.sheet.note_formats]` whose value this build does
     /// not know, by note uuid (#1114). The note reads as plain and the entry
     /// is written back while the note exists and stays plain.
@@ -261,6 +273,16 @@ mod tests {
         let again: WithTable = toml::from_str(&out).unwrap();
         assert_eq!(again.unknown, p.unknown);
         assert_eq!(again.unknown.len(), 2);
+    }
+
+    // A carried datetime with an all-zero fraction is written without it, as
+    // today's files have it. toml 1.x would write `.0`, a file-format change (#3969).
+    #[test]
+    fn unknown_datetime_with_zero_fraction_is_written_without_it() {
+        let src = "known = \"x\"\nstamp = 1979-05-27T07:32:00.000Z\n";
+        let p: Probe = toml::from_str(src).unwrap();
+        let out = toml::to_string_pretty(&p).unwrap();
+        assert!(out.contains("stamp = 1979-05-27T07:32:00Z"), "{out}");
     }
 
     #[test]

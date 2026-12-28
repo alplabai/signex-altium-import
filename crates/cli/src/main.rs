@@ -550,6 +550,8 @@ fn convert_project(
         bom_alternates: Default::default(),
         router_tool_diameter: None,
         extensions: Default::default(),
+        // Modules (signex #3666): an imported project defines none.
+        layout: None,
         lib_symbols: Default::default(),
     };
     let path = out.dir.join(&project_name);

@@ -384,6 +384,7 @@ mod tests {
                         text: (*v).into(),
                         ..Default::default()
                     },
+                    mirrored: false,
                 })
                 .collect(),
             ..Default::default()

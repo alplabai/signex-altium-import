@@ -157,6 +157,7 @@ fn convert_board(
             track_min_width: signex_types::pcb::PCB_TRACK_MIN_MM,
             via_min_diameter: signex_types::pcb::PCB_VIA_MIN_DIAMETER_MM,
             via_min_drill: signex_types::pcb::PCB_VIA_MIN_DRILL_MM,
+            pour_clearance: None,
         }),
         nets: doc
             .nets
@@ -296,6 +297,7 @@ fn convert_board(
                 points: Vec::new(),
                 locked: false,
                 end_cap: Default::default(),
+                filled: false,
             });
         }
     }
@@ -359,6 +361,7 @@ fn convert_board(
                 points: Vec::new(),
                 locked: false,
                 end_cap: Default::default(),
+                filled: false,
             });
         }
     }
@@ -372,6 +375,7 @@ fn convert_board(
         board.vias.push(Via {
             attributes: Default::default(),
             layer_sizes: None,
+            removed_rings: Vec::new(),
             locked: false,
             uuid: Uuid::new_v4(),
             position: frame.world(v.position),
@@ -1637,8 +1641,10 @@ pub(crate) mod tests {
         );
         // Its mask opening is the 20 x 40 mil copper, grown by no value.
         let pad = &board.footprints[0].pads[0];
+        let top = signex_types::pcb_layer::CopperLayer::Top;
+        let opening = board.pad_box_opening_on(pad, MaskKind::Solder, top);
         assert_eq!(
-            board.pad_opening(pad, MaskKind::Solder).size,
+            opening.expect("a solder mask opening").size,
             Point::new(mm(20.0), mm(40.0))
         );
 
@@ -1665,8 +1671,11 @@ pub(crate) mod tests {
         assert!(codes.contains(&"pcb.pad_mask_removed"), "{codes:?}");
         // Listing no opening, the pad gets both by default; its own values
         // shrink each to nothing, so it opens neither, as in the source.
+        // No opening on the pad's face is `None` (signex #4298).
+        let top = signex_types::pcb_layer::CopperLayer::Top;
         for kind in [MaskKind::Solder, MaskKind::Paste] {
-            assert_eq!(board.pad_opening(pad, kind).size.x, 0.0, "{kind:?}");
+            let opening = board.pad_box_opening_on(pad, kind, top);
+            assert!(opening.is_none(), "{kind:?}: {opening:?}");
         }
         // The netlist still marks it open (signex #4298): reported once.
         let open: Vec<_> = report
@@ -1764,7 +1773,11 @@ pub(crate) mod tests {
         let pad = &board.footprints[0].pads[0];
         assert_eq!(pad.layers, ["TopCopper", "BottomCopper"]);
         assert_eq!(pad.mask.solder, Some(MaskValue::Length { mm: mm(-12.0) }));
-        assert_eq!(board.pad_opening(pad, MaskKind::Solder).size.x, 0.0);
+        use signex_types::pcb_layer::CopperLayer;
+        for face in [CopperLayer::Top, CopperLayer::Bottom] {
+            let opening = board.pad_box_opening_on(pad, MaskKind::Solder, face);
+            assert!(opening.is_none(), "{face:?}: {opening:?}");
+        }
         let faces = |code: &str| -> Vec<String> {
             report
                 .items()

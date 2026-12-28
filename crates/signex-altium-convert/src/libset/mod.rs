@@ -766,6 +766,7 @@ pub fn build_library(
                             text: v.clone(),
                             ..Default::default()
                         },
+                        mirrored: false,
                     })
                     .collect(),
                 implementations: row

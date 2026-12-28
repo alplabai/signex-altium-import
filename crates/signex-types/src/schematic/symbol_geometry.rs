@@ -183,6 +183,29 @@ pub fn pin_direction(rotation_deg: f64) -> (f64, f64) {
     }
 }
 
+/// The unit vector, in world space (Y down), from `pin`'s body end to its
+/// tip as `sym` places it: the way a label on the tip reads outward. A pin
+/// whose stub collapses to a point points right.
+pub fn pin_outward(pin: &LibPin, sym: &Symbol) -> (f64, f64) {
+    let xform = SymbolTransform::from_symbol(sym);
+    let p = &pin.pin;
+    let (dx, dy) = pin_direction(p.rotation);
+    let len = if p.length > 0.0 {
+        p.length
+    } else {
+        PIN_LENGTH_MM
+    };
+    let tip = xform.apply(p.position);
+    let inner = xform.apply(Point::new(p.position.x + dx * len, p.position.y + dy * len));
+    let (ox, oy) = (tip.x - inner.x, tip.y - inner.y);
+    let norm = ox.hypot(oy);
+    if norm > 0.0 {
+        (ox / norm, oy / norm)
+    } else {
+        (1.0, 0.0)
+    }
+}
+
 /// Lower `sym`'s library graphics and visible pins to world space. Pins take
 /// the symbol's library stroke width resolved against `defaults`.
 pub fn lower_symbol(
@@ -547,8 +570,9 @@ pub fn text_height_mm(font_size: f64) -> f64 {
 
 /// Box of `text` anchored at `anchor` with the given justification, rotated
 /// with the text about the anchor (Y-down). The width is the shaped advance
-/// in `family`, the resolved face the text draws in (`None` is the bundled
-/// default; see [`crate::font::family_width_mm`]).
+/// of the text as the canvas shows it, its overbar sigils removed, in
+/// `family`, the resolved face the text draws in (`None` is the bundled
+/// default; see [`crate::font::drawn_width_mm_checked`]).
 pub fn text_aabb(
     text: &str,
     font_size: f64,
@@ -558,7 +582,7 @@ pub fn text_aabb(
     v_align: VAlign,
     family: Option<&str>,
 ) -> Aabb {
-    let w = crate::font::family_width_mm(text, family, text_height_mm(font_size));
+    let w = crate::font::drawn_width_mm_checked(text, family, text_height_mm(font_size)).0;
     let lines = crate::font::line_count(text);
     text_aabb_lines(
         w,

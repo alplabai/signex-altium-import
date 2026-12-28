@@ -98,9 +98,14 @@ crates/
   signex-altium-convert/  mapping onto signex-types, with a loss report
   cli/                    the signex-altium-import binary
   signex-types/           vendored from alplabai/signex
-  signex-expr/            (scripts/sync-signex-crates.sh; the last three
-  signex-sketch/           trimmed to their file formats)
-  signex-library/
+  signex-expr/            (scripts/sync-signex-crates.sh; all but
+  signex-sketch/           signex-types trimmed to what the file formats
+  signex-library/          need; the last five are signex-library's own
+  pcb-geom/                dependencies)
+  signex-drc/
+  signex-bom/
+  signex-i18n-ids/
+  signex-3d-model-importer/
 tests/samples/            Altium sample files (see tests/samples/NOTICE.md)
 docs/                     format notes, conversion rules, app contract
 ```
@@ -118,8 +123,9 @@ for c in &doc.components {
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --exclude signex-library --exclude signex-sketch --exclude signex-expr --all-targets -- -D warnings
-cargo test --workspace --exclude signex-library --exclude signex-sketch --exclude signex-expr
+VENDORED="--exclude signex-library --exclude signex-sketch --exclude signex-expr --exclude pcb-geom --exclude signex-drc --exclude signex-bom --exclude signex-i18n-ids --exclude signex-3d-model-importer"
+cargo clippy --workspace $VENDORED --all-targets -- -D warnings
+cargo test --workspace $VENDORED
 cargo run -p altium-format --example dump -- file.SchDoc [stream] [sch|pcbbin|pcbtext|hex]
 ```
 

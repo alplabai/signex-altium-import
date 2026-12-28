@@ -17,6 +17,7 @@ pub mod alternate_supply;
 pub mod alternate_symbol;
 pub mod alternate_symbol_edit;
 pub(crate) mod board_footprint;
+pub mod bom_books;
 pub mod cascade;
 #[cfg(feature = "local-git")]
 pub mod check;
@@ -30,6 +31,7 @@ pub mod distributor_http;
 #[cfg(feature = "distributors-community")]
 pub mod distributors;
 pub mod footprint_binding;
+pub mod footprint_model;
 #[cfg(feature = "local-git")]
 mod git_history;
 #[cfg(feature = "local-git")]
@@ -38,6 +40,8 @@ pub mod hash;
 pub mod identity;
 #[cfg(feature = "local-git")]
 pub mod import_snapshot;
+#[cfg(feature = "local-git")]
+pub(crate) mod io_ports;
 pub mod library_file;
 #[cfg(feature = "local-git")]
 pub mod library_vcs;
@@ -47,9 +51,11 @@ pub mod manufacturer;
 pub mod param;
 pub mod param_edit;
 pub mod part_footprint;
+pub mod pin_name_match;
 pub mod placed_value;
 pub mod pricing;
 pub mod pricing_refresh;
+pub mod pricing_refresh_rows;
 pub mod primitive;
 pub mod range_filter;
 #[cfg(feature = "local-git")]
@@ -94,10 +100,14 @@ pub use alternate_symbol_edit::{
     AddAlternateError, DEFAULT_SYMBOL_LABEL, NO_LONGER_OFFERED_LABEL, RESERVED_SYMBOL_LABELS,
     add_alternate_symbol, move_alternate_symbol, relabel_alternate_symbol, remove_alternate_symbol,
 };
-pub use board_footprint::{DrawnBoardFootprint, drawn_board_footprint, unlisted_mechanical_layers};
+pub use board_footprint::{
+    DrawnBoardFootprint, drawn_board_footprint, layer_token_board_layers,
+    unlisted_mechanical_layers,
+};
 pub use cascade::{
     CascadeKind, CascadeReport, PrimitiveSave, cascade_after_footprint_save, cascade_after_saves,
-    cascade_after_sim_save, cascade_after_symbol_save, patch_bump, retry_cannot_fix,
+    cascade_after_sim_save, cascade_after_symbol_save, cascade_would_move_rows, patch_bump,
+    retry_cannot_fix,
 };
 pub use component::{
     ComponentRow, DESIGNATOR_PREFIX_PARAM, DatasheetDoc, DatasheetRef, PinPadOverride, PlmReserved,
@@ -131,7 +141,7 @@ pub use library_file::{
     ClassEntry, FORMAT_TOKEN, LibraryFile, LibraryFileError, LibraryProvenance, LibraryRow,
     LibrarySection, LibraryTable, SnxlibManifest,
 };
-pub use lifecycle::LifecycleState;
+pub use lifecycle::{BOM_UNKNOWN, LifecycleState};
 pub use manifest::{
     LibraryMeta, LibraryMode, Manifest, TableConfig, UserEntry, UsersConfig, WorkflowConfig,
     WorkflowMode,
@@ -144,6 +154,9 @@ pub use param_edit::{
     MeasurementParts, blank_slot_value, commit_measurement, commit_slot_measurement,
     slot_field_seed, slot_problem, slot_unit, violation_words,
 };
+pub use pin_name_match::{
+    Ambiguity, AmbiguousName, NameMatch, NearMatch, PinPadSuggestion, match_pins_by_name,
+};
 pub use placed_value::VALUE_PARAM;
 pub use pricing::{
     CachedPricing, DroppedUpdate, PricingError, PricingUpdate, RowPricing, StoreOutcome, age_label,
@@ -153,17 +166,19 @@ pub use pricing_refresh::{
     ClientResult, ClientUnavailable, FailureKind, PricingRefreshReport, RowFailure,
     refresh_library_pricing, refresh_pricing_for_rows,
 };
+pub use pricing_refresh_rows::refresh_selected_pricing;
 pub use primitive::{
     BODY_ALTERNATE, BODY_COMMON, BODY_NORMAL, Body3D, BodyShape, CHAIN_ARC_SAMPLES,
     CHAIN_ENDPOINT_EPSILON_MM, ChainError, ChainSegment, ComponentType, ContainerMerge, Drill,
     DuplicatedUuid, EmbeddedModel, EmbeddedModels, Footprint, FootprintFile, FootprintFileError,
     FpGraphic, FpGraphicKind, FpGrid, FpGridDisplay, LayerId, LoadRepair, MAX_MODEL_BYTES,
-    ModelError, ModelFault, Pad, PadKind, PadShape, PinDirection, PinOrientation, PinSymbolKind,
-    Polygon, PrimitiveKind, PrimitiveRef, SimKind, SimModel, StepAttachment, StepFileRefusal,
-    Symbol, SymbolFile, SymbolGraphic, SymbolGraphicKind, SymbolLoadRepair, SymbolPin,
-    UnstorablePinText, chain_into_closed_contour, check_step_bytes, duplicate_pin_numbers,
-    has_step_extension, normalize_arc_endpoints_deg, refuse_size, step_model_hash,
-    textconv_footprint_text, unique_copy_name,
+    ModelError, ModelFault, PRIMITIVE_SCHEMA, PRIMITIVE_SCHEMA_HEADER,
+    PRIMITIVE_SCHEMA_REFUSED_CODE, Pad, PadKind, PadShape, PinDirection, PinOrientation,
+    PinSymbolKind, Polygon, PrimitiveKind, PrimitiveRef, SimKind, SimModel, StepAttachment,
+    StepFileRefusal, Symbol, SymbolFile, SymbolGraphic, SymbolGraphicKind, SymbolLoadRepair,
+    SymbolPin, UnstorablePinText, chain_into_closed_contour, check_step_bytes,
+    duplicate_pin_numbers, has_step_extension, normalize_arc_endpoints_deg, refuse_size,
+    step_model_hash, textconv_footprint_text, unique_copy_name,
 };
 pub use range_filter::{
     EQUALS_RELATIVE_TOLERANCE, FilterBound, RangeFilter, RangeOn, RangeOp, RangeVerdict,

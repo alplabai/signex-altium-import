@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::frame_extras::FrameExtras;
 use super::page_extras::PageExtras;
 use super::unknown::UnknownFields;
 use crate::pcb::{ComponentAttributes, Footprint, Pad, PcbBoard, Point as PcbPoint};
@@ -168,6 +169,10 @@ pub(in crate::format) struct SymbolExtras {
     /// predates it keeps the key among the unknown keys of this table.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(in crate::format) net_tie: bool,
+    /// Parameter texts on the sheet (#4070, `snxsch/1.14`); written only
+    /// when there is one, so a part without any re-saves byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::format) field_texts: Vec<crate::schematic::SymbolFieldText>,
     /// Keys this build does not recognise (`[extras.symbols.<uuid>]`).
     #[serde(flatten)]
     pub(in crate::format) unknown: UnknownFields,
@@ -204,6 +209,7 @@ impl Default for SymbolExtras {
             library_stamp: None,
             body_ref: String::new(),
             net_tie: false,
+            field_texts: Vec::new(),
             unknown: UnknownFields::default(),
         }
     }
@@ -242,6 +248,7 @@ impl SymbolExtras {
             && self.library_stamp.is_none()
             && self.body_ref.is_empty()
             && !self.net_tie
+            && self.field_texts.is_empty()
             && self.unknown.is_empty()
     }
 
@@ -285,6 +292,7 @@ impl SymbolExtras {
             library_stamp: None,
             body_ref: s.body_ref.clone(),
             net_tie: s.net_tie,
+            field_texts: s.field_texts.clone(),
             unknown: {
                 // A chosen body owns the key; a preserved unreadable value
                 // must not be written beside it.
@@ -336,6 +344,11 @@ pub(in crate::format) struct SheetExtras {
     /// and writes it back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(in crate::format) net_colors: BTreeMap<String, String>,
+    /// Name/value parameters by net name (#3482, `snxsch/1.11`): an ordered
+    /// array of `{ name, value }` tables per net. Skipped when empty, so a
+    /// sheet without one re-saves byte-identical.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(in crate::format) net_parameters: BTreeMap<String, Vec<crate::schematic::NetParameter>>,
     /// Sheet-wide default font family; omitted when unset so a sheet that
     /// never chose one serialises exactly as it did before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -413,6 +426,9 @@ pub(in crate::format) struct SheetExtras {
     /// Placed images (#1116), omitted when there are none (`image_rows`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::format) images: Vec<super::image_rows::ImageRow>,
+    /// Placed timing diagrams (#3522, `snxsch/1.12`; `timing_rows`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::format) timing_diagrams: Vec<super::timing_rows::TimingRow>,
     /// Keys this build does not recognise (`[extras.sheet]`).
     #[serde(flatten)]
     pub(in crate::format) unknown: UnknownFields,
@@ -431,6 +447,7 @@ impl SheetExtras {
             && self.title_block.is_empty()
             && self.lib_symbols.is_empty()
             && self.net_colors.is_empty()
+            && self.net_parameters.is_empty()
             && self.font_family.is_none()
             && self.note_font_families.is_empty()
             && self.text_extents.is_empty()
@@ -446,6 +463,7 @@ impl SheetExtras {
             && self.harness_entry_types.is_empty()
             && self.unions.is_empty()
             && self.images.is_empty()
+            && self.timing_diagrams.is_empty()
             && self.unknown.is_empty()
     }
 
@@ -494,6 +512,12 @@ impl SheetExtras {
                 .iter()
                 .map(|(id, color)| (id.to_string(), color.to_hex()))
                 .collect(),
+            net_parameters: s
+                .net_parameters
+                .iter()
+                .filter(|(_, rows)| !rows.is_empty())
+                .map(|(net, rows)| (net.clone(), rows.clone()))
+                .collect(),
             font_family: s.font_family.clone(),
             note_font_families: s
                 .text_notes
@@ -527,21 +551,20 @@ impl SheetExtras {
                 .collect(),
             note_formats: super::note_format_extras::encode(s),
             note_layouts: super::note_layout_extras::encode(s),
-            frame: FrameExtras {
-                settings: s.frame,
-                unknown: s.unknown.frame.clone(),
-            },
-            page: PageExtras::of(s.page, &s.unknown.page),
+            frame: FrameExtras::of(s.frame, &s.unknown.frame),
+            page: PageExtras::of(s.page, s.page_template.clone(), &s.unknown.page),
             variables: s.variables.clone(),
             harness_connectors: s.harness.connectors.clone(),
             harness_wires: s.harness.wires.clone(),
             harness_entry_types: super::refinement_extras::entry_types_for_write(s),
             unions: s.unions.clone(),
             images: super::image_rows::rows_of(s),
+            timing_diagrams: super::timing_rows::rows_of(s),
             unknown: {
                 // A kept non-table `page` gives way to a real page table.
                 let mut extras = s.unknown.extras.clone();
-                if !s.page.is_default() || !s.unknown.page.is_empty() {
+                let page_set = !s.page.is_default() || s.page_template.is_some();
+                if page_set || !s.unknown.page.is_empty() {
                     extras.remove("page");
                 }
                 super::typst_release_extras::encode(s, &mut extras);
@@ -787,21 +810,5 @@ impl SheetExtras {
             .filter(|id| self.drawings.iter().any(|d| d.uuid() == *id))
             .map(|id| (id, crate::schematic::DrawingPlacement::Above))
             .collect()
-    }
-}
-
-/// `[extras.sheet.frame]`: the sheet's frame settings, plus any key a newer
-/// build wrote there, kept so a save does not drop it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(in crate::format) struct FrameExtras {
-    #[serde(flatten)]
-    pub(in crate::format) settings: crate::schematic::SheetFrameSettings,
-    #[serde(flatten)]
-    pub(in crate::format) unknown: UnknownFields,
-}
-
-impl FrameExtras {
-    pub(in crate::format) fn is_default(&self) -> bool {
-        self.settings.is_default() && self.unknown.is_empty()
     }
 }

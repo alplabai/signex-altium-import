@@ -96,6 +96,7 @@ fn pair(position: Point, class: Option<String>) -> SchDirective {
         uuid: Uuid::new_v4(),
         position,
         class,
+        display: Default::default(),
     }
 }
 

@@ -62,6 +62,7 @@ impl Builder {
             track_width_mm: rules.track,
             via_diameter_mm: rules.via_diameter,
             via_drill_mm: rules.via_drill,
+            drawing: Default::default(),
         }
         .new_board();
         // The new-board stack lacks the courtyard and fab layers the
@@ -89,6 +90,7 @@ impl Builder {
             track_min_width: 0.15,
             via_min_diameter: 0.45,
             via_min_drill: 0.2,
+            pour_clearance: None,
         });
         let mut builder = Builder {
             board,
@@ -198,6 +200,7 @@ impl Builder {
             font_size: 0.0,
             locked: false,
             end_cap: Default::default(),
+            filled: false,
         });
     }
 
@@ -369,6 +372,7 @@ impl Builder {
             net,
             locked: false,
             layer_sizes: None,
+            removed_rings: Vec::new(),
             via_type: ViaType::Through,
             unknown_columns: Default::default(),
         });
