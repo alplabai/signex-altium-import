@@ -98,9 +98,8 @@ pub fn convert_with_images(
     convert_sheet(doc, opts, names, true, report)
 }
 
-/// The size Signex writes a port, a power port's net name and an
-/// off-sheet connector at, and draws a sheet symbol's texts at: a source
-/// font of another size is reported as lost (#106).
+/// The size Signex draws a sheet symbol's texts at, which hold no size of
+/// their own: a source font of another size is reported as lost (#106).
 const FIXED: Option<f64> = Some(signex_types::schematic::SCHEMATIC_TEXT_MM);
 
 /// The sheet of `doc`; images placed (and their files returned) when
@@ -168,16 +167,17 @@ fn convert_sheet(
     {
         let mut symbol = power_port(pp, &frame, &mut libs);
         symbol.uuid = power_ids.id(&pp.unique_id, "", i);
-        // The net name keeps its fixed size; its family and style follow
-        // the port's font (#106).
+        // The net name's family, style and size follow the port's font
+        // (#106, #129).
         if let Some(text) = symbol.val_text.as_mut() {
             text.font_family = sheet_text::family(&doc.setup, pp.font_id);
             text.style = sheet_text::style(&doc.setup, pp.font_id);
+            text.font_size = doc.setup.font_size(pp.font_id) * MM_PER_PT;
         }
         if pp.show_net_name {
             let what = ("power port", pp.text.as_str());
             let holds = sheet_text::Holds::Style;
-            sheet_text::report_style_fixed(&doc.setup, pp.font_id, holds, FIXED, what, report);
+            sheet_text::report_style(&doc.setup, pp.font_id, holds, what, report);
         }
         sheet.symbols.push(symbol);
     }
@@ -229,7 +229,7 @@ fn convert_sheet(
         let (rotation, justify) = sheet_text::flag(pp.orientation);
         let what = ("off-sheet connector", pp.text.as_str());
         let holds = sheet_text::Holds::Style;
-        sheet_text::report_style_fixed(&doc.setup, pp.font_id, holds, FIXED, what, report);
+        sheet_text::report_style(&doc.setup, pp.font_id, holds, what, report);
         sheet.labels.push(Label {
             font_family: sheet_text::family(&doc.setup, pp.font_id),
             style: sheet_text::style(&doc.setup, pp.font_id),
@@ -240,7 +240,7 @@ fn convert_sheet(
             rotation,
             label_type: LabelType::Global,
             shape: "passive".into(),
-            font_size: signex_types::schematic::SCHEMATIC_TEXT_MM,
+            font_size: doc.setup.font_size(pp.font_id) * MM_PER_PT,
             justify,
             justify_v: VAlign::Bottom,
             unknown_columns: Default::default(),
@@ -252,9 +252,10 @@ fn convert_sheet(
         let mut label = port_label(port, opts.port_scope, &contacts, &frame);
         label.font_family = sheet_text::family(&doc.setup, port.font_id);
         label.style = sheet_text::style(&doc.setup, port.font_id);
+        label.font_size = doc.setup.font_size(port.font_id) * MM_PER_PT;
         let what = ("port", port.name.as_str());
         let holds = sheet_text::Holds::Style;
-        sheet_text::report_style_fixed(&doc.setup, port.font_id, holds, FIXED, what, report);
+        sheet_text::report_style(&doc.setup, port.font_id, holds, what, report);
         crate::port_end::report_miss(port, &contacts, &frame, report);
         port_labels.push(label.uuid);
         sheet.labels.push(label);

@@ -175,9 +175,9 @@ pub(crate) fn report_style(
     report_style_fixed(setup, font_id, holds, None, what, report);
 }
 
-/// [`report_style`] for a text Signex writes at the fixed size `fixed_mm`
-/// (a port, a power port's net name, an off-sheet connector, a sheet
-/// symbol's texts): the source size is lost too where it differs.
+/// [`report_style`] for a text Signex draws at the fixed size `fixed_mm`
+/// (a sheet symbol's texts, which hold no size): the source size is lost
+/// too where it differs.
 pub(crate) fn report_style_fixed(
     setup: &SheetSetup,
     font_id: i64,

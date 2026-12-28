@@ -18,8 +18,8 @@ use signex_altium_convert::sch::{SchOptions, convert};
 use signex_types::format::SnxSchematic;
 use signex_types::schematic::{Graphic, SchematicSheet, TextStyle};
 
-/// The point size Signex writes a port, a power port's net name and an
-/// off-sheet connector at: a font of this size loses no size there.
+/// The point size Signex draws a sheet symbol's texts at: a font of this
+/// size loses no size there.
 fn fixed_pt() -> f64 {
     signex_types::schematic::SCHEMATIC_TEXT_MM / signex_types::schematic::SCHEMATIC_PT_TO_MM
 }
@@ -369,11 +369,12 @@ fn a_font_turned_between_quarters_is_reported() {
     );
 }
 
-/// A port, a power port's net name, an off-sheet connector and a sheet
-/// symbol's texts are written at a fixed size: a font of another size
-/// reports its size as lost; a text that takes its font's size does not.
+/// A sheet symbol's texts hold no size, so a font of another size than the
+/// fixed one reports its size as lost; a port, a power port's net name and
+/// an off-sheet connector take their font's size, as a net label does, and
+/// report nothing (#129).
 #[test]
-fn a_fixed_size_text_reports_another_font_size() {
+fn only_a_sheet_symbols_texts_report_another_font_size() {
     let mut doc = every_text(2);
     // 8 pt, not the fixed 10 pt (`fixed_pt`).
     doc.setup.fonts.get_mut(&2).unwrap().size = 8.0;
@@ -393,15 +394,39 @@ fn a_fixed_size_text_reports_another_font_size() {
     let mut kinds = lost(&report);
     kinds.sort();
     let mut want = vec![
-        line("off-sheet connector", &["size"]),
-        line("power port", &["size"]),
-        line("port", &["size"]),
         line("sheet name", &["size"]),
         line("sheet file name", &["size"]),
         line("sheet entry", &["size"]),
     ];
     want.sort();
     assert_eq!(kinds, want);
+}
+
+/// A port, an off-sheet connector and a power port's net name are written
+/// at their font's size, not the fixed one (#129).
+#[test]
+fn ports_and_power_port_names_take_their_fonts_size() {
+    let mut doc = every_text(2);
+    doc.setup.fonts.get_mut(&2).unwrap().size = 8.0;
+    let (sheet, _) = run(&doc);
+    let eight_pt = 8.0 * signex_types::schematic::SCHEMATIC_PT_TO_MM;
+    let size_of = |text: &str| {
+        let label = sheet.labels.iter().find(|l| l.text == text);
+        label.unwrap_or_else(|| panic!("no label {text}")).font_size
+    };
+    assert!((size_of("DATA") - eight_pt).abs() < 1e-9, "port");
+    assert!(
+        (size_of("IN2") - eight_pt).abs() < 1e-9,
+        "off-sheet connector"
+    );
+    let powers: Vec<f64> = (sheet.symbols.iter())
+        .filter(|s| s.is_power)
+        .map(|s| s.val_text.as_ref().expect("a net name").font_size)
+        .collect();
+    assert_eq!(powers.len(), 2, "VCC and GND");
+    for size in powers {
+        assert!((size - eight_pt).abs() < 1e-9, "power port net name {size}");
+    }
 }
 
 #[test]
