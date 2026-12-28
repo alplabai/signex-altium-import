@@ -1,8 +1,10 @@
 //! #106: a sheet text carries its font's family when it is not the sheet's
-//! default; what Signex cannot hold of the font (bold and italic on a sheet
-//! text, the family on a symbol body's text, any style on a sheet symbol's
-//! texts, underline, a font rotation) is reported per text; a body text
-//! keeps bold and italic.
+//! default; what Signex cannot hold of the font (the family on a symbol
+//! body's text, any style on a sheet symbol's texts, underline, a font
+//! rotation where it is not folded) is reported per text; a body text keeps
+//! bold and italic. #129: every sheet text keeps bold and italic too, and a
+//! part's texts and free text take a quarter-turn font rotation into their
+//! orientation.
 
 use std::collections::HashMap;
 
@@ -14,7 +16,7 @@ use altium_format::sch_directives::Note;
 use signex_altium_convert::Report;
 use signex_altium_convert::sch::{SchOptions, convert};
 use signex_types::format::SnxSchematic;
-use signex_types::schematic::{Graphic, SchematicSheet};
+use signex_types::schematic::{Graphic, SchematicSheet, TextStyle};
 
 /// The point size Signex writes a port, a power port's net name and an
 /// off-sheet connector at: a font of this size loses no size there.
@@ -228,20 +230,23 @@ fn every_sheet_text_carries_a_non_default_family() {
 #[test]
 fn every_sheet_text_reports_what_its_font_loses() {
     let (_, report) = run(&every_text(3));
-    let three = ["italic", "underline", "rotation"];
+    // Italic is carried everywhere (#129); the quarter-turn rotation is
+    // folded into a part's texts and free text, not into a flag or a box.
+    let turned = ["underline"];
+    let flat = ["underline", "rotation"];
     let mut kinds: Vec<(String, Vec<String>)> = lost(&report);
     kinds.sort();
     let mut want = vec![
-        line("designator", &three),
-        line("value", &three),
-        line("parameter", &three),
-        line("net label", &three),
-        line("off-sheet connector", &three),
-        line("power port", &three),
-        line("port", &three),
-        line("text", &three),
-        line("text frame", &three),
-        line("note", &three),
+        line("designator", &turned),
+        line("value", &turned),
+        line("parameter", &turned),
+        line("net label", &flat),
+        line("off-sheet connector", &flat),
+        line("power port", &flat),
+        line("port", &flat),
+        line("text", &turned),
+        line("text frame", &flat),
+        line("note", &flat),
     ];
     want.sort();
     assert_eq!(
@@ -253,6 +258,115 @@ fn every_sheet_text_reports_what_its_font_loses() {
         .unwrap();
     assert_eq!(port.detail["text"], "DATA");
     assert_eq!(port.detail["font"], "Arial");
+}
+
+/// Every sheet text written in a bold italic font is bold and italic, and
+/// one in a plain font is plain (#129).
+#[test]
+fn every_sheet_text_keeps_bold_and_italic() {
+    let bold_italic = TextStyle {
+        bold: true,
+        italic: true,
+    };
+    for (font_id, want) in [(4, bold_italic), (2, TextStyle::default())] {
+        let (sheet, report) = run(&every_text(font_id));
+        let s = &sheet.symbols[0];
+        assert_eq!(s.ref_text.as_ref().unwrap().style, want, "{font_id}");
+        assert_eq!(s.val_text.as_ref().unwrap().style, want, "{font_id}");
+        assert_eq!(s.field_texts[0].text.style, want, "{font_id}");
+        assert!(sheet.labels.iter().all(|l| l.style == want), "{font_id}");
+        assert!(
+            sheet.text_notes.iter().all(|n| n.style == want),
+            "{font_id}"
+        );
+        let power_names = (sheet.symbols.iter().skip(1)).map(|p| p.val_text.as_ref().unwrap());
+        assert!(
+            power_names.into_iter().all(|t| t.style == want),
+            "{font_id}"
+        );
+        assert!(lost(&report).is_empty(), "{font_id}: {:?}", lost(&report));
+    }
+}
+
+/// `t` in font 2 (plain, unturned) with `quarters` added to its orientation.
+fn quarter_turned(t: &Text, quarters: u8) -> Text {
+    Text {
+        orientation: (t.orientation + quarters) & 3,
+        font_id: 2,
+        ..t.clone()
+    }
+}
+
+/// A part's texts and free text in a font turned by a quarter turn are
+/// placed as the same texts turned by that quarter in a plain font: angle
+/// and justification both (#129).
+#[test]
+fn a_quarter_turned_font_turns_part_texts_and_free_text() {
+    for orientation in 0..4u8 {
+        let mut turned = every_text(3);
+        let base = |t: &mut Text| t.orientation = orientation;
+        let part = &mut turned.components[0];
+        base(part.designator.as_mut().unwrap());
+        part.parameters.iter_mut().for_each(|p| base(&mut p.text));
+        let Shape::Label(free) = &mut turned.shapes[0] else {
+            unreachable!()
+        };
+        base(free);
+        let mut plain = turned.clone();
+        let part = &mut plain.components[0];
+        let d = part.designator.as_mut().unwrap();
+        *d = quarter_turned(d, 1);
+        (part.parameters.iter_mut()).for_each(|p| p.text = quarter_turned(&p.text, 1));
+        let Shape::Label(free) = &mut plain.shapes[0] else {
+            unreachable!()
+        };
+        *free = quarter_turned(free, 1);
+        let (a, _) = run(&turned);
+        let (b, _) = run(&plain);
+        let place = |p: &signex_types::schematic::TextProp| {
+            (p.rotation, p.justify_h, p.justify_v, p.position)
+        };
+        let (sa, sb) = (&a.symbols[0], &b.symbols[0]);
+        assert_eq!(
+            place(sa.ref_text.as_ref().unwrap()),
+            place(sb.ref_text.as_ref().unwrap()),
+            "{orientation}"
+        );
+        assert_eq!(
+            place(sa.val_text.as_ref().unwrap()),
+            place(sb.val_text.as_ref().unwrap()),
+            "{orientation}"
+        );
+        assert_eq!(
+            place(&sa.field_texts[0].text),
+            place(&sb.field_texts[0].text),
+            "{orientation}"
+        );
+        let note = |s: &SchematicSheet| {
+            let n = (s.text_notes.iter())
+                .find(|n| n.text == "free text")
+                .unwrap();
+            (n.rotation, n.justify_h, n.justify_v, n.position)
+        };
+        assert_eq!(note(&a), note(&b), "{orientation}");
+    }
+}
+
+/// A font turned between quarter turns is not folded: the text keeps its
+/// own orientation, and the rotation is reported.
+#[test]
+fn a_font_turned_between_quarters_is_reported() {
+    let mut doc = every_text(3);
+    doc.setup.fonts.get_mut(&3).unwrap().rotation = 45;
+    let (turned, report) = run(&doc);
+    let (plain, _) = run(&every_text(2));
+    let angle = |s: &SchematicSheet| s.symbols[0].ref_text.as_ref().unwrap().rotation;
+    assert_eq!(angle(&turned), angle(&plain));
+    let designator = (lost(&report).into_iter()).find(|(kind, _)| kind == "designator");
+    assert_eq!(
+        designator,
+        Some(line("designator", &["underline", "rotation"]))
+    );
 }
 
 /// A port, a power port's net name, an off-sheet connector and a sheet

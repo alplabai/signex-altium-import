@@ -338,6 +338,7 @@ impl<'a> Placer<'a> {
         let (rotation, justify) = flag(turns);
         Label {
             font_family: None,
+            style: Default::default(),
             locked: false,
             uuid: Uuid::new_v4(),
             text,

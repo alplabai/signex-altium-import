@@ -5,7 +5,7 @@
 //! part. Rules and limits: `docs/CONVERSION.md`, "Text on a sheet".
 
 use altium_format::sch::{Justification, SheetSetup, Text};
-use signex_types::schematic::{HAlign, TextProp, VAlign};
+use signex_types::schematic::{HAlign, TextProp, TextStyle, VAlign};
 
 use crate::sch::Frame;
 use crate::units::{MM_PER_PT, deg};
@@ -89,17 +89,51 @@ pub(crate) fn flag(turns: u8) -> (f64, HAlign) {
     }
 }
 
-/// A placed field of a part.
+/// A placed field of a part, with its font's bold and italic, and its font's
+/// rotation added to its orientation (#129).
 pub(crate) fn field(t: &Text, turn: Turn, frame: &Frame, setup: &SheetSetup) -> TextProp {
-    let (rotation, justify_h, justify_v) = on_part(t, turn);
+    let (rotation, justify_h, justify_v) = on_part(&turned_by_font(t, setup), turn);
     TextProp {
         font_family: family(setup, t.font_id),
+        style: style(setup, t.font_id),
         position: frame.world(t.location),
         rotation,
         font_size: setup.font_size(t.font_id) * MM_PER_PT,
         justify_h,
         justify_v,
         hidden: t.hidden,
+    }
+}
+
+/// The bold and italic of font `font_id` (#129); plain when the sheet's font
+/// table has no such font.
+pub(crate) fn style(setup: &SheetSetup, font_id: i64) -> TextStyle {
+    setup
+        .font(font_id)
+        .map_or_else(TextStyle::default, |font| TextStyle {
+            bold: font.bold,
+            italic: font.italic,
+        })
+}
+
+/// The rotation of font `font_id` in quarter turns, counted as a text's
+/// orientation is (#129): 0 for none or no such font, `None` for an angle
+/// between quarter turns. The font turns the same way as the orientation,
+/// counter-clockwise (an assumption no sample has confirmed yet).
+pub(crate) fn font_quarters(setup: &SheetSetup, font_id: i64) -> Option<u8> {
+    let turn = setup.font(font_id).map_or(0, |font| font.rotation);
+    let turn = turn.rem_euclid(360);
+    (turn % 90 == 0).then_some((turn / 90) as u8)
+}
+
+/// `t` with its font's rotation added to its orientation (#129), so the one
+/// placement rule (`on_part`, `free`) turns it. A font turned between
+/// quarter turns adds nothing; it is reported.
+pub(crate) fn turned_by_font(t: &Text, setup: &SheetSetup) -> Text {
+    let quarters = font_quarters(setup, t.font_id).unwrap_or(0);
+    Text {
+        orientation: (t.orientation + quarters) & 3,
+        ..t.clone()
     }
 }
 
@@ -112,8 +146,15 @@ pub(crate) fn family(setup: &SheetSetup, font_id: i64) -> Option<String> {
 /// What a Signex text can hold of its source font besides the size.
 #[derive(Clone, Copy)]
 pub(crate) enum Holds {
-    /// A `TextProp`, a label or a note: the family, not bold or italic.
-    Family,
+    /// A label, a port, an off-sheet connector, a power port's net name, a
+    /// text frame or a note: the family, bold and italic (#129). A font
+    /// rotation is not carried: a flag turns by quarters with its body, and a
+    /// box would turn with its text.
+    Style,
+    /// A part's designator, value or parameter text, or free text: the
+    /// family, bold and italic, and a font rotation of whole quarter turns
+    /// added to its orientation (#129).
+    StyleAndTurn,
     /// A symbol body's text: bold and italic, not the family.
     BoldItalic,
     /// A sheet symbol's name, file name or entry: no style at all.
@@ -156,10 +197,7 @@ pub(crate) fn report_style_fixed(
             .then_some("size"),
     );
     match holds {
-        Holds::Family => {
-            lost.extend(font.bold.then_some("bold"));
-            lost.extend(font.italic.then_some("italic"));
-        }
+        Holds::Style | Holds::StyleAndTurn => {}
         Holds::BoldItalic => {
             lost.extend(setup.font_family(font_id).map(|_| "family"));
         }
@@ -170,7 +208,8 @@ pub(crate) fn report_style_fixed(
         }
     }
     lost.extend(font.underline.then_some("underline"));
-    lost.extend((font.rotation != 0).then_some("rotation"));
+    let turn_kept = matches!(holds, Holds::StyleAndTurn) && font_quarters(setup, font_id).is_some();
+    lost.extend((font.rotation != 0 && !turn_kept).then_some("rotation"));
     if lost.is_empty() {
         return;
     }
@@ -265,5 +304,36 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(free(&up).0, 270.0);
+    }
+
+    #[test]
+    fn a_font_rotation_counts_in_quarter_turns() {
+        use altium_format::sch::Font;
+        let setup = |rotation: i64| SheetSetup {
+            fonts: std::collections::HashMap::from([(
+                1,
+                Font {
+                    rotation,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        let quarters = |rotation| font_quarters(&setup(rotation), 1);
+        assert_eq!(quarters(0), Some(0));
+        assert_eq!(quarters(90), Some(1));
+        assert_eq!(quarters(270), Some(3));
+        assert_eq!(quarters(-90), Some(3));
+        assert_eq!(quarters(450), Some(1));
+        assert_eq!(quarters(45), None);
+        // A font the table lacks turns nothing.
+        assert_eq!(font_quarters(&setup(90), 7), Some(0));
+        let t = Text {
+            orientation: 3,
+            font_id: 1,
+            ..Default::default()
+        };
+        assert_eq!(turned_by_font(&t, &setup(180)).orientation, 1);
+        assert_eq!(turned_by_font(&t, &setup(45)).orientation, 3);
     }
 }

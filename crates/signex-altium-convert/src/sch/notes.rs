@@ -33,7 +33,7 @@ pub(super) fn add_notes(
 ) {
     for n in notes {
         sheet.text_notes.push(text_note(n, setup, frame));
-        let holds = crate::sheet_text::Holds::Family;
+        let holds = crate::sheet_text::Holds::Style;
         let what = ("note", n.text.as_str());
         crate::sheet_text::report_style(setup, n.font_id, holds, what, report);
         if n.text.contains('\t') {
@@ -83,6 +83,7 @@ fn text_note(n: &Note, setup: &SheetSetup, frame: &Frame) -> TextNote {
         rotation: 0.0,
         font_size: setup.font_size(n.font_id) * MM_PER_PT,
         font_family: crate::sheet_text::family(setup, n.font_id),
+        style: crate::sheet_text::style(setup, n.font_id),
         justify_h,
         justify_v: VAlign::Top,
         locked: false,
