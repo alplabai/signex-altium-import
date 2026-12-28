@@ -375,8 +375,9 @@ pub struct Text {
     /// How the text is drawn: stroke font, TrueType font or barcode
     /// (`docs/FORMAT_NOTES.md`, "Board text fonts").
     pub font: TextFont,
-    /// The TrueType font's name, for a TrueType text only ("Arial" when the
-    /// record names none); `None` otherwise, as a stroke text's name is stale.
+    /// The TrueType font's name, for a TrueType text only: "Arial" when the
+    /// record names none or its block ends before the whole name field;
+    /// `None` otherwise, as a stroke text's name is stale.
     pub font_name: Option<String>,
     /// The inverted (knockout) flag as stored. It decides a TrueType text's
     /// knockout; a stroke text is drawn plainly with it, and a barcode has
@@ -1042,6 +1043,19 @@ mod tests {
         let t = parsed_text(short);
         assert_eq!(t.font, TextFont::TrueType);
         assert_eq!(t.font_name.as_deref(), Some("Calibri"));
+    }
+
+    /// Review of #126: a kind byte the format does not define is kept as
+    /// stored, with its name read; a name filling all 32 units with no NUL
+    /// is read whole.
+    #[test]
+    fn an_undefined_kind_and_a_full_name_field() {
+        let odd = parsed_text(text_main(252, 3, "Calibri", "", 0));
+        assert_eq!(odd.font, TextFont::Other(3));
+        assert_eq!(odd.font_name.as_deref(), Some("Calibri"));
+        let full = "A".repeat(32);
+        let t = parsed_text(text_main(252, 1, &full, "", 0));
+        assert_eq!(t.font_name.as_deref(), Some(full.as_str()));
     }
 
     /// #126: a block too short for a field takes its default: a kind byte
