@@ -1,0 +1,156 @@
+//! Removed pad and via rings (#125): the copper layers on which the source
+//! took the ring off a via or a through-hole pad (unused pad shapes). They
+//! become the item's `removed_rings` copper tokens. Mapping and limits:
+//! `docs/CONVERSION.md`, "Removed pad and via rings".
+
+use altium_format::pcb::{self as apcb, Layer};
+use signex_types::pcb::Footprint;
+
+use super::layers::LayerNames;
+use crate::report::Report;
+
+/// The source layer of legacy copper index `i` (0 top, 1..30 Mid 1..30,
+/// 31 bottom): its layer id is `i + 1`.
+fn legacy_layer(i: usize) -> Layer {
+    Layer(i as u32 + 1)
+}
+
+/// What the board's rings came to, for one report per board.
+#[derive(Debug, Default)]
+pub(super) struct Rings {
+    vias: usize,
+    via_rings: usize,
+    pads: usize,
+    pad_rings: usize,
+    /// Rings on a layer the board's copper stack does not hold, or outside
+    /// the via's span.
+    off_stack: usize,
+    /// Pads whose outer ring the source removed: a Signex pad keeps both.
+    outer_pads: usize,
+    /// Bottom-side pads with any ring removed, not carried.
+    flipped_pads: usize,
+}
+
+impl Rings {
+    /// The removed rings of via `v` spanning `start` to `end`, as copper
+    /// tokens in stack order.
+    pub(super) fn via(
+        &mut self,
+        v: &apcb::Via,
+        start: Layer,
+        end: Layer,
+        names: &LayerNames,
+    ) -> Vec<String> {
+        let tokens: Vec<&str> = names.stack.iter().map(|(t, _)| t.as_str()).collect();
+        let at = |l: Layer| {
+            names
+                .copper_of(l)
+                .and_then(|t| tokens.iter().position(|s| *s == t))
+        };
+        let span = match (at(start), at(end)) {
+            (Some(a), Some(b)) => a.min(b)..=a.max(b),
+            _ => 1..=0,
+        };
+        let mut out = Vec::new();
+        for i in (0..32).filter(|i| v.removed_rings[*i]) {
+            match at(legacy_layer(i)) {
+                Some(p) if span.contains(&p) => out.push(tokens[p].to_string()),
+                _ => self.off_stack += 1,
+            }
+        }
+        out.sort_by_key(|t| tokens.iter().position(|s| s == t));
+        if !out.is_empty() {
+            self.vias += 1;
+            self.via_rings += out.len();
+        }
+        out
+    }
+
+    /// The removed inner rings of plated through-hole pad `pad` of
+    /// footprint `fp`. A pad keeps its outer rings in Signex, and a
+    /// bottom-side pad's map follows the side flip in an order not
+    /// confirmed for inner layers: both are counted, not carried.
+    pub(super) fn pad(
+        &mut self,
+        pad: &apcb::Pad,
+        fp: &Footprint,
+        names: &LayerNames,
+    ) -> Vec<String> {
+        let removed: Vec<usize> = (0..32).filter(|i| pad.removed_rings[*i]).collect();
+        if removed.is_empty() || pad.hole <= 0.0 || !pad.plated {
+            return Vec::new();
+        }
+        if fp.layer == "BottomCopper" {
+            self.flipped_pads += 1;
+            return Vec::new();
+        }
+        if removed.iter().any(|i| *i == 0 || *i == 31) {
+            self.outer_pads += 1;
+        }
+        let tokens: Vec<&str> = names.stack.iter().map(|(t, _)| t.as_str()).collect();
+        let mut out = Vec::new();
+        for i in removed.into_iter().filter(|i| *i != 0 && *i != 31) {
+            match names.copper_of(legacy_layer(i)) {
+                Some(t) => out.push(t.to_string()),
+                None => self.off_stack += 1,
+            }
+        }
+        out.sort_by_key(|t| tokens.iter().position(|s| s == t));
+        if !out.is_empty() {
+            self.pads += 1;
+            self.pad_rings += out.len();
+        }
+        out
+    }
+
+    /// One line for what was carried, and one per kind of ring left out.
+    pub(super) fn report(&self, report: &mut Report) {
+        if self.vias + self.pads > 0 {
+            report.warn_detail(
+                "pcb.removed_rings",
+                format!(
+                    "{} via ring(s) on {} via(s) and {} pad ring(s) on {} pad(s) removed in the source are removed in Signex too",
+                    self.via_rings, self.vias, self.pad_rings, self.pads
+                ),
+                serde_json::json!({
+                    "vias": self.vias, "via_rings": self.via_rings,
+                    "pads": self.pads, "pad_rings": self.pad_rings,
+                }),
+            );
+        }
+        if self.off_stack > 0 {
+            report.warn_detail(
+                "pcb.removed_ring_off_stack",
+                format!(
+                    "{} removed ring(s) on a layer the board's copper stack lacks, or outside the via's layers, not carried",
+                    self.off_stack
+                ),
+                serde_json::json!({ "rings": self.off_stack }),
+            );
+        }
+        if self.outer_pads > 0 {
+            report.warn_detail(
+                "pcb.removed_ring_outer_pad",
+                format!(
+                    "{} pad(s) with an outer ring removed in the source keep it: a Signex pad keeps its outer rings; their inner rings are carried",
+                    self.outer_pads
+                ),
+                serde_json::json!({ "pads": self.outer_pads }),
+            );
+        }
+        if self.flipped_pads > 0 {
+            report.warn_detail(
+                "pcb.removed_ring_flipped_pad",
+                format!(
+                    "{} pad(s) of bottom-side parts with rings removed in the source keep all their rings: which inner layer each of their bytes names is not confirmed",
+                    self.flipped_pads
+                ),
+                serde_json::json!({ "pads": self.flipped_pads }),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "removed_rings_tests.rs"]
+mod tests;

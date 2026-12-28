@@ -192,6 +192,10 @@ pub struct Via {
     pub hole: f64,
     pub start_layer: Layer,
     pub end_layer: Layer,
+    /// The copper layers whose ring is removed, by legacy copper index
+    /// (0 top, 1..30 Mid 1..30, 31 bottom), from [`VIA_RING_MAP_AT`]; none
+    /// where the record ends before the map.
+    pub removed_rings: [bool; 32],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -286,6 +290,25 @@ pub struct Pad {
     pub layers: Option<PadLayers>,
     /// The pad has a per-layer block that does not read whole.
     pub size_and_shape_unread: bool,
+    /// The copper layers whose ring is removed, by legacy copper index
+    /// (0 top, 1..30 Mid 1..30, 31 bottom): the per-layer block's map at
+    /// [`PAD_RING_MAP_AT`]; none where the block is shorter. On a
+    /// bottom-side pad the map follows the side flip.
+    pub removed_rings: [bool; 32],
+}
+
+/// Where the removed-ring map starts in a pad's per-layer block: right
+/// after its 596-byte geometry part, one byte per legacy copper index.
+pub const PAD_RING_MAP_AT: usize = 596;
+
+/// Where the removed-ring map starts in a via's record, one byte per
+/// legacy copper index; byte 241 after it is not part of the map.
+pub const VIA_RING_MAP_AT: usize = 209;
+
+/// The 32 removed-ring flags of a map at `at` in `block`: a byte that is
+/// not 0 is removed, and a byte past the block's end is kept.
+pub fn ring_map(block: &[u8], at: usize) -> [bool; 32] {
+    std::array::from_fn(|i| block.get(at + i).is_some_and(|b| *b != 0))
 }
 
 /// A pad's per-layer block (`docs/FORMAT_NOTES.md`): 29 mid-layer sizes
@@ -770,6 +793,70 @@ impl PcbLib {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One via record of `len` zero bytes whose removed-ring bytes at
+    /// `removed` (legacy copper indexes) are set to `value`.
+    fn via_record(len: usize, removed: &[usize], value: u8) -> Vec<u8> {
+        let mut block = vec![0u8; len];
+        for i in removed {
+            block[VIA_RING_MAP_AT + i] = value;
+        }
+        let mut data = vec![3u8];
+        data.extend_from_slice(&(len as u32).to_le_bytes());
+        data.extend(block);
+        data
+    }
+
+    fn parsed_via(data: &[u8]) -> Via {
+        let mut out = Primitives::default();
+        parse_primitives(data, "Vias6", &HashMap::new(), &mut out).expect("parses");
+        out.vias.into_iter().next().expect("one via")
+    }
+
+    /// #125: a via's map runs from byte 209 (top) through 240 (bottom), one
+    /// byte per legacy copper index; any byte but 0 is removed, and byte
+    /// 241 (the separate mask flag) is not part of it.
+    #[test]
+    fn a_vias_removed_rings_are_read_by_legacy_copper_index() {
+        let mut data = via_record(321, &[1, 30], 1);
+        data[5 + 241] = 1;
+        let via = parsed_via(&data);
+        let removed: Vec<usize> = (0..32).filter(|i| via.removed_rings[*i]).collect();
+        assert_eq!(removed, [1, 30]);
+        let odd = parsed_via(&via_record(321, &[2], 0x7F));
+        assert!(
+            odd.removed_rings[2],
+            "a nonzero byte other than 1 is removed"
+        );
+    }
+
+    /// #125: a record that ends at or before the map removes nothing; one
+    /// that ends inside it reads the bytes it holds.
+    #[test]
+    fn a_short_via_record_removes_what_it_holds() {
+        let short = parsed_via(&via_record(209, &[], 0));
+        assert_eq!(short.removed_rings, [false; 32]);
+        let via = parsed_via(&via_record(VIA_RING_MAP_AT + 3, &[1], 1));
+        assert!(via.removed_rings[1]);
+        assert!(!via.removed_rings[5]);
+    }
+
+    /// #125: a pad's map sits at 596..627 of its per-layer block; a block
+    /// of 596 bytes or none removes nothing, a partial one reads what it
+    /// holds.
+    #[test]
+    fn a_pads_ring_map_follows_its_per_layer_block() {
+        let mut block = vec![0u8; 651];
+        block[PAD_RING_MAP_AT + 3] = 1;
+        block[PAD_RING_MAP_AT + 31] = 2;
+        let map = ring_map(&block, PAD_RING_MAP_AT);
+        let removed: Vec<usize> = (0..32).filter(|i| map[*i]).collect();
+        assert_eq!(removed, [3, 31]);
+        assert_eq!(ring_map(&block[..596], PAD_RING_MAP_AT), [false; 32]);
+        assert_eq!(ring_map(&[], PAD_RING_MAP_AT), [false; 32]);
+        let partial = ring_map(&block[..600], PAD_RING_MAP_AT);
+        assert!(partial[3] && !partial[31]);
+    }
 
     #[test]
     fn layer_names() {
