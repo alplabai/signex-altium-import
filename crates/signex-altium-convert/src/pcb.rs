@@ -397,11 +397,15 @@ fn convert_board(
     }
     via_spans.report(report);
 
-    // TrueType, inverted and barcode texts drawn in the stroke font (#126).
-    text_fonts::FontTally::of(&p.texts).report(report);
+    // TrueType, inverted and barcode texts drawn in the stroke font (#126):
+    // only the texts that are imported, with something to draw.
+    let mut fonts = text_fonts::FontTally::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;
+        }
+        if !t.text.is_empty() {
+            fonts.add(t);
         }
         match owner(t.common.component) {
             // The designator and comment strings are the footprint's own
@@ -436,6 +440,7 @@ fn convert_board(
             None => {}
         }
     }
+    fonts.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);
     // plane voids, once every cutout is known (#3).

@@ -14,7 +14,8 @@ use crate::report::Report;
 /// knockout or barcode.
 const STROKE_FONT_DRAWN: &str = "are drawn with Signex's stroke font";
 
-/// What a board's texts hold that Signex draws with the stroke font.
+/// What a board's imported texts hold that Signex draws with the stroke
+/// font.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct FontTally {
     pub(super) truetype: usize,
@@ -24,27 +25,39 @@ pub(super) struct FontTally {
     /// text is drawn plainly by the source too, so it is not counted.
     pub(super) inverted: usize,
     pub(super) barcodes: usize,
+    /// Texts whose font kind byte the format does not define; counted with
+    /// the TrueType texts, as the reader names their font.
+    pub(super) unknown_kinds: usize,
 }
 
 impl FontTally {
+    #[cfg(test)]
     pub(super) fn of(texts: &[Text]) -> Self {
         let mut tally = Self::default();
         for t in texts {
-            match t.font {
-                TextFont::Stroke => {}
-                TextFont::Barcode => tally.barcodes += 1,
-                TextFont::TrueType | TextFont::Other(_) => {
-                    tally.truetype += 1;
-                    if let Some(name) = &t.font_name {
-                        tally.fonts.insert(name.clone());
-                    }
-                    if t.inverted {
-                        tally.inverted += 1;
-                    }
+            tally.add(t);
+        }
+        tally
+    }
+
+    /// Count text `t`, one the board imports.
+    pub(super) fn add(&mut self, t: &Text) {
+        match t.font {
+            TextFont::Stroke => {}
+            TextFont::Barcode => self.barcodes += 1,
+            TextFont::TrueType | TextFont::Other(_) => {
+                self.truetype += 1;
+                if matches!(t.font, TextFont::Other(_)) {
+                    self.unknown_kinds += 1;
+                }
+                if let Some(name) = &t.font_name {
+                    self.fonts.insert(name.clone());
+                }
+                if t.inverted {
+                    self.inverted += 1;
                 }
             }
         }
-        tally
     }
 
     /// One line for the board, none for a board of stroke texts only.
@@ -56,11 +69,16 @@ impl FontTally {
         let names: Vec<&str> = fonts.iter().map(|s| s.as_str()).collect();
         let mut parts = Vec::new();
         if self.truetype > 0 {
+            let mut what = format!("{}; {} of them inverted", names.join(", "), self.inverted);
+            if self.unknown_kinds > 0 {
+                what.push_str(&format!(
+                    "; {} of them of a font kind the format does not define, read as TrueType",
+                    self.unknown_kinds
+                ));
+            }
             parts.push(format!(
-                "{} board text(s) in a TrueType font ({}), {} of them inverted,",
-                self.truetype,
-                names.join(", "),
-                self.inverted
+                "{} board text(s) in a TrueType font ({what})",
+                self.truetype
             ));
         }
         if self.barcodes > 0 {
@@ -75,6 +93,7 @@ impl FontTally {
                 "fonts": fonts,
                 "inverted": self.inverted,
                 "barcodes": self.barcodes,
+                "unknown_kinds": self.unknown_kinds,
             }),
         );
     }
