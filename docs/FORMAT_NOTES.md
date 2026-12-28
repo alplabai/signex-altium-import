@@ -618,6 +618,15 @@ draw it, but the source's outputs do not.
   - what the templates' `REMOVEUNUSED` key does.
   No corpus pad has a ring removed.
 
+### Board text fonts
+
+In the main block of a text record (`Texts6/Data`, type 5), offsets are from the layer byte (#126):
+
+- **Font kind**, a u8 at 43: 0 stroke, 1 TrueType, 2 barcode. A block of 230 bytes or more has a copy at 160, and the copy decides. A barcode keeps 0 at 43 and has 2 only at 160. A block too short for the byte reads stroke. The reader keeps any other value as stored, and the importer counts it as TrueType.
+- **TrueType font name**, 64 bytes (32 UTF-16LE units) at 46..110. The name ends at the first NUL unit, and the bytes after it are leftovers that are not decoded. It is read only for a TrueType text: a stroke text holds a stale name there. An empty name, or a block too short for the whole field, reads Arial.
+- **Inverted**, a u8 at 110: any value but 0 is inverted, and a block too short for it reads off. The flag decides a TrueType text's knockout. A stroke text is drawn plainly with it, and a barcode has its own flag.
+- **Seen on samples:** every sample record has a 252-byte block and none is a barcode. Barcodes and the shorter blocks come from the reference material only.
+
 ### Board dimensions
 
 From the clean-side spec of #97 (`crates/altium-format/src/pcb_dimensions.rs`).

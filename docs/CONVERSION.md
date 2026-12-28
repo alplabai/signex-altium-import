@@ -682,6 +682,15 @@ The source can take the ring off a via or a through-hole pad on copper layers wh
 - **Not read:** the stack-table rows written after a via with removed rings, and the pad/via templates' `REMOVEUNUSED` key. Neither is needed for the map, and neither is confirmed.
 - Once per board, how many rings were carried (`pcb.removed_rings`, info).
 
+### Board text fonts
+
+A Signex board text is drawn with Signex's stroke font. It has no font family, TrueType face, knockout or barcode (#126). Each source text's font kind is read (`docs/FORMAT_NOTES.md`, "Board text fonts"), and once per board a line says what is drawn differently (`pcb.text_font_stroke`):
+- the texts in a TrueType font, and their fonts, each named once;
+- how many of those are inverted, i.e. knocked out of a solid box;
+- how many barcodes there are.
+
+An inverted stroke text is not counted: the source draws it plainly too. A board of stroke texts only gets no line.
+
 ### Pour rules
 
 Read for each polygon pour from the board's enabled rules, highest priority (1) first (#123). A rule's scope is read for a pour as `All`, `InPolygon` or `InNet('<name>')`; any other form is not evaluated.
@@ -863,6 +872,11 @@ requires parameters the part lacks, one `info` item lists them
   three corpus boards this was 2717 rings on 1160 vias. They are now
   carried as the item's removed rings. What Signex cannot hold is reported
   ("Removed pad and via rings" under "PCB").
+- **Board text fonts (#126).** Board texts in a TrueType font, inverted
+  TrueType texts and barcodes were drawn with Signex's stroke font, and
+  this was not reported. One line per board now says how many there are,
+  with the fonts (`pcb.text_font_stroke`). How the texts are drawn is
+  unchanged.
 
 - **Pour rules (#123).** A polygon pour deferred to the board's clearance
   (Signex's 0.2 mm when the board sets none) and joined pads of its net
@@ -1729,6 +1743,7 @@ rule; a free pad names none.
 | `pcb.removed_ring_off_stack` | dropped | Removed rings on a layer the board's copper stack lacks, outside a via's layers, or on a surface or unplated pad, not carried; once per board (detail `rings`) |
 | `pcb.removed_ring_outer_pad` | approximated | Pads with a top or bottom ring removed in the source keep it, as a Signex pad keeps its outer rings; their inner rings are carried; once per board (detail `pads`) |
 | `pcb.removed_ring_flipped_pad` | dropped | Pads of bottom-side parts with rings removed in the source keep all their rings: which inner layer each byte of a flipped map names is not confirmed; once per board (detail `pads`) |
+| `pcb.text_font_stroke` | approximated | Once per board with TrueType or barcode texts: they are drawn with Signex's stroke font, as a Signex board text has no TrueType face, knockout or barcode (detail `truetype`, `fonts` each once and sorted, `inverted` of the TrueType texts, `barcodes`) |
 | `layer.mechanical_undefined` | info | Items on a mechanical layer past 16 that the header does not define or enable; they keep that layer (detail `mechanical`) |
 | `layer.kind_conflict` | approximated | The layer-kind table and a mechanical layer's header kind text name different kinds; the table's is used (detail `mechanical`) |
 | `layer.id_unknown` | approximated | Items whose side layer id is in no family the format defines; their layer byte places them (detail `layer_id`, `count`) |
