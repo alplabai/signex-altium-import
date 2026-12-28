@@ -57,6 +57,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("sch.unit_value_replaced", A),
     ("sch.parameter_not_drawn", A),
     ("sch.parameter_mirror_not_carried", A),
+    ("sch.text_style_not_carried", A),
+    ("sch.default_font_assumed", I),
     ("sch.additional_unreadable", D),
     ("sch.harness_type_missing", A),
     ("sch.harness_connector_split", A),
