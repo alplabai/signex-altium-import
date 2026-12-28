@@ -47,14 +47,17 @@ impl Rings {
                 .copper_of(l)
                 .and_then(|t| tokens.iter().position(|s| *s == t))
         };
+        // None when an end is off the stack: then no ring is in the span.
         let span = match (at(start), at(end)) {
-            (Some(a), Some(b)) => a.min(b)..=a.max(b),
-            _ => 1..=0,
+            (Some(a), Some(b)) => Some(a.min(b)..=a.max(b)),
+            _ => None,
         };
         let mut out = Vec::new();
         for i in (0..32).filter(|i| v.removed_rings[*i]) {
             match at(legacy_layer(i)) {
-                Some(p) if span.contains(&p) => out.push(tokens[p].to_string()),
+                Some(p) if span.as_ref().is_some_and(|r| r.contains(&p)) => {
+                    out.push(tokens[p].to_string())
+                }
                 _ => self.off_stack += 1,
             }
         }

@@ -378,6 +378,7 @@ fn via_board_on(ids: &[u32], pairs: &str) -> (PcbBoard, Report) {
         hole: 10.0,
         start_layer: Layer::TOP,
         end_layer: Layer(31),
+        removed_rings: [false; 32],
     });
     let mut report = Report::default();
     let board = convert(&doc, &mut report).expect("converts");
