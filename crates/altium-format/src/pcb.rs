@@ -841,6 +841,36 @@ mod tests {
         assert!(!via.removed_rings[5]);
     }
 
+    /// Review of #125: a whole pad record (type 2, six blocks) whose sixth
+    /// block is 628 bytes with Mid 1 and Mid 2 removed: the map is read
+    /// from that block, and a byte at the same place in the main block
+    /// is not.
+    #[test]
+    fn a_pad_records_map_comes_from_its_sixth_block() {
+        let block = |bytes: Vec<u8>| {
+            let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
+            out.extend(bytes);
+            out
+        };
+        let mut sixth = vec![0u8; 628];
+        sixth[PAD_RING_MAP_AT + 1] = 1;
+        sixth[PAD_RING_MAP_AT + 2] = 1;
+        let mut main = vec![0u8; PAD_RING_MAP_AT + 32];
+        main[PAD_RING_MAP_AT + 5] = 1;
+        let mut data = vec![2u8];
+        data.extend(block(vec![0]));
+        data.extend(block(Vec::new()));
+        data.extend(block(Vec::new()));
+        data.extend(block(Vec::new()));
+        data.extend(block(main));
+        data.extend(block(sixth));
+        let mut out = Primitives::default();
+        parse_primitives(&data, "Pads6", &HashMap::new(), &mut out).expect("parses");
+        let pad = out.pads.first().expect("one pad");
+        let removed: Vec<usize> = (0..32).filter(|i| pad.removed_rings[*i]).collect();
+        assert_eq!(removed, [1, 2]);
+    }
+
     /// #125: a pad's map sits at 596..627 of its per-layer block; a block
     /// of 596 bytes or none removes nothing, a partial one reads what it
     /// holds.

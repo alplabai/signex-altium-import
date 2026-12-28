@@ -22,8 +22,8 @@ pub(super) struct Rings {
     via_rings: usize,
     pads: usize,
     pad_rings: usize,
-    /// Rings on a layer the board's copper stack does not hold, or outside
-    /// the via's span.
+    /// Rings on a layer the board's copper stack does not hold, outside
+    /// the via's span, or on a surface or unplated pad.
     off_stack: usize,
     /// Pads whose outer ring the source removed: a Signex pad keeps both.
     outer_pads: usize,
@@ -80,7 +80,13 @@ impl Rings {
         names: &LayerNames,
     ) -> Vec<String> {
         let removed: Vec<usize> = (0..32).filter(|i| pad.removed_rings[*i]).collect();
-        if removed.is_empty() || pad.hole <= 0.0 || !pad.plated {
+        if removed.is_empty() {
+            return Vec::new();
+        }
+        // A surface or unplated pad has no ring to remove: counted with the
+        // rings that land nowhere.
+        if pad.hole <= 0.0 || !pad.plated {
+            self.off_stack += removed.len();
             return Vec::new();
         }
         if fp.layer == "BottomCopper" {
@@ -125,7 +131,7 @@ impl Rings {
             report.warn_detail(
                 "pcb.removed_ring_off_stack",
                 format!(
-                    "{} removed ring(s) on a layer the board's copper stack lacks, or outside the via's layers, not carried",
+                    "{} removed ring(s) on a layer the board's copper stack lacks, outside a via's layers, or on a surface or unplated pad, not carried",
                     self.off_stack
                 ),
                 serde_json::json!({ "rings": self.off_stack }),

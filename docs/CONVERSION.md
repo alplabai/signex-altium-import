@@ -677,7 +677,7 @@ The source can take the ring off a via or a through-hole pad on copper layers wh
 
 - **Where it is read.** A via's map is 32 bytes at 209..240 of its record. A pad's map is 32 bytes at 596..627 of its per-layer block. Each has one byte per legacy copper index (top, Mid 1..30, bottom), and any byte but 0 is removed. A record or block that ends before a byte keeps that ring. Layout: `docs/FORMAT_NOTES.md`.
 - **Vias.** Each removed ring on a layer of the board's copper stack, inside the via's layers, becomes a token, in stack order. Anything else is not carried and is counted (`pcb.removed_ring_off_stack`).
-- **Pads.** A plated through-hole pad carries its removed inner rings. A Signex pad keeps its outer rings, so a removed top or bottom ring stays (`pcb.removed_ring_outer_pad`). The pad of a bottom-side part keeps all its rings (`pcb.removed_ring_flipped_pad`). **Open:** its map follows the side flip, and which inner layer each byte then names is not confirmed on a sample.
+- **Pads.** A plated through-hole pad carries its removed inner rings. A surface or unplated pad has no ring to remove: a byte set on one is counted with `pcb.removed_ring_off_stack`. A Signex pad keeps its outer rings, so a removed top or bottom ring stays (`pcb.removed_ring_outer_pad`). The pad of a bottom-side part keeps all its rings (`pcb.removed_ring_flipped_pad`). **Open:** its map follows the side flip, and which inner layer each byte then names is not confirmed on a sample.
 - **Planes.** The map has no bytes for plane layers: a plane keeps every ring.
 - **Not read:** the stack-table rows written after a via with removed rings, and the pad/via templates' `REMOVEUNUSED` key. Neither is needed for the map, and neither is confirmed.
 - Once per board, how many rings were carried (`pcb.removed_rings`, info).
@@ -1726,7 +1726,7 @@ rule; a free pad names none.
 | `pcb.via_span_provisional` | approximated | Vias with an end on a placeholder byte (31, 54) take the one drill pair that fits, whose span differs from their bytes; once per pair (detail `pair`, `low`, `high`, `count`) |
 | `pcb.via_span_ambiguous` | approximated | Vias with an end on a placeholder byte fit two or more drill pairs, so their span is not known; they keep their bytes; once per set of pairs (detail `pairs`, `from`, `to`, `count`) |
 | `pcb.removed_rings` | info | Once per board: the via and pad rings removed in the source that are removed in Signex too (detail `vias`, `via_rings`, `pads`, `pad_rings`) |
-| `pcb.removed_ring_off_stack` | dropped | Removed rings on a layer the board's copper stack lacks, or outside a via's layers, not carried; once per board (detail `rings`) |
+| `pcb.removed_ring_off_stack` | dropped | Removed rings on a layer the board's copper stack lacks, outside a via's layers, or on a surface or unplated pad, not carried; once per board (detail `rings`) |
 | `pcb.removed_ring_outer_pad` | approximated | Pads with a top or bottom ring removed in the source keep it, as a Signex pad keeps its outer rings; their inner rings are carried; once per board (detail `pads`) |
 | `pcb.removed_ring_flipped_pad` | dropped | Pads of bottom-side parts with rings removed in the source keep all their rings: which inner layer each byte of a flipped map names is not confirmed; once per board (detail `pads`) |
 | `layer.mechanical_undefined` | info | Items on a mechanical layer past 16 that the header does not define or enable; they keep that layer (detail `mechanical`) |

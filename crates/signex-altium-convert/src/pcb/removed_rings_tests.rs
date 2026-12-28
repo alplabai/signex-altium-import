@@ -138,3 +138,30 @@ fn nothing_removed_says_nothing() {
         "{codes:?}"
     );
 }
+
+/// Review of #125: a pad with both inner rings removed carries both, in
+/// stack order, and says nothing of outer rings.
+#[test]
+fn a_pads_two_inner_rings_are_carried_in_stack_order() {
+    let (board, report) = converted(&ring_board(2, &[2, 1]));
+    let pad = &board.footprints[0].pads[0];
+    assert_eq!(pad.removed_rings, ["Inner1Copper", "Inner2Copper"]);
+    assert!(detail(&report, "pcb.removed_ring_outer_pad").is_none());
+    let line = detail(&report, "pcb.removed_rings").expect("the board's line");
+    assert_eq!(line["pad_rings"].as_u64(), Some(2));
+}
+
+/// Review of #125: a surface pad has no ring to remove; a byte set on it
+/// is counted with the rings that land nowhere.
+#[test]
+fn rings_on_a_surface_pad_are_counted_not_carried() {
+    let mut doc = ring_board(2, &[1]);
+    let pad = &mut doc.primitives.pads[0];
+    pad.hole = 0.0;
+    pad.plated = false;
+    pad.common.layer = Layer::TOP;
+    let (board, report) = converted(&doc);
+    assert!(board.footprints[0].pads[0].removed_rings.is_empty());
+    let off = detail(&report, "pcb.removed_ring_off_stack").expect("said");
+    assert_eq!(off["rings"].as_u64(), Some(1));
+}

@@ -248,17 +248,17 @@ impl LayerNames {
         }
     }
 
-    /// The token for `l`. Keepout items do not come here: they become
-    /// keepout zones (`crate::keepouts`), so the keep-out layer itself,
-    /// like any layer Signex has no name for, is reported as unmapped. On
-    /// a board, a mid or plane layer outside the copper stack is unmapped
-    /// too: its raw number could name a stack layer.
     /// The token of `l` when it is one of the board's copper layers (in
     /// its stack); `None` otherwise.
     pub(crate) fn copper_of(&self, l: Layer) -> Option<&str> {
         self.copper.get(&l.0).map(String::as_str)
     }
 
+    /// The token for `l`. Keepout items do not come here: they become
+    /// keepout zones (`crate::keepouts`), so the keep-out layer itself,
+    /// like any layer Signex has no name for, is reported as unmapped. On
+    /// a board, a mid or plane layer outside the copper stack is unmapped
+    /// too: its raw number could name a stack layer.
     pub(crate) fn of(&self, l: Layer) -> String {
         if let Some(token) = self.copper.get(&l.0) {
             return token.clone();
