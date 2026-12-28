@@ -47,6 +47,7 @@ mod layers;
 mod planes;
 mod pour_rules;
 mod stackup;
+mod text_fonts;
 mod vias;
 mod zones;
 
@@ -396,6 +397,8 @@ fn convert_board(
     }
     via_spans.report(report);
 
+    // TrueType, inverted and barcode texts drawn in the stroke font (#126).
+    text_fonts::FontTally::of(&p.texts).report(report);
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;

@@ -671,6 +671,15 @@ They have no form a board places today:
 **Not imported:** 3D bodies, dimensions of the kinds Signex does not hold (row "Dimension" above), board cutouts outside a footprint,
 design rules and classes other than the pour rules below. Recheck clearances in Signex before you send a board out.
 
+### Board text fonts
+
+A Signex board text is drawn with Signex's stroke font. It has no font family, TrueType face, knockout or barcode (#126). Each source text's font kind is read (`docs/FORMAT_NOTES.md`, "Board text fonts"), and once per board a line says what is drawn differently (`pcb.text_font_stroke`):
+- the texts in a TrueType font, and their fonts, each named once;
+- how many of those are inverted, i.e. knocked out of a solid box;
+- how many barcodes there are.
+
+An inverted stroke text is not counted: the source draws it plainly too. A board of stroke texts only gets no line.
+
 ### Pour rules
 
 Read for each polygon pour from the board's enabled rules, highest priority (1) first (#123). A rule's scope is read for a pour as `All`, `InPolygon` or `InNet('<name>')`; any other form is not evaluated.
@@ -845,6 +854,12 @@ requires parameters the part lacks, one `info` item lists them
 (`part.template_incomplete`).
 
 ## Behaviour changes
+
+- **Board text fonts (#126).** Board texts in a TrueType font, inverted
+  TrueType texts and barcodes were drawn with Signex's stroke font, and
+  this was not reported. One line per board now says how many there are,
+  with the fonts (`pcb.text_font_stroke`). How the texts are drawn is
+  unchanged.
 
 - **Pour rules (#123).** A polygon pour deferred to the board's clearance
   (Signex's 0.2 mm when the board sets none) and joined pads of its net
@@ -1707,6 +1722,7 @@ rule; a free pad names none.
 | `pcb.plane_not_poured` | dropped | An internal plane of a refused stack: no stack holds it, so it is not poured and its copper is missing; once per plane (detail `layer`) |
 | `pcb.via_span_provisional` | approximated | Vias with an end on a placeholder byte (31, 54) take the one drill pair that fits, whose span differs from their bytes; once per pair (detail `pair`, `low`, `high`, `count`) |
 | `pcb.via_span_ambiguous` | approximated | Vias with an end on a placeholder byte fit two or more drill pairs, so their span is not known; they keep their bytes; once per set of pairs (detail `pairs`, `from`, `to`, `count`) |
+| `pcb.text_font_stroke` | approximated | Once per board with TrueType or barcode texts: they are drawn with Signex's stroke font, as a Signex board text has no TrueType face, knockout or barcode (detail `truetype`, `fonts` each once and sorted, `inverted` of the TrueType texts, `barcodes`) |
 | `layer.mechanical_undefined` | info | Items on a mechanical layer past 16 that the header does not define or enable; they keep that layer (detail `mechanical`) |
 | `layer.kind_conflict` | approximated | The layer-kind table and a mechanical layer's header kind text name different kinds; the table's is used (detail `mechanical`) |
 | `layer.id_unknown` | approximated | Items whose side layer id is in no family the format defines; their layer byte places them (detail `layer_id`, `count`) |

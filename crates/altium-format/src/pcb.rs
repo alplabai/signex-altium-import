@@ -349,6 +349,86 @@ pub struct Text {
     pub is_comment: bool,
     pub is_designator: bool,
     pub text: String,
+    /// How the text is drawn: stroke font, TrueType font or barcode
+    /// (`docs/FORMAT_NOTES.md`, "Board text fonts").
+    pub font: TextFont,
+    /// The TrueType font's name, for a TrueType text only ("Arial" when the
+    /// record names none); `None` otherwise, as a stroke text's name is stale.
+    pub font_name: Option<String>,
+    /// The inverted (knockout) flag as stored. It decides a TrueType text's
+    /// knockout; a stroke text is drawn plainly with it, and a barcode has
+    /// its own.
+    pub inverted: bool,
+}
+
+/// How a board text is drawn, from its font kind byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextFont {
+    #[default]
+    Stroke,
+    TrueType,
+    Barcode,
+    /// A kind byte other than 0, 1 and 2, as stored.
+    Other(u8),
+}
+
+impl TextFont {
+    pub(crate) fn from_code(code: u8) -> Self {
+        match code {
+            0 => Self::Stroke,
+            1 => Self::TrueType,
+            2 => Self::Barcode,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// Offsets in a text's main block of the font fields (layout:
+/// `docs/FORMAT_NOTES.md`, "Board text fonts").
+pub const TEXT_FONT_KIND_AT: usize = 43;
+/// The copy of the font kind inside the barcode block, which decides the
+/// kind when the block reaches [`TEXT_BARCODE_BLOCK_END`].
+pub const TEXT_FONT_KIND_COPY_AT: usize = 160;
+pub const TEXT_BARCODE_BLOCK_END: usize = 230;
+pub const TEXT_FONT_NAME_AT: usize = 46;
+/// The font name's field: 32 UTF-16LE code units.
+pub const TEXT_FONT_NAME_LEN: usize = 64;
+pub const TEXT_INVERTED_AT: usize = 110;
+
+/// The name a TrueType text with an empty name field is drawn in.
+pub const TEXT_DEFAULT_TRUETYPE_FONT: &str = "Arial";
+
+/// The font kind, TrueType name and inverted flag of a text's `main`
+/// block, each read only when the block reaches the end of its field.
+pub fn text_font_fields(main: &[u8]) -> (TextFont, Option<String>, bool) {
+    let kind_at = if main.len() >= TEXT_BARCODE_BLOCK_END {
+        TEXT_FONT_KIND_COPY_AT
+    } else {
+        TEXT_FONT_KIND_AT
+    };
+    let font = TextFont::from_code(main.get(kind_at).copied().unwrap_or(0));
+    let truetype = matches!(font, TextFont::TrueType | TextFont::Other(_));
+    let font_name = truetype.then(|| {
+        let end = TEXT_FONT_NAME_AT + TEXT_FONT_NAME_LEN;
+        let name = main.get(TEXT_FONT_NAME_AT..end).map(utf16_until_nul);
+        match name {
+            Some(n) if !n.is_empty() => n,
+            _ => TEXT_DEFAULT_TRUETYPE_FONT.to_string(),
+        }
+    });
+    let inverted = main.get(TEXT_INVERTED_AT).is_some_and(|b| *b != 0);
+    (font, font_name, inverted)
+}
+
+/// UTF-16LE code units up to the first NUL unit; what follows it is
+/// leftover bytes and is not decoded.
+fn utf16_until_nul(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|u| *u != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 /// A copper region, cutout, or board cutout.
@@ -770,6 +850,95 @@ impl PcbLib {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text main block of `len` zero bytes with font kind `kind` at 43,
+    /// `name` written as UTF-16LE at 46 (then a NUL, then `leftover`), and
+    /// the inverted byte at 110.
+    fn text_main(len: usize, kind: u8, name: &str, leftover: &str, inverted: u8) -> Vec<u8> {
+        let mut main = vec![0u8; len];
+        let mut field: Vec<u8> = Vec::new();
+        for unit in name
+            .encode_utf16()
+            .chain([0])
+            .chain(leftover.encode_utf16())
+        {
+            field.extend(unit.to_le_bytes());
+        }
+        field.truncate(TEXT_FONT_NAME_LEN);
+        let end = (TEXT_FONT_NAME_AT + field.len()).min(len);
+        if end > TEXT_FONT_NAME_AT {
+            main[TEXT_FONT_NAME_AT..end].copy_from_slice(&field[..end - TEXT_FONT_NAME_AT]);
+        }
+        if len > TEXT_FONT_KIND_AT {
+            main[TEXT_FONT_KIND_AT] = kind;
+        }
+        if len > TEXT_FONT_KIND_COPY_AT {
+            main[TEXT_FONT_KIND_COPY_AT] = kind;
+        }
+        if len > TEXT_INVERTED_AT {
+            main[TEXT_INVERTED_AT] = inverted;
+        }
+        main
+    }
+
+    /// One text record (type 5): `main`, then a string block holding "T".
+    fn parsed_text(main: Vec<u8>) -> Text {
+        let mut data = vec![5u8];
+        data.extend((main.len() as u32).to_le_bytes());
+        data.extend(main);
+        data.extend(2u32.to_le_bytes());
+        data.extend([1u8, b'T']);
+        let mut out = Primitives::default();
+        parse_primitives(&data, "Texts6", &HashMap::new(), &mut out).expect("parses");
+        out.texts.into_iter().next().expect("one text")
+    }
+
+    /// #126: a TrueType text names its font up to the first NUL, whatever
+    /// leftovers follow; a stroke text's name is stale and not read; the
+    /// inverted byte at 110 is read as stored.
+    #[test]
+    fn a_texts_font_kind_name_and_inverted_flag_are_read() {
+        let t = parsed_text(text_main(252, 1, "Roboto Mono", "Calibri", 1));
+        assert_eq!(t.font, TextFont::TrueType);
+        assert_eq!(t.font_name.as_deref(), Some("Roboto Mono"));
+        assert!(t.inverted);
+        let stroke = parsed_text(text_main(252, 0, "Arial", "", 0));
+        assert_eq!((stroke.font, stroke.font_name), (TextFont::Stroke, None));
+        assert!(!stroke.inverted);
+        let empty = parsed_text(text_main(252, 1, "", "Fira Code", 0));
+        assert_eq!(
+            empty.font_name.as_deref(),
+            Some("Arial"),
+            "an empty name is Arial"
+        );
+    }
+
+    /// #126: from 230 bytes the kind copy at 160 decides, so a barcode with
+    /// 0 at 43 is a barcode; a shorter block has only the byte at 43.
+    #[test]
+    fn the_kind_copy_decides_on_a_block_with_a_barcode_part() {
+        let mut main = text_main(252, 0, "Arial", "", 0);
+        main[TEXT_FONT_KIND_COPY_AT] = 2;
+        assert_eq!(parsed_text(main).font, TextFont::Barcode);
+        let mut short = text_main(226, 1, "Calibri", "", 0);
+        short[TEXT_FONT_KIND_COPY_AT] = 0;
+        let t = parsed_text(short);
+        assert_eq!(t.font, TextFont::TrueType);
+        assert_eq!(t.font_name.as_deref(), Some("Calibri"));
+    }
+
+    /// #126: a block too short for a field takes its default: a kind byte
+    /// past the end reads stroke, a name field cut short reads Arial, an
+    /// inverted byte past the end reads off.
+    #[test]
+    fn a_short_text_block_takes_the_defaults() {
+        let stroke = parsed_text(text_main(43, 1, "", "", 0));
+        assert_eq!(stroke.font, TextFont::Stroke);
+        let cut = parsed_text(text_main(100, 1, "Calibri", "", 0));
+        assert_eq!(cut.font, TextFont::TrueType);
+        assert_eq!(cut.font_name.as_deref(), Some("Arial"));
+        assert!(!cut.inverted);
+    }
 
     #[test]
     fn layer_names() {

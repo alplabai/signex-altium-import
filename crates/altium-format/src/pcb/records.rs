@@ -427,7 +427,11 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
     let ansi = Reader::new(string, s)
         .pascal_str("text")
         .unwrap_or_default();
+    let (font, font_name, inverted) = text_font_fields(main);
     Ok(Text {
+        font,
+        font_name,
+        inverted,
         common,
         position,
         height,
