@@ -203,6 +203,7 @@ fn via(b: &[u8], s: &str) -> Result<Via> {
         hole,
         start_layer,
         end_layer,
+        removed_rings: ring_map(b, VIA_RING_MAP_AT),
     })
 }
 
@@ -268,6 +269,9 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         mask_expansion_bottom: manual_bottom_mask_expansion(main),
         mask_from_hole: manual_mask_from_hole(main),
         shape_codes,
+        // Read whether or not the block's geometry reads whole: the map
+        // has its own place, and a shorter block removes nothing.
+        removed_rings: ring_map(shape_block, PAD_RING_MAP_AT),
         ..Default::default()
     };
     // A short or odd block leaves the pad as the main block has it, and
@@ -427,7 +431,11 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
     let ansi = Reader::new(string, s)
         .pascal_str("text")
         .unwrap_or_default();
+    let (font, font_name, inverted) = text_font_fields(main);
     Ok(Text {
+        font,
+        font_name,
+        inverted,
         common,
         position,
         height,

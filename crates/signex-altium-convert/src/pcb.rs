@@ -46,7 +46,9 @@ mod geometry;
 mod layers;
 mod planes;
 mod pour_rules;
+mod removed_rings;
 mod stackup;
+mod text_fonts;
 mod vias;
 mod zones;
 
@@ -205,6 +207,8 @@ fn convert_board(
     let comp_rotation = |slot: usize| doc.components[slot].rotation;
 
     let p = &doc.primitives;
+    // Removed pad and via rings (#125), said once for the board.
+    let mut rings = removed_rings::Rings::default();
     let mut placed = PlacedPads {
         doc,
         at: vec![None; p.pads.len()],
@@ -217,7 +221,10 @@ fn convert_board(
         match owner(pad.common.component) {
             Some(slot) => {
                 let fp = &board.footprints[slot];
-                let pad = convert_pad(pad, fp, comp_rotation(slot), &frame, &names, net, report);
+                let removed = rings.pad(pad, fp, &names);
+                let mut pad =
+                    convert_pad(pad, fp, comp_rotation(slot), &frame, &names, net, report);
+                pad.removed_rings = removed;
                 placed.at[i] = Some((slot, board.footprints[slot].pads.len()));
                 board.footprints[slot].pads.push(pad);
             }
@@ -227,7 +234,9 @@ fn convert_board(
                 let mut fp = free_pad_holder(pad, &frame);
                 // By its pad's place in the file, so a re-import keeps it.
                 fp.uuid = free_ids.indexed(i);
-                let pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
+                let removed = rings.pad(pad, &fp, &names);
+                let mut pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
+                pad.removed_rings = removed;
                 placed.at[i] = Some((board.footprints.len(), 0));
                 fp.pads.push(pad);
                 board.footprints.push(fp);
@@ -378,7 +387,7 @@ fn convert_board(
         board.vias.push(Via {
             attributes: Default::default(),
             layer_sizes: None,
-            removed_rings: Vec::new(),
+            removed_rings: rings.via(v, start, end, &names),
             locked: false,
             uuid: Uuid::new_v4(),
             position: frame.world(v.position),
@@ -395,10 +404,17 @@ fn convert_board(
         });
     }
     via_spans.report(report);
+    rings.report(report);
 
+    // TrueType, inverted and barcode texts drawn in the stroke font (#126):
+    // only the texts that are imported, with something to draw.
+    let mut fonts = text_fonts::FontTally::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;
+        }
+        if !t.text.is_empty() {
+            fonts.add(t);
         }
         match owner(t.common.component) {
             // The designator and comment strings are the footprint's own
@@ -433,6 +449,7 @@ fn convert_board(
             None => {}
         }
     }
+    fonts.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);
     // plane voids, once every cutout is known (#3).
