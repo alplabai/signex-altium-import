@@ -17,6 +17,7 @@ fn parameter(name: &str, text: &str, hidden: bool, x: f64) -> Parameter {
             hidden,
             ..Default::default()
         },
+        mirrored: false,
     }
 }
 
@@ -242,16 +243,20 @@ fn a_source_value_field_of_the_part_is_not_the_hidden_value() {
     assert_eq!(s.fields["SourceValue_2"], "10k");
 }
 
+/// #105: a visible parameter other than the value is kept as a field and
+/// drawn as a shown parameter text; a hidden one stays a field only.
 #[test]
-fn other_visible_parameters_are_kept_and_reported() {
+fn other_visible_parameters_are_kept_and_drawn() {
     let (s, report) = part(vec![
         parameter("Value", "10k", false, 100.0),
         parameter("Tolerance", "1%", false, 300.0),
         parameter("Power", "0.1W", true, 400.0),
     ]);
     assert_eq!(s.fields["Tolerance"], "1%");
-    assert_eq!(codes(&report), ["sch.parameter_not_drawn"]);
-    assert_eq!(report.items()[0].detail["parameter"], "Tolerance");
+    assert_eq!(s.fields["Power"], "0.1W");
+    let names: Vec<&str> = s.field_texts.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Tolerance"]);
+    assert!(codes(&report).is_empty(), "{:?}", codes(&report));
 }
 
 /// A level designator, left and bottom, and level text in the body.

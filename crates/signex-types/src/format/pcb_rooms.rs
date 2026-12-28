@@ -7,13 +7,15 @@
 //! only 1.5 opens it read-only. Lengths are integer nm like every other
 //! on-disk geometry. See `docs/PCB_ROOMS.md`, "File format".
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::FormatError;
-use super::units::{NonFiniteField, mm_to_nm, nm_to_mm};
+use super::units::{NonFiniteField, checked_nm_point, checked_nm_to_mm, mm_to_nm};
 use crate::pcb::room::is_room_colour;
-use crate::pcb::{PcbBoard, Point, Room, RoomLayer, RoomOutline, RoomSource};
+use crate::pcb::{PcbBoard, Room, RoomLayer, RoomOutline, RoomSource};
 use crate::schematic::InstancePath;
 
 const ROOMS: &str = "rooms";
@@ -49,6 +51,10 @@ pub(in crate::format) struct RoomRaw {
     margin: i64,
     #[serde(default)]
     locked: bool,
+    /// Keys this build does not know. A room with one is refused rather
+    /// than saved without it (#4209); never written.
+    #[serde(default, flatten, skip_serializing)]
+    unknown: BTreeMap<String, toml::Value>,
 }
 
 fn refused(row: usize, field: &str, message: impl Into<String>) -> FormatError {
@@ -61,16 +67,30 @@ fn refused(row: usize, field: &str, message: impl Into<String>) -> FormatError {
 }
 
 /// The rooms of the file; none when it has no `[[rooms]]`. A room that
-/// cannot be read is refused, naming its row.
-pub(in crate::format) fn read(raw: Option<Vec<RoomRaw>>) -> Result<Vec<Room>, FormatError> {
+/// cannot be read is refused, naming its row. So is a room with a key this
+/// build does not know (Caner, #4209), unless the file is from a newer
+/// minor: that opens read-only, the key kept in the file and saving blocked (Caner,
+/// 2026-12-26).
+pub(in crate::format) fn read(
+    raw: Option<Vec<RoomRaw>>,
+    from_newer_minor: bool,
+) -> Result<Vec<Room>, FormatError> {
     raw.unwrap_or_default()
         .into_iter()
         .enumerate()
-        .map(|(row, r)| read_room(row, r))
+        .map(|(row, r)| read_room(row, r, from_newer_minor))
         .collect()
 }
 
-fn read_room(row: usize, r: RoomRaw) -> Result<Room, FormatError> {
+fn read_room(row: usize, r: RoomRaw, from_newer_minor: bool) -> Result<Room, FormatError> {
+    if let Some(key) = r.unknown.keys().next().filter(|_| !from_newer_minor) {
+        let message = format!(
+            "room {:?} holds the key {key:?}, which this build does not know; the board is \
+             not read, so no save can drop it",
+            r.name
+        );
+        return Err(refused(row, key, message));
+    }
     let source = match r.sheet {
         Some(text) => Some(RoomSource {
             sheet: InstancePath::parse(&text)
@@ -92,20 +112,21 @@ fn read_room(row: usize, r: RoomRaw) -> Result<Room, FormatError> {
     let outline = match r.shape.as_str() {
         RECTANGLE => {
             let cell = |v: Option<i64>, field: &str| {
-                v.ok_or_else(|| refused(row, field, "a rectangle room needs it"))
+                let nm = v.ok_or_else(|| refused(row, field, "a rectangle room needs it"))?;
+                checked_nm_to_mm(nm, ROOMS, row, field)
             };
             RoomOutline::Rect {
-                x_mm: nm_to_mm(cell(r.x, "x")?),
-                y_mm: nm_to_mm(cell(r.y, "y")?),
-                w_mm: nm_to_mm(cell(r.width, "width")?),
-                h_mm: nm_to_mm(cell(r.height, "height")?),
+                x_mm: cell(r.x, "x")?,
+                y_mm: cell(r.y, "y")?,
+                w_mm: cell(r.width, "width")?,
+                h_mm: cell(r.height, "height")?,
             }
         }
         POLYGON => RoomOutline::Polygon(
             r.points
                 .iter()
-                .map(|[x, y]| Point::new(nm_to_mm(*x), nm_to_mm(*y)))
-                .collect(),
+                .map(|[x, y]| checked_nm_point(ROOMS, row, (*x, "points"), (*y, "points")))
+                .collect::<Result<_, _>>()?,
         ),
         other => {
             return Err(refused(
@@ -140,7 +161,7 @@ fn read_room(row: usize, r: RoomRaw) -> Result<Room, FormatError> {
         outline,
         colour: r.colour,
         keep_parts_inside: r.keep_parts_inside,
-        margin_mm: nm_to_mm(r.margin),
+        margin_mm: checked_nm_to_mm(r.margin, ROOMS, row, "margin")?,
         locked: r.locked,
     })
 }
@@ -188,6 +209,7 @@ fn write_room(room: &Room) -> Result<RoomRaw, NonFiniteField> {
         keep_parts_inside: room.keep_parts_inside,
         margin: mm_to_nm(room.margin_mm, "margin")?,
         locked: room.locked,
+        unknown: BTreeMap::new(),
     })
 }
 
@@ -200,13 +222,7 @@ pub(in crate::format) fn write(out: &mut String, board: &PcbBoard) -> Result<(),
         .rooms
         .iter()
         .enumerate()
-        .map(|(row, room)| {
-            write_room(room).map_err(|e| FormatError::NonFiniteField {
-                block: ROOMS.to_string(),
-                row,
-                field: e.0.to_string(),
-            })
-        })
+        .map(|(row, room)| write_room(room).map_err(|e| super::non_finite_error(ROOMS, row, e)))
         .collect::<Result<Vec<_>, _>>()?;
     #[derive(Serialize)]
     struct Wrapper {

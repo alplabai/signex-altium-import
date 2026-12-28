@@ -281,6 +281,18 @@ impl Text {
 pub struct Parameter {
     pub name: String,
     pub text: Text,
+    /// `IsMirrored`: the text is drawn mirrored (#105).
+    pub mirrored: bool,
+}
+
+impl Parameter {
+    pub(crate) fn from_params(p: &Params) -> Self {
+        Self {
+            name: p.string("Name"),
+            text: Text::from_params(p),
+            mirrored: p.bool("IsMirrored"),
+        }
+    }
 }
 
 /// A footprint (or other model) link (`RECORD=45`).
@@ -662,10 +674,7 @@ impl SchDoc {
                     }
                 }
                 kind::PARAMETER => {
-                    let param = Parameter {
-                        name: p.string("Name"),
-                        text: Text::from_params(p),
-                    };
+                    let param = Parameter::from_params(p);
                     let owner_set = owner.and_then(|o| set_slot.get(&o).copied());
                     match (owner_comp, owner_set) {
                         (Some(slot), _) => doc.components[slot].parameters.push(param),
@@ -929,10 +938,7 @@ pub fn parse_symbol_stream(data: &[u8]) -> Result<Component> {
                 match rec {
                     kind::PIN => c.pins.push(Pin::from_params(&p)),
                     kind::DESIGNATOR => c.designator = Some(Text::from_params(&p)),
-                    kind::PARAMETER => c.parameters.push(Parameter {
-                        name: p.string("Name"),
-                        text: Text::from_params(&p),
-                    }),
+                    kind::PARAMETER => c.parameters.push(Parameter::from_params(&p)),
                     kind::IMPLEMENTATION_LIST => in_impl_list = true,
                     kind::IMPLEMENTATION if in_impl_list => {
                         c.implementations.push(Implementation {
@@ -1050,6 +1056,27 @@ pub(crate) fn points(p: &Params) -> Vec<Pt> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #105: a parameter record's mirror flag and place are read, in either
+    /// case of key, as the corpus writes some records in upper case.
+    #[test]
+    fn a_parameter_reads_its_mirror_flag_in_any_key_case() {
+        for record in [
+            "|RECORD=41|Name=Tolerance|Text=1%|IsMirrored=T|Location.X=120|Orientation=1|",
+            "|RECORD=41|NAME=Tolerance|TEXT=1%|ISMIRRORED=T|LOCATION.X=120|ORIENTATION=1|",
+        ] {
+            let p = Parameter::from_params(&Params::parse(record.as_bytes()));
+            assert_eq!(p.name, "Tolerance", "{record}");
+            assert_eq!(p.text.text, "1%", "{record}");
+            assert!(p.mirrored, "{record}");
+            assert_eq!(p.text.orientation, 1, "{record}");
+            // Sheet units of 10 mil.
+            assert!((p.text.location.x - 1200.0).abs() < 1e-9, "{record}");
+            assert!(!p.text.hidden, "{record}");
+        }
+        let plain = Parameter::from_params(&Params::parse(b"|RECORD=41|Name=Power|Text=1W|"));
+        assert!(!plain.mirrored);
+    }
 
     #[test]
     fn binary_pin_decodes() {

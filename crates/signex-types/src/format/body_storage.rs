@@ -6,7 +6,9 @@
 //! Format: `docs/architecture/snxprj-format.md`, "Library symbol bodies".
 
 use super::sch_token::{
-    SNXSCH_FORMAT_BLANKET_POURS, SNXSCH_FORMAT_PROJECT_BODIES, SNXSCH_VERSION, snxsch_token_for,
+    SNXSCH_FORMAT_BLANKET_POURS, SNXSCH_FORMAT_DEVICE_SHEETS, SNXSCH_FORMAT_DIRECTIVE_DISPLAY,
+    SNXSCH_FORMAT_FIELD_TEXTS, SNXSCH_FORMAT_NET_PARAMETERS, SNXSCH_FORMAT_PROJECT_BODIES,
+    SNXSCH_FORMAT_TIMING_DIAGRAMS, SNXSCH_VERSION, snxsch_token_for,
 };
 use super::{FormatError, SheetExtras, SymbolExtras, UnknownFields};
 use crate::project::ProjectLibSymbols;
@@ -148,10 +150,23 @@ impl BodyWrite<'_> {
 /// sheet with no such part needs nothing from its project and stays
 /// editable. A holder key in an older file is not ours and is kept as a
 /// foreign manifest key. A `snxsch/1.8` sheet naming a holder (a refs-only
-/// sheet with a Net Blanket board pour, #2664) is read as a 1.6 one.
+/// sheet with a Net Blanket board pour, #2664) is read as a 1.6 one, as is a
+/// `snxsch/1.10` one (a directive Display other than Box, #3397), a
+/// `snxsch/1.11` one (a net parameter, #3559), a `snxsch/1.12` one (a timing
+/// diagram, #3522), a `snxsch/1.13` one (a device sheet link, #3511) and a
+/// `snxsch/1.14` one (a parameter text, #4070).
 pub(super) fn on_read(sheet: &mut SchematicSheet, format: &str, body_table: Option<String>) {
-    let own_refs = format == SNXSCH_FORMAT_PROJECT_BODIES
-        || (format == SNXSCH_FORMAT_BLANKET_POURS && body_table.is_some());
+    let names_its_holder = [
+        SNXSCH_FORMAT_BLANKET_POURS,
+        SNXSCH_FORMAT_DIRECTIVE_DISPLAY,
+        SNXSCH_FORMAT_NET_PARAMETERS,
+        SNXSCH_FORMAT_TIMING_DIAGRAMS,
+        SNXSCH_FORMAT_DEVICE_SHEETS,
+        SNXSCH_FORMAT_FIELD_TEXTS,
+    ]
+    .contains(&format);
+    let own_refs =
+        format == SNXSCH_FORMAT_PROJECT_BODIES || (names_its_holder && body_table.is_some());
     if own_refs && !a_part_lacks_its_body(sheet) {
         sheet.unknown.body_table = body_table;
         return;

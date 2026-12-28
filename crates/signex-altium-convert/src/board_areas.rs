@@ -313,6 +313,9 @@ pub(crate) fn board_outline(
         points: world,
         locked: false,
         end_cap: Default::default(),
+        // An outline, as reported above; Signex can now fill a drawing
+        // (signex #4324), a follow-up.
+        filled: false,
     });
 }
 

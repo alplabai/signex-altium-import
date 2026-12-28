@@ -138,7 +138,7 @@ impl LayerDef {
 // PCB setup
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PcbSetup {
     #[serde(default)]
     pub grid_size: f64,
@@ -156,6 +156,19 @@ pub struct PcbSetup {
     pub via_min_diameter: f64,
     #[serde(default)]
     pub via_min_drill: f64,
+    /// How far a pour keeps from other copper, in mm, when the pour sets
+    /// none of its own (the Rules tab's "Pour – Any"). `None` follows
+    /// `clearance`. Written only while set (`snxpcb/1.19`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pour_clearance: Option<f64>,
+}
+
+impl PcbSetup {
+    /// Whether the board sets its own pour clearance, which a build older
+    /// than `snxpcb/1.19` would drop on save.
+    pub fn has_pour_clearance(&self) -> bool {
+        self.pour_clearance.is_some()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -240,6 +253,10 @@ pub struct Pad {
     /// on every layer. Saved in the optional `layer_sizes` pad column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_sizes: Option<LayerSizes<Point>>,
+    /// Copper layers whose ring Remove Unused Pad Shapes took off (#3499),
+    /// as layer tokens; the hole stays. See [`crate::pcb_pad_rings`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_rings: Vec<String>,
     /// The pad's own thermal relief values (#2593), each `None` following
     /// the pour. Saved in the optional `thermal` pad column.
     #[serde(default, skip_serializing_if = "PadThermal::is_rule")]
@@ -425,6 +442,10 @@ pub struct Via {
     /// on every layer. Saved in the optional `layer_sizes` via column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_sizes: Option<LayerSizes<f64>>,
+    /// Copper layers whose ring Remove Unused Pad Shapes took off (#3499),
+    /// as layer tokens; the barrel stays. See [`crate::pcb_pad_rings`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_rings: Vec<String>,
     /// Mask and tenting settings (#2378); the lock is `locked`.
     #[serde(default, skip_serializing_if = "ViaAttributes::is_default")]
     pub attributes: ViaAttributes,
@@ -480,6 +501,21 @@ impl Pad {
             .and_then(|sizes| sizes.on(layer))
             .unwrap_or(self.size)
     }
+
+    /// The pad with its copper size on `layer` (#2401) as its size: the
+    /// shape it has on that face, for a reader that draws one face from
+    /// [`Self::size`] (the 3D view, the design rule check, #4308).
+    pub fn sized_on(&self, layer: CopperLayer) -> Pad {
+        Pad {
+            size: self.size_on(layer),
+            ..self.clone()
+        }
+    }
+
+    /// The number of the pad's net; 0, no net, when it has none.
+    pub fn net_number(&self) -> u32 {
+        self.net.as_ref().map_or(0, |net| net.number)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -530,8 +566,9 @@ pub struct Zone {
     pub clearance: f64,
     #[serde(default)]
     pub min_thickness: f64,
-    /// A pour's islands smaller than this, in mm², are dropped from its
-    /// fill; 0 keeps every island. Not written when 0.
+    /// A pour's islands whose area inside the outline (holes not
+    /// subtracted) is smaller than this, in mm², are dropped from its fill
+    /// (#4322); 0 keeps every island. Not written when 0.
     #[serde(default, skip_serializing_if = "crate::zone_pour::is_unset_area")]
     pub min_island_area: f64,
     /// A pour drops the islands of its fill that touch no copper of its
@@ -637,6 +674,12 @@ pub struct BoardGraphic {
     /// ([`Self::drawn_end_cap`]). Not written when Round.
     #[serde(default, skip_serializing_if = "crate::pcb_end_cap::EndCap::is_round")]
     pub end_cap: crate::pcb_end_cap::EndCap,
+    /// A rectangle, circle or polygon drawn filled over its area (#4324):
+    /// a solder mask or paste opening, a silkscreen block. Not written when
+    /// off (`snxpcb/1.23`). [`Self::drawn_filled`] says whether it is drawn
+    /// so: never on copper, where a drawing is copper along its stroke.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filled: bool,
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -665,7 +708,7 @@ pub struct BoardText {
 // Top-level board
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PcbBoard {
     pub uuid: Uuid,
     #[serde(default)]

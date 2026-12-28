@@ -23,6 +23,7 @@ fn parameters(list: &[(&str, &str)]) -> Vec<Parameter> {
                 hidden: *name != "Comment",
                 ..text(value)
             },
+            mirrored: false,
         })
         .collect()
 }
@@ -195,6 +196,7 @@ fn comment(text: &str, hidden: bool) -> Parameter {
             hidden,
             ..self::text(text)
         },
+        mirrored: false,
     }
 }
 
@@ -264,6 +266,7 @@ fn a_field_of_value_still_reads_the_sheet_value() {
     let field = Parameter {
         name: "Shown".into(),
         text: text("=Value"),
+        mirrored: false,
     };
     let doc = SchDoc {
         components: vec![placed("U7", vec![field])],
@@ -470,6 +473,7 @@ fn a_unit_with_a_comment_of_value_takes_the_other_units_value() {
     let value = Parameter {
         name: "Value".into(),
         text: text("100n"),
+        mirrored: false,
     };
     let doc = SchDoc {
         components: vec![

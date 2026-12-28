@@ -290,6 +290,7 @@ mod tests {
                 text: text.into(),
                 ..Default::default()
             },
+            mirrored: false,
         };
         let mut set = ParameterSet::default();
         set.children.push(child("differentialpair", "true"));

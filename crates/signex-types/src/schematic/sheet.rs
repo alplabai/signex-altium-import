@@ -135,10 +135,10 @@ pub fn sheet_port_name(label_type: LabelType, text: &str) -> Option<&str> {
 }
 
 /// Canonical form of a sheet port / sheet pin name: surrounding whitespace is
-/// not part of the name, and a blank name is no name at all.
+/// not part of the name, and a blank name is no name at all: the
+/// [`net_join_key`](super::net_join_key) every net name joins by.
 pub fn normalize_port_name(text: &str) -> Option<&str> {
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then_some(trimmed)
+    super::net_join_key(text)
 }
 
 fn default_label_v_align() -> VAlign {
@@ -258,6 +258,10 @@ pub struct ChildSheet {
     pub pins: Vec<SheetPin>,
     #[serde(default)]
     pub instances: Vec<SheetInstance>,
+    /// Set on a device sheet symbol: its child sheet is a library device
+    /// schematic (#3511, `snxsch/1.13`). `None` for a project sheet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_sheet: Option<LibrarySheetLink>,
 }
 
 // ---------------------------------------------------------------------------
@@ -354,6 +358,9 @@ pub enum SchDrawing {
     /// An ellipse, elliptical arc or round rectangle (#1267); see
     /// `drawing_curve.rs`.
     Curve(super::SchCurve),
+    /// A timing diagram (#3522); see `sch_timing.rs`. Stored in the file's
+    /// `timing_diagrams` rows, not among the drawings.
+    TimingDiagram(super::SchTimingDiagram),
 }
 
 // ---------------------------------------------------------------------------
@@ -456,6 +463,15 @@ pub struct SchematicSheet {
     pub typst_release: Option<String>,
     #[serde(default = "default_root_sheet_page")]
     pub root_sheet_page: String,
+    /// The grid (mm, above zero) an agent or CLI placement on this sheet
+    /// snaps to (#2874); the person's view grid is their own. Saved as
+    /// `grid_mm` in the `.snxsch` header only when not
+    /// [`DEFAULT_SHEET_GRID_MM`].
+    #[serde(
+        default = "default_sheet_grid_mm",
+        skip_serializing_if = "is_default_sheet_grid"
+    )]
+    pub grid_mm: f64,
     #[serde(default)]
     pub symbols: Vec<Symbol>,
     #[serde(default)]
@@ -512,6 +528,12 @@ pub struct SchematicSheet {
     /// the sheet is saved.
     #[serde(default)]
     pub net_colors: HashMap<Uuid, crate::theme::Color>,
+    /// Name/value parameters of the sheet's nets, by net name (#3482). A list
+    /// is never empty; an entry whose net is gone stays until it is removed.
+    /// Saved in `[extras.sheet.net_parameters]` under `snxsch/1.11`, and only
+    /// while one exists.
+    #[serde(default)]
+    pub net_parameters: BTreeMap<String, Vec<super::NetParameter>>,
     /// Where each drawing sits against the circuit (#1583), by drawing uuid.
     /// Only drawings that sit [`DrawingPlacement::Above`] have an entry: no
     /// entry means [`DrawingPlacement::Behind`], so a sheet that never chose
@@ -527,6 +549,11 @@ pub struct SchematicSheet {
     /// `[extras.sheet.page]` only when not the default.
     #[serde(default, skip_serializing_if = "super::SheetPageSettings::is_default")]
     pub page: super::SheetPageSettings,
+    /// Id of the frame template the sheet was laid out from (#3510); `None`
+    /// when none was chosen. Saved as `template` in `[extras.sheet.page]`
+    /// only when set. An id whose template is missing is kept as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_template: Option<String>,
     /// Keys in the `.snxsch` manifest and `[extras.sheet]` that this
     /// build does not recognise, kept per section so a save re-emits
     /// each where it was found. Empty for every file written by this
@@ -537,6 +564,15 @@ pub struct SchematicSheet {
 
 fn default_root_sheet_page() -> String {
     "1".to_string()
+}
+
+fn default_sheet_grid_mm() -> f64 {
+    DEFAULT_SHEET_GRID_MM
+}
+
+/// `skip_serializing_if` predicate: the default grid is not written.
+fn is_default_sheet_grid(grid_mm: &f64) -> bool {
+    *grid_mm == DEFAULT_SHEET_GRID_MM
 }
 
 /// An empty sheet with a nil uuid; every other field equals its serde default
@@ -554,6 +590,7 @@ impl Default for SchematicSheet {
             font_family: None,
             typst_release: None,
             root_sheet_page: default_root_sheet_page(),
+            grid_mm: DEFAULT_SHEET_GRID_MM,
             symbols: Vec::new(),
             wires: Vec::new(),
             junctions: Vec::new(),
@@ -574,9 +611,11 @@ impl Default for SchematicSheet {
             text_widths: super::TextWidths::default(),
             text_extents: super::TextExtents::default(),
             net_colors: HashMap::new(),
+            net_parameters: BTreeMap::new(),
             drawing_placements: BTreeMap::new(),
             frame: SheetFrameSettings::default(),
             page: Default::default(),
+            page_template: None,
             unknown: SheetUnknown::default(),
         }
     }
@@ -639,6 +678,9 @@ pub enum SelectedKind {
     SymbolRefField,
     /// Symbol value field ("100n", "10k", …). UUID = symbol UUID.
     SymbolValField,
+    /// A part parameter's own text (#4070). UUID = the text's own id
+    /// (`SymbolFieldText::uuid`), not the part's; see `field_text_by_id`.
+    SymbolParamField,
     /// A signal harness connector (#1280, `SheetHarness::connectors`).
     HarnessConnector,
     /// One entry of a harness connector. UUID = the entry's uuid.
@@ -796,9 +838,12 @@ impl SchematicSheet {
     /// drop content this build has no field for. The one rule every edit,
     /// save and bulk pass asks. A `snxsch/1.6` sheet still waiting for its
     /// project's library symbol bodies (#2212) is read-only too: its parts
-    /// have no pins until the table is read.
+    /// have no pins until the table is read. So is a library device sheet
+    /// opened from a device sheet symbol (#3511).
     pub fn is_read_only(&self) -> bool {
-        self.unknown.newer_minor_source.is_some() || self.unknown.bodies_pending
+        self.unknown.newer_minor_source.is_some()
+            || self.unknown.bodies_pending
+            || self.unknown.library_device.is_some()
     }
 
     /// Take what loading repaired in this sheet (see

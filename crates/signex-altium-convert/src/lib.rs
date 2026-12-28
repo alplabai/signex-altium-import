@@ -42,6 +42,7 @@ mod pad_layer_sizes;
 mod pad_lines;
 mod pad_openings;
 pub mod part_links;
+mod part_texts;
 mod part_value;
 mod paste_percent;
 pub mod paths;

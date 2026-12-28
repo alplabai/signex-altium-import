@@ -134,6 +134,7 @@ fn net_parameters(
         diff_pair_class,
         rules: Default::default(),
         show_on_flag,
+        display: Default::default(),
     }
 }
 
@@ -264,6 +265,7 @@ mod tests {
                 hidden,
                 ..Default::default()
             },
+            mirrored: false,
         }
     }
 

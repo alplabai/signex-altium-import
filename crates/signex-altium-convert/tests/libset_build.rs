@@ -590,6 +590,7 @@ fn param(c: &mut Component, name: &str, text: &str) {
             text: text.into(),
             ..Default::default()
         },
+        mirrored: false,
     });
 }
 

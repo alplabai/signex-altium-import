@@ -29,13 +29,13 @@ fn linear_dim(a: Pt, b: Pt, text: Pt, angle: f64) -> Dimension {
 /// The board of `dims` (no outline or primitives: the frame is the
 /// origin, so board mils (x, y) are (x, -y) in mm), its dimensions and
 /// report.
-fn run(doc: PcbDoc) -> (Vec<LinearDimension>, Report) {
+fn run(doc: PcbDoc) -> (Vec<BoardDimension>, Report) {
     let mut report = Report::default();
     let board = crate::pcb::convert(&doc, &mut report).expect("converts");
     (board.free.dimensions, report)
 }
 
-fn run_dims(dims: Vec<Dimension>) -> (Vec<LinearDimension>, Report) {
+fn run_dims(dims: Vec<Dimension>) -> (Vec<BoardDimension>, Report) {
     run(PcbDoc {
         dimensions: dims,
         ..PcbDoc::default()
@@ -71,7 +71,7 @@ fn a_linear_dimension_at_180_degrees_is_horizontal() {
     let [dim] = dims.as_slice() else {
         panic!("{dims:?}")
     };
-    assert_eq!(dim.kind, DimensionKind::Horizontal);
+    assert_eq!(dim.effective_kind(), Some(DimensionKind::Horizontal));
     assert_eq!(dim.layer, "Mechanical1");
     assert!(
         close(dim.value_mm(), 5334.65 * 0.0254),
@@ -102,7 +102,7 @@ fn a_linear_value_is_projected_on_its_direction() {
         270.0,
     );
     let (dims, _) = run_dims(vec![v]);
-    assert_eq!(dims[0].kind, DimensionKind::Vertical);
+    assert_eq!(dims[0].effective_kind(), Some(DimensionKind::Vertical));
     assert!(close(dims[0].value_mm(), 12.7), "{}", dims[0].value_mm());
 }
 
@@ -125,7 +125,7 @@ fn a_slanted_linear_dimension_is_aligned_or_dropped() {
     );
     let (dims, report) = run_dims(vec![ok, other]);
     assert_eq!(dims.len(), 1);
-    assert_eq!(dims[0].kind, DimensionKind::Aligned);
+    assert_eq!(dims[0].effective_kind(), Some(DimensionKind::Aligned));
     assert_eq!(
         codes(&report)
             .iter()
@@ -182,7 +182,7 @@ fn a_radial_dimension_measures_its_arc() {
     let [dim] = dims.as_slice() else {
         panic!("{dims:?}")
     };
-    assert_eq!(dim.kind, DimensionKind::Radial);
+    assert_eq!(dim.effective_kind(), Some(DimensionKind::Radial));
     assert_eq!(dim.layer, "Mechanical2");
     assert!(close(dim.value_mm(), 2.54), "{}", dim.value_mm());
     assert!(close(dim.end.x, dim.start.x), "{:?}", dim);
@@ -369,7 +369,10 @@ fn an_import_with_dimensions_stays_editable() {
     .expect("converts");
     assert_eq!(board.free.dimensions.len(), 2);
     for d in &board.free.dimensions {
-        assert!(DimensionKind::ALL.contains(&d.kind));
+        assert!(
+            d.effective_kind()
+                .is_some_and(|k| DimensionKind::ALL.contains(&k))
+        );
         assert!(d.drawing().is_some(), "{d:?}");
     }
     let text = SnxPcb::new(board).write_string().expect("writes");
@@ -612,7 +615,7 @@ fn a_linear_dimension_along_its_points_reversed_is_aligned() {
     );
     let (dims, report) = run_dims(vec![d]);
     assert!(dropped_lines(&report).is_empty());
-    assert_eq!(dims[0].kind, DimensionKind::Aligned);
+    assert_eq!(dims[0].effective_kind(), Some(DimensionKind::Aligned));
     let length = (1000.0f64).hypot(500.0) * 0.0254;
     assert!(close(dims[0].value_mm(), length), "{}", dims[0].value_mm());
 }

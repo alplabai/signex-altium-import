@@ -27,4 +27,9 @@ exceptions = [
     { crate = "signex-library", allow = ["FSL-1.1-ALv2"] },
     { crate = "signex-sketch", allow = ["FSL-1.1-ALv2"] },
     { crate = "signex-types", allow = ["FSL-1.1-ALv2"] },
+    { crate = "pcb-geom", allow = ["FSL-1.1-ALv2"] },
+    { crate = "signex-drc", allow = ["FSL-1.1-ALv2"] },
+    { crate = "signex-bom", allow = ["FSL-1.1-ALv2"] },
+    { crate = "signex-i18n-ids", allow = ["FSL-1.1-ALv2"] },
+    { crate = "signex-3d-model-importer", allow = ["FSL-1.1-ALv2"] },
 ]
