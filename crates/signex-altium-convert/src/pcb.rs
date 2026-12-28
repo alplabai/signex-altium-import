@@ -2086,7 +2086,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_paste_fill_is_filled_in_its_footprint_and_an_outline_outside() {
+    fn a_paste_fill_is_filled_in_its_footprint_and_on_the_board() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
         for component in [Some(0), None] {
             doc.primitives.fills.push(apcb::Fill {
@@ -2110,14 +2110,31 @@ pub(crate) mod tests {
             ("poly", "TopPaste", "solid")
         );
         assert_eq!(g.points.len(), 4);
+        // Outside its footprint it is a filled board drawing (#113): a
+        // paste opening, and no outline report.
         assert_eq!(board.graphics.len(), 1);
-        assert_eq!(board.graphics[0].layer, "TopPaste");
+        let free = &board.graphics[0];
+        assert_eq!(free.layer, "TopPaste");
+        assert!(free.filled && free.drawn_filled(), "{free:?}");
+        assert_eq!(free.points.len(), 4);
         assert!(
-            report
-                .entries()
-                .any(|(m, n)| m == board_areas::OPENING_FILL_OUTLINE && n == 1)
+            !report
+                .items()
+                .iter()
+                .any(|i| i.code == "pcb.board_fill_outline")
         );
         assert!(board.zones.is_empty());
+        // The fill survives a save and a read.
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let back = signex_types::format::SnxPcb::parse(&text)
+            .expect("reads")
+            .board;
+        assert_eq!(back.graphics.len(), 1);
+        assert!(back.graphics[0].filled, "{:?}", back.graphics[0]);
+        assert_eq!(back.graphics[0].layer, "TopPaste");
+        assert_eq!(back.graphics[0].points.len(), 4);
     }
 
     /// Copper a placed footprint's fill draws on a net none of its pads
