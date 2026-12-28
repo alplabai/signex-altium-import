@@ -148,9 +148,10 @@ once per library or sheet naming the symbols or parts
   - Font rotation (#129): on a designator, value, shown parameter text and
     free text, a rotation of whole quarter turns is added to the text's
     orientation before its angle and justification are worked out, as if
-    the text were turned that much. It is taken to turn the same way as the
-    orientation, counter-clockwise. **Open:** no sample of ours has a
-    turned font, so the direction is not confirmed. A rotation between
+    the text were turned that much. The font's rotation is in degrees,
+    counter-clockwise, the same sense as the orientation (one quarter turn
+    of orientation is a font rotation of 90); no corpus sample has a turned
+    font yet. A rotation between
     quarter turns is not folded and is reported. A flag (net label, port,
     off-sheet connector, power port's net name), a text frame and a note
     keep their own turn: their body or box would turn with the text.
