@@ -37,7 +37,9 @@ use signex_altium_convert::sch::{
     ImageAsset, ImageNames, PortScope, SchOptions, base_name, part_values, snx_sheet_name,
 };
 use signex_types::format::{SnxPcb, SnxSchematic};
-use signex_types::project::{ProjectData, SchematicDesignSettings, SheetEntry};
+use signex_types::project::{
+    DrcRuleSet, ProjectData, ProjectRules, SchematicDesignSettings, SheetEntry,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -182,6 +184,10 @@ fn run(cli: &Cli) -> Result<Summary> {
                 &file_name(&input),
                 &mut summary.report,
             )?;
+            signex_altium_convert::pcb::report_outline_rule_without_project(
+                &doc,
+                &mut summary.report,
+            );
             summary.track_ends = Some(track_ends(&board));
             out.write(&name, &SnxPcb::new(board).write_string()?)?;
         }
@@ -535,7 +541,17 @@ fn convert_project(
         description: None,
         variant_settings: Default::default(),
         net_classes: Vec::new(),
-        rules: None,
+        // The project's board's outline clearance, as its DRC rule (#123).
+        rules: boards
+            .first()
+            .and_then(|(_, doc)| signex_altium_convert::pcb::outline_rule_text(doc, report))
+            .map(|dsl| ProjectRules {
+                drc: DrcRuleSet {
+                    dsl: Some(dsl),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
         annotation: None,
         parameters: Default::default(),
         schematic_defaults: Default::default(),
