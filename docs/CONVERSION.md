@@ -888,7 +888,10 @@ requires parameters the part lacks, one `info` item lists them
   their object kind now also has `kinds`, the count split by kind
   (`docs/APP_INTEGRATION.md`), so a corpus run can tell, for example, how
   many "text style not carried" lines are on net labels and how many on
-  part texts. Messages and counts are unchanged.
+  part texts. Board and library runs can carry `kinds` too, as some PCB
+  codes set a detail kind (for a dimension it is the dimension kind; for
+  a keepout flag or a multi-layer drop, the object). Messages and counts
+  are unchanged.
 - **Pads on a solder mask or paste layer.** A pad of a placed footprint
   with no hole on a solder mask or paste layer became a pad with no copper
   layer that also listed the top paste and top solder mask: the board
