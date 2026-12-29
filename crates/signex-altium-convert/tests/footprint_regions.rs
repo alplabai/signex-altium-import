@@ -15,6 +15,7 @@ use signex_library::primitive::footprint::{
 };
 use signex_library::primitive::{Footprint, PrimitiveRef};
 use signex_types::object_id::UuidV7Ids;
+use signex_types::pcb_pad_mask::MaskValue;
 
 fn sample(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -155,6 +156,14 @@ fn layers(pad: &Pad) -> Vec<&str> {
 
 fn codes(report: &Report) -> Vec<&str> {
     report.items().iter().map(|i| i.code).collect()
+}
+
+/// No line of `report` speaks of a pad's own expansion.
+fn no_expansion_line(report: &Report) -> bool {
+    !report
+        .items()
+        .iter()
+        .any(|i| i.message.contains("expansion"))
 }
 
 /// Where the board puts a pad's outline corners: turned by the pad's
@@ -442,24 +451,43 @@ fn a_pad_with_no_paste_of_its_own_lists_no_paste_and_places() {
     assert!(board.pads[1].layers.iter().any(|l| l.contains("Paste")));
 }
 
+/// #130: a pad's own paste expansion is kept on the library pad and a
+/// placed footprint carries it as the board pad's own value (Signex #4295),
+/// so nothing is reported.
 #[test]
-fn a_pad_paste_expansion_of_its_own_is_kept_and_reported() {
+fn a_pad_paste_expansion_of_its_own_reaches_the_placed_pad() {
     let (fp, report) = written(convert_with("Four pads", |f| {
         f.primitives.pads[1].paste_expansion = Some(-2.0);
     }));
     assert_eq!(fp.pads[1].paste_margin, Some(-0.0508));
     assert_eq!(layers(&fp.pads[1]), WITH_PASTE);
-    assert!(codes(&report).contains(&"footprint.pad_paste_margin_board_rule"));
-    places(&fp).unwrap();
+    assert!(no_expansion_line(&report), "{:?}", codes(&report));
+    let board = places(&fp).unwrap();
+    assert_eq!(
+        board.pads[1].mask.paste,
+        Some(MaskValue::Length { mm: -0.0508 })
+    );
+    let own = |pad: &Pad| pad.paste_margin.is_some() || pad.solder_mask_margin.is_some();
+    assert_eq!(
+        board.pads[0].mask.is_rule(),
+        !own(&fp.pads[0]),
+        "a pad with none keeps the rule"
+    );
 }
 
+/// #130: the same for a pad's own solder mask expansion.
 #[test]
-fn a_pad_mask_expansion_of_its_own_is_kept_and_reported() {
+fn a_pad_mask_expansion_of_its_own_reaches_the_placed_pad() {
     let (fp, report) = written(convert_with("Four pads", |f| {
         f.primitives.pads[1].mask_expansion = Some(2.0);
     }));
     assert_eq!(fp.pads[1].solder_mask_margin, Some(0.0508));
-    assert!(codes(&report).contains(&"footprint.pad_mask_margin_board_rule"));
+    assert!(no_expansion_line(&report), "{:?}", codes(&report));
+    let board = places(&fp).unwrap();
+    assert_eq!(
+        board.pads[1].mask.solder,
+        Some(MaskValue::Length { mm: 0.0508 })
+    );
 }
 
 /// #44: a plated library pad whose bottom copper differs from its top is

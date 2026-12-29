@@ -591,10 +591,9 @@ expansion shrinks its mask opening to nothing lists no mask layer; one left
 with neither mask nor paste is not written. The layers, not the per-side
 paste flags, say where paste goes: the flags stay on, since a board refuses
 a pad with one off. Any other paste or mask expansion of the pad's own is
-written as its paste or solder mask margin and reported
-(`footprint.pad_paste_margin_board_rule`,
-`footprint.pad_mask_margin_board_rule`): a board does not take a library
-pad's margins and uses its own rules. A footprint pad has one solder mask
+written as its paste or solder mask margin, and a footprint placed on a
+board carries it as the pad's own value (Signex #4295), so it is not
+reported (#130). A footprint pad has one solder mask
 margin. A surface pad on the bottom takes its separate bottom value (#44)
 as its margin; a drilled pad keeps its top value, and its bottom value is
 classified as on a board, the source's bottom on its own bottom copper and
@@ -867,6 +866,15 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Library pads' own mask and paste margins (#130).** A library pad's own
+  solder mask or paste expansion was written as its margin and reported as
+  kept in the library but not used on a board
+  (`footprint.pad_mask_margin_board_rule`,
+  `footprint.pad_paste_margin_board_rule`; about 250 lines on the corpus,
+  most on BGA footprints). Since Signex #4295 a placed footprint carries
+  each pad's own margins, so these two codes are gone. The written
+  footprint is unchanged, and a paste opening the pad's own expansion
+  removes is still reported (`footprint.pad_paste_removed`).
 - **Removed pad and via rings (#125).** A via or through-hole pad whose
   ring the source removed on an unconnected copper layer was imported with
   every ring, so the Gerbers drew a pad there, and this was not reported. On
@@ -1531,8 +1539,7 @@ part repeats once per pad is written once per library footprint, or once
 per placed footprint on a board, for these families:
 `footprint.pad_paste_removed` and `pcb.pad_paste_removed` (a pad's own
 expansion; one saved from the board's rules, or the board's paste rule,
-stays one item per pad), `footprint.pad_mask_margin_board_rule` and
-`footprint.pad_paste_margin_board_rule`. The message names the footprint,
+stays one item per pad). The message names the footprint,
 up to eight pads and the distinct values; the detail lists `pads`, the
 distinct `values_mm` and `footprint`. On a board every pad line of these
 families, merged or not (and `pcb.pad_mask_removed`), names the placed
@@ -1623,8 +1630,6 @@ rule; a free pad names none.
 | `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it (#114; detail `footprint`, `outline`, `corners`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal. All the loop searches of one footprint (the outline's and each further outline's) share a budget of 200 000 000 steps, the same size as the footprint checks', a search counted as its lines cubed; when it is spent no further closed outline is looked for and the lines left are drawings, said by `search_stopped` on `footprint.courtyard_lines_drawn` |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline, each corner cut by a quarter of its shorter side (the cut is not read from the file) |
-| `footprint.pad_paste_margin_board_rule` | approximated | Pads whose own paste expansion is written as their paste margin, but a board uses its own paste rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
-| `footprint.pad_mask_margin_board_rule` | approximated | Pads whose own solder mask expansion is written as their mask margin, but a board uses its own mask rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
 | `footprint.unplated_corners_dropped` | dropped | An unplated hole's copper has corners (a rectangle, an octagon, or a rounded rectangle under 100 %) whose corner point lies outside the hole (round, or a slot with round ends): the pad is written as the hole, and the corners past it are lost. Once per footprint, naming it and the pads (detail `footprint`, `pads`) |
 | `footprint.slotted_drill` | info | A footprint has a slotted drill, written exactly: slot length, and its axis as the pad's hole rotation (Y flip negates it). A board places it and its drill file cuts it as written (signex #3128). Only quarter turns: a slot turned otherwise is not written. Once per footprint, naming it (detail `footprint`). Replaces `pad.slot_not_placeable`. |
 | `pcb.keepout_line_no_width` | dropped | Keepout line or arc with no width not imported |
