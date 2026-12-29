@@ -54,6 +54,8 @@ pub(crate) fn board_pairs(
                     held = next;
                     continue;
                 }
+                // Not reached today: the reader drops self-pairs and reused
+                // layers first; kept so a refusal is never silent.
                 Err(refusal) => refusal.to_string(),
             },
             (Side::Role(x, _), Side::Role(y, _)) if x != y && x.flipped() == y => continue,
