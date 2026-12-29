@@ -1316,6 +1316,14 @@ name = "signex-i18n-ids"
 version = "0.15.0"
 
 [[package]]
+name = "signex-io"
+version = "0.15.0"
+dependencies = [
+ "serde",
+ "sha2",
+]
+
+[[package]]
 name = "signex-library"
 version = "0.15.0"
 dependencies = [
@@ -1330,6 +1338,7 @@ dependencies = [
  "signex-bom",
  "signex-drc",
  "signex-i18n-ids",
+ "signex-io",
  "signex-sketch",
  "signex-types",
  "thiserror",

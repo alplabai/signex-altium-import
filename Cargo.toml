@@ -13,6 +13,7 @@ members = [
     "crates/signex-bom",
     "crates/signex-i18n-ids",
     "crates/signex-3d-model-importer",
+    "crates/signex-io",
 ]
 
 [workspace.package]
@@ -55,6 +56,7 @@ signex-drc = { path = "crates/signex-drc" }
 signex-bom = { path = "crates/signex-bom" }
 signex-i18n-ids = { path = "crates/signex-i18n-ids" }
 signex-3d-model-importer = { path = "crates/signex-3d-model-importer" }
+signex-io = { path = "crates/signex-io" }
 altium-format = { path = "crates/altium-format" }
 signex-altium-convert = { path = "crates/signex-altium-convert" }
 
