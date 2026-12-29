@@ -10,6 +10,9 @@ repository.workspace = true
 [dependencies]
 altium-format = { workspace = true }
 pcb-geom = { workspace = true }
+# The openings the fabrication images flash (`grown_openings`), so the
+# opening reports judge a pad as Signex draws it (#152, #153).
+signex-drc = { workspace = true }
 signex-types = { workspace = true }
 signex-library = { workspace = true }
 signex-sketch = { workspace = true }
