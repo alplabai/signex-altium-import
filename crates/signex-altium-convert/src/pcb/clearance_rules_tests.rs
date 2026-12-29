@@ -261,8 +261,10 @@ fn a_class_pair_below_its_class_rule_is_said() {
 }
 
 /// A net rule below a pair of classes holding the net: between the classes
-/// the source applies the pair, Signex the net's own rule on its side and
-/// the board's on the other.
+/// both read the pair (in Signex the other side takes it, as a pair of
+/// classes covers a side in either order); against the net's own class
+/// the source applies the net rule and Signex keeps the board's on the
+/// other side.
 #[test]
 fn a_net_rule_against_a_class_pair_holding_it_is_said() {
     let plan = plan(&board_with(&[
@@ -276,10 +278,7 @@ fn a_net_rule_against_a_class_pair_holding_it_is_said() {
         clear("Gnd", 2, "InNet('GND')", "All", "|GAP=5mil"),
         clear("Board", 3, "All", "All", "|GAP=10mil"),
     ]));
-    assert_eq!(
-        read_apart(&plan, "pcb.clearance_rule_looser"),
-        [pair("Pair", "Board")]
-    );
+    assert!(read_apart(&plan, "pcb.clearance_rule_looser").is_empty());
     assert_eq!(
         read_apart(&plan, "pcb.clearance_rule_stricter"),
         [pair("Gnd", "Board")]

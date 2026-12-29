@@ -95,7 +95,8 @@ fn source_rule(kept: &[Kept], a: &Read, b: &Read) -> Option<usize> {
 
 /// The written rule Signex takes on side `s` against side `o`; `None` for
 /// the board's. `places` holds each rule's classes by their place in the
-/// project's list.
+/// project's list. A pair of classes covers a side in either order, as
+/// Signex resolves it (`signex-drc`, `ScopedRule::covers_partner`).
 fn signex_side(
     kept: &[Kept],
     places: &[(Option<usize>, Option<usize>)],
@@ -111,7 +112,7 @@ fn signex_side(
             pick(&|k| {
                 matches!(kept[k].shape, Shape::ClassPair(..))
                     && own
-                    && places[k] == (s.class, o.class)
+                    && (places[k] == (s.class, o.class) || places[k] == (o.class, s.class))
             })
         })
         .or_else(|| {
