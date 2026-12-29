@@ -6,7 +6,7 @@
 use altium_format::params::parse_length_mils;
 use altium_format::pcb::PcbDoc;
 use altium_format::pcb_rules::Rule;
-use signex_types::pcb::Zone;
+use signex_types::pcb::{PcbBoard, Zone};
 
 use crate::report::Report;
 use crate::units::mm;
@@ -94,18 +94,36 @@ fn of_kind<'a>(rules: &'a [Rule], kind: &str) -> Vec<&'a Rule> {
 /// One `OBJECTCLEARANCES` entry for the pair `a`/`b`, in either order, in
 /// mils.
 fn pair_mils(rule: &Rule, a: &str, b: &str) -> Option<f64> {
+    match pair_entry(rule, a, b) {
+        Entry::Mils(v) => Some(v),
+        Entry::Absent | Entry::Unread => None,
+    }
+}
+
+/// One `OBJECTCLEARANCES` entry as it reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Entry {
+    Absent,
+    /// Present, but not a number of at least 0.
+    Unread,
+    Mils(f64),
+}
+
+/// The `OBJECTCLEARANCES` entry for the pair `a`/`b`, in either order.
+fn pair_entry(rule: &Rule, a: &str, b: &str) -> Entry {
     let list = rule.params.str("OBJECTCLEARANCES");
     let want =
         |x: &str, y: &str| x == format!("ClearanceObj_{a}") && y == format!("ClearanceObj_{b}");
-    list.split(';').find_map(|entry| {
+    let value = list.split(';').find_map(|entry| {
         let (pair, value) = entry.trim().split_once(':')?;
         let (x, y) = pair.split_once('-')?;
-        (want(x, y) || want(y, x))
-            .then(|| value.trim().parse::<f64>().ok())
-            .flatten()
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .map(|v| v / PAIR_UNITS_PER_MIL)
-    })
+        (want(x, y) || want(y, x)).then_some(value)
+    });
+    match value.map(|v| v.trim().parse::<f64>()) {
+        None => Entry::Absent,
+        Some(Ok(v)) if v.is_finite() && v >= 0.0 => Entry::Mils(v / PAIR_UNITS_PER_MIL),
+        Some(_) => Entry::Unread,
+    }
 }
 
 /// A clearance rule's own value (`GAP`), in mils.
@@ -129,14 +147,16 @@ struct Notes {
     connect_scoped: Vec<String>,
     /// Relief spokes or angle Signex does not draw: (rule, entries, angle).
     spokes: Vec<(String, String, String)>,
+    /// Outline clearance values that do not read for a pour: (rule,
+    /// field, what the pour keeps instead).
+    edge_unread: Vec<(String, &'static str, &'static str)>,
 }
 
 /// The board's pour rules, read once and applied to each pour.
 pub(crate) struct PourRules<'a> {
     clearance: Vec<&'a Rule>,
     connect: Vec<&'a Rule>,
-    /// The board-edge clearance every pour keeps, mm ([`pour_edge_mm`]).
-    edge: Option<f64>,
+    outline: Vec<&'a Rule>,
     notes: Notes,
 }
 
@@ -146,7 +166,7 @@ impl<'a> PourRules<'a> {
         Self {
             clearance: of_kind(rules, CLEARANCE),
             connect: of_kind(rules, POLYGON_CONNECT),
-            edge: pour_edge_mm(rules),
+            outline: of_kind(rules, OUTLINE_CLEARANCE),
             notes: Notes::default(),
         }
     }
@@ -157,10 +177,57 @@ impl<'a> PourRules<'a> {
         if let Some(mm) = self.clearance_mm(&zone.net_name) {
             zone.clearance = mm;
         }
-        if self.edge.is_some() {
-            zone.edge_clearance = self.edge;
+        if let Some(mm) = self.edge_mm(&zone.net_name) {
+            zone.edge_clearance = Some(mm);
         }
         self.connect(zone);
+    }
+
+    /// The board-edge clearance this pour keeps as its own, mm (#128): from
+    /// the first board outline clearance rule by priority with the pour on
+    /// one side (`All`, `InPolygon`, or `InNet` of its net) and `All` on
+    /// the other: its value for pours
+    /// (`ClearanceObj_Poly-ClearanceObj_OutlineEdge`), else its `GAP`.
+    /// `None` when no rule decides, its values do not read, or both are 0:
+    /// the pour then follows the board's edge rule.
+    fn edge_mm(&mut self, net: &str) -> Option<f64> {
+        let rule = self.outline.clone().into_iter().find(|rule| {
+            let (s1, s2) = (scope(rule, 1), scope(rule, 2));
+            (fits_pour(&s1, net) == Fit::Yes && is_all(&s2))
+                || (fits_pour(&s2, net) == Fit::Yes && is_all(&s1))
+        })?;
+        let board_wide = is_all(&scope(rule, 1)) && is_all(&scope(rule, 2));
+        let gap = gap_mils(rule);
+        // The board-wide rule's GAP is reported with the project rule
+        // (`outline_rule_text`); a rule for pours alone is said here.
+        if gap.is_none() && !board_wide && rule.params.get("GAP").is_some() {
+            self.edge_unread(
+                name(rule),
+                "GAP",
+                "the value for pours, else no gap of its own",
+            );
+        }
+        let pours = match pair_entry(rule, POUR, OUTLINE_EDGE) {
+            Entry::Mils(v) => v,
+            Entry::Absent => gap?,
+            Entry::Unread => {
+                let keeps = if gap.is_some() {
+                    "the rule's GAP"
+                } else {
+                    "no gap of its own"
+                };
+                self.edge_unread(name(rule), POUR_EDGE_FIELD, keeps);
+                gap?
+            }
+        };
+        (mm(pours) > 0.0 || gap.is_some_and(|g| mm(g) > 0.0)).then_some(mm(pours))
+    }
+
+    fn edge_unread(&mut self, rule: String, field: &'static str, keeps: &'static str) {
+        let list = &mut self.notes.edge_unread;
+        if !list.iter().any(|(r, f, _)| *r == rule && *f == field) {
+            list.push((rule, field, keeps));
+        }
     }
 
     /// The clearance of the first rule, by priority, that covers this pour
@@ -309,8 +376,18 @@ impl<'a> PourRules<'a> {
                 serde_json::json!({ "rule": rule, "field": field }),
             );
         }
+        for (rule, field, keeps) in n.edge_unread {
+            report.warn_detail(
+                "pcb.pour_rule_unread",
+                format!("a pour's board outline clearance does not read: the pour keeps {keeps}"),
+                serde_json::json!({ "rule": rule, "field": field, "falls_back_to": keeps }),
+            );
+        }
     }
 }
+
+/// The pair entry of a pour's gap to the board outline.
+const POUR_EDGE_FIELD: &str = "ClearanceObj_Poly-ClearanceObj_OutlineEdge";
 
 fn style(rule: &Rule) -> String {
     rule.params.str("CONNECTSTYLE").trim().to_string()
@@ -339,17 +416,27 @@ pub(crate) const RELIEF_SPOKES: &str = "a pour's relief spoke count or angle is 
 pub(crate) const RULE_UNREAD: &str = "a pour rule's value does not read: the pour keeps the \
      board's clearance or Signex's relief for it";
 
+/// Whether `rule` covers pours alone: `InPolygon` on one side, `All` on
+/// the other. Its value is each pour's own, so nothing of it is lost.
+fn for_pours_alone(rule: &Rule) -> bool {
+    let (s1, s2) = (scope(rule, 1), scope(rule, 2));
+    let pours = |s: &str| s.trim().eq_ignore_ascii_case("InPolygon");
+    (pours(&s1) && is_all(&s2)) || (pours(&s2) && is_all(&s1))
+}
+
 /// The board outline clearance as a line of the project's DRC rule text,
 /// from the first rule by priority that covers the whole board; `None`
 /// when no such rule sets a gap above 0. Rules for some objects only are
-/// reported. A gap for pours alone is not the rule's: each pour keeps it
-/// as its own ([`pour_edge_mm`]).
+/// reported, except those for pours alone. A gap for pours is not the
+/// rule's: each pour keeps it as its own (`PourRules::edge_mm`).
 pub fn outline_rule_text(doc: &PcbDoc, report: &mut Report) -> Option<String> {
     let mut scoped = Vec::new();
     let mut text = None;
     for rule in of_kind(&doc.rules.rules, OUTLINE_CLEARANCE) {
         if !(is_all(&scope(rule, 1)) && is_all(&scope(rule, 2))) {
-            push_once(&mut scoped, name(rule));
+            if !for_pours_alone(rule) {
+                push_once(&mut scoped, name(rule));
+            }
             continue;
         }
         let Some(all) = gap_mils(rule) else {
@@ -385,24 +472,32 @@ fn length(mm: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// The board-edge clearance a pour keeps, mm (#128): from the first
-/// board outline clearance rule by priority that covers the whole board,
-/// its value for pours (`ClearanceObj_Poly-ClearanceObj_OutlineEdge`), else
-/// its own (`GAP`). `None` when no such rule reads, or both are 0: the pour
-/// then follows the board's edge rule, as before. Each pour keeps it as
-/// its own (`Zone::edge_clearance`), so a value for pours alone is carried,
-/// and a board imported alone keeps it too.
-fn pour_edge_mm(rules: &[Rule]) -> Option<f64> {
-    let rule = of_kind(rules, OUTLINE_CLEARANCE)
+/// The gap of the project's edge rule [`outline_rule_text`] writes for
+/// `doc`, mm; 0 when it writes none.
+fn project_edge_mm(doc: &PcbDoc) -> f64 {
+    of_kind(&doc.rules.rules, OUTLINE_CLEARANCE)
         .into_iter()
-        .find(|r| is_all(&scope(r, 1)) && is_all(&scope(r, 2)))?;
-    let all = gap_mils(rule)?;
-    let pours = pair_mils(rule, POUR, OUTLINE_EDGE).unwrap_or(all);
-    (mm(pours) > 0.0 || mm(all) > 0.0).then_some(mm(pours))
+        .find(|r| is_all(&scope(r, 1)) && is_all(&scope(r, 2)))
+        .and_then(gap_mils)
+        .map_or(0.0, mm)
+}
+
+/// For a board in a project whose edge rule comes from `project_board`
+/// (#128): a pour whose own edge clearance equals that rule's gap sets
+/// none and follows the rule, so the board keeps its older format. A pour
+/// whose value differs keeps it. A board imported alone has no rule to
+/// follow and keeps every pour's value.
+pub fn follow_project_edge_rule(board: &mut PcbBoard, project_board: &PcbDoc) {
+    let rule = project_edge_mm(project_board);
+    for zone in &mut board.zones {
+        if zone.edge_clearance == Some(rule) {
+            zone.edge_clearance = None;
+        }
+    }
 }
 
 pub(crate) const EDGE_SCOPED: &str = "a board outline clearance rule for some objects only is \
-     not carried";
+     not carried for tracks, pads and other copper; the pours it covers keep its value";
 pub(crate) const EDGE_NO_PROJECT: &str = "the board outline clearance is not carried for tracks, \
      pads and other copper: a board imported alone has no project to hold the rule (its pours keep \
      theirs); import the project to keep it";

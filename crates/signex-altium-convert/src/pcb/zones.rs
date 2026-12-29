@@ -313,6 +313,46 @@ mod tests {
         assert_eq!(back.edge_clearance, Some(0.3048));
     }
 
+    /// #128 review: a pour whose gap equals the project's edge rule sets
+    /// none in a project and follows the rule (the board keeps its older
+    /// format); imported alone, with no rule to follow, it keeps its value.
+    /// A pour whose value differs keeps it in a project too.
+    #[test]
+    fn a_pour_equal_to_the_project_edge_rule_follows_it() {
+        let with_rule = |extra: &str| {
+            let mut doc = pours_board(&["|KIND=0|"]);
+            doc.rules.rules = vec![altium_format::pcb_rules::Rule {
+                number: 0,
+                params: altium_format::Params::parse(
+                    format!("|RULEKIND=BoardOutlineClearance|ENABLED=TRUE|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=15mil|{extra}")
+                        .as_bytes(),
+                ),
+            }];
+            doc
+        };
+        let pour_edge = |board: &signex_types::pcb::PcbBoard| {
+            let pour = board.zones.iter().find(|z| z.fill_type == POUR_FILL);
+            pour.expect("a pour").edge_clearance
+        };
+        let equal = with_rule("");
+        let mut report = Report::default();
+        let mut board = crate::pcb::convert(&equal, &mut report).expect("converts");
+        assert_eq!(pour_edge(&board), Some(0.381), "imported alone");
+        crate::pcb::follow_project_edge_rule(&mut board, &equal);
+        assert_eq!(pour_edge(&board), None, "in a project");
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let token = text.lines().next().and_then(|l| l.split('"').nth(1));
+        assert_ne!(token, Some("snxpcb/1.26"));
+
+        let differs =
+            with_rule("OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:120000|");
+        let mut board = crate::pcb::convert(&differs, &mut report).expect("converts");
+        crate::pcb::follow_project_edge_rule(&mut board, &differs);
+        assert_eq!(pour_edge(&board), Some(0.3048));
+    }
+
     /// #128: with no outline clearance rule a pour sets none, so the board
     /// keeps its format version.
     #[test]

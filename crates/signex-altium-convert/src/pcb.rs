@@ -64,7 +64,9 @@ use geometry::{arc_points, outline};
 pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pairs};
 use planes::{cut_planes, plane_pours};
 use pour_rules::PourRules;
-pub use pour_rules::{outline_rule_text, report_outline_rule_without_project};
+pub use pour_rules::{
+    follow_project_edge_rule, outline_rule_text, report_outline_rule_without_project,
+};
 pub(crate) use zones::zone;
 use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
 
