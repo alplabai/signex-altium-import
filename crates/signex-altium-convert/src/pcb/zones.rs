@@ -349,7 +349,7 @@ mod tests {
     /// nothing about it.
     #[test]
     fn a_pour_keeps_its_own_edge_clearance_on_the_board() {
-        let mut doc = pours_board(&["|KIND=0|"]);
+        let mut doc = pours_board(&["|KIND=0|"], None);
         doc.rules.rules = vec![altium_format::pcb_rules::Rule {
             number: 0,
             params: altium_format::Params::parse(
@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn a_pour_equal_to_the_project_edge_rule_follows_it() {
         let with_rule = |extra: &str| {
-            let mut doc = pours_board(&["|KIND=0|"]);
+            let mut doc = pours_board(&["|KIND=0|"], None);
             doc.rules.rules = vec![altium_format::pcb_rules::Rule {
                 number: 0,
                 params: altium_format::Params::parse(
@@ -426,7 +426,7 @@ mod tests {
 
         // No rule for the whole board, so the project writes none: a pour
         // keeping no gap of its own (0) keeps that.
-        let mut pours_only = pours_board(&["|KIND=0|"]);
+        let mut pours_only = pours_board(&["|KIND=0|"], None);
         pours_only.rules.rules = vec![altium_format::pcb_rules::Rule {
             number: 0,
             params: altium_format::Params::parse(
@@ -445,7 +445,7 @@ mod tests {
     fn a_pour_without_an_outline_rule_sets_no_edge_clearance() {
         let mut report = Report::default();
         let board =
-            crate::pcb::convert(&pours_board(&["|KIND=0|"]), &mut report).expect("converts");
+            crate::pcb::convert(&pours_board(&["|KIND=0|"], None), &mut report).expect("converts");
         assert!(board.zones.iter().all(|z| z.edge_clearance.is_none()));
     }
 }
