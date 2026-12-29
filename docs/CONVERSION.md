@@ -972,7 +972,10 @@ requires parameters the part lacks, one `info` item lists them
   up, the source's default included, makes the sheet at least
   `snxsch/1.15`, which a Signex build before directive looks opens
   read-only; a sheet whose flags all point up keeps its bytes and token.
-  A pair's glyph and a set folded into a blanket still report a turn.
+  So a sheet with a Net Parameters flag left at the source's default
+  (pointing right), the common case, now writes `snxsch/1.15` where it
+  wrote an older token. A pair's glyph and a set folded into a blanket
+  still report a turn.
 
 - **Parameter set flags keep their colour (#147).** A parameter set's flag
   colour other than the source's default red was reported
