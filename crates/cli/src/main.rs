@@ -220,8 +220,17 @@ fn write_symbols(
     out: &mut Output,
     report: &mut Report,
 ) -> Result<()> {
-    let file = signex_altium_convert::library::symbol_file(lib, display, report);
-    out.write(name, &file.to_toml_string()?)
+    // The symbols' pictures go under the library's folder, by content (#108).
+    let (file, assets) =
+        signex_altium_convert::library::symbol_file_with_images(lib, display, report);
+    let text = file.to_toml_string()?;
+    out.check_assets(&assets)?;
+    let before = out.written.len();
+    out.write_assets(&assets)?;
+    out.write(name, &text)?;
+    // The library stays listed before its pictures, as a sheet does.
+    out.written[before..].rotate_right(1);
+    Ok(())
 }
 
 fn write_footprints(

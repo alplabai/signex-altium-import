@@ -275,13 +275,32 @@ not read), a turned one, placed unturned
 (`sch.image_rotation_dropped`), and a bordered one whose border sets a
 width or a colour (`sch.image_border_style`, #108): Signex's border is
 one line of its own, so the switch is kept and the width and colour are
-not; a border at the smallest width in black says nothing. An image inside a placed part is not
-placed (`sch.image_dropped`, "inside part U7's symbol"), and one in a
-library symbol is reported (`symbol.record_dropped`): a Signex symbol
-holds no images. The template's images are its artwork, not imported
-with the rest of it (below). `sch::convert`, for a caller that writes no
-image files, leaves the images out and reports each (`sch.image_dropped`);
-`sch::convert_with_images` returns the files.
+not; a border at the smallest width in black says nothing.
+
+**Images in parts and library symbols (#108).** An image inside a placed
+part becomes a picture of the part's symbol (signex #4367), in library
+space: its box turned back about the part's origin, in its unit
+(`OwnerPartId`) and drawn when it is in the part's display mode; the
+picture turns and flips with the part as Signex draws it. A library
+symbol's image becomes a picture of the symbol the same way, in its unit
+and body (`OwnerPartDisplayMode` 0 normal, 1 alternate, others not
+imported, `symbol.display_mode_dropped`). Their files are named by their
+content (`assets/images/<sha256>.<ext>`, as a Signex library and project
+store a symbol's picture): under the project root for a part, and under
+the library's folder for a library, which the CLI writes beside the
+`.snxsym` (listed after it). The same checks and reports apply as for a
+sheet image, with detail `part` or `symbol`; a turn of the picture's own
+(its orientation other than the part's, or a free angle) is not kept and
+is said (`sch.image_rotation_dropped`). **Open:** whether a part's image
+is stored turned with the part, and whether a mirrored part draws its
+picture flipped in the source; Signex flips it. A sheet with a part
+picture is written as `snxsch/1.16` and a symbol file with a picture as
+`snxsym/v6`, so builds before those open them read-only or refuse them.
+The template's images are its artwork, not imported with the rest of it
+(below). `sch::convert` and `library::symbol_file`, for a caller that
+writes no image files, and a library build (`libset`), leave the images
+out and report each (`sch.image_dropped`); `sch::convert_with_images` and
+`library::symbol_file_with_images` return the files.
 
 **Not imported:** the sheet template's artwork (Signex draws its own title
 block), rounded-rectangle corner radii (imported square), and alternate
@@ -914,6 +933,17 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Images in parts and library symbols (#108).** An image inside a
+  placed part was dropped ("inside part U7's symbol"), and one in a
+  library symbol was lost without a word. Each is now a picture of its
+  symbol (signex #4367), its file under `assets/images/` named by its
+  content, so a sheet with such a part is `snxsch/1.16` and a library
+  with such a symbol `snxsym/v6`. A library build and callers that write
+  no image files report each as not imported. Converting a single
+  `.SchLib` whose symbols hold an embedded image now also writes that
+  picture under `assets/images/` beside the `.snxsym`, and the `--json`
+  summary lists it after the `.snxsym` (the sample libraries
+  `simple.SchLib` and `graphic-mixed.SchLib` each gain one such file).
 - **Loss counts split by object kind (#136).** The single-file `--json`
   summary gave each message one count. An entry whose report items name
   their object kind now also has `kinds`, the count split by kind
@@ -1704,10 +1734,10 @@ rule; a free pad names none.
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
 | `sch.bezier_polygon` | approximated | Sheet bezier imported as its control polygon |
 | `sch.image_border_style` | approximated | A bordered image whose border sets a width (`LineWidth` above 0) or a colour (`Color` not black): the border is placed as Signex's line, without them (#108; detail `file`, `width`, `color`) |
-| `sch.image_dropped` | dropped | An embedded image not imported: no stored bytes, bytes that do not inflate or read, or a picture Signex does not place (#92; detail `file`) |
+| `sch.image_dropped` | dropped | An embedded image not imported: no stored bytes, bytes that do not inflate or read, a picture Signex does not place, or a caller that writes no image files; for a sheet image, a part's or a library symbol's (#92, #108; detail `file`, and `part` or `symbol`) |
 | `sch.image_linked` | dropped | A linked image not imported: the file it names is not read (#92; detail `file`) |
 | `sch.image_preview` | approximated | An image placed from its stored preview, at the preview's size: a metafile, or native bytes that do not read (#92; detail `file`) |
-| `sch.image_rotation_dropped` | approximated | A turned image placed unturned: a Signex image does not turn (#92; detail `file`, `orientation`, `rotation`) |
+| `sch.image_rotation_dropped` | approximated | A turned sheet image placed unturned: a Signex image does not turn; or a part's or library symbol's picture with a turn of its own, which turns with the part only (#92, #108; detail `file`, `orientation`, `rotation`, and `part` or `symbol`) |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) whose owner keeps none, "parameter of a record of type N" (#78; detail `record`, `owner_record`) |
 | `sch.note_not_carried` | approximated | A note imported as a framed text note without what it still loses: its folded corner and shadow, its collapsed state when collapsed, its word-wrap switch when off (#78, #109; detail `collapsed`, `word_wrap`, `clip`, `lost`) |
 | `sch.note_tabs` | approximated | A note's text has tabs, each imported as a space: tab stops are not kept (#78) |

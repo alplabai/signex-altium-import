@@ -211,7 +211,7 @@ fn a_missing_or_damaged_row_gives_no_picture() {
         Some(&stream("1", &[row("a.png", b"not zlib")])),
     );
     assert_eq!(note(&images[0]), StoredError::NoInflate.to_string());
-    // A linked image, or one not on the sheet, is not looked up at all.
+    // A linked image, or the template's, is not looked up at all.
     let mut others = vec![
         image("|FileName=a.png|"),
         image("|EmbedImage=T|FileName=a.png|"),
@@ -223,6 +223,21 @@ fn a_missing_or_damaged_row_gives_no_picture() {
             .iter()
             .all(|i| i.picture.is_none() && i.picture_note.is_none())
     );
+}
+
+/// #108: an image in a placed part or in a library symbol takes its
+/// picture as a sheet image does, with its part and body style read.
+#[test]
+fn part_and_symbol_images_take_their_pictures() {
+    let mut in_part = image("|EmbedImage=T|FileName=a.png|OwnerPartId=2|OwnerPartDisplayMode=1|");
+    in_part.owner = ImageOwner::Component(0);
+    let mut in_symbol = image("|EmbedImage=T|FileName=a.png|");
+    in_symbol.owner = ImageOwner::Symbol;
+    assert_eq!((in_part.part, in_part.display_mode), (2, 1));
+    assert_eq!((in_symbol.part, in_symbol.display_mode), (-1, 0));
+    let mut images = vec![in_part, in_symbol];
+    attach(&mut images, Some(&storage(&[("a.png", PNG.to_vec())])));
+    assert!(images.iter().all(|i| i.picture.is_some()));
 }
 
 /// Image rows are binary (top byte 0x01 in the length word); a row in
