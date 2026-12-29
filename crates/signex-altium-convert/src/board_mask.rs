@@ -182,7 +182,8 @@ pub(crate) struct KindRule {
     /// expansion for the solder mask and without such a rule.
     pub(crate) sizing: PasteSizing,
     /// The board-wide solder mask rule keeps a separate bottom value that
-    /// differs from its top one (#44); the bottom value is not applied.
+    /// differs from its top one (#44); pads do not apply the bottom value
+    /// (copper openings do, through `bottom`).
     pub(crate) bottom_differs: bool,
     /// The board-wide solder mask rule's separate bottom value, when it
     /// keeps one that reads (`Rule::bottom_expansion_mils`); the bottom

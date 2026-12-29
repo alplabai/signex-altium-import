@@ -479,6 +479,42 @@ fn records_without_an_index_name_no_primitive() {
     assert!(lost.get("repeated").is_none());
 }
 
+/// A C-shaped region grown past its 4 mil gap closes round a hole: it
+/// opens solid over it, counted.
+#[test]
+fn a_grown_outline_that_closes_a_hole_is_counted() {
+    let mut doc = board_with(
+        Layer::TOP,
+        vec![record(
+            MaskPrimitive::Region,
+            0,
+            MaskMode::Manual(Some(3.0)),
+            MaskMode::None,
+        )],
+    );
+    let c = [
+        (0.0, 0.0),
+        (60.0, 0.0),
+        (60.0, 60.0),
+        (32.0, 60.0),
+        (32.0, 45.0),
+        (45.0, 45.0),
+        (45.0, 15.0),
+        (15.0, 15.0),
+        (15.0, 45.0),
+        (28.0, 45.0),
+        (28.0, 60.0),
+        (0.0, 60.0),
+    ];
+    doc.primitives.regions[0].outline = (c.iter())
+        .map(|&(x, y)| Pt::new(1200.0 + x, 2000.0 + y))
+        .collect();
+    let (board, report) = converted(&doc);
+    assert_eq!(drawn(&board, "TopSolderMask").len(), 1);
+    let approx = detail(&report, "pcb.copper_opening_approximated").expect("reported");
+    assert_eq!(approx["holes_filled"], 1);
+}
+
 /// A region named by several records opens once; the repeats are counted.
 #[test]
 fn a_repeated_record_opens_once() {
