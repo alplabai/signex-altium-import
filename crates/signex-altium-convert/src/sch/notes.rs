@@ -22,6 +22,11 @@ const NOTE_TABS: &str = "note text with tabs imported with each tab as a space: 
 
 /// The sheet's paper when its record stores no colour: white.
 const WHITE: u32 = 0x00FF_FFFF;
+/// A note's border and text colour by default, and when none is stored:
+/// black (specs: N5, C3).
+const DEFAULT_INK: u32 = 0;
+/// The fill a new note gets in the source: pale yellow, BGR 9895935 (N6).
+const DEFAULT_FILL: u32 = 9_895_935;
 
 /// Add `doc`'s notes to `sheet`, each reported for what it loses.
 pub(super) fn add_notes(
@@ -65,6 +70,12 @@ fn report_lost(n: &Note, report: &mut Report) {
         lost.join(", ")
     );
     report.warn_detail("sch.note_not_carried", message, detail);
+}
+
+/// The note's own colour `bgr`, or `None` when it is the `default` (an
+/// absent key reads as 0, so the value is compared, not the key).
+fn own(bgr: u32, default: u32) -> Option<Color> {
+    (bgr != default).then(|| colour(bgr))
 }
 
 /// A BGR colour as an opaque Signex colour.
@@ -113,11 +124,12 @@ fn text_note(n: &Note, setup: &SheetSetup, frame: &Frame) -> TextNote {
             width_mm: mm(n.high.x - n.low.x),
             height_mm: mm(n.high.y - n.low.y),
         },
-        // A fill of the paper's colour is the Border frame already; any
-        // other fill is the note's own (#109).
-        fill: (frame_kind == NoteFrame::Filled).then(|| colour(n.area_color)),
-        border_color: Some(colour(n.color)),
-        text_color: Some(colour(n.text_color)),
+        // A colour on its default is left unset, so the note follows the
+        // theme; a fill of the paper's colour is the Border frame already
+        // (#109).
+        fill: own(n.area_color, DEFAULT_FILL).filter(|_| frame_kind == NoteFrame::Filled),
+        border_color: own(n.color, DEFAULT_INK),
+        text_color: own(n.text_color, DEFAULT_INK),
         author: Some(n.author.clone()).filter(|a| !a.trim().is_empty()),
     }
 }
@@ -250,6 +262,24 @@ mod tests {
         assert_eq!(t.text_color, Some(Color::new(0, 0, 255, 255)));
         assert_eq!(t.author.as_deref(), Some("Author"));
         assert!(t.has_own_style());
+    }
+
+    /// #109 review: a note on the source's default colours (black border
+    /// and text, read also when no colour is stored, and the new-note
+    /// yellow fill) keeps no colour of its own and follows the theme.
+    #[test]
+    fn a_note_on_the_default_colours_keeps_none() {
+        let n = Note {
+            area_color: DEFAULT_FILL,
+            color: 0,
+            text_color: 0,
+            author: String::new(),
+            ..note()
+        };
+        let t = &convert(&n).0.text_notes[0];
+        assert_eq!(t.rich.frame, NoteFrame::Filled);
+        assert_eq!((t.fill, t.border_color, t.text_color), (None, None, None));
+        assert!(!t.has_own_style());
     }
 
     /// #109: a fill of the paper's colour is the Border frame, not an own

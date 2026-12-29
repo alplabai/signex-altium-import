@@ -184,13 +184,15 @@ once per library or sheet naming the symbols or parts
   each after the first of a run, a non-breaking space) so it reads as
   written. That escaping is the importer's choice. A tab is a space; a note
   with tabs is reported (`sch.note_tabs`), as tab stops are not kept. The
-  frame is filled in the paper's tone, or a border alone when the note's
-  fill is the paper's colour (the sheet's `AreaColor`, white when none is
-  stored: the importer's call). The note keeps its border and text colours
-  and, when the fill is not the paper's colour, its fill, as its own
-  colours; a non-blank author is its author (#109). The source's colours
-  are kept as they are, so on a dark theme a note drawn in black stays
-  black: the importer's call. Every note is reported
+  frame is a filled box, or a border alone when the note's fill is the
+  paper's colour (the sheet's `AreaColor`, white when none is stored: the
+  importer's call). A colour that is not the source's default is the
+  note's own (#109): a border or text colour other than black (also what
+  an absent colour reads as), and on a filled note a fill other than the
+  new-note pale yellow (`#FFFF96`). A filled note on the default fill is
+  filled in the theme's paper tone, and a colour on its default follows
+  the theme, so a note on the default colours keeps the sheet's format
+  version. A non-blank author is the note's author. Every note is reported
   (`sch.note_not_carried`) for what it still loses: its folded corner and
   shadow always, its collapsed state when collapsed, and its word-wrap
   switch when off, as Signex wraps a note's text in its box.
@@ -888,9 +890,11 @@ requires parameters the part lacks, one `info` item lists them
 ## Behaviour changes
 
 - **Note colours and author (#109).** A note was drawn in the theme's
-  colours and lost its author. It now keeps its border and text colours,
-  its fill when that is not the paper's colour, and a non-blank author,
-  which makes the sheet use the format version that holds them. The
+  colours and lost its author. It now keeps each colour that is not the
+  source's default (black border and text, the new-note pale yellow fill;
+  a fill of the paper's colour stays a border-only note) and a non-blank
+  author, which makes the sheet use the format version that holds them; a
+  note on the default colours with no author changes nothing there. The
   `sch.note_not_carried` line now names only what the note still loses
   (folded corner and shadow; collapsed state and word-wrap off when they
   apply) and its detail no longer lists the colours and author.
