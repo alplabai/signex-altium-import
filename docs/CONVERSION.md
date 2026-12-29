@@ -190,7 +190,7 @@ once per library or sheet naming the symbols or parts
   note's own (#109): a border or text colour other than black (also what
   an absent colour reads as), and on a filled note a fill other than the
   new-note pale yellow (`#FFFF96`). A filled note on the default fill is
-  filled in the theme's paper tone, and a colour on its default follows
+  filled with the theme's note fill, and a colour on its default follows
   the theme, so a note on the default colours keeps the sheet's format
   version. A non-blank author is the note's author. Every note is reported
   (`sch.note_not_carried`) for what it still loses: its folded corner and

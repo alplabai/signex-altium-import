@@ -23,9 +23,10 @@ const NOTE_TABS: &str = "note text with tabs imported with each tab as a space: 
 /// The sheet's paper when its record stores no colour: white.
 const WHITE: u32 = 0x00FF_FFFF;
 /// A note's border and text colour by default, and when none is stored:
-/// black (specs: N5, C3).
+/// black (docs/FORMAT_NOTES.md, "Note (209)").
 const DEFAULT_INK: u32 = 0;
-/// The fill a new note gets in the source: pale yellow, BGR 9895935 (N6).
+/// The fill a new note gets in the source: pale yellow, BGR 9895935
+/// (docs/FORMAT_NOTES.md, "Note (209)").
 const DEFAULT_FILL: u32 = 9_895_935;
 
 /// Add `doc`'s notes to `sheet`, each reported for what it loses.
