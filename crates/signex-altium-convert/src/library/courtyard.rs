@@ -703,7 +703,8 @@ mod tests {
         let lower = vec![([-1.0, 0.0], [0.0, -1.0]), ([0.0, -1.0], [1.0, 0.0])];
         cy.add_arc(Layer(71), 0.2, half(0.0, 180.0), upper);
         cy.add_arc(Layer(71), 0.2, half(180.0, 360.0), lower);
-        let (corners, loose, _) = cy.further_outlines(&[0, 1, 2, 3], &mut big());
+        let (outlines, loose, _) = cy.further_outlines(&[0, 1, 2, 3], &mut big());
+        let corners: Vec<usize> = outlines.iter().map(|(n, _)| *n).collect();
         assert_eq!(corners, [4]);
         assert!(loose.is_empty());
     }
