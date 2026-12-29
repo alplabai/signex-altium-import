@@ -6,6 +6,7 @@
 //! limits: `docs/CONVERSION.md`, "Clearance rules".
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use altium_format::params::parse_length_mils;
 use altium_format::pcb::PcbDoc;
@@ -78,9 +79,9 @@ impl Names {
                 .collect();
             let name = c.name.trim();
             let key = name.to_ascii_lowercase();
-            if !classes.contains_key(&key) {
-                order.push(key.clone());
-                classes.insert(key, (name.to_string(), members));
+            if let Entry::Vacant(slot) = classes.entry(key.clone()) {
+                order.push(key);
+                slot.insert((name.to_string(), members));
             }
         }
         Self {

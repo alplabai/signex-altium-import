@@ -504,7 +504,14 @@ fn every_kind_of_line_compiles() {
         plan.lines
     );
     assert!(has("rule clearance_ on clearance when net == \"VCC\""));
-    assert!(has("rule clearance_r_gle on clearance"));
+    // The test record is UTF-8 bytes, which the reader takes as the
+    // file's 8-bit code page: the accented letter reads as two characters,
+    // each a `_` in the name.
+    assert!(
+        has("rule clearance_r__gle on clearance"),
+        "{:?}",
+        plan.lines
+    );
     assert!(
         plan.lines
             .iter()

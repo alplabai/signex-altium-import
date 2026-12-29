@@ -186,8 +186,10 @@ pub(super) fn compare(
         pairs.push(((r, n[0].as_str()), (r, n[1].as_str())));
     }
     let value = |k: Option<usize>| k.map_or(board, |k| kept[k].gap);
-    let mut found: BTreeMap<(Option<usize>, Option<usize>), (f64, f64, [&str; 2])> =
-        BTreeMap::new();
+    // (rule the source applies, rule Signex applies) -> their values and
+    // one pair of nets for an example.
+    type Found<'a> = BTreeMap<(Option<usize>, Option<usize>), (f64, f64, [&'a str; 2])>;
+    let mut found: Found = BTreeMap::new();
     for ((ra, na), (rb, nb)) in pairs {
         let source = source_rule(kept, ra, rb);
         let sa = signex_side(kept, &places, ra, rb);
