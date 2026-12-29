@@ -95,6 +95,11 @@ fn text_note(n: &Note, setup: &SheetSetup, frame: &Frame) -> TextNote {
             width_mm: mm(n.high.x - n.low.x),
             height_mm: mm(n.high.y - n.low.y),
         },
+        // Note colours and author are #109's.
+        fill: None,
+        border_color: None,
+        text_color: None,
+        author: None,
     }
 }
 

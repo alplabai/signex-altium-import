@@ -229,6 +229,10 @@ pub(super) fn sheet_shape(
                 justify_v: v,
                 format: Default::default(),
                 rich: Default::default(),
+                fill: None,
+                border_color: None,
+                text_color: None,
+                author: None,
             });
             return;
         }
@@ -255,6 +259,10 @@ pub(super) fn sheet_shape(
                 justify_v: VAlign::Top,
                 format: Default::default(),
                 rich: Default::default(),
+                fill: None,
+                border_color: None,
+                text_color: None,
+                author: None,
             });
             return;
         }
