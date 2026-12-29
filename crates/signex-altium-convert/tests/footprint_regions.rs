@@ -1280,17 +1280,20 @@ fn a_paste_only_pad_names_no_copper_on_the_board() {
     assert_eq!(paste_only.pad_type, signex_types::pcb::PadType::Smd);
 }
 
-/// Option 2 of the paste ruling (one opening shrunk by a paste margin) is
-/// not used: the board pad has no field for a library pad's paste margin.
+/// A placed pad keeps its library pad's paste margin as its own value
+/// (Signex #4295; the earlier "no field on the board pad" rule was reversed
+/// by the maintainer on 2026-12-28).
 #[test]
-fn a_board_pad_carries_no_paste_margin() {
+fn a_board_pad_keeps_its_library_paste_margin() {
     let (fp, _) = written(convert_with("Four pads", |f| {
         f.primitives.pads[0].paste_expansion = Some(-5.0);
     }));
     assert_eq!(fp.pads[0].paste_margin, Some(-0.127));
     let board = places(&fp).unwrap();
-    let text = serde_json::to_value(&board.pads[0]).unwrap().to_string();
-    assert!(!text.contains("-0.127"), "{text}");
+    assert_eq!(
+        board.pads[0].mask.paste,
+        Some(MaskValue::Length { mm: -0.127 })
+    );
 }
 
 // ---- slots, vias, unread data, courtyard ---------------------------------
