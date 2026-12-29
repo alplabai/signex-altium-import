@@ -74,6 +74,11 @@ fn a_library_build_writes_each_picture_once_and_owns_it() {
     assert_eq!(owned, want);
     assert!(symbols_naming(&dir, SIMPLE) > 0);
     assert!(symbols_naming(&dir, MIXED) > 0);
+    // Both libraries hold their picture at the same row: each names its own.
+    let text = |name: &str| std::fs::read_to_string(dir.join("symbols").join(name)).unwrap();
+    let (simple, mixed) = (text("simple.snxsym"), text("graphic-mixed.snxsym"));
+    assert!(simple.contains(SIMPLE) && !simple.contains(MIXED));
+    assert!(mixed.contains(MIXED) && !mixed.contains(SIMPLE));
     let listed = s["files"].to_string();
     assert!(
         listed.contains("93309844985823b3") && listed.contains("4a0066f0e6facf54"),
