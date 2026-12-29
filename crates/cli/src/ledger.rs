@@ -69,6 +69,10 @@ pub fn expected_path(p: &str) -> bool {
         ["footprints", name] => name
             .strip_suffix(".snxfpt")
             .is_some_and(|stem| Uuid::parse_str(stem).is_ok_and(|u| u.to_string() == stem)),
+        // A symbol picture (#141): its content's sha256, then its format.
+        ["assets", "images", name] => name.split_once('.').is_some_and(|(hash, ext)| {
+            is_sha256(hash) && matches!(ext, "png" | "jpg" | "gif" | "svg")
+        }),
         _ => false,
     }
 }
@@ -203,5 +207,30 @@ mod tests {
             "a malformed hash is not a record"
         );
         assert!(Ledger::from_report(&json!({})).is_none());
+    }
+
+    /// A symbol picture (#141) is a record entry by its content name only.
+    #[test]
+    fn a_picture_entry_is_its_hash_and_a_known_format() {
+        let hash = "a".repeat(64);
+        for ext in ["png", "jpg", "gif", "svg"] {
+            assert!(
+                expected_path(&format!("assets/images/{hash}.{ext}")),
+                "{ext}"
+            );
+        }
+        for bad in [
+            format!("assets/images/{hash}.exe"),
+            format!("assets/images/{}.png", "A".repeat(64)),
+            format!("assets/images/{}.png", "a".repeat(63)),
+            format!("assets/images/sub/{hash}.png"),
+            format!("assets/{hash}.png"),
+            format!("assets/images/{hash}.png.png"),
+        ] {
+            assert!(!expected_path(&bad), "{bad}");
+            let mut v = good();
+            v["ledger"]["files"].as_array_mut().unwrap().push(f(&bad));
+            assert!(Ledger::from_report(&v).is_none(), "{bad}");
+        }
     }
 }

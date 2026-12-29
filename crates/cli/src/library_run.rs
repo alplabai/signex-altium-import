@@ -12,6 +12,7 @@ use signex_altium_convert::libset::{
 };
 use signex_altium_convert::paths::under;
 use signex_altium_convert::report::{Item, ItemKind, Severity};
+use signex_altium_convert::sch::ImageAsset;
 use signex_library::primitive::symbol::SymbolFile;
 use signex_library::{FootprintFile, LibraryFile, LifecycleState};
 use uuid::Uuid;
@@ -486,6 +487,9 @@ pub fn run(args: &LibraryArgs, progress: &Progress) -> LibrarySummary {
         if let Err(e) = avoid_user_files(&mut files, &canon, usable.as_ref()) {
             return write_report(args, &doc, Some(format!("--update: {e}")), Vec::new());
         }
+        if let Err(e) = avoid_user_pictures(&built.pictures, &canon, usable.as_ref()) {
+            return write_report(args, &doc, Some(format!("--update: {e}")), Vec::new());
+        }
     }
 
     // Write.
@@ -493,7 +497,8 @@ pub fn run(args: &LibraryArgs, progress: &Progress) -> LibrarySummary {
         // A preview writes nothing but the report.
         return write_report(args, &doc, None, Vec::new());
     }
-    progress.phase("write", Some(files.len()));
+    let pictures = &built.pictures;
+    progress.phase("write", Some(files.len() + pictures.len()));
     let dir = match std::fs::create_dir_all(&args.output)
         .and_then(|()| signex_altium_convert::paths::canonical(&args.output))
     {
@@ -508,6 +513,11 @@ pub fn run(args: &LibraryArgs, progress: &Progress) -> LibrarySummary {
     let mut ledger_files: std::collections::BTreeMap<String, String> = files
         .iter()
         .map(|(p, t)| (p.clone(), crate::ledger::sha256_hex(t.as_bytes())))
+        .chain((pictures.iter()).map(|a| (a.path.clone(), crate::ledger::sha256_hex(&a.bytes))))
+        .collect();
+    // Every path this run writes, for telling a stale file from a written one.
+    let written_rels: Vec<String> = (files.iter().map(|(p, _)| p.clone()))
+        .chain(pictures.iter().map(|a| a.path.clone()))
         .collect();
     // Stale: only what the (valid) record says this converter wrote, the
     // source no longer has, and that is still byte for byte what it wrote;
@@ -528,7 +538,7 @@ pub fn run(args: &LibraryArgs, progress: &Progress) -> LibrarySummary {
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if !meta.is_file() || names_a_written_file(&path, rel, &files, &dir) {
+        if !meta.is_file() || names_a_written_file(&path, rel, &written_rels, &dir) {
             continue;
         }
         let Ok(bytes) = std::fs::read(&path) else {
@@ -556,7 +566,18 @@ pub fn run(args: &LibraryArgs, progress: &Progress) -> LibrarySummary {
         }
         stale.push(path);
     }
-    let res = write_files(&mut guard, &dir, &files, &stale, progress, &mut written);
+    // A picture a symbol file still names stays: one this run writes, or
+    // one on disk that is not going (a kept or a user's own).
+    keep_named_pictures(&mut stale, &mut ledger_files, &files, &dir);
+    let res = write_files(
+        &mut guard,
+        &dir,
+        &files,
+        pictures,
+        &stale,
+        progress,
+        &mut written,
+    );
     match res {
         Ok(()) => {
             doc.ledger = Some(Ledger {
@@ -680,16 +701,16 @@ fn kept_item(
 
 /// A stale entry that is the same file as one being written: same name in
 /// another case (case-insensitive filesystems), or the same inode.
-fn names_a_written_file(path: &Path, rel: &str, files: &[(String, String)], dir: &Path) -> bool {
+fn names_a_written_file(path: &Path, rel: &str, files: &[String], dir: &Path) -> bool {
     let folded = rel.to_lowercase();
-    if files.iter().any(|(p, _)| p.to_lowercase() == folded) {
+    if files.iter().any(|p| p.to_lowercase() == folded) {
         return true;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if let Ok(m) = std::fs::metadata(path) {
-            return files.iter().any(|(p, _)| {
+            return files.iter().any(|p| {
                 std::fs::metadata(under(dir, p))
                     .is_ok_and(|w| w.dev() == m.dev() && w.ino() == m.ino())
             });
@@ -697,6 +718,71 @@ fn names_a_written_file(path: &Path, rel: &str, files: &[(String, String)], dir:
     }
     let _ = (path, dir);
     false
+}
+
+/// A symbol picture this run writes (#141) where a file this converter did
+/// not write already holds other bytes: refused, before anything is
+/// written. A picture is named by its content, so the same bytes are fine.
+fn avoid_user_pictures(
+    pictures: &[ImageAsset],
+    dir: &Path,
+    ledger: Option<&Ledger>,
+) -> Result<(), String> {
+    let owned = |rel: &str| ledger.is_some_and(|l| l.files.contains_key(rel));
+    for a in pictures {
+        let p = under(dir, &a.path);
+        if std::fs::symlink_metadata(&p).is_ok()
+            && !owned(&a.path)
+            && !std::fs::read(&p).is_ok_and(|old| old == a.bytes)
+        {
+            return Err(format!(
+                "{} exists and was not written by this converter; move it or rename it first",
+                a.path
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Keep a stale symbol picture that a symbol file still names: one this run
+/// writes, or one on disk that stays (kept, or a user's own). It stays in
+/// the record, so a later run can still remove it.
+fn keep_named_pictures(
+    stale: &mut Vec<PathBuf>,
+    ledger_files: &mut std::collections::BTreeMap<String, String>,
+    files: &[(String, String)],
+    dir: &Path,
+) {
+    let picture_dir = under(dir, signex_types::image_asset::IMAGE_ASSET_DIR);
+    let is_picture = |p: &PathBuf| p.parent() == Some(picture_dir.as_path());
+    if !stale.iter().any(is_picture) {
+        return;
+    }
+    let going: std::collections::HashSet<PathBuf> = stale.iter().cloned().collect();
+    let mut texts: Vec<String> = files.iter().map(|(_, t)| t.clone()).collect();
+    for p in plain_files(dir, "symbols", "snxsym", false) {
+        if !going.contains(&p)
+            && let Ok(t) = std::fs::read_to_string(&p)
+        {
+            texts.push(t);
+        }
+    }
+    stale.retain(|p| {
+        if !is_picture(p) {
+            return true;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            return true;
+        };
+        let rel = format!("{}/{name}", signex_types::image_asset::IMAGE_ASSET_DIR);
+        if !texts.iter().any(|t| t.contains(&rel)) {
+            return true;
+        }
+        if let Ok(bytes) = std::fs::read(p) {
+            ledger_files.insert(rel, crate::ledger::sha256_hex(&bytes));
+        }
+        false
+    });
 }
 
 /// The part number of a row a user added that still uses a primitive in this
@@ -727,17 +813,21 @@ fn write_files(
     guard: &mut Guard,
     dir: &Path,
     files: &[(String, String)],
+    pictures: &[ImageAsset],
     stale: &[PathBuf],
     progress: &Progress,
     written: &mut Vec<PathBuf>,
 ) -> anyhow::Result<()> {
-    for (i, (rel, text)) in files.iter().enumerate() {
-        progress.progress(i, Some(files.len()), Some(rel));
+    let all = (files.iter().map(|(rel, text)| (rel, text.as_bytes())))
+        .chain(pictures.iter().map(|a| (&a.path, a.bytes.as_slice())));
+    let total = files.len() + pictures.len();
+    for (i, (rel, bytes)) in all.enumerate() {
+        progress.progress(i, Some(total), Some(rel));
         let path = under(dir, rel);
-        guard.write(&path, text.as_bytes())?;
+        guard.write(&path, bytes)?;
         written.push(path);
     }
-    progress.progress(files.len(), Some(files.len()), None);
+    progress.progress(total, Some(total), None);
     for p in stale {
         guard.remove(p)?;
     }

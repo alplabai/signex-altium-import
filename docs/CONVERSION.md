@@ -297,10 +297,17 @@ picture flipped in the source; Signex flips it. A sheet with a part
 picture is written as `snxsch/1.16` and a symbol file with a picture as
 `snxsym/v6`, so builds before those open them read-only or refuse them.
 The template's images are its artwork, not imported with the rest of it
-(below). `sch::convert` and `library::symbol_file`, for a caller that
-writes no image files, and a library build (`libset`), leave the images
-out and report each (`sch.image_dropped`); `sch::convert_with_images` and
-`library::symbol_file_with_images` return the files.
+(below). `sch::convert`, `library::symbol_file` and
+`library::symbols_scoped`, for a caller that writes no image files, leave
+the images out and report each (`sch.image_dropped`);
+`sch::convert_with_images`, `library::symbol_file_with_images` and a
+library build (`libset`, #141) keep them and return the files. A library
+build writes each picture once for the whole library, at
+`assets/images/<sha256>.<ext>` under the library root beside `symbols/`,
+and records it in its report as it does its text files: `--update`
+removes a picture it wrote that no symbol file names any more (one a kept
+or a user's symbol file still names stays), keeps one edited since, and
+refuses to write over a file at that path it did not write.
 
 **Not imported:** the sheet template's artwork (Signex draws its own title
 block), rounded-rectangle corner radii (imported square), and alternate
@@ -793,6 +800,7 @@ Signex repository is the format; `docs/APP_INTEGRATION.md` the command).
   symbols/<name>.snxsym     one envelope per SchLib, every symbol in it
   footprints/<uuid>.snxfpt  one footprint per file (Signex reaches only
                             the first in a file)
+  assets/images/<sha256>.<ext>  a symbol picture, one per content (#141)
   import-report.json, import-report.md
 ```
 
@@ -899,7 +907,11 @@ Signex repository is the format; `docs/APP_INTEGRATION.md` the command).
   (`library.kept_referenced`) and stays in the ledger. A part number a user
   row already holds stops the run. The library name is kept unless `--name`
   is given. A stale name that is the same file as a written one (another
-  case, or the same inode) is never deleted.
+  case, or the same inode) is never deleted. A symbol picture is ledgered
+  too (#141); a stale one that a symbol file still names (one written this
+  run, or one on disk that stays) is kept and stays in the ledger, and a
+  picture path holding a file not in the ledger with other bytes stops the
+  run before anything is written.
 - **Limits.** One run inflates at most 2 GiB of embedded data, and a stream
   may not inflate to more than 200 times its size (1 MiB always allowed).
 - **Not carried yet:** `.DbLib` sources, folder inputs, simulation models.
@@ -933,13 +945,22 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Library builds keep their symbols' pictures (#141).** A library
+  build reported each symbol image as not imported (`sch.image_dropped`).
+  It now writes each picture once under the library's `assets/images/`,
+  named by its content, and the symbol names it as a single-library run
+  does (#108). The report's record of written files lists the pictures,
+  so `--update` removes one whose symbols left the source, and refuses a
+  file at a picture's path that it did not write. `sch.image_dropped`
+  stays for an image whose picture cannot be read.
 - **Images in parts and library symbols (#108).** An image inside a
   placed part was dropped ("inside part U7's symbol"), and one in a
   library symbol was lost without a word. Each is now a picture of its
   symbol (signex #4367), its file under `assets/images/` named by its
   content, so a sheet with such a part is `snxsch/1.16` and a library
-  with such a symbol `snxsym/v6`. A library build and callers that write
-  no image files report each as not imported. Converting a single
+  with such a symbol `snxsym/v6`. Callers that write no image files
+  report each as not imported (library builds did too, until #141).
+  Converting a single
   `.SchLib` whose symbols hold an embedded image now also writes that
   picture under `assets/images/` beside the `.snxsym`, and the `--json`
   summary lists it after the `.snxsym` (the sample libraries
