@@ -391,8 +391,8 @@ pub struct Text {
     pub bold: bool,
     pub italic: bool,
     /// How far the knockout box reaches past the glyphs, mils; stale on a
-    /// text that is not inverted.
-    pub inverted_margin: f64,
+    /// text that is not inverted, and None when the block ends before it.
+    pub inverted_margin: Option<f64>,
     /// The "use inverted rectangle" byte: the knockout box is the saved
     /// text box, not the glyphs plus the margin.
     pub inverted_box: bool,
@@ -453,8 +453,10 @@ pub fn text_font_fields(main: &[u8]) -> (TextFont, Option<String>, bool) {
     let font_name = truetype.then(|| {
         let end = TEXT_FONT_NAME_AT + TEXT_FONT_NAME_LEN;
         let name = main.get(TEXT_FONT_NAME_AT..end).map(utf16_until_nul);
-        match name {
-            Some(n) if !n.is_empty() => n,
+        // Trimmed, so "Arial " and "Arial" are one font; a name of spaces
+        // is empty.
+        match name.as_deref().map(str::trim) {
+            Some(n) if !n.is_empty() => n.to_string(),
             _ => TEXT_DEFAULT_TRUETYPE_FONT.to_string(),
         }
     });
@@ -463,17 +465,17 @@ pub fn text_font_fields(main: &[u8]) -> (TextFont, Option<String>, bool) {
 }
 
 /// The bold, italic, knockout margin and knockout box fields of a text's
-/// `main` block, each off (or 0) when the block ends before its field.
+/// `main` block: a flag is off, and the margin None, when the block ends
+/// before its field.
 pub fn text_face_fields(main: &[u8]) -> TextFaceFields {
     let flag = |at: usize| main.get(at).is_some_and(|b| *b != 0);
     let margin = main
         .get(TEXT_INVERTED_MARGIN_AT..TEXT_INVERTED_MARGIN_AT + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .unwrap_or(0);
+        .map(|b| f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 10_000.0);
     TextFaceFields {
         bold: flag(TEXT_BOLD_AT),
         italic: flag(TEXT_ITALIC_AT),
-        inverted_margin: f64::from(margin) / 10_000.0,
+        inverted_margin: margin,
         inverted_box: flag(TEXT_INVERTED_BOX_AT),
     }
 }
@@ -483,7 +485,7 @@ pub fn text_face_fields(main: &[u8]) -> TextFaceFields {
 pub struct TextFaceFields {
     pub bold: bool,
     pub italic: bool,
-    pub inverted_margin: f64,
+    pub inverted_margin: Option<f64>,
     pub inverted_box: bool,
 }
 
@@ -1138,14 +1140,26 @@ mod tests {
         main[TEXT_INVERTED_BOX_AT] = 1;
         let t = parsed_text(main);
         assert!(t.bold && t.italic && t.inverted_box);
-        assert_eq!(t.inverted_margin, 5.0, "50000 internal units = 5 mil");
+        assert_eq!(t.inverted_margin, Some(5.0), "50000 internal units = 5 mil");
         let plain = parsed_text(text_main(252, 1, "Calibri", "", 0));
         assert!(!plain.bold && !plain.italic && !plain.inverted_box);
-        assert_eq!(plain.inverted_margin, 0.0);
+        assert_eq!(plain.inverted_margin, Some(0.0));
     }
 
-    /// #145: a block that ends before a face field reads it off (or 0): a
-    /// margin cut inside its four bytes is 0, not a partial value.
+    /// #145 review: a font name is trimmed, so trailing spaces name the same
+    /// font, and a name of spaces reads Arial like an empty one.
+    #[test]
+    fn a_font_name_is_trimmed() {
+        let spaced = parsed_text(text_main(252, 1, "Arial  ", "", 0));
+        assert_eq!(spaced.font_name.as_deref(), Some("Arial"));
+        let blank = parsed_text(text_main(252, 1, "   ", "", 0));
+        assert_eq!(blank.font_name.as_deref(), Some("Arial"));
+        let inner = parsed_text(text_main(252, 1, " Fira Code ", "", 0));
+        assert_eq!(inner.font_name.as_deref(), Some("Fira Code"));
+    }
+
+    /// #145: a block that ends before a face field reads it off, and the
+    /// margin None: a margin cut inside its four bytes is missing, not 0.
     #[test]
     fn a_short_text_block_has_no_face_fields() {
         let mut main = text_main(252, 1, "Calibri", "", 1);
@@ -1156,7 +1170,7 @@ mod tests {
         let bold_only = text_face_fields(&main[..TEXT_ITALIC_AT]);
         assert!(bold_only.bold && !bold_only.italic);
         let cut = text_face_fields(&main[..TEXT_INVERTED_MARGIN_AT + 3]);
-        assert_eq!(cut.inverted_margin, 0.0);
+        assert_eq!(cut.inverted_margin, None);
         assert!(!cut.inverted_box);
         let none = text_face_fields(&main[..TEXT_BOLD_AT]);
         assert_eq!(none, TextFaceFields::default());

@@ -57,11 +57,13 @@ impl FaceTally {
         };
         if t.inverted {
             face.inverted = true;
-            let margin = mm(t.inverted_margin);
-            if margin > MAX_INVERTED_MARGIN_MM {
+            // A margin the record lacks, or one over what Signex draws,
+            // is left unset: Signex's own share of the text height.
+            let margin = t.inverted_margin.map(mm);
+            if margin.is_some_and(|m| m > MAX_INVERTED_MARGIN_MM) {
                 self.margin_capped += 1;
             }
-            face.inverted_margin = Some(margin.min(MAX_INVERTED_MARGIN_MM));
+            face.inverted_margin = margin.filter(|m| *m <= MAX_INVERTED_MARGIN_MM);
             if t.inverted_box {
                 self.saved_box += 1;
             }
@@ -98,15 +100,24 @@ impl FaceTally {
                 "unknown_kinds": self.unknown_kinds,
             }),
         );
-        if self.saved_box > 0 || self.margin_capped > 0 {
+        let mut parts = Vec::new();
+        if self.saved_box > 0 {
+            parts.push(format!(
+                "{} have a saved knockout box, drawn as the glyphs plus the margin",
+                self.saved_box
+            ));
+        }
+        if self.margin_capped > 0 {
+            parts.push(format!(
+                "{} a margin over {MAX_INVERTED_MARGIN_MM} mm, drawn with Signex's default \
+                 margin instead",
+                self.margin_capped
+            ));
+        }
+        if !parts.is_empty() {
             report.warn_detail(
                 "pcb.text_knockout_box",
-                format!(
-                    "{} inverted board string(s) have a saved knockout box and {} a margin \
-                     over {MAX_INVERTED_MARGIN_MM} mm; Signex draws the box as the glyphs \
-                     plus the margin, at most {MAX_INVERTED_MARGIN_MM} mm",
-                    self.saved_box, self.margin_capped
-                ),
+                format!("inverted board strings: {}", parts.join("; ")),
                 serde_json::json!({
                     "saved_box": self.saved_box,
                     "margin_capped": self.margin_capped,

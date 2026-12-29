@@ -49,7 +49,7 @@ fn a_truetype_board_string_keeps_its_face() {
     logo.bold = true;
     logo.italic = true;
     logo.inverted = true;
-    logo.inverted_margin = 5.0;
+    logo.inverted_margin = Some(5.0);
     let mut plain = string(TextFont::Stroke, None, "REV");
     plain.inverted = true;
     plain.bold = true;
@@ -106,7 +106,7 @@ fn a_board_strings_face_round_trips_on_1_27() {
     let mut logo = string(TextFont::TrueType, Some("Calibri"), "LOGO");
     logo.bold = true;
     logo.inverted = true;
-    logo.inverted_margin = 10.0;
+    logo.inverted_margin = Some(10.0);
     doc.primitives.texts = vec![logo];
     let board = convert(&doc, &mut Report::default()).expect("converts");
     let face = face_of(&board, "LOGO").clone();
@@ -139,26 +139,57 @@ fn a_board_without_truetype_strings_keeps_its_output() {
     assert_eq!(stroke[0]["truetype"], 1);
 }
 
-/// #145: an inverted string with a saved knockout box, and one with a
-/// margin over what Signex draws (held at 100 mm), are said once.
+/// #145 and its review: an inverted string with a saved knockout box, and
+/// one with a margin over what Signex draws, are said once; the huge
+/// margin is left unset (Signex's default share), not held at 100 mm.
 #[test]
 fn a_saved_knockout_box_and_a_huge_margin_are_said() {
     let mut doc = one_pad_board(Layer::TOP, 0.0);
     let mut boxed = string(TextFont::TrueType, Some("Arial"), "BOX");
     boxed.inverted = true;
     boxed.inverted_box = true;
+    boxed.inverted_margin = Some(0.0);
     let mut wide = string(TextFont::TrueType, Some("Arial"), "WIDE");
     wide.inverted = true;
-    wide.inverted_margin = 5000.0;
+    wide.inverted_margin = Some(5000.0);
     doc.primitives.texts = vec![boxed, wide];
     let mut report = Report::default();
     let board = convert(&doc, &mut report).expect("converts");
-    assert_eq!(face_of(&board, "WIDE").inverted_margin, Some(100.0));
+    assert_eq!(face_of(&board, "WIDE").inverted_margin, None);
     assert_eq!(face_of(&board, "BOX").inverted_margin, Some(0.0));
     assert_eq!(
         details(&report, "pcb.text_knockout_box"),
         [serde_json::json!({"saved_box": 1, "margin_capped": 1})]
     );
+}
+
+/// #145 review: a margin of exactly 100 mm is kept; an inverted string
+/// whose record ends before the margin sets none; the knockout line names
+/// only the counts it has.
+#[test]
+fn a_missing_margin_is_unset_and_the_line_names_only_its_counts() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let mut edge = string(TextFont::TrueType, Some("Arial"), "EDGE");
+    edge.inverted = true;
+    edge.inverted_margin = Some(100.0 / 0.0254);
+    let mut short = string(TextFont::TrueType, Some("Arial"), "SHORT");
+    short.inverted = true;
+    short.inverted_margin = None;
+    short.inverted_box = true;
+    doc.primitives.texts = vec![edge, short];
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    assert_eq!(face_of(&board, "EDGE").inverted_margin, Some(100.0));
+    let face = face_of(&board, "SHORT");
+    assert!(face.inverted);
+    assert_eq!(face.inverted_margin, None);
+    let item = report
+        .items()
+        .iter()
+        .find(|i| i.code == "pcb.text_knockout_box");
+    let message = &item.expect("the line").message;
+    assert!(message.contains("1 have a saved knockout box"), "{message}");
+    assert!(!message.contains("margin over"), "{message}");
 }
 
 /// #145: a font kind the format does not define is read as TrueType: the
