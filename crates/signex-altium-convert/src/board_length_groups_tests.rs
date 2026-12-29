@@ -377,7 +377,7 @@ fn other_rule_kinds_are_reported_once_per_kind() {
     ]);
     let kinds: Vec<(String, u64)> = (with_code(&report, "pcb.rule_kind_not_imported").iter())
         .map(|i| {
-            let kind = i.detail["kind"].as_str().unwrap().to_owned();
+            let kind = i.detail["rule_kind"].as_str().unwrap().to_owned();
             (kind, i.detail["count"].as_u64().unwrap())
         })
         .collect();

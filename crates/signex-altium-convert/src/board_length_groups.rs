@@ -369,7 +369,9 @@ fn report_other_kinds(rules: &[Rule], report: &mut Report) {
         report.warn_detail(
             "pcb.rule_kind_not_imported",
             format!("design rules of kind {kind} not imported ({n})"),
-            serde_json::json!({ "kind": kind, "count": n }),
+            // `rule_kind`, not `kind`: a summary splits a message by its
+            // items' `kind`, which names an object kind.
+            serde_json::json!({ "rule_kind": kind, "count": n }),
         );
     }
 }
