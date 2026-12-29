@@ -682,6 +682,10 @@ The source can take the ring off a via or a through-hole pad on copper layers wh
 - **Not read:** the stack-table rows written after a via with removed rings, and the pad/via templates' `REMOVEUNUSED` key. Neither is needed for the map, and neither is confirmed.
 - Once per board, how many rings were carried (`pcb.removed_rings`, info).
 
+### Pads on a solder mask or paste layer
+
+A pad of a placed footprint with no hole whose layer is a solder mask or paste layer opens that layer only: it has no copper, and no opening on any other layer. A Signex pad always has copper, so such a pad is carried as a filled drawing of its footprint on its layer, with the pad's outline at its own size (a rectangle or an octagon exactly; a round or rounded shape as the polygon that holds its curve, the one pad contacts are judged on). The footprint keeps no pad for it. A paste or solder mask region linked to the pad on its layer draws the opening instead, so the pad's own outline is not drawn too. A custom mask shape of the pad on its layer is not carried: its own outline is drawn, reported (`pcb.pad_opening_shape_unheld`, approximated). A pad whose outline has no area (a zero size) draws nothing, reported (`pcb.pad_opening_no_area`, dropped). Its per-layer block is checked as any board pad's (`pcb.pad_shape_arc` and the unread-block report). Once per board a line names these pads (`pcb.pad_opening_drawn`, info). A free pad of this kind is converted as before, as a pad.
+
 ### Board text fonts
 
 A Signex board text is drawn with Signex's stroke font. It has no font family, TrueType face, knockout or barcode (#126). Each source text's font kind is read (`docs/FORMAT_NOTES.md`, "Board text fonts"), and once per board a line says what is drawn differently (`pcb.text_font_stroke`):
@@ -879,6 +883,13 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Pads on a solder mask or paste layer.** A pad of a placed footprint
+  with no hole on a solder mask or paste layer became a pad with no copper
+  layer that also listed the top paste and top solder mask: the board
+  opened top paste and top mask where the source opens one layer only, and
+  Signex gave it copper on its footprint's side. It is now a filled drawing
+  of its footprint on its own layer ("Pads on a solder mask or paste layer"
+  under "PCB"; `pcb.pad_opening_drawn`).
 - **Removed pad and via rings (#125).** A via or through-hole pad whose
   ring the source removed on an unconnected copper layer was imported with
   every ring, so the Gerbers drew a pad there, and this was not reported. On
@@ -1758,6 +1769,9 @@ rule; a free pad names none.
 | `pcb.plane_not_poured` | dropped | An internal plane of a refused stack: no stack holds it, so it is not poured and its copper is missing; once per plane (detail `layer`) |
 | `pcb.via_span_provisional` | approximated | Vias with an end on a placeholder byte (31, 54) take the one drill pair that fits, whose span differs from their bytes; once per pair (detail `pair`, `low`, `high`, `count`) |
 | `pcb.via_span_ambiguous` | approximated | Vias with an end on a placeholder byte fit two or more drill pairs, so their span is not known; they keep their bytes; once per set of pairs (detail `pairs`, `from`, `to`, `count`) |
+| `pcb.pad_opening_drawn` | info | Once per board: pads of placed footprints on a solder mask or paste layer with no hole, carried as filled drawings of their footprint on that layer (detail `pads` drawn with their own outline, `by_region` left to their linked region, `items`) |
+| `pcb.pad_opening_shape_unheld` | approximated | Once per board: those pads with a custom mask shape on their own layer; the shape is not carried and the pad's own outline is drawn (detail `pads`, `items`) |
+| `pcb.pad_opening_no_area` | dropped | Once per board: those pads whose outline has no area (a zero size); nothing is drawn (detail `pads`, `items`) |
 | `pcb.copper_openings` | info | Once per board: solder mask and paste openings over copper regions and fills, drawn as filled drawings (detail `region_openings`, `fill_openings`, `solder`, `paste`, `items`; one per side drawn) |
 | `pcb.copper_opening_approximated` | approximated | Once per board: openings over copper whose expansion or shape is approximated (detail counts `scoped_rule`, `unread_rule`, `paste_percent`, `manual_unread`, `holes_filled`, `items`) |
 | `pcb.copper_opening_not_carried` | dropped | Once per board: mask records over copper not carried (detail counts `tracks`, `arcs`, `no_primitive`, `pad_link_unread`, `outline_not_whole`, `pour_pieces`, `keepouts`, `other_kinds`, `geometry`, `repeated`, `cut_short`, `items`) |
