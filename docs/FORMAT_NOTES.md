@@ -820,6 +820,9 @@ bare number (mil) are read too.
 - **Open:** the width, routing via and hole size fields are from a
   reader's notes, not yet proven from a sample with such a rule and its
   own check results.
+- **Open:** only a hole size bound of 0 is known not to be checked. A
+  width or via limit of 0 is read the same way (no limit) by the
+  importer; that is not proven.
 
 - Proven by the object-list export of `simple.PcbDoc`: its rules
   `SolderMaskExpansion` (`EXPANSION=4mil`, both scopes `All`, priority 1)

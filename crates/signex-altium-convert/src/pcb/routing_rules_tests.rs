@@ -242,6 +242,119 @@ fn hole_size_rules() {
     );
     assert_eq!(stricter, [row]);
     assert!(read_apart(&plan, "pcb.rule_looser").is_empty());
+    // VCC is checked in percent in the source; Signex takes both limits
+    // from the board-wide rule.
+    let replaced = read_apart(&plan, "pcb.hole_rule_percent_replaced");
+    let row = |limit: &str| {
+        (
+            limit.to_string(),
+            "Percent".to_string(),
+            "Board".to_string(),
+        )
+    };
+    assert_eq!(replaced, [row("diameter >="), row("diameter <=")]);
+    compiles(&plan.lines.join("\n"));
+}
+
+/// A width or via limit written as 0 is no limit in the source: where
+/// Signex takes the board-wide one's instead, it is said.
+#[test]
+fn a_limit_written_as_0_is_compared_as_no_limit() {
+    let plan = plan(&board_with(&[
+        width("Free", 1, "InNet('GND')", "|MINLIMIT=0mil|MAXLIMIT=20mil"),
+        rule(
+            "RoutingVias",
+            "Free Vias",
+            1,
+            "InNet('GND')",
+            "|MINWIDTH=0mil|MINHOLEWIDTH=10mil",
+        ),
+        width("Board", 2, "All", "|MINLIMIT=6mil|MAXLIMIT=20mil"),
+        rule(
+            "RoutingVias",
+            "Vias",
+            2,
+            "All",
+            "|MINWIDTH=20mil|MINHOLEWIDTH=8mil",
+        ),
+    ]));
+    let row =
+        |limit: &str, rule: &str, by: &str| (limit.to_string(), rule.to_string(), by.to_string());
+    assert_eq!(
+        read_apart(&plan, "pcb.rule_stricter"),
+        [
+            row("width >=", "Free", "Board"),
+            row("diameter >=", "Free Vias", "Vias"),
+        ]
+    );
+    let free = note(&plan, "pcb.rule_stricter");
+    assert_eq!(free["net"], "GND");
+    assert_eq!(free["source_mm"], Value::Null);
+    compiles(&plan.lines.join("\n"));
+}
+
+/// Scoped via rules become lines for a net and a class, and compile.
+#[test]
+fn scoped_via_rules_become_lines() {
+    let plan = plan(&board_with(&[
+        rule(
+            "RoutingVias",
+            "Gnd",
+            1,
+            "InNet('GND')",
+            "|MINWIDTH=30mil|MINHOLEWIDTH=15mil",
+        ),
+        rule(
+            "RoutingVias",
+            "Power",
+            2,
+            "InNetClass('POWER')",
+            "|MINWIDTH=24mil|MINHOLEWIDTH=12mil",
+        ),
+        rule(
+            "RoutingVias",
+            "Vias",
+            3,
+            "All",
+            "|MINWIDTH=20mil|MINHOLEWIDTH=10mil",
+        ),
+    ]));
+    assert_eq!(
+        plan.lines,
+        [
+            "rule via_gnd on via when net == \"GND\" require diameter >= 0.762mm and drill >= 0.381mm then error",
+            "rule via_power on via when class == \"POWER\" require diameter >= 0.6096mm and drill >= 0.3048mm then error",
+            "rule via_vias on via require diameter >= 0.508mm and drill >= 0.254mm then error",
+        ]
+    );
+    compiles(&plan.lines.join("\n"));
+}
+
+/// A disabled width rule keeps its lines for one layer; a hole size rule
+/// whose `ABSOLUTEVALUES` does not read is not carried.
+#[test]
+fn a_disabled_rule_keeps_its_layer_lines_and_an_unread_mode_is_said() {
+    let off = "|RULEKIND=Width|ENABLED=FALSE|NAME=Off|PRIORITY=1|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION=All|MINLIMIT=6mil|MAXLIMIT=12mil|TOPLAYER_MINWIDTH=8mil|";
+    let plan = plan(&board_with(&[
+        off.to_string(),
+        rule(
+            "HoleSize",
+            "Odd",
+            1,
+            "All",
+            "|ABSOLUTEVALUES=MAYBE|MINLIMIT=4mil",
+        ),
+    ]));
+    assert_eq!(
+        plan.lines,
+        [
+            "disabled rule track_off on track when net == \"GND\" require width >= 0.1524mm and width <= 0.3048mm then error",
+            "disabled rule track_off_topcopper on track when net == \"GND\" and layer == TopCopper require width >= 0.2032mm and width <= 0.3048mm then error",
+        ]
+    );
+    let unread = note(&plan, "pcb.rule_value_unread");
+    assert_eq!(unread["rule"], "Odd");
+    assert_eq!(unread["field"], "ABSOLUTEVALUES");
     compiles(&plan.lines.join("\n"));
 }
 

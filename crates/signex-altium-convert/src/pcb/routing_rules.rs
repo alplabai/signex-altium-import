@@ -95,7 +95,7 @@ pub(super) struct Limit {
 
 impl Limit {
     /// `field >= v` (or `<=`) from `mils`; `None` for a bound of 0, which
-    /// is not checked.
+    /// writes no limit (see [`Read::zeros`]).
     fn of(field: &'static str, at_most: bool, mils: f64) -> Option<Self> {
         (mils > 0.0).then(|| Limit {
             field,
@@ -144,7 +144,13 @@ pub(super) struct Read {
     /// A hole size rule in percent: Signex has no such limit, so nothing
     /// of it is written.
     pub(super) percent: bool,
+    /// The limits written as 0, read as no limit: by layer token (`None`
+    /// for the rule's own), field and whether a maximum.
+    zeros: Vec<(Option<String>, &'static str, bool)>,
 }
+
+/// The fields of the limits a rule writes as 0.
+type Zeros = Vec<(&'static str, bool)>;
 
 impl Read {
     fn limit(&self, field: &str, at_most: bool) -> Option<f64> {
@@ -165,6 +171,19 @@ impl Read {
         (self.layers.iter())
             .find(|(t, _)| Some(t.as_str()) == token)
             .map_or(&self.limits, |(_, l)| l)
+    }
+
+    /// Whether limit `key` on layer `token` is written as 0: known to be
+    /// no limit, where an absent one is not known.
+    pub(super) fn written_zero(&self, token: Option<&str>, key: (&str, bool)) -> bool {
+        let own = (self.layers.iter()).any(|(t, _)| Some(t.as_str()) == token);
+        let on = if own { token } else { None };
+        (self.zeros.iter()).any(|(t, f, m)| t.as_deref() == on && (*f, *m) == key)
+    }
+
+    fn zero(&mut self, token: Option<&str>, zeros: Zeros) {
+        let token = token.map(str::to_string);
+        (self.zeros).extend(zeros.into_iter().map(|(f, m)| (token.clone(), f, m)));
     }
 }
 
@@ -262,9 +281,9 @@ impl Plan {
         }
     }
 
-    /// A minimum and a maximum of `field` (mils) as limits; both left out,
-    /// and said, when the minimum is above the maximum, which the rule
-    /// text refuses.
+    /// A minimum and a maximum of `field` (mils) as limits, with those
+    /// written as 0; both left out, and said, when the minimum is above
+    /// the maximum, which the rule text refuses.
     fn bounds(
         &mut self,
         ctx: &Ctx,
@@ -272,7 +291,12 @@ impl Plan {
         min: Option<f64>,
         max: Option<f64>,
         on: Option<&str>,
-    ) -> Vec<Limit> {
+    ) -> (Vec<Limit>, Zeros) {
+        let zeros = [(min, false), (max, true)]
+            .into_iter()
+            .filter(|(v, _)| *v == Some(0.0))
+            .map(|(_, at_most)| (field, at_most))
+            .collect();
         let min = min.and_then(|v| Limit::of(field, false, v));
         let max = max.and_then(|v| Limit::of(field, true, v));
         if let (Some(lo), Some(hi)) = (min, max)
@@ -289,16 +313,16 @@ impl Plan {
                 ),
                 json!({ "rule": ctx.name, "rule_kind": ctx.kind.rule_kind(), "min_mm": lo.mm, "max_mm": hi.mm, "layer": on }),
             );
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
-        min.into_iter().chain(max).collect()
+        (min.into_iter().chain(max).collect(), zeros)
     }
 
     fn read_width(&mut self, ctx: &Ctx, layers: Option<&LayerNames>) -> Read {
         let min = self.length_or(ctx, "MINLIMIT", WIDTH_DEFAULT_MILS);
         let max = self.length_or(ctx, "MAXLIMIT", WIDTH_DEFAULT_MILS);
         let preferred = self.length(ctx, "PREFEREDWIDTH").ok().flatten();
-        let limits = self.bounds(ctx, "width", min, max, None);
+        let (limits, zeros) = self.bounds(ctx, "width", min, max, None);
         let mut read = Read {
             preferred: (preferred.filter(|v| *v > 0.0).into_iter())
                 .map(|v| (Preferred::TraceWidth, mm(v)))
@@ -306,6 +330,7 @@ impl Plan {
             limits,
             ..Read::default()
         };
+        read.zero(None, zeros);
         let mut own_preferred = false;
         for (layer, keys) in layer_keys(ctx.rule) {
             let Some(token) = layers.and_then(|l| l.copper_of(layer)) else {
@@ -315,8 +340,9 @@ impl Plan {
             let token = token.to_string();
             let lmin = self.layer_length(ctx, keys.min, min);
             let lmax = self.layer_length(ctx, keys.max, max);
-            let on_layer = self.bounds(ctx, "width", lmin, lmax, Some(token.as_str()));
+            let (on_layer, zeros) = self.bounds(ctx, "width", lmin, lmax, Some(token.as_str()));
             if !same_limits(&on_layer, &read.limits) {
+                read.zero(Some(token.as_str()), zeros);
                 read.layers.push((token, on_layer));
             }
             if let Some(p) = keys.preferred
@@ -367,6 +393,9 @@ impl Plan {
         for (key, field) in mins {
             if let Ok(Some(v)) = self.length(ctx, key) {
                 read.limits.extend(Limit::of(field, false, v));
+                if v == 0.0 {
+                    read.zero(None, vec![(field, false)]);
+                }
             }
         }
         let preferred = [
@@ -397,7 +426,20 @@ impl Plan {
     }
 
     fn read_holes(&mut self, ctx: &Ctx) -> Read {
-        if flag(ctx.rule, "ABSOLUTEVALUES") == Some(false) {
+        let absolute = flag(ctx.rule, "ABSOLUTEVALUES");
+        if absolute.is_none() && ctx.rule.params.get("ABSOLUTEVALUES").is_some() {
+            // Absolute or in percent is not known: nothing is carried.
+            self.note(
+                "pcb.rule_value_unread",
+                format!(
+                    "hole size rule {}: its ABSOLUTEVALUES does not read; it is not carried",
+                    ctx.name
+                ),
+                json!({ "rule": ctx.name, "rule_kind": ctx.kind.rule_kind(), "field": "ABSOLUTEVALUES" }),
+            );
+            return Read::default();
+        }
+        if absolute == Some(false) {
             self.note(
                 "pcb.hole_rule_percent",
                 format!(
@@ -413,10 +455,13 @@ impl Plan {
         }
         let min = self.length_or(ctx, "MINLIMIT", HOLE_MIN_DEFAULT_MILS);
         let max = self.length_or(ctx, "MAXLIMIT", HOLE_MAX_DEFAULT_MILS);
-        Read {
-            limits: self.bounds(ctx, "diameter", min, max, None),
+        let (limits, zeros) = self.bounds(ctx, "diameter", min, max, None);
+        let mut read = Read {
+            limits,
             ..Read::default()
-        }
+        };
+        read.zero(None, zeros);
+        read
     }
 
     fn line(
@@ -440,8 +485,9 @@ impl Plan {
     }
 
     /// A rule's lines with scope `when`: its own limits and its layers'.
-    fn lines_of(&mut self, kind: Kind, rule: &str, when: &str, read: &Read) {
-        self.line(kind, "", rule, "", when, &read.limits);
+    /// `prefix` is `"disabled "` for a rule written disabled, else empty.
+    fn lines_of(&mut self, kind: Kind, prefix: &str, rule: &str, when: &str, read: &Read) {
+        self.line(kind, prefix, rule, "", when, &read.limits);
         for (token, limits) in &read.layers {
             let on_layer = if when.is_empty() {
                 format!(" when layer == {token}")
@@ -450,7 +496,7 @@ impl Plan {
             };
             self.line(
                 kind,
-                "",
+                prefix,
                 rule,
                 &token.to_ascii_lowercase(),
                 &on_layer,
@@ -475,7 +521,7 @@ impl Plan {
             }
             Kind::Holes => {}
         }
-        self.lines_of(kind, rule, "", read);
+        self.lines_of(kind, "", rule, "", read);
         let defaults: Vec<(Option<f64>, f64)> = match kind {
             Kind::Width => vec![
                 (self.track_min_width, PCB_TRACK_MIN_MM),
@@ -506,7 +552,7 @@ impl Plan {
 
     /// A scoped rule: its lines, and a net class's preferred values.
     fn scoped(&mut self, kind: Kind, rule: &str, shape: &Shape, read: &Read) {
-        self.lines_of(kind, rule, &shape.when(), read);
+        self.lines_of(kind, "", rule, &shape.when(), read);
         if read.preferred.is_empty() {
             return;
         }
@@ -538,7 +584,7 @@ impl Plan {
     /// not applied, as in the source; a board-wide one is said, as the
     /// board setup has no place for it. One whose scope does not read is
     /// said as for an enabled rule.
-    fn disabled(&mut self, kind: Kind, rule: &Rule, names: &Names) {
+    fn disabled(&mut self, kind: Kind, rule: &Rule, names: &Names, layers: Option<&LayerNames>) {
         let rname = name(rule);
         let shape = match unary_shape(rule, names) {
             Ok(s) => s,
@@ -568,15 +614,8 @@ impl Plan {
             name: rname,
         };
         // What the rule holds is said only for rules that apply.
-        let read = Plan::default().read(&ctx, None);
-        self.line(
-            kind,
-            "disabled ",
-            &ctx.name,
-            "",
-            &shape.when(),
-            &read.limits,
-        );
+        let read = Plan::default().read(&ctx, layers);
+        self.lines_of(kind, "disabled ", &ctx.name, &shape.when(), &read);
     }
 }
 
@@ -703,7 +742,7 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
         }
         reading::compare(&mut plan, kind, &kept, &names);
         for rule in rules_of(&doc.rules.rules, kind.names(), false) {
-            plan.disabled(kind, rule, &names);
+            plan.disabled(kind, rule, &names, layers.as_ref());
         }
     }
     plan

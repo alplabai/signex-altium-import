@@ -139,23 +139,33 @@ pub(super) fn compare(plan: &mut Plan, kind: Kind, kept: &[Kept], names: &Names)
         (Option<f64>, Option<f64>, &'a str, Option<&'a str>),
     >;
     let mut found: Found = BTreeMap::new();
+    // (limit, source percent rule, rule Signex applies) -> one net for an
+    // example.
+    type Percent<'a> = BTreeMap<((&'a str, bool), usize, Option<usize>), &'a str>;
+    let mut percent: Percent = BTreeMap::new();
     let groups = reads(kept, names);
     for (net, example) in &groups {
         let Some(source) = net.covers.iter().position(|c| *c) else {
             continue;
         };
         if kept[source].read.percent {
-            // The source applies limits Signex has no field for.
+            // The source checks these nets in percent, which Signex has no
+            // field for; Signex takes the next absolute rule, if any.
+            for &key in &keys {
+                let sig = signex_limit(kept, &places, net, None, key).map(|s| s.0);
+                (percent.entry((key, source, sig))).or_insert(example.as_str());
+            }
             continue;
         }
         for &layer in &layers {
             for &key in &keys {
                 let src = value_of(kept[source].read.on(layer), key);
-                // A hole size bound left out is not checked in the source.
-                // Any other limit the source rule does not hold has no
-                // known value (a via rule's missing size; a width rule
-                // refused for its minimum above its maximum, said apart).
-                if src.is_none() && kind != Kind::Holes {
+                // A limit written as 0 is known to be no limit. One the
+                // source rule does not hold otherwise has no known value
+                // (a via rule's missing size; a value that does not read;
+                // a width rule refused for its minimum above its maximum),
+                // each said apart.
+                if src.is_none() && !kept[source].read.written_zero(layer, key) {
                     continue;
                 }
                 let sig = signex_limit(kept, &places, net, layer, key);
@@ -177,6 +187,23 @@ pub(super) fn compare(plan: &mut Plan, kind: Kind, kept: &[Kept], names: &Names)
         }
     }
     let rule = |k: Option<usize>| k.map(|k| kept[k].rule.as_str());
+    for ((key, source, signex), net) in percent {
+        let at = if net.is_empty() {
+            "copper of no net".to_string()
+        } else {
+            format!("net {net}")
+        };
+        let limit = format!("{} {}", key.0, if key.1 { "<=" } else { ">=" });
+        plan.note(
+            "pcb.hole_rule_percent_replaced",
+            format!(
+                "hole size rules: for {at} the source applies rule {} in percent of the land, and Signex takes {limit} from {}",
+                kept[source].rule,
+                rule(signex).map_or("no rule".to_string(), |r| format!("rule {r}")),
+            ),
+            json!({ "limit": limit, "rule": kept[source].rule, "signex_rule": rule(signex), "net": net }),
+        );
+    }
     for ((key, source, signex), (src, sig, net, layer)) in found {
         let more = match (src, sig) {
             (Some(a), Some(b)) => stricter(key.1, b, a),
