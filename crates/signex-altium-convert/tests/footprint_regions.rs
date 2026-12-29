@@ -467,11 +467,59 @@ fn a_pad_paste_expansion_of_its_own_reaches_the_placed_pad() {
         board.pads[1].mask.paste,
         Some(MaskValue::Length { mm: -0.0508 })
     );
-    let own = |pad: &Pad| pad.paste_margin.is_some() || pad.solder_mask_margin.is_some();
-    assert_eq!(
+    assert!(fp.pads[0].paste_margin.is_none() && fp.pads[0].solder_mask_margin.is_none());
+    assert!(
         board.pads[0].mask.is_rule(),
-        !own(&fp.pads[0]),
         "a pad with none keeps the rule"
+    );
+}
+
+/// #130: a drilled pad's own solder mask margin, the same on both faces,
+/// reaches the placed pad.
+#[test]
+fn a_drilled_pad_mask_expansion_of_its_own_reaches_the_placed_pad() {
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[3];
+        (pad.mask_expansion, pad.mask_expansion_bottom) = (Some(2.0), Some(2.0));
+    }));
+    assert_eq!(fp.pads[3].number, "Pin5");
+    assert!(fp.pads[3].drill.is_some(), "Pin5 is drilled");
+    assert_eq!(fp.pads[3].solder_mask_margin, Some(0.0508));
+    assert!(no_expansion_line(&report), "{:?}", codes(&report));
+    let board = places(&fp).unwrap();
+    assert_eq!(board.pads[3].number, "Pin5");
+    assert_eq!(
+        board.pads[3].mask.solder,
+        Some(MaskValue::Length { mm: 0.0508 })
+    );
+}
+
+/// #130: a bottom surface pad's own mask and paste margins reach the
+/// placed pad, on its bottom openings.
+#[test]
+fn a_bottom_surface_pad_margins_of_its_own_reach_the_placed_pad() {
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[1];
+        (pad.common.layer, pad.hole) = (Layer::BOTTOM, 0.0);
+        pad.mask_expansion_bottom = Some(2.0);
+        pad.paste_expansion = Some(-2.0);
+    }));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(0.0508));
+    assert_eq!(fp.pads[1].paste_margin, Some(-0.0508));
+    assert!(no_expansion_line(&report), "{:?}", codes(&report));
+    let board = places(&fp).unwrap();
+    assert!(
+        board.pads[1].layers.iter().any(|l| l.starts_with("Bottom")),
+        "{:?}",
+        board.pads[1].layers
+    );
+    assert_eq!(
+        board.pads[1].mask.solder,
+        Some(MaskValue::Length { mm: 0.0508 })
+    );
+    assert_eq!(
+        board.pads[1].mask.paste,
+        Some(MaskValue::Length { mm: -0.0508 })
     );
 }
 
