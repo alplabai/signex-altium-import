@@ -117,6 +117,11 @@ fn round_opening_pads_are_a_circle_and_a_slot() {
         let r = to_segment(*p, centre, centre);
         assert!((0.508 - 1e-6..0.511).contains(&r), "point {p:?} at {r} mm");
     }
+    // No point repeats its neighbour, the closing pair included.
+    for (i, p) in points.iter().enumerate() {
+        let next = points[(i + 1) % points.len()];
+        assert!(to_segment(*p, next, next) > 1e-6, "point {i} repeated");
+    }
     // 40 x 20 mil: a slot of radius 10 mil about a 20 mil long axis.
     let (points, _) = drawn(Layer::TOP_SOLDER, APadShape::Round, Pt::new(40.0, 20.0));
     let (a, b) = (
@@ -203,6 +208,55 @@ fn a_linked_region_draws_an_opening_pad_in_its_place() {
     assert_eq!(line.detail["pads"], serde_json::json!([]));
     assert_eq!(line.detail["by_region"].as_array().map(Vec::len), Some(1));
     assert!(line.message.contains("drawn by the region linked to them"));
+}
+
+/// A custom mask shape on the opening pad's own layer is not carried: the
+/// pad's own outline is drawn and the approximation has its own line.
+#[test]
+fn an_opening_pad_with_a_custom_mask_shape_draws_its_outline_and_says_so() {
+    use altium_format::pcb_mask_shapes::{MaskShapeSlot, MaskShapes, PadMaskShapes, SlotShape};
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.pads[0].common.layer = Layer::TOP_SOLDER;
+    doc.mask_shapes = MaskShapes {
+        pads: vec![PadMaskShapes {
+            pad: 0,
+            slots: vec![MaskShapeSlot {
+                layer: Layer::TOP_SOLDER,
+                shape: SlotShape::Rectangle,
+                width: 10.0,
+                height: 10.0,
+                corner_pct: 50,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            }],
+        }],
+        unread: 0,
+    };
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    let fp = &board.footprints[0];
+    assert!(fp.pads.is_empty());
+    assert_eq!(fp.graphics.len(), 1);
+    assert_eq!(fp.graphics[0].points.len(), 4, "the pad's own rectangle");
+    let line = |code: &str| {
+        report
+            .items()
+            .iter()
+            .find(|i| i.code == code)
+            .unwrap_or_else(|| panic!("{code} reported"))
+            .detail
+            .clone()
+    };
+    assert_eq!(
+        line("pcb.pad_opening_drawn")["pads"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let unheld = line("pcb.pad_opening_shape_unheld");
+    assert_eq!(unheld["items"], 1);
+    let named = unheld["pads"][0].as_str().unwrap_or_default();
+    assert!(named.ends_with("pad 1 on TopSolderMask"), "{named}");
 }
 
 /// An opening pad's per-layer block is still checked: an arc shape code on

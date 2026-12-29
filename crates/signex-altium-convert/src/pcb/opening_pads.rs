@@ -59,10 +59,15 @@ impl OpeningPads {
         if face.slot {
             self.shape_unheld.push(name.clone());
         }
-        let world: Vec<Point> = pad_outline(pad, pad.common.layer, 0.0)
+        let mut world: Vec<Point> = pad_outline(pad, pad.common.layer, 0.0)
             .into_iter()
             .map(|p| frame.world(p))
             .collect();
+        // Round ends repeat the point where two quarters meet.
+        world.dedup_by(|a, b| same_point(*a, *b));
+        if world.len() > 1 && same_point(world[0], world[world.len() - 1]) {
+            world.pop();
+        }
         let drawing = filled_poly(fp, layer, &world);
         fp.graphics.push(drawing);
         self.drawn.push(name);
@@ -86,23 +91,35 @@ impl OpeningPads {
                 self.by_region.join(", ")
             );
         }
-        if !self.shape_unheld.is_empty() {
-            message += &format!(
-                "; their custom mask shape is not carried, their own outline is drawn: {}",
-                self.shape_unheld.join(", ")
-            );
-        }
         report.warn_detail(
             "pcb.pad_opening_drawn",
             message,
             serde_json::json!({
                 "pads": self.drawn,
                 "by_region": self.by_region,
-                "shape_unheld": self.shape_unheld,
                 "items": count,
             }),
         );
+        if !self.shape_unheld.is_empty() {
+            report.warn_detail(
+                "pcb.pad_opening_shape_unheld",
+                format!(
+                    "{} pad(s) on a solder mask or paste layer with a custom mask shape there: the shape is not carried, the pad's own outline is drawn: {}",
+                    self.shape_unheld.len(),
+                    self.shape_unheld.join(", ")
+                ),
+                serde_json::json!({
+                    "pads": self.shape_unheld,
+                    "items": self.shape_unheld.len(),
+                }),
+            );
+        }
     }
+}
+
+/// Whether two board points are one (within 1 nm).
+fn same_point(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6
 }
 
 /// What draws the opening of a pad on opening layer `layer`.
