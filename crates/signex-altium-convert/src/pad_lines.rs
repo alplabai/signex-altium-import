@@ -1,7 +1,8 @@
-//! One report line per footprint for three pad families that a part with
-//! many pads repeats once per pad (#91): a paste opening the pad's own
-//! expansion removes, and a pad's own solder mask or paste expansion a
-//! library keeps but a board does not use. In a library the footprint is
+//! One report line per footprint for a pad line that a part with many pads
+//! repeats once per pad (#91): a paste opening the pad's own expansion
+//! removes, in a library and on a board. (A pad's own solder mask or paste
+//! expansion is carried to a placed footprint since Signex #4295, so it is
+//! no longer reported, #130.) In a library the footprint is
 //! the one converted; on a board, the placed footprint the pad is on. The
 //! message names the footprint, the pads (up to eight) and the distinct
 //! values; the detail lists every pad, and its `items` the pads the line
@@ -14,11 +15,9 @@ use crate::report::{Item, Report};
 use crate::units::MM_PER_MIL;
 
 /// The families merged, by code: (code, the value's detail key).
-const FAMILIES: [(&str, &str); 4] = [
+const FAMILIES: [(&str, &str); 2] = [
     ("footprint.pad_paste_removed", "expansion_mm"),
     ("pcb.pad_paste_removed", "expansion_mm"),
-    ("footprint.pad_mask_margin_board_rule", "margin_mm"),
-    ("footprint.pad_paste_margin_board_rule", "margin_mm"),
 ];
 
 /// Pad names a message lists before "and N more".
@@ -30,7 +29,7 @@ const NAMED_PADS: usize = 8;
 pub(crate) fn merge_pad_lines(report: &mut Report, from: usize, footprint: Option<&str>) {
     for (code, value_key) in FAMILIES {
         report.collapse(from, code, key_of, |group| {
-            line(code, value_key, footprint, group)
+            line(value_key, footprint, group)
         });
     }
     // The slot only keyed the merge: a board index is not for the reader.
@@ -58,7 +57,7 @@ fn key_of(item: &Item) -> Option<String> {
     ))
 }
 
-fn line(code: &str, value_key: &str, footprint: Option<&str>, group: &[Item]) -> (String, Value) {
+fn line(value_key: &str, footprint: Option<&str>, group: &[Item]) -> (String, Value) {
     let pads: Vec<String> = group.iter().flat_map(|i| pads_of(&i.detail)).collect();
     let mut values: Vec<f64> = group
         .iter()
@@ -97,22 +96,12 @@ fn line(code: &str, value_key: &str, footprint: Option<&str>, group: &[Item]) ->
         format!("{pad_word} {named}")
     };
     let values = shown_text(&values);
-    let message = match code {
-        "footprint.pad_mask_margin_board_rule" => format!(
-            "{prefix}{subject} {has} {its} own solder mask expansion ({values}); it is kept in the library, but a board uses its own solder mask rule"
-        ),
-        "footprint.pad_paste_margin_board_rule" => format!(
-            "{prefix}{subject} {has} {its} own paste expansion ({values}); it is kept in the library, but a board uses its own paste rule"
-        ),
-        _ => {
-            let on = face
-                .map(|f| format!(" on {its} {f} face"))
-                .unwrap_or_default();
-            format!(
-                "{prefix}{subject} {has} no paste opening{on}: {its} own paste expansion ({values}) removes it"
-            )
-        }
-    };
+    let on = face
+        .map(|f| format!(" on {its} {f} face"))
+        .unwrap_or_default();
+    let message = format!(
+        "{prefix}{subject} {has} no paste opening{on}: {its} own paste expansion ({values}) removes it"
+    );
     (message, detail)
 }
 
@@ -305,33 +294,25 @@ mod tests {
         );
     }
 
+    /// Each family merges on its own: a library's and a board's paste lines
+    /// never join one line.
     #[test]
-    fn own_mask_and_paste_margins_merge_per_family() {
+    fn library_and_board_paste_lines_merge_per_family() {
         let mut r = Report::default();
-        for (code, pad) in [
-            ("footprint.pad_mask_margin_board_rule", "A1"),
-            ("footprint.pad_paste_margin_board_rule", "A1"),
-            ("footprint.pad_mask_margin_board_rule", "A2"),
-        ] {
-            r.warn_detail(
-                code,
-                format!("pad {pad}"),
-                json!({ "pad": pad, "margin_mm": 0.05 }),
-            );
-        }
+        paste(&mut r, "A1", -1.0);
+        paste(&mut r, "A2", -1.0);
+        r.warn_detail(
+            "pcb.pad_paste_removed",
+            "pad A3 has no paste opening",
+            json!({ "pad": "A3", "expansion_mm": -1.0 }),
+        );
         merge_pad_lines(&mut r, 0, Some("QFN"));
         let codes: Vec<&str> = r.items().iter().map(|i| i.code).collect();
         assert_eq!(
             codes,
-            [
-                "footprint.pad_mask_margin_board_rule",
-                "footprint.pad_paste_margin_board_rule"
-            ]
-        );
-        assert_eq!(
-            r.items()[0].message,
-            "footprint QFN: pads A1, A2 have their own solder mask expansion (0.05 mm); it is kept in the library, but a board uses its own solder mask rule"
+            ["footprint.pad_paste_removed", "pcb.pad_paste_removed"]
         );
         assert_eq!(r.items()[0].stands_for(), 2);
+        assert_eq!(r.items()[1].stands_for(), 1);
     }
 }

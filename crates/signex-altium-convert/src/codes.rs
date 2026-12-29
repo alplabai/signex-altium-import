@@ -91,8 +91,6 @@ pub const CODES: &[(&str, Severity)] = &[
     ("footprint.courtyard_second_outline", A),
     ("footprint.courtyard_open_bbox", A),
     ("footprint.pad_octagon_custom", A),
-    ("footprint.pad_paste_margin_board_rule", A),
-    ("footprint.pad_mask_margin_board_rule", A),
     ("footprint.pad_mask_bottom_unheld", A),
     ("footprint.pad_mask_from_hole", A),
     ("footprint.pad_mask_from_hole_lost", D),
