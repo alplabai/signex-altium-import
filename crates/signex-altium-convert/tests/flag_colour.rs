@@ -7,7 +7,7 @@ use altium_format::sch::{Parameter, Pt, SchDoc, Text};
 use altium_format::sch_directives::ParameterSet;
 use signex_altium_convert::Report;
 use signex_altium_convert::sch::{SchOptions, convert};
-use signex_types::format::{SNXSCH_FORMAT_DIRECTIVE_LOOK, SNXSCH_FORMAT_V1, SnxSchematic};
+use signex_types::format::{SNXSCH_FORMAT_DIRECTIVE_LOOK, SNXSCH_FORMAT_REFINEMENT, SnxSchematic};
 use signex_types::schematic::SchDirective;
 use signex_types::theme::Color;
 
@@ -77,8 +77,9 @@ fn a_flags_own_colour_survives_the_file_and_is_not_reported() {
 #[test]
 fn a_flag_in_the_default_red_keeps_the_theme_colour_and_the_older_token() {
     let (text, directives, report) = run(DEFAULT_RED);
-    // A class set on a wire holds nothing past the first token.
-    assert_eq!(token(&text), SNXSCH_FORMAT_V1, "{text}");
+    // A Net Parameters directive always needs the refinement token
+    // (SchDirective::needs_format_1_3); no net parameter rows, no flag look.
+    assert_eq!(token(&text), SNXSCH_FORMAT_REFINEMENT, "{text}");
     assert_eq!(directives.len(), 1, "{directives:?}");
     assert_eq!(directives[0].color(), None);
     assert_eq!(colour_lines(&report), 0, "{report}");
