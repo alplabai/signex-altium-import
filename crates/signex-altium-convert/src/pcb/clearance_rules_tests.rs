@@ -285,6 +285,73 @@ fn a_net_rule_against_a_class_pair_holding_it_is_said() {
     );
 }
 
+/// A class rule on the pair's second class, above the pair: the source
+/// applies the class rule, Signex the pair, which covers both sides.
+#[test]
+fn a_class_pair_below_a_rule_for_its_second_class_reads_looser() {
+    let plan = plan(&board_with(&[
+        clear("Sig", 1, "InNetClass('SIGNALS')", "All", "|GAP=30mil"),
+        clear(
+            "Pair",
+            2,
+            "InNetClass('POWER')",
+            "InNetClass('SIGNALS')",
+            "|GAP=5mil",
+        ),
+        clear("Board", 3, "All", "All", "|GAP=10mil"),
+    ]));
+    assert_eq!(
+        read_apart(&plan, "pcb.clearance_rule_looser"),
+        [pair("Sig", "Pair")]
+    );
+    assert!(read_apart(&plan, "pcb.clearance_rule_stricter").is_empty());
+}
+
+/// A class pair above a rule for its second class: both read the pair
+/// between the classes, so nothing is said.
+#[test]
+fn a_class_pair_above_a_rule_for_its_second_class_reads_alike() {
+    let plan = plan(&board_with(&[
+        clear(
+            "Pair",
+            1,
+            "InNetClass('POWER')",
+            "InNetClass('SIGNALS')",
+            "|GAP=30mil",
+        ),
+        clear("Sig", 2, "InNetClass('SIGNALS')", "All", "|GAP=40mil"),
+        clear("Board", 3, "All", "All", "|GAP=10mil"),
+    ]));
+    assert!(read_apart(&plan, "pcb.clearance_rule_looser").is_empty());
+    assert!(read_apart(&plan, "pcb.clearance_rule_stricter").is_empty());
+}
+
+/// Past the cap of ways the nets read, the comparison is said and left.
+#[test]
+fn too_many_ways_of_reading_are_said_once() {
+    let nets: Vec<String> = (0..600).map(|i| format!("N{i}")).collect();
+    let mut rules: Vec<String> = (nets.iter().enumerate())
+        .map(|(i, n)| {
+            clear(
+                n,
+                i as u32 + 1,
+                &format!("InNet('{n}')"),
+                "All",
+                "|GAP=20mil",
+            )
+        })
+        .collect();
+    rules.push(clear("Board", 700, "All", "All", "|GAP=10mil"));
+    let mut doc = board_with(&rules);
+    doc.nets = nets;
+    let plan = plan(&doc);
+    let skipped: Vec<_> = (plan.notes.iter())
+        .filter(|n| n.0 == "pcb.clearance_reading_skipped")
+        .collect();
+    assert_eq!(skipped.len(), 1);
+    assert!(read_apart(&plan, "pcb.clearance_rule_stricter").is_empty());
+}
+
 /// A rule equal to the board still writes its line where another rule
 /// covers some of its nets: else Signex would apply that one.
 #[test]

@@ -12,6 +12,9 @@ use serde_json::json;
 
 use super::{Kept, MAX_CLEARANCE_MM, Names, Plan, Shape, length, same_mm};
 
+/// The most ways of reading the nets that are compared.
+const MAX_WAYS: usize = 512;
+
 /// How one net reads against the kept rules.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Read {
@@ -159,6 +162,19 @@ pub(super) fn compare(
         })
         .collect();
     let groups = reads(kept, names);
+    // Every pair of ways is read against every rule: past the cap that is
+    // too slow for one import, so it is said and left.
+    if groups.len() > MAX_WAYS {
+        plan.note(
+            "pcb.clearance_reading_skipped",
+            format!(
+                "the board's nets read the clearance rules in {} ways, more than {MAX_WAYS}; where Signex reads them apart from the source is not compared",
+                groups.len()
+            ),
+            json!({ "ways": groups.len() }),
+        );
+        return;
+    }
     let reps: Vec<(&Read, &str)> = (groups.iter()).map(|(r, n)| (r, n[0].as_str())).collect();
     let mut pairs = Vec::new();
     for (i, a) in reps.iter().enumerate() {

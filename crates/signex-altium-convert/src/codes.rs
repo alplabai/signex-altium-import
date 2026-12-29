@@ -137,6 +137,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.clearance_rule_stricter", A),
     ("pcb.clearance_rule_looser", A),
     ("pcb.clearance_class_overlap", A),
+    ("pcb.clearance_reading_skipped", I),
     ("pcb.clearance_rule_too_large", D),
     ("pcb.clearance_rule_disabled", D),
     ("pcb.clearance_rule_uncertain", D),
