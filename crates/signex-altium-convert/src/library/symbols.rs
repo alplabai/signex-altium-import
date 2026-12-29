@@ -81,6 +81,8 @@ pub(crate) fn symbols_scoped_with(
     pictures: &mut Pictures,
     report: &mut Report,
 ) -> Vec<Symbol> {
+    // Rows are this library's own: another library's row 0 is not this one.
+    pictures.next_document();
     let from = report.items().len();
     let out = lib
         .components

@@ -107,6 +107,13 @@ impl<'n> Pictures<'n> {
         }
     }
 
+    /// Start the next source document: its pictures are numbered by row
+    /// from 0 again, so the prepared rows of the last one are forgotten.
+    /// The files and their names are kept (#141).
+    pub(crate) fn next_document(&mut self) {
+        self.rows.clear();
+    }
+
     pub(crate) fn into_assets(self) -> Vec<ImageAsset> {
         self.assets
     }
