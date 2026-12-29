@@ -1703,6 +1703,65 @@ pub(crate) mod tests {
         );
     }
 
+    /// #152: a board pad whose own paste expansion takes its paste away (a
+    /// value past half its 20 mil short side, or the no-paste value) opens
+    /// no paste in Signex either, by the rule the fabrication images read:
+    /// said as info, and nothing is said opened. The same pad with its
+    /// paste opens it by that rule.
+    #[test]
+    fn a_removed_paste_opening_is_none_in_signex_too() {
+        use crate::pad_openings::signex_opens_paste;
+        use crate::report::Severity;
+        for expansion in [-15.0, -99_999.0] {
+            let mut doc = one_pad_board(Layer::TOP, 0.0);
+            doc.primitives.pads[0].paste_expansion = Some(expansion);
+            let mut report = Report::default();
+            let board = convert(&doc, &mut report).expect("converts");
+            let fp = &board.footprints[0];
+            assert!(!signex_opens_paste(&board, fp, &fp.pads[0]), "{expansion}");
+            let top = signex_types::pcb_layer::CopperLayer::Top;
+            let paste = board.pad_box_opening_on(&fp.pads[0], MaskKind::Paste, top);
+            let lists = fp.pads[0].opening_layers(signex_types::pcb_layer::BoardSide::Top);
+            assert!(
+                !lists.contains(&signex_types::pcb_layer::TechnicalLayer::PasteTop)
+                    || paste.is_none(),
+                "{expansion}: {lists:?} {paste:?}"
+            );
+            let removed: Vec<_> = (report.items().iter())
+                .filter(|i| i.code == "pcb.pad_paste_removed")
+                .collect();
+            assert_eq!(removed.len(), 1, "{expansion}: {report}");
+            assert_eq!(removed[0].severity, Severity::Info);
+            assert!(
+                report
+                    .items()
+                    .iter()
+                    .all(|i| i.code != "pcb.pad_paste_opened"),
+                "{expansion}: {report}"
+            );
+        }
+        let board =
+            convert(&one_pad_board(Layer::TOP, 0.0), &mut Report::default()).expect("converts");
+        let fp = &board.footprints[0];
+        assert!(signex_opens_paste(&board, fp, &fp.pads[0]));
+    }
+
+    /// #152: the one case Signex draws differently: a surface pad that
+    /// lists no opening takes its type's mask and paste, so paste the
+    /// source does not have opens unless the pad's value closes it.
+    #[test]
+    fn a_pad_listing_no_opening_takes_paste_in_signex() {
+        use crate::pad_openings::signex_opens_paste;
+        let mut board =
+            convert(&one_pad_board(Layer::TOP, 0.0), &mut Report::default()).expect("converts");
+        board.footprints[0].pads[0].layers = vec!["TopCopper".into()];
+        let fp = &board.footprints[0];
+        assert!(signex_opens_paste(&board, fp, &fp.pads[0]));
+        board.footprints[0].pads[0].layers = vec!["TopCopper".into(), "TopSolderMask".into()];
+        let fp = &board.footprints[0];
+        assert!(!signex_opens_paste(&board, fp, &fp.pads[0]));
+    }
+
     #[test]
     fn a_pad_with_both_openings_removed_opens_neither() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -1715,6 +1774,8 @@ pub(crate) mod tests {
         let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
         assert!(codes.contains(&"pcb.pad_paste_removed"), "{codes:?}");
         assert!(codes.contains(&"pcb.pad_mask_removed"), "{codes:?}");
+        // It takes its type's paste, but its own value closes it (#152).
+        assert!(!codes.contains(&"pcb.pad_paste_opened"), "{codes:?}");
         // Listing no opening, the pad gets both by default; its own values
         // shrink each to nothing, so it opens neither, as in the source.
         // No opening on the pad's face is `None` (signex #4298).

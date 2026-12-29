@@ -5,9 +5,19 @@
 
 use altium_format::pcb as apcb;
 use altium_format::sch::Pt;
+use signex_types::format::parse_pcb_layer;
+use signex_types::pcb::{Footprint, Pad, PcbBoard};
+use signex_types::pcb_layer::{BoardSide, CopperLayer, TechnicalLayer};
+use signex_types::pcb_pad_mask::MaskKind;
 
 use crate::report::Report;
 use crate::units::mm;
+
+/// Said for a pad that has no paste opening in the source but that Signex
+/// still opens paste on (#152).
+pub(crate) const PASTE_OPENED: &str = "has no paste opening in the source, but Signex \
+     opens paste on it: it lists no opening, so it takes its type's mask and paste, and \
+     its paste value leaves an opening";
 
 /// The report codes one caller writes: library footprints or boards.
 pub(crate) struct OpeningCodes {
@@ -138,6 +148,30 @@ pub(crate) fn report_removed(
             );
         }
     }
+}
+
+/// Whether Signex opens paste on board pad `pad` of `fp`: on a face
+/// `Pad::opening_layers` names (the layers it lists, or its type's
+/// default when it lists none), sized there by its value
+/// (`PcbBoard::pad_box_opening_on`), the rule the fabrication images read.
+/// A custom pad is judged by its box.
+pub(crate) fn signex_opens_paste(board: &PcbBoard, fp: &Footprint, pad: &Pad) -> bool {
+    let side = match parse_pcb_layer(&fp.layer).and_then(|l| l.side()) {
+        Some(BoardSide::Bottom) => BoardSide::Bottom,
+        _ => BoardSide::Top,
+    };
+    let faces = pad.opening_layers(side);
+    [
+        (TechnicalLayer::PasteTop, CopperLayer::Top),
+        (TechnicalLayer::PasteBottom, CopperLayer::Bottom),
+    ]
+    .into_iter()
+    .any(|(layer, copper)| {
+        faces.contains(&layer)
+            && board
+                .pad_box_opening_on(pad, MaskKind::Paste, copper)
+                .is_some()
+    })
 }
 
 /// The start of the line a library footprint writes for a pad left with

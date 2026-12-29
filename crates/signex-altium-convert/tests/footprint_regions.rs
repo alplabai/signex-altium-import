@@ -452,6 +452,32 @@ fn a_pad_with_no_paste_of_its_own_lists_no_paste_and_places() {
     assert!(board.pads[1].layers.iter().any(|l| l.contains("Paste")));
 }
 
+/// #152: a library pad whose own paste expansion removes its paste (the
+/// no-paste value, or one past half any pad's size) lists no paste layer,
+/// so placed on a board it opens no paste either, by the rule the
+/// fabrication images read: no paste among its opening layers. As in the
+/// source, so it is said as info. Its neighbour still takes paste.
+#[test]
+fn a_removed_library_paste_opening_is_none_on_the_placed_pad() {
+    use signex_types::pcb_layer::{BoardSide, TechnicalLayer};
+    let is_paste =
+        |l: &TechnicalLayer| matches!(l, TechnicalLayer::PasteTop | TechnicalLayer::PasteBottom);
+    for expansion in [-99_999.0, -1_000.0] {
+        let (fp, report) = written(convert_with("Four pads", |f| {
+            f.primitives.pads[0].paste_expansion = Some(expansion);
+        }));
+        let item = (report.items().iter())
+            .find(|i| i.code == "footprint.pad_paste_removed")
+            .unwrap_or_else(|| panic!("{expansion}: {:?}", codes(&report)));
+        assert_eq!(item.severity, Severity::Info, "{expansion}");
+        let board = places(&fp).unwrap();
+        let faces = board.pads[0].opening_layers(BoardSide::Top);
+        assert!(!faces.iter().any(is_paste), "{expansion}: {faces:?}");
+        let faces = board.pads[1].opening_layers(BoardSide::Top);
+        assert!(faces.iter().any(is_paste), "{expansion}: {faces:?}");
+    }
+}
+
 /// #130: a pad's own paste expansion is kept on the library pad and a
 /// placed footprint carries it as the board pad's own value (Signex #4295),
 /// so nothing is reported.
