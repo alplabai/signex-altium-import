@@ -167,6 +167,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.stack_refused", A),
     ("pcb.via_span_provisional", A),
     ("pcb.via_span_ambiguous", A),
+    ("pcb.pad_opening_drawn", I),
     ("pcb.removed_rings", I),
     ("pcb.removed_ring_off_stack", D),
     ("pcb.removed_ring_outer_pad", A),

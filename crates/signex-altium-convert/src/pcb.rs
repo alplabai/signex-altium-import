@@ -44,6 +44,7 @@ mod dimensions;
 mod footprints;
 mod geometry;
 mod layers;
+mod opening_pads;
 mod planes;
 mod pour_rules;
 mod removed_rings;
@@ -216,9 +217,18 @@ fn convert_board(
         // Openings regions and custom mask shapes draw (#45).
         drawn: drawn_openings(doc, report),
     };
+    let mut drawn_pads: Vec<String> = Vec::new();
     for (i, pad) in p.pads.iter().enumerate() {
         let net = pad_net(doc, pad.common.net);
         match owner(pad.common.component) {
+            // A mask or paste opening with no copper (`opening_pads`): a
+            // drawing of its footprint, not a pad.
+            Some(slot) if opening_pads::is_opening_pad(pad) => {
+                let fp = &board.footprints[slot];
+                let drawing = opening_pads::opening_drawing(pad, fp, &frame, &names);
+                drawn_pads.push(opening_pads::label(fp, pad, &drawing));
+                board.footprints[slot].graphics.push(drawing);
+            }
             Some(slot) => {
                 let fp = &board.footprints[slot];
                 let removed = rings.pad(pad, fp, &names);
@@ -249,6 +259,7 @@ fn convert_board(
             report_drilled_mask_drawn(pad, out, cached.saved(i), drawn, report);
         }
     }
+    opening_pads::report_opening_pads(&drawn_pads, report);
 
     // Planes with split lines, whose other nets' areas are lost.
     let mut split_planes: BTreeSet<u16> = BTreeSet::new();
