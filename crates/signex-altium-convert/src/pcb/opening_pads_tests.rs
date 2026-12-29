@@ -216,7 +216,10 @@ fn a_linked_region_draws_an_opening_pad_in_its_place() {
 fn an_opening_pad_with_a_custom_mask_shape_draws_its_outline_and_says_so() {
     use altium_format::pcb_mask_shapes::{MaskShapeSlot, MaskShapes, PadMaskShapes, SlotShape};
     let mut doc = one_pad_board(Layer::TOP, 0.0);
-    doc.primitives.pads[0].common.layer = Layer::TOP_SOLDER;
+    // A rectangle, so the pad's own outline is its 4 corners (the helper's
+    // pad is round: a 20 x 40 obround).
+    let pad = &mut doc.primitives.pads[0];
+    (pad.common.layer, pad.shape_top) = (Layer::TOP_SOLDER, APadShape::Rect);
     doc.mask_shapes = MaskShapes {
         pads: vec![PadMaskShapes {
             pad: 0,
