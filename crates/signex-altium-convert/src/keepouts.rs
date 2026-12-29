@@ -270,6 +270,7 @@ fn keepout_zone(layer: String, outline: Vec<Point>) -> Zone {
     Zone {
         min_island_area: 0.0,
         neck_width: 0.0,
+        edge_clearance: None,
         remove_dead_islands: false,
         shelved: false,
         unfilled: false,
