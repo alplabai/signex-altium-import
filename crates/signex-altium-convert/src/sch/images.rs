@@ -213,22 +213,8 @@ impl<'n> Pictures<'n> {
     }
 }
 
-/// Place each sheet image of `doc` on `sheet`; the files to write come
-/// back. Images inside parts are their symbols' ([`part_pictures`]).
-pub(crate) fn add_images(
-    doc: &SchDoc,
-    frame: &Frame,
-    sheet: &mut SchematicSheet,
-    names: &mut ImageNames,
-    place: bool,
-    report: &mut Report,
-) -> Vec<ImageAsset> {
-    let mut pictures = Pictures::new(names, place);
-    place_sheet_images(doc, frame, sheet, &mut pictures, report);
-    pictures.into_assets()
-}
-
-/// [`add_images`] with the document's [`Pictures`].
+/// Place each sheet image of `doc` on `sheet`, its file kept in
+/// `pictures`. Images inside parts are their symbols' ([`part_pictures`]).
 pub(crate) fn place_sheet_images(
     doc: &SchDoc,
     frame: &Frame,
@@ -299,13 +285,14 @@ pub(super) fn part_pictures(
             continue;
         };
         let corners = (place.local(image.location), place.local(image.corner));
+        let unit = u32::try_from(image.part)
+            .ok()
+            .filter(|&p| p > 0)
+            .unwrap_or(0);
         out.push(LibGraphic {
-            unit: u32::try_from(image.part)
-                .ok()
-                .filter(|&p| p > 0)
-                .unwrap_or(0),
+            unit,
             body_style: 1,
-            graphic: Graphic::Image(symbol_picture(image, corners, ready)),
+            graphic: Graphic::Image(symbol_picture(image, corners, (unit, 1), ready)),
             authored_fill: None,
         });
     }
@@ -315,12 +302,21 @@ pub(super) fn part_pictures(
 /// A symbol's picture of `image` whose box has the corners `a` and `b` in
 /// library space (mils, y up): the box's corner with the smallest x and y,
 /// its width along +x and its height along +y, as a Signex symbol holds it.
-/// Its id comes from its content and box, so two parts with the same body
-/// share one symbol.
-pub(crate) fn symbol_picture(image: &SourceImage, (a, b): (Pt, Pt), ready: Ready) -> SchImage {
+/// Its id comes from its content, box, unit and body style, so two parts
+/// with the same body share one symbol, and one picture in two units or
+/// bodies of a symbol is two pictures.
+pub(crate) fn symbol_picture(
+    image: &SourceImage,
+    (a, b): (Pt, Pt),
+    (unit, body_style): (u32, u8),
+    ready: Ready,
+) -> SchImage {
     let lo = Point::new(mm(a.x.min(b.x)), mm(a.y.min(b.y)));
     let size = (mm((a.x - b.x).abs()), mm((a.y - b.y).abs()));
-    let key = format!("{}|{}|{}|{}|{}", ready.hash, lo.x, lo.y, size.0, size.1);
+    let key = format!(
+        "{}|{}|{}|{}|{}|{unit}|{body_style}",
+        ready.hash, lo.x, lo.y, size.0, size.1
+    );
     let uuid = Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes());
     let mut picture = SchImage::new(uuid, lo, size, ready.path, ready.hash);
     picture.source_px = Some(ready.px);

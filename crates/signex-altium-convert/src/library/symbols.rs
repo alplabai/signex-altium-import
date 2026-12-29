@@ -230,12 +230,14 @@ fn symbol_pictures(
         let Some(ready) = pictures.ready(image, PathKind::Symbol, &detail, turn, report) else {
             continue;
         };
-        let picture = symbol_picture(image, (image.location, image.corner), ready);
+        let part = part_of(image.part);
+        let corners = (image.location, image.corner);
+        let picture = symbol_picture(image, corners, (u32::from(part), style), ready);
         out.push(SymbolGraphic {
             kind: SymbolGraphicKind::Image(picture),
             stroke_width: 0.0,
             fill: None,
-            part_number: part_of(image.part),
+            part_number: part,
             body_style: style,
             unfilled: false,
         });

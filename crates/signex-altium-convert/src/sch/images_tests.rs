@@ -59,8 +59,22 @@ fn run_doc(doc: &SchDoc, names: &mut ImageNames) -> (SchematicSheet, Vec<ImageAs
     let frame = Frame { height: 8000.0 };
     let mut sheet = SchematicSheet::default();
     let mut report = Report::default();
-    let assets = add_images(doc, &frame, &mut sheet, names, true, &mut report);
+    let assets = sheet_images(doc, &frame, &mut sheet, names, true, &mut report);
     (sheet, assets, report)
+}
+
+/// The sheet images of `doc` placed on `sheet`, and the files to write.
+fn sheet_images(
+    doc: &SchDoc,
+    frame: &Frame,
+    sheet: &mut SchematicSheet,
+    names: &mut ImageNames,
+    place: bool,
+    report: &mut Report,
+) -> Vec<ImageAsset> {
+    let mut pictures = Pictures::new(names, place);
+    place_sheet_images(doc, frame, sheet, &mut pictures, report);
+    pictures.into_assets()
 }
 
 /// A caller that writes no image files: each image that would be placed
@@ -79,7 +93,7 @@ fn not_placing_reports_the_source_name_only() {
     let frame = Frame { height: 8000.0 };
     let mut sheet = SchematicSheet::default();
     let mut report = Report::default();
-    let assets = add_images(
+    let assets = sheet_images(
         &doc,
         &frame,
         &mut sheet,
@@ -466,6 +480,36 @@ fn a_library_symbol_image_is_a_picture_of_it() {
     assert_eq!(said.len(), 2);
     assert!(said.iter().all(|i| i.code == "sch.image_dropped"));
     assert_eq!(said[0].detail["symbol"], "LOGO");
+}
+
+/// One picture at one box in two units and in the alternate body is three
+/// pictures with three ids.
+#[test]
+fn a_picture_in_each_unit_and_body_has_its_own_id() {
+    let mut a = image("p.png", stored(0, png()));
+    a.owner = ImageOwner::Symbol;
+    a.part = 1;
+    let mut b = a.clone();
+    b.part = 2;
+    let mut c = a.clone();
+    c.display_mode = 1;
+    let lib = altium_format::sch::SchLib {
+        components: vec![Component {
+            lib_reference: "LOGO".into(),
+            images: vec![a, b, c],
+            ..Component::default()
+        }],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    let (file, _) = crate::library::symbol_file_with_images(&lib, "lib", &mut report);
+    let ids: std::collections::BTreeSet<_> = (file.symbols[0].graphics.iter())
+        .filter_map(|g| match &g.kind {
+            SymbolGraphicKind::Image(i) => Some(i.uuid),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 3);
 }
 
 #[test]
