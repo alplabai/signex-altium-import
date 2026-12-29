@@ -805,7 +805,9 @@ mod tests {
         assert!(!pads.no_vias && !pads.no_pours && !pads.no_copper);
         let (all, codes) = kinds(ALL_RESTRICTIONS);
         assert_eq!(all, KeepoutKinds::ALL_COPPER);
-        assert!(codes.iter().all(|c| !c.contains("keepout")), "{codes:?}");
+        // Only the owned keepout's own info line, nothing lost.
+        let keepout_codes: Vec<_> = codes.iter().filter(|c| c.contains("keepout")).collect();
+        assert_eq!(keepout_codes, [&"pcb.footprint_keepout"], "{codes:?}");
         let (zero, codes) = kinds(0);
         assert_eq!(zero, KeepoutKinds::ALL_COPPER);
         assert!(codes.contains(&"pcb.keepout_restrictions_merged"));
