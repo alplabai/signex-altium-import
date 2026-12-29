@@ -233,7 +233,9 @@ once per library or sheet naming the symbols or parts
   any colour other than the source's default red (an absent colour reads
   black, a colour too) is the directive's colour; the default red keeps the
   theme's directive colour, so such a sheet is written as before. A sheet
-  with a directive in a colour of its own is written as `snxsch/1.15`.
+  with a directive in a colour of its own is written as at least
+  `snxsch/1.15` (note colours or an author, or symbol pictures, raise it
+  further).
 - *Parameters of other records.* A parameter whose owner keeps none (a
   pin, the sheet record) is reported by the owner's record type
   (`sch.record_dropped`, "parameter of a record of type N"), no longer
@@ -965,8 +967,8 @@ requires parameters the part lacks, one `info` item lists them
   colour other than the source's default red was reported
   (`sch.directive_look_not_carried`, look `colour`) and the directive drawn
   in the theme's colour. Its Net Parameters directive and Differential Pair
-  now take the colour, and the line is gone; such a sheet is written as
-  `snxsch/1.15`, which a Signex build before directive colours opens
+  now take the colour, and the line is gone; such a sheet is written as at
+  least `snxsch/1.15`, which a Signex build before directive colours opens
   read-only. A flag in the default red is converted as before. The line
   stays for a set folded into a blanket's class and for a merged pair's
   negative half in a colour other than the positive half's.

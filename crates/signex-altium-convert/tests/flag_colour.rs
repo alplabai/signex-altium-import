@@ -7,7 +7,7 @@ use altium_format::sch::{Parameter, Pt, SchDoc, Text};
 use altium_format::sch_directives::ParameterSet;
 use signex_altium_convert::Report;
 use signex_altium_convert::sch::{SchOptions, convert};
-use signex_types::format::SnxSchematic;
+use signex_types::format::{SNXSCH_FORMAT_DIRECTIVE_LOOK, SNXSCH_FORMAT_V1, SnxSchematic};
 use signex_types::schematic::SchDirective;
 use signex_types::theme::Color;
 
@@ -47,6 +47,15 @@ fn run(bgr: u32) -> (String, Vec<SchDirective>, Report) {
     (text, read.directives, report)
 }
 
+/// The format token on the sheet text's first line.
+fn token(text: &str) -> &str {
+    let first = text.lines().next().unwrap_or_default();
+    first
+        .strip_prefix("format = \"")
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(first)
+}
+
 fn colour_lines(report: &Report) -> usize {
     (report.items().iter())
         .filter(|i| i.code == "sch.directive_look_not_carried")
@@ -57,7 +66,7 @@ fn colour_lines(report: &Report) -> usize {
 #[test]
 fn a_flags_own_colour_survives_the_file_and_is_not_reported() {
     let (text, directives, report) = run(0x00_00_80_FF);
-    assert!(text.starts_with("format = \"snxsch/1.15\""), "{text}");
+    assert_eq!(token(&text), SNXSCH_FORMAT_DIRECTIVE_LOOK, "{text}");
     let [directive] = directives.as_slice() else {
         panic!("{directives:?}")
     };
@@ -68,7 +77,8 @@ fn a_flags_own_colour_survives_the_file_and_is_not_reported() {
 #[test]
 fn a_flag_in_the_default_red_keeps_the_theme_colour_and_the_older_token() {
     let (text, directives, report) = run(DEFAULT_RED);
-    assert!(!text.starts_with("format = \"snxsch/1.15\""), "{text}");
+    // A class set on a wire holds nothing past the first token.
+    assert_eq!(token(&text), SNXSCH_FORMAT_V1, "{text}");
     assert_eq!(directives.len(), 1, "{directives:?}");
     assert_eq!(directives[0].color(), None);
     assert_eq!(colour_lines(&report), 0, "{report}");

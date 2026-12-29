@@ -18,20 +18,14 @@ use crate::report::Report;
 
 const DIRECTION_NOT_CARRIED: &str =
     "parameter set's flag direction not carried: Signex draws this directive in one direction";
-const COLOUR_NOT_CARRIED: &str = "parameter set's flag colour not carried: the set became a blanket's net class, which has \
-     no colour of its own";
+const COLOUR_NOT_CARRIED: &str = "parameter set's flag colour not carried: the set became a \
+     blanket's net class, which has no colour of its own";
 const TINY_NOT_CARRIED: &str = "parameter set's tiny flag style not carried";
 const LABEL_NOT_CARRIED: &str =
     "parameter set's flag label not carried: Signex draws the class in its place";
 /// The colour a new flag gets in the source (pure red, BGR 255); a flag in
 /// it keeps the theme's directive colour (#147).
 pub(super) const DEFAULT_COLOUR: u32 = 255;
-
-/// The flag colour of `set` a directive keeps: its own, or `None` (the
-/// theme's) when it is the source's default.
-pub(super) fn flag_colour(set: &ParameterSet) -> Option<signex_types::theme::Color> {
-    super::notes::own(set.color, DEFAULT_COLOUR)
-}
 const RULE_DROPPED: &str = "rule parameter of a parameter set not imported";
 const COMP_CLASS_DROPPED: &str = "component class parameter of a parameter set not imported";
 const UNKNOWN_DROPPED: &str = "parameter of a parameter set with a name no directive reads \
@@ -39,6 +33,12 @@ const UNKNOWN_DROPPED: &str = "parameter of a parameter set with a name no direc
 const VISIBLE_DROPPED: &str = "visible parameter text of a parameter set not drawn";
 const BLANKET_CLASS_INFERRED: &str = "net class of a parameter set on a blanket's outline given \
      to the blanket: inferred from where the set stands";
+
+/// The flag colour of `set` a directive keeps: its own, or `None` (the
+/// theme's) when it is the source's default.
+pub(super) fn flag_colour(set: &ParameterSet) -> Option<signex_types::theme::Color> {
+    super::notes::own(set.color, DEFAULT_COLOUR)
+}
 
 /// Add `doc`'s blankets and parameter sets to `directives`, in that order.
 pub(super) fn add_directives(
@@ -448,8 +448,9 @@ mod tests {
 
     /// A class set on a wire is a Net Parameters directive; a pair set
     /// with a class is a pair and a Net Parameters directive. Rule and
-    /// visible children are reported; so is each set's flag colour (black
-    /// here, not the source's default red, #102).
+    /// visible children are reported. Each set's flag colour (black here,
+    /// not the source's default red) is carried onto its directives and not
+    /// reported (#147).
     #[test]
     fn class_sets_are_net_parameters_and_lost_children_are_reported() {
         let class = set(
@@ -469,8 +470,10 @@ mod tests {
                 (K::DiffPair, None)
             ]
         );
+        let black = Some(signex_types::theme::Color::new(0, 0, 0, 255));
+        assert!(out.iter().all(|d| d.color() == black), "{out:?}");
         let looks = details(&report, "sch.directive_look_not_carried");
-        assert_eq!(looks.iter().filter(|d| d["look"] == "colour").count(), 2);
+        assert_eq!(looks.iter().filter(|d| d["look"] == "colour").count(), 0);
         assert_eq!(details(&report, "sch.directive_rule_dropped").len(), 1);
         let shown = details(&report, "sch.directive_text_dropped");
         assert_eq!(
