@@ -529,3 +529,51 @@ fn names_shown_and_paths_are_safe() {
         format!("assets/images/{}-{h}.png", "a".repeat(48))
     );
 }
+
+/// A library build shares one picture set across its libraries (#141): two
+/// libraries holding different pictures at the same row each name their own.
+#[test]
+fn each_library_names_its_own_picture_at_the_same_row() {
+    let other = bmp_to_png(&{
+        let mut b = bmp();
+        b[54] = 7;
+        b
+    })
+    .unwrap();
+    let lib = |payload: Vec<u8>| {
+        let mut i = image("p.png", stored(0, payload));
+        i.owner = ImageOwner::Symbol;
+        i.part = 1;
+        altium_format::sch::SchLib {
+            components: vec![Component {
+                lib_reference: "LOGO".into(),
+                images: vec![i],
+                ..Component::default()
+            }],
+            ..Default::default()
+        }
+    };
+    let (one, two) = (lib(png()), lib(other.clone()));
+    let mut names = ImageNames::default();
+    let mut pictures = Pictures::new(&mut names, true);
+    let mut report = Report::default();
+    let ids = [uuid::Uuid::from_u128(1)];
+    let file_of = |symbols: &[signex_library::primitive::symbol::Symbol]| {
+        (symbols[0].graphics.iter())
+            .find_map(|g| match &g.kind {
+                SymbolGraphicKind::Image(i) => Some(i.file.clone()),
+                _ => None,
+            })
+            .expect("a picture")
+    };
+    let a = crate::library::symbols_scoped_with(&one, "one", &ids, &mut pictures, &mut report);
+    let b = crate::library::symbols_scoped_with(&two, "two", &ids, &mut pictures, &mut report);
+    let assets = pictures.into_assets();
+    assert_eq!(assets.len(), 2);
+    let (fa, fb) = (file_of(&a), file_of(&b));
+    assert_ne!(fa, fb);
+    for (file, bytes) in [(&fa, png()), (&fb, other)] {
+        let asset = assets.iter().find(|x| &x.path == file).expect("its file");
+        assert_eq!(asset.bytes, bytes);
+    }
+}

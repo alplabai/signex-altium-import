@@ -59,23 +59,38 @@ fn symbol_file_of(
 
 /// Every symbol of a schematic library with the ids the caller chose (one
 /// per component). Report items name `<library>:<symbol>` and carry the id.
+/// This caller writes no image files: the symbols' images are reported as
+/// not imported ([`symbols_scoped_with`] keeps them).
 pub fn symbols_scoped(
     lib: &SchLib,
     library: &str,
     ids: &[uuid::Uuid],
     report: &mut Report,
 ) -> Vec<Symbol> {
-    let from = report.items().len();
-    // This caller writes no image files: the symbols' images are said.
     let mut names = ImageNames::default();
     let mut pictures = Pictures::new(&mut names, false);
+    symbols_scoped_with(lib, library, ids, &mut pictures, report)
+}
+
+/// [`symbols_scoped`] with the symbols' pictures kept in `pictures`, whose
+/// files the caller writes (#141).
+pub(crate) fn symbols_scoped_with(
+    lib: &SchLib,
+    library: &str,
+    ids: &[uuid::Uuid],
+    pictures: &mut Pictures,
+    report: &mut Report,
+) -> Vec<Symbol> {
+    // Rows are this library's own: another library's row 0 is not this one.
+    pictures.next_document();
+    let from = report.items().len();
     let out = lib
         .components
         .iter()
         .zip(ids)
         .map(|(c, id)| {
             report.set_scope_with_id(format!("{library}:{}", c.lib_reference), id);
-            let mut s = symbol(c, &mut pictures, report);
+            let mut s = symbol(c, &mut *pictures, report);
             s.uuid = *id;
             s
         })

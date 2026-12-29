@@ -42,6 +42,7 @@ use courtyard::Courtyard;
 use pad_faults::{
     ANGLE_TOL, land_faults, near_angle, offset_from_hole, place_faults, unplated_corners_lost,
 };
+pub(crate) use symbols::symbols_scoped_with;
 pub use symbols::{symbol_file, symbol_file_with_images, symbols_scoped};
 
 fn sanitize_footprint(fp: &mut Footprint, report: &mut Report) {
