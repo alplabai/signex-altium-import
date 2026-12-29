@@ -407,6 +407,9 @@ pub struct Component {
     pub pins: Vec<Pin>,
     /// Body graphics with the part id they belong to (-1 = every part).
     pub shapes: Vec<(i32, i32, Shape)>,
+    /// A library symbol's images, with their pictures once the library's
+    /// `Storage` is read (#108). A placed part's are in `SchDoc::images`.
+    pub images: Vec<crate::sch_image::SchImage>,
     pub params: Params,
     /// Records of a library symbol read with [`Params::ansi_pipe_assumed`].
     pub ansi_pipe_assumed: usize,
@@ -846,6 +849,11 @@ impl SchLib {
                 Err(e) => lib.unreadable.push((libref, e.to_string())),
             }
         }
+        // The symbols' embedded images' bytes (#108): one stream for the
+        // library; a damaged one costs pictures only.
+        let storage = c.stream_opt("Storage").ok().flatten();
+        let images = lib.components.iter_mut().flat_map(|c| c.images.iter_mut());
+        crate::sch_image::attach(images, storage.as_deref());
         Ok(lib)
     }
 }
@@ -921,6 +929,10 @@ pub fn parse_symbol_stream(data: &[u8]) -> Result<Component> {
                     kind::DESIGNATOR => c.designator = Some(Text::from_params(&p)),
                     kind::PARAMETER => c.parameters.push(Parameter::from_params(&p)),
                     kind::IMPLEMENTATION_LIST => in_impl_list = true,
+                    kind::IMAGE => c.images.push(crate::sch_image::SchImage::read(
+                        &p,
+                        crate::sch_image::ImageOwner::Symbol,
+                    )),
                     kind::IMPLEMENTATION if in_impl_list => {
                         c.implementations.push(Implementation {
                             model_name: p.string("ModelName"),

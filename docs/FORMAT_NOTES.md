@@ -184,6 +184,15 @@ The sample sheet's logo is owned by its template link, record 1.
 - `FileName`: the original path; the image's name in reports.
 - `Orientation`: quarter turns, 0 to 3; `RotationAngle`: free degrees.
 - `EmbedImage=F` is a linked image: the file the path names is not read.
+- `OwnerPartId` (absent -1, every part) and `OwnerPartDisplayMode`
+  (absent 0): the unit and display mode of an image inside a part or a
+  library symbol, as for any shape (#108).
+
+In a library, an image record sits in its symbol's `Data` stream, read
+with the symbol's shapes; its picture is a row of the library's root
+`Storage` stream, shared by every symbol, keyed by `FileName` as on a
+sheet (#108). **Open:** whether an image in a placed part is stored
+turned or mirrored with the part.
 
 **`Storage` stream.** A length word (low 24 bits) and a parameter block
 whose `Weight` is the row count (capped at 4096), then the rows. Each row

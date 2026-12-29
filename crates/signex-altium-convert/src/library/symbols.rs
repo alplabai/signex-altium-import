@@ -6,10 +6,40 @@ use super::*;
 /// Fill colour for solid symbol bodies (Signex's default body fill).
 const BODY_FILL: [u8; 4] = [255, 255, 176, 255];
 
-/// Every symbol of a schematic library, in library order, in one file.
+/// Every symbol of a schematic library, in library order, in one file. Its
+/// images are reported as not imported: this caller writes no image files
+/// ([`symbol_file_with_images`]).
 pub fn symbol_file(lib: &SchLib, name: &str, report: &mut Report) -> SymbolFile {
+    let mut names = ImageNames::default();
+    let mut pictures = Pictures::new(&mut names, false);
+    symbol_file_of(lib, name, &mut pictures, report)
+}
+
+/// [`symbol_file`] with its symbols' pictures (#108), and the image files
+/// they name, each to be written at its `path` under the library's folder
+/// (`assets/images/<hash>.<ext>`, as a Signex library stores them).
+pub fn symbol_file_with_images(
+    lib: &SchLib,
+    name: &str,
+    report: &mut Report,
+) -> (SymbolFile, Vec<ImageAsset>) {
+    let mut names = ImageNames::default();
+    let mut pictures = Pictures::new(&mut names, true);
+    let file = symbol_file_of(lib, name, &mut pictures, report);
+    (file, pictures.into_assets())
+}
+
+fn symbol_file_of(
+    lib: &SchLib,
+    name: &str,
+    pictures: &mut Pictures,
+    report: &mut Report,
+) -> SymbolFile {
     let from = report.items().len();
-    let mut symbols = lib.components.iter().map(|c| symbol(c, &mut *report));
+    let mut symbols = lib
+        .components
+        .iter()
+        .map(|c| symbol(c, &mut *pictures, &mut *report));
     let first = symbols
         .next()
         .unwrap_or_else(|| Symbol::empty(name.to_string()));
@@ -36,13 +66,16 @@ pub fn symbols_scoped(
     report: &mut Report,
 ) -> Vec<Symbol> {
     let from = report.items().len();
+    // This caller writes no image files: the symbols' images are said.
+    let mut names = ImageNames::default();
+    let mut pictures = Pictures::new(&mut names, false);
     let out = lib
         .components
         .iter()
         .zip(ids)
         .map(|(c, id)| {
             report.set_scope_with_id(format!("{library}:{}", c.lib_reference), id);
-            let mut s = symbol(c, report);
+            let mut s = symbol(c, &mut pictures, report);
             s.uuid = *id;
             s
         })
@@ -86,7 +119,7 @@ fn sanitize_symbol(s: &mut Symbol, report: &mut Report) {
     }
 }
 
-fn symbol(c: &Component, report: &mut Report) -> Symbol {
+fn symbol(c: &Component, pictures: &mut Pictures, report: &mut Report) -> Symbol {
     let resolve = |text: &str, report: &mut Report| {
         resolve_in_library(text, c, "symbol.reference_unresolved", report)
     };
@@ -95,12 +128,7 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
     for (kind, n) in &c.skipped {
         let detail = serde_json::json!({ "record": kind });
         for _ in 0..*n {
-            let message = if *kind == altium_format::sch::kind::IMAGE {
-                // #92: a Signex library symbol holds no images.
-                "image in a library symbol not imported: a Signex symbol holds no images".into()
-            } else {
-                format!("symbol record type {kind} not imported")
-            };
+            let message = format!("symbol record type {kind} not imported");
             report.warn_detail("symbol.record_dropped", message, detail.clone());
         }
     }
@@ -164,8 +192,57 @@ fn symbol(c: &Component, report: &mut Report) -> Symbol {
             None => dropped_mode(*mode, "graphic", report),
         }
     }
+    s.graphics.extend(symbol_pictures(c, pictures, report));
     sanitize_symbol(&mut s, report);
     s
+}
+
+/// The pictures of a library symbol's images (#108), in its frame (mm, y
+/// up), each in its unit and body. A picture turns with the placed part;
+/// a turn of its own is reported.
+fn symbol_pictures(
+    c: &Component,
+    pictures: &mut Pictures,
+    report: &mut Report,
+) -> Vec<SymbolGraphic> {
+    let mut out = Vec::new();
+    for image in &c.images {
+        let Some(style) = body_style(image.display_mode) else {
+            dropped_mode(image.display_mode, "image", report);
+            continue;
+        };
+        let name = shown_name(&image.file_name);
+        let symbol = c.lib_reference.as_str();
+        let detail = serde_json::json!({ "file": name, "symbol": symbol });
+        let turn = (image.orientation.rem_euclid(4) != 0 || image.rotation != 0.0).then(|| {
+            (
+                format!(
+                    "image {name} in symbol {symbol} turns with the part only: its own turn is not kept"
+                ),
+                serde_json::json!({
+                    "file": name,
+                    "symbol": symbol,
+                    "orientation": image.orientation,
+                    "rotation": image.rotation,
+                }),
+            )
+        });
+        let Some(ready) = pictures.ready(image, PathKind::Symbol, &detail, turn, report) else {
+            continue;
+        };
+        let part = part_of(image.part);
+        let corners = (image.location, image.corner);
+        let picture = symbol_picture(image, corners, (u32::from(part), style), ready);
+        out.push(SymbolGraphic {
+            kind: SymbolGraphicKind::Image(picture),
+            stroke_width: 0.0,
+            fill: None,
+            part_number: part,
+            body_style: style,
+            unfilled: false,
+        });
+    }
+    out
 }
 
 /// The Signex body style of an Altium display mode; `None` for a mode
