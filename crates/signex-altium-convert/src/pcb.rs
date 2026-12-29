@@ -30,7 +30,7 @@ use crate::board_paste::apply_paste_percent;
 use crate::board_regions::{place_copper, place_free};
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{
-    keepout_arc, keepout_area, keepout_line, report_odd_flag, report_unread_mask,
+    BoardLayers, keepout_arc, keepout_area, keepout_line, report_odd_flag, report_unread_mask,
 };
 use crate::multilayer;
 use crate::octagon::{board_shape, report_board_octagons};
@@ -114,6 +114,10 @@ fn convert_board(
     let frame = Frame::for_doc(doc);
     let names = LayerNames::for_doc(doc)?;
     let copper = names.copper_tokens();
+    let keepout_layers = BoardLayers {
+        names: &names,
+        copper: &copper,
+    };
     crate::overline::report_board(doc, report);
     // The source's physical stack, where its rows give thickness (#86).
     let board_copper: Vec<Layer> = doc.board.copper_stack.iter().map(|(l, _)| *l).collect();
@@ -273,15 +277,8 @@ fn convert_board(
         report_odd_flag(ODD_FLAG, "track", &t.common, report);
         if is_keepout(&t.common) {
             let line = [frame.world(t.a), frame.world(t.b)];
-            board.zones.extend(keepout_line(
-                doc,
-                &t.common,
-                &line,
-                mm(t.width),
-                &names,
-                &copper,
-                report,
-            ));
+            let line = (line.as_slice(), mm(t.width));
+            keepout_line(doc, &t.common, line, keepout_layers, &mut board, report);
             continue;
         }
         if t.common.layer.is_plane() {
@@ -335,8 +332,7 @@ fn convert_board(
         report_odd_flag(ODD_FLAG, "arc", &a.common, report);
         if is_keepout(&a.common) {
             let to_board = |p: Pt| frame.world(p);
-            let zones = keepout_arc(doc, a, &to_board, &names, &copper, report);
-            board.zones.extend(zones);
+            keepout_arc(doc, a, &to_board, keepout_layers, &mut board, report);
             continue;
         }
         if a.common.layer.is_plane() {
@@ -485,9 +481,7 @@ fn convert_board(
             .map(|p| frame.world(p))
             .collect();
         if is_keepout(&f.common) {
-            board
-                .zones
-                .extend(keepout_area(doc, &f.common, &pts, &names, &copper, report));
+            keepout_area(doc, &f.common, &pts, keepout_layers, &mut board, report);
         } else if f.common.layer.is_plane() {
             voids.push((names.of(f.common.layer), pts));
         } else {
@@ -549,9 +543,7 @@ fn convert_board(
         }
         // A keepout region is a rule, also inside a footprint.
         if route == RegionRoute::Keepout {
-            board
-                .zones
-                .extend(keepout_area(doc, &r.common, &pts, &names, &copper, report));
+            keepout_area(doc, &r.common, &pts, keepout_layers, &mut board, report);
             continue;
         }
         // A footprint's region, or a free one that shapes its pad (#48).

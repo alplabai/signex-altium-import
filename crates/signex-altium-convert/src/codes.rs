@@ -97,6 +97,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.keepout_line_no_width", D),
     ("pcb.keepout_non_copper", D),
     ("pcb.footprint_keepout_moved", A),
+    ("pcb.footprint_keepout_bits_unknown", D),
     ("pcb.keepout_restrictions_merged", A),
     ("pcb.keepout_flag_unexpected", A),
     ("pcb.keepout_mask_unread", A),
