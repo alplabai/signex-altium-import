@@ -47,6 +47,14 @@ sheet stays the first entry; before the sheets in a project run (where
 there with the same bytes is left as it is; it is still in `files`, and
 also in `kept`, a list present only when there is one.
 
+A `warnings` entry whose items name the kind of object they are about
+(the report item's detail `kind`, such as `net label`, `port` or `sheet
+entry`) also has `kinds`: an object from each kind to how many of the
+entry's `count` it holds (#136), for example
+`{ "message": "text style not carried: rotation", "count": 5, "kinds": { "net label": 3, "port": 2 } }`.
+Items of the entry that name no kind are counted under `""`. An entry none
+of whose items names a kind has no `kinds`.
+
 `track_ends` is a self-check of a single converted board (`.PcbDoc`
 input), `null` otherwise: `{ "total", "on_own_net_pad",
 "on_other_net_pad" }`, counting the ends of tracks and copper arcs
