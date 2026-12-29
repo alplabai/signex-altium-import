@@ -70,7 +70,7 @@ fn note<'a>(plan: &'a Plan, code: &str) -> &'a Value {
 }
 
 /// The rule text compiles in Signex: it parses, and every rule in it is
-/// applied with no error.
+/// applied with no error, or kept as written disabled.
 fn compiles(text: &str) {
     let compiled = signex_drc_dsl::compile(text);
     assert!(!compiled.unparsed, "does not parse: {text}");
@@ -79,7 +79,29 @@ fn compiles(text: &str) {
         .collect();
     assert!(errors.is_empty(), "{errors:?} in {text}");
     assert_eq!(compiled.not_applied, 0, "{text}");
-    assert_eq!(compiled.rules.len(), text.lines().count(), "{text}");
+    let disabled = text.lines().filter(|l| l.starts_with("disabled ")).count();
+    assert_eq!(compiled.disabled, disabled, "{text}");
+    assert_eq!(
+        compiled.rules.len() + compiled.disabled,
+        text.lines().count(),
+        "{text}"
+    );
+}
+
+/// The source rule and the rule Signex applies of each note `code` says
+/// between two nets.
+fn read_apart(plan: &Plan, code: &str) -> Vec<(String, String)> {
+    (plan.notes.iter())
+        .filter(|n| n.0 == code && n.2.get("signex_rule").is_some())
+        .map(|n| {
+            let name = |k: &str| n.2[k].as_str().unwrap_or("").to_string();
+            (name("rule"), name("signex_rule"))
+        })
+        .collect()
+}
+
+fn pair(a: &str, b: &str) -> (String, String) {
+    (a.to_string(), b.to_string())
 }
 
 /// The board-wide rule sets the board's clearance, writes no rule line,
@@ -176,8 +198,9 @@ fn scopes_the_rule_text_cannot_hold_are_said() {
     assert_eq!(scoped, ["Missing", "Pattern", "Comp", "NetNet"]);
 }
 
-/// Where Signex reads a rule differently it is said: a net rule asking
-/// less than the board, and a net rule below a class rule holding it.
+/// A net rule below a class rule holding the net: the source applies the
+/// class rule to the net, Signex the net's own, which asks less. A rule
+/// equal to the board whose nets no other rule covers writes no line.
 #[test]
 fn where_signex_differs_is_said() {
     let doc = board_with(&[
@@ -187,10 +210,243 @@ fn where_signex_differs_is_said() {
         clear("Board", 4, "All", "All", "|GAP=10mil"),
     ]);
     let plan = plan(&doc);
-    assert_eq!(note(&plan, "pcb.clearance_rule_stricter")["rule"], "Gnd");
-    assert_eq!(note(&plan, "pcb.clearance_rule_order")["above"], "Power");
+    // GND with copper of no net, and GND with SIG.
+    assert_eq!(
+        read_apart(&plan, "pcb.clearance_rule_looser"),
+        [pair("Power", "Board"), pair("Power", "Same")]
+    );
+    assert!(read_apart(&plan, "pcb.clearance_rule_stricter").is_empty());
     assert_eq!(note(&plan, "pcb.clearance_rule_redundant")["rule"], "Same");
     assert_eq!(plan.lines.len(), 2, "{:?}", plan.lines);
+    compiles(&plan.lines.join("\n"));
+}
+
+/// Two rules for different nets: between them the source applies the
+/// higher one, Signex the larger.
+#[test]
+fn rules_for_two_nets_take_the_larger_in_signex() {
+    let plan = plan(&board_with(&[
+        clear("Gnd", 1, "InNet('GND')", "All", "|GAP=5mil"),
+        clear("Sig", 2, "InNet('SIG')", "All", "|GAP=20mil"),
+        clear("Board", 3, "All", "All", "|GAP=10mil"),
+    ]));
+    assert_eq!(
+        read_apart(&plan, "pcb.clearance_rule_stricter"),
+        [pair("Gnd", "Board"), pair("Gnd", "Sig")]
+    );
+    assert!(read_apart(&plan, "pcb.clearance_rule_looser").is_empty());
+}
+
+/// A pair of classes below a rule for one of them: the source applies the
+/// class rule, Signex ranks the pair above it.
+#[test]
+fn a_class_pair_below_its_class_rule_is_said() {
+    let plan = plan(&board_with(&[
+        clear("Power", 1, "InNetClass('POWER')", "All", "|GAP=20mil"),
+        clear(
+            "Pair",
+            2,
+            "InNetClass('POWER')",
+            "InNetClass('SIGNALS')",
+            "|GAP=30mil",
+        ),
+        clear("Board", 3, "All", "All", "|GAP=10mil"),
+    ]));
+    assert_eq!(
+        read_apart(&plan, "pcb.clearance_rule_stricter"),
+        [pair("Power", "Pair")]
+    );
+    assert!(read_apart(&plan, "pcb.clearance_rule_looser").is_empty());
+    compiles(&plan.lines.join("\n"));
+}
+
+/// A net rule below a pair of classes holding the net: between the classes
+/// the source applies the pair, Signex the net's own rule on its side and
+/// the board's on the other.
+#[test]
+fn a_net_rule_against_a_class_pair_holding_it_is_said() {
+    let plan = plan(&board_with(&[
+        clear(
+            "Pair",
+            1,
+            "InNetClass('POWER')",
+            "InNetClass('SIGNALS')",
+            "|GAP=30mil",
+        ),
+        clear("Gnd", 2, "InNet('GND')", "All", "|GAP=5mil"),
+        clear("Board", 3, "All", "All", "|GAP=10mil"),
+    ]));
+    assert_eq!(
+        read_apart(&plan, "pcb.clearance_rule_looser"),
+        [pair("Pair", "Board")]
+    );
+    assert_eq!(
+        read_apart(&plan, "pcb.clearance_rule_stricter"),
+        [pair("Gnd", "Board")]
+    );
+}
+
+/// A rule equal to the board still writes its line where another rule
+/// covers some of its nets: else Signex would apply that one.
+#[test]
+fn a_rule_equal_to_the_board_is_written_where_another_covers_its_nets() {
+    let plan = plan(&board_with(&[
+        clear("Gnd", 1, "InNet('GND')", "All", "|GAP=10mil"),
+        clear("Power", 2, "InNetClass('POWER')", "All", "|GAP=20mil"),
+        clear("Board", 3, "All", "All", "|GAP=10mil"),
+    ]));
+    assert!(!codes(&plan).contains(&"pcb.clearance_rule_redundant"));
+    assert_eq!(
+        plan.lines[0],
+        "rule clearance_gnd on clearance when net == \"GND\" require clearance >= 0.254mm then error"
+    );
+    // Between GND and VCC Signex still keeps POWER's side.
+    assert_eq!(
+        read_apart(&plan, "pcb.clearance_rule_stricter"),
+        [pair("Gnd", "Power")]
+    );
+    compiles(&plan.lines.join("\n"));
+}
+
+/// The nets of a class rule that a class listed before it also holds are
+/// said by name: Signex gives them the earlier class.
+#[test]
+fn nets_in_an_earlier_class_are_said() {
+    let mut doc = board_with(&[
+        clear("Power", 1, "InNetClass('POWER')", "All", "|GAP=20mil"),
+        clear("Board", 2, "All", "All", "|GAP=10mil"),
+    ]);
+    doc.classes.classes.insert(0, class(" FIRST ", &["GND"]));
+    let plan = plan(&doc);
+    let overlap = note(&plan, "pcb.clearance_class_overlap");
+    assert_eq!(overlap["class"], "POWER");
+    assert_eq!(overlap["earlier"], "FIRST");
+    assert_eq!(overlap["nets"], serde_json::json!(["GND"]));
+    // So between GND and copper of no net Signex keeps the board's.
+    assert_eq!(
+        read_apart(&plan, "pcb.clearance_rule_looser"),
+        [pair("Power", "Board")]
+    );
+}
+
+/// A pair of classes reads the same in either order: the second rule for
+/// it never applies, and the line names them in one order.
+#[test]
+fn a_class_pair_reads_the_same_either_way() {
+    let plan = plan(&board_with(&[
+        clear(
+            "Sp",
+            1,
+            "InNetClass('SIGNALS')",
+            "InNetClass('POWER')",
+            "|GAP=30mil",
+        ),
+        clear(
+            "Ps",
+            2,
+            "InNetClass('POWER')",
+            "InNetClass('SIGNALS')",
+            "|GAP=40mil",
+        ),
+        clear("Board", 3, "All", "All", "|GAP=10mil"),
+    ]));
+    assert_eq!(
+        plan.lines,
+        [
+            "rule clearance_sp on clearance when class == \"POWER\" and other_class == \"SIGNALS\" require clearance >= 0.762mm then error"
+        ]
+    );
+    let shadowed = note(&plan, "pcb.clearance_rule_shadowed");
+    assert_eq!(shadowed["rule"], "Ps");
+    assert_eq!(shadowed["by"], "Sp");
+}
+
+/// A rule's object-pair value asking less than the board's is said: Signex
+/// keeps the larger side.
+#[test]
+fn an_object_pair_value_below_the_board_is_said() {
+    let pairs = "|GAP=20mil|IGNOREPADTOPADCLEARANCEINFOOTPRINT=FALSE|OBJECTCLEARANCES=\
+        ClearanceObj_Track-ClearanceObj_Via:50000;ClearanceObj_Arc-ClearanceObj_Via:50000";
+    let plan = plan(&board_with(&[
+        clear("Gnd", 1, "InNet('GND')", "All", pairs),
+        clear("Board", 2, "All", "All", "|GAP=10mil"),
+    ]));
+    let stricter = note(&plan, "pcb.clearance_rule_stricter");
+    assert_eq!(stricter["rule"], "Gnd");
+    assert_eq!(stricter["pair"], "track-via");
+    assert!((stricter["board_mm"].as_f64().unwrap() - 0.254).abs() < 1e-9);
+    compiles(&plan.lines.join("\n"));
+}
+
+/// A value over what the rule text holds is said and writes no line; the
+/// setting with no settled meaning is said.
+#[test]
+fn a_value_past_the_rule_text_and_the_pad_setting_are_said() {
+    let plan = plan(&board_with(&[
+        clear("Huge", 1, "InNet('GND')", "All", "|GAP=5000mil"),
+        clear(
+            "Board",
+            2,
+            "All",
+            "All",
+            "|GAP=10mil|IGNOREPADTOPADCLEARANCEINFOOTPRINT=TRUE",
+        ),
+    ]));
+    assert!(plan.lines.is_empty(), "{:?}", plan.lines);
+    assert_eq!(note(&plan, "pcb.clearance_rule_too_large")["rule"], "Huge");
+    assert_eq!(
+        note(&plan, "pcb.clearance_ignore_pad_to_pad")["rule"],
+        "Board"
+    );
+}
+
+/// Every kind of line the plan writes compiles together: each scope with
+/// its object pairs, a class pair with pairs, a disabled rule, and names
+/// that are empty or not ASCII.
+#[test]
+fn every_kind_of_line_compiles() {
+    let pairs = |gap: &str| {
+        format!(
+            "|GAP={gap}|IGNOREPADTOPADCLEARANCEINFOOTPRINT=FALSE|OBJECTCLEARANCES=\
+             ClearanceObj_Track-ClearanceObj_Via:500000;ClearanceObj_Arc-ClearanceObj_Via:500000;\
+             ClearanceObj_SMDPad-ClearanceObj_THPad:450000;ClearanceObj_Track-ClearanceObj_Track:400000;\
+             ClearanceObj_Arc-ClearanceObj_Arc:400000;ClearanceObj_Arc-ClearanceObj_Track:400000"
+        )
+    };
+    let accented = format!("R{}gle", char::from_u32(0xE8).unwrap());
+    let off = "|RULEKIND=Clearance|ENABLED=FALSE|NAME=Off|PRIORITY=6|SCOPE1EXPRESSION=InNetClass('SIGNALS')|SCOPE2EXPRESSION=InNetClass('POWER')|GAP=60mil|";
+    let plan = plan(&board_with(&[
+        clear("Net", 1, "InNet('GND')", "All", &pairs("30mil")),
+        clear("Class", 2, "InNetClass('POWER')", "All", &pairs("25mil")),
+        clear(
+            "Pair",
+            3,
+            "InNetClass('POWER')",
+            "InNetClass('SIGNALS')",
+            &pairs("35mil"),
+        ),
+        clear("", 4, "InNet('VCC')", "All", "|GAP=15mil"),
+        clear(&accented, 5, "InNet('SIG')", "All", "|GAP=45mil"),
+        off.to_string(),
+        clear("Board", 7, "All", "All", &pairs("10mil")),
+    ]));
+    let has = |part: &str| plan.lines.iter().any(|l| l.contains(part));
+    assert!(has("when net == \"GND\""), "{:?}", plan.lines);
+    assert!(
+        has("between track and via when class == \"POWER\" and other_class == \"SIGNALS\""),
+        "{:?}",
+        plan.lines
+    );
+    assert!(has("rule clearance_ on clearance when net == \"VCC\""));
+    assert!(has("rule clearance_r_gle on clearance"));
+    assert!(
+        plan.lines
+            .iter()
+            .any(|l| l.starts_with("disabled rule clearance_off"))
+    );
+    assert!(has(
+        "rule clearance_board_pad_pad on clearance between pad and pad require"
+    ));
     compiles(&plan.lines.join("\n"));
 }
 
@@ -229,8 +485,13 @@ fn object_pairs_become_rule_lines() {
         unheld.contains(&serde_json::json!("Hole-Track")),
         "{unheld:?}"
     );
-    // A pour keeps its own clearance (#123).
-    assert!(!unheld.iter().any(|p| p.as_str().unwrap().contains("Poly")));
+    // A pour keeps its own clearance against tracks (#123), but not
+    // against holes and texts, which Signex does not measure by pairs.
+    assert!(!unheld.contains(&serde_json::json!("Poly-Track")));
+    assert!(
+        unheld.contains(&serde_json::json!("Hole-Poly")),
+        "{unheld:?}"
+    );
     compiles(&plan.lines.join("\n"));
 }
 
@@ -264,14 +525,17 @@ fn hole_pairs_take_the_implied_zeros_in_order() {
     assert_eq!(v.pair("Via", "Track"), 8.0);
 }
 
-/// A pair table that does not read, or repeats a pair, keeps the rule's
-/// own value for every pair and is said.
+/// A pair table that does not read, repeats a pair, or names an object
+/// kind not known in its exact case keeps the rule's own value for every
+/// pair and is said.
 #[test]
 fn an_unread_pair_table_is_said() {
     for table in [
         "ClearanceObj_Track-ClearanceObj_Via:abc",
         "ClearanceObj_Track-ClearanceObj_Via:1;ClearanceObj_Via-ClearanceObj_Track:2",
         "Track-Via:100000",
+        "ClearanceObj_track-ClearanceObj_Via:100000",
+        "ClearanceObj_Wire-ClearanceObj_Via:100000",
     ] {
         let rest = format!("|GAP=10mil|OBJECTCLEARANCES={table}");
         let plan = plan(&board_with(&[clear("B", 1, "All", "All", &rest)]));
@@ -301,16 +565,49 @@ fn net_scope_and_layer_kind_are_said() {
     );
 }
 
-/// A disabled rule takes no part.
+/// A disabled rule applies nowhere: one for a net is written disabled, a
+/// board-wide one is said, as the board setup has no place for it.
 #[test]
-fn a_disabled_rule_takes_no_part() {
+fn disabled_rules_are_written_disabled_or_said() {
     let off = "|RULEKIND=Clearance|ENABLED=FALSE|NAME=Off|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=30mil|";
+    let off_net = "|RULEKIND=Clearance|ENABLED=FALSE|NAME=Off Net|PRIORITY=2|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION=All|GAP=30mil|";
     let plan = plan(&board_with(&[
         off.to_string(),
+        off_net.to_string(),
+        clear("On", 3, "All", "All", "|GAP=12mil"),
+    ]));
+    assert!((plan.board_mm.unwrap() - 0.3048).abs() < 1e-9);
+    assert_eq!(
+        plan.lines,
+        [
+            "disabled rule clearance_off_net on clearance when net == \"GND\" require clearance >= 0.762mm then error"
+        ]
+    );
+    assert_eq!(codes(&plan), ["pcb.clearance_rule_disabled"]);
+    assert_eq!(note(&plan, "pcb.clearance_rule_disabled")["rule"], "Off");
+    compiles(&plan.lines.join("\n"));
+}
+
+/// A rule whose `ENABLED` or `PRIORITY` does not read may rank anywhere:
+/// it is not carried, and said.
+#[test]
+fn a_rule_of_unknown_rank_is_said() {
+    let maybe = "|RULEKIND=Clearance|ENABLED=MAYBE|NAME=Maybe|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=30mil|";
+    let unranked = format!(
+        "{CLEAR}|NAME=Unranked|PRIORITY=high|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION=All|GAP=30mil|"
+    );
+    let plan = plan(&board_with(&[
+        maybe.to_string(),
+        unranked,
         clear("On", 2, "All", "All", "|GAP=12mil"),
     ]));
     assert!((plan.board_mm.unwrap() - 0.3048).abs() < 1e-9);
-    assert!(plan.notes.is_empty(), "{:?}", codes(&plan));
+    assert!(plan.lines.is_empty(), "{:?}", plan.lines);
+    let uncertain: Vec<_> = (plan.notes.iter())
+        .filter(|n| n.0 == "pcb.clearance_rule_uncertain")
+        .map(|n| n.2["rule"].as_str().unwrap())
+        .collect();
+    assert_eq!(uncertain, ["Maybe", "Unranked"]);
 }
 
 /// The board's net classes become the project's by the board's net names;

@@ -32,7 +32,10 @@ LIBRARY_DEPS="pcb-geom signex-drc signex-bom signex-i18n-ids signex-3d-model-imp
 LIBRARY_DEPS="$LIBRARY_DEPS signex-net"
 # signex-drc-dsl, a dev-dependency of signex-altium-convert: its tests
 # compile the DRC rule text the converter writes (#155). signex-erc and
-# signex-wavedrom are its own dependencies.
+# signex-wavedrom are its own dependencies. Its `test-support` feature is
+# kept by name only (trim_manifest.py empties every feature): the module it
+# turns on needs a dropped dev-dependency, so the feature does not build
+# here and nothing here turns it on.
 LIBRARY_DEPS="$LIBRARY_DEPS signex-drc-dsl signex-erc signex-wavedrom"
 for crate in signex-expr signex-types signex-sketch signex-library $LIBRARY_DEPS; do
   rm -rf "$ROOT/crates/$crate"

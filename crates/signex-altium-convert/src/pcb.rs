@@ -51,6 +51,7 @@ mod planes;
 pub(crate) mod pour_rules;
 mod region_openings;
 mod removed_rings;
+mod rule_text;
 mod stackup;
 mod text_faces;
 mod text_fonts;

@@ -16,6 +16,7 @@ use signex_types::net_class::NetClass;
 use signex_types::pcb::{PCB_DEFAULT_CLEARANCE_MM, PcbBoard};
 
 use super::pour_rules::{CLEARANCE, in_net, is_all, length, name, of_kind, scope};
+use super::rule_text::{flag, ident, rules_of};
 use crate::report::Report;
 use crate::units::mm;
 
@@ -43,7 +44,7 @@ const KINDS: [&str; 10] = [
 ];
 
 /// Two lengths in mm that write the same in the rule text (10 nm).
-fn same_mm(a: f64, b: f64) -> bool {
+pub(super) fn same_mm(a: f64, b: f64) -> bool {
     (a - b).abs() < 5e-6
 }
 
@@ -54,28 +55,45 @@ fn in_net_class(text: &str) -> Option<&str> {
 }
 
 /// The board's nets and net classes by folded name.
-struct Names {
+pub(super) struct Names {
     /// Folded source name -> the name the board writes.
     nets: BTreeMap<String, String>,
     /// Folded class name -> its name and its members' folded board names.
-    classes: BTreeMap<String, (String, Vec<String>)>,
+    pub(super) classes: BTreeMap<String, (String, Vec<String>)>,
+    /// Folded class names in the order the project lists them.
+    order: Vec<String>,
 }
 
 impl Names {
-    fn of(doc: &PcbDoc) -> Self {
+    pub(super) fn of(doc: &PcbDoc) -> Self {
         let nets = (doc.nets.iter())
             .filter(|n| !n.trim().is_empty())
             .map(|n| (n.to_ascii_lowercase(), crate::overline::name(n)))
             .collect();
         let mut classes = BTreeMap::new();
+        let mut order = Vec::new();
         for c in board_net_classes(doc) {
             let members = (c.members.iter())
                 .map(|m| crate::overline::name(m).to_ascii_lowercase())
                 .collect();
-            let key = c.name.to_ascii_lowercase();
-            classes.entry(key).or_insert((c.name.clone(), members));
+            let name = c.name.trim();
+            let key = name.to_ascii_lowercase();
+            if !classes.contains_key(&key) {
+                order.push(key.clone());
+                classes.insert(key, (name.to_string(), members));
+            }
         }
-        Self { nets, classes }
+        Self {
+            nets,
+            classes,
+            order,
+        }
+    }
+
+    /// The members of class `class`, folded; empty for a class the board
+    /// does not have.
+    fn members(&self, class: &str) -> &[String] {
+        (self.classes.get(&class.to_ascii_lowercase())).map_or(&[], |(_, m)| m.as_slice())
     }
 }
 
@@ -92,7 +110,7 @@ fn board_net_classes(doc: &PcbDoc) -> Vec<&altium_format::pcb_classes::Class> {
 
 /// One side of a rule as the rule language holds it.
 #[derive(Debug, Clone, PartialEq)]
-enum Side {
+pub(super) enum Side {
     All,
     Net(String),
     Class(String),
@@ -100,7 +118,7 @@ enum Side {
 
 /// What a rule covers, as the rule language holds it.
 #[derive(Debug, Clone, PartialEq)]
-enum Shape {
+pub(super) enum Shape {
     Board,
     Net(String),
     Class(String),
@@ -110,7 +128,7 @@ enum Shape {
 impl Shape {
     /// The rule's `when` clause, with its leading space; empty for the
     /// board.
-    fn when(&self) -> String {
+    pub(super) fn when(&self) -> String {
         match self {
             Shape::Board => String::new(),
             Shape::Net(n) => format!(" when net == \"{n}\""),
@@ -127,7 +145,7 @@ impl Shape {
 }
 
 /// One side of a rule, or why it cannot be held.
-fn side(text: &str, names: &Names) -> Result<Side, &'static str> {
+pub(super) fn side(text: &str, names: &Names) -> Result<Side, &'static str> {
     let text = text.trim();
     if is_all(text) {
         return Ok(Side::All);
@@ -137,6 +155,7 @@ fn side(text: &str, names: &Names) -> Result<Side, &'static str> {
         (None, Some(c)) => (c, false),
         (None, None) => return Err("its scope is not a net, a net class or All"),
     };
+    let arg = arg.trim();
     if arg.contains(['*', '?']) {
         return Err("its scope is a name pattern");
     }
@@ -162,6 +181,10 @@ fn shape(rule: &Rule, names: &Names) -> Result<Shape, &'static str> {
         (Side::All, Side::All) => Ok(Shape::Board),
         (Side::Net(n), Side::All) | (Side::All, Side::Net(n)) => Ok(Shape::Net(n)),
         (Side::Class(c), Side::All) | (Side::All, Side::Class(c)) => Ok(Shape::Class(c)),
+        // The two classes in one order, so A with B is B with A.
+        (Side::Class(a), Side::Class(b)) if b.to_ascii_lowercase() < a.to_ascii_lowercase() => {
+            Ok(Shape::ClassPair(b, a))
+        }
         (Side::Class(a), Side::Class(b)) => Ok(Shape::ClassPair(a, b)),
         _ => Err("it pairs a net with another net or a class"),
     }
@@ -184,6 +207,13 @@ fn generic_mils(rule: &Rule) -> Option<f64> {
 /// Object-pair values in mils, by pair in name order.
 type Table = BTreeMap<(String, String), f64>;
 
+/// A rule's value for each pair of rule-text objects, mm, with whether
+/// the kinds it stands for differ, each pair once in `OBJECTS` order.
+type Widest = Vec<((&'static str, &'static str), (f64, bool))>;
+
+/// The largest clearance the rule text holds, mm.
+const MAX_CLEARANCE_MM: f64 = 100.0;
+
 fn ordered(a: &str, b: &str) -> (String, String) {
     if a <= b {
         (a.to_string(), b.to_string())
@@ -192,8 +222,16 @@ fn ordered(a: &str, b: &str) -> (String, String) {
     }
 }
 
+/// The object kind of `ClearanceObj_<kind>`, one of [`KINDS`] in its exact
+/// case.
+fn object_kind(text: &str) -> Result<&str, ()> {
+    let kind = text.trim().strip_prefix("ClearanceObj_").ok_or(())?;
+    KINDS.contains(&kind).then_some(kind).ok_or(())
+}
+
 /// The object-pair table in mils: `Ok(None)` when the key is absent,
-/// `Err` when an entry does not read or a pair repeats.
+/// `Err` when an entry does not read, names an object kind not known (in
+/// its exact case), or repeats a pair.
 fn pair_table(rule: &Rule) -> Result<Option<Table>, ()> {
     let Some(text) = rule.params.get("OBJECTCLEARANCES") else {
         return Ok(None);
@@ -202,8 +240,7 @@ fn pair_table(rule: &Rule) -> Result<Option<Table>, ()> {
     for entry in text.split(';').map(str::trim).filter(|e| !e.is_empty()) {
         let (pair, value) = entry.split_once(':').ok_or(())?;
         let (a, b) = pair.split_once('-').ok_or(())?;
-        let a = a.trim().strip_prefix("ClearanceObj_").ok_or(())?;
-        let b = b.trim().strip_prefix("ClearanceObj_").ok_or(())?;
+        let (a, b) = (object_kind(a)?, object_kind(b)?);
         let units: u64 = value.trim().parse().map_err(|_| ())?;
         if table
             .insert(ordered(a, b), units as f64 / PAIR_UNITS_PER_MIL)
@@ -237,6 +274,24 @@ impl Values {
         }
     }
 
+    /// Each pair of rule-text objects with its widest value, mm, and
+    /// whether the kinds it stands for differ.
+    fn widest(&self) -> Widest {
+        let mut out = Widest::new();
+        for (i, (a, a_kinds)) in OBJECTS.iter().enumerate() {
+            for (b, b_kinds) in &OBJECTS[i..] {
+                let values: Vec<f64> = (a_kinds.iter())
+                    .flat_map(|x| b_kinds.iter().map(move |y| (*x, *y)))
+                    .map(|(x, y)| mm(self.pair(x, y)))
+                    .collect();
+                let widest = values.iter().copied().fold(0.0_f64, f64::max);
+                let differ = values.iter().any(|v| !same_mm(*v, widest));
+                out.push(((*a, *b), (widest, differ)));
+            }
+        }
+        out
+    }
+
     fn pair(&self, a: &str, b: &str) -> f64 {
         let hole = a == "Hole" || b == "Hole";
         if hole && !self.ignore_key {
@@ -250,7 +305,8 @@ impl Values {
     }
 }
 
-/// A rule kept for the rule text: its shape, name, value (mm) and pairs.
+/// A rule kept for the rule text, highest priority first: its shape, name,
+/// value (mm) and pairs.
 struct Kept {
     shape: Shape,
     rule: String,
@@ -275,64 +331,104 @@ impl Plan {
         self.notes.push((code, message.into(), detail));
     }
 
-    /// A rule-text name for source rule `rule`, with `suffix`: letters,
-    /// digits and `_`, starting `clearance_`, unique in the plan.
-    fn id(&mut self, rule: &str, suffix: &str) -> String {
-        let mut base: String = format!("clearance_{rule}")
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_lowercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        if !suffix.is_empty() {
-            base = format!("{base}_{suffix}");
+    /// A line `rule <id> on clearance ...`, `prefix` `"disabled "` for a
+    /// rule written disabled; a value past what the rule text holds is
+    /// said instead.
+    fn write(&mut self, prefix: &str, rule: &str, suffix: &str, scope: &str, gap: f64) {
+        if gap > MAX_CLEARANCE_MM {
+            self.note(
+                "pcb.clearance_rule_too_large",
+                format!(
+                    "clearance rule {rule} asks {} mm, more than the rule text holds ({MAX_CLEARANCE_MM} mm); not carried",
+                    length(gap)
+                ),
+                json!({ "rule": rule, "clearance_mm": gap }),
+            );
+            return;
         }
-        let mut id = base.clone();
-        let mut n = 2;
-        while self.ids.contains(&id) {
-            id = format!("{base}_{n}");
-            n += 1;
-        }
-        self.ids.push(id.clone());
-        id
-    }
-
-    fn line(&mut self, rule: &str, suffix: &str, between: &str, when: &str, gap: f64) {
-        let id = self.id(rule, suffix);
+        let id = ident(&mut self.ids, "clearance", rule, suffix);
         self.lines.push(format!(
-            "rule {id} on clearance{between}{when} require clearance >= {}mm then error",
+            "{prefix}rule {id} on clearance{scope} require clearance >= {}mm then error",
             length(gap)
         ));
     }
 
-    /// The rule's object-pair lines, and what of its pairs is not held.
-    fn pairs(&mut self, kept: &Kept) {
+    fn line(&mut self, rule: &str, suffix: &str, between: &str, when: &str, gap: f64) {
+        self.write("", rule, suffix, &format!("{between}{when}"), gap);
+    }
+
+    /// A rule written disabled: kept in the rule text as written disabled,
+    /// not applied, as in the source; a board-wide one is said, as the
+    /// board setup has no place for it. One whose scope or value does not
+    /// read is said as for an enabled rule.
+    fn disabled(&mut self, rule: &Rule, names: &Names) {
+        let rname = name(rule);
+        let shape = match shape(rule, names) {
+            Ok(s) => s,
+            Err(why) => {
+                self.note(
+                    "pcb.clearance_rule_scoped",
+                    format!("disabled clearance rule {rname} is not carried: {why}"),
+                    json!({ "rule": rname, "scope1": scope(rule, 1), "scope2": scope(rule, 2) }),
+                );
+                return;
+            }
+        };
+        let Some(generic) = generic_mils(rule) else {
+            self.note(
+                "pcb.clearance_rule_unread",
+                format!("disabled clearance rule {rname} is not carried: its value does not read"),
+                json!({ "rule": rname }),
+            );
+            return;
+        };
+        if shape == Shape::Board {
+            self.note(
+                "pcb.clearance_rule_disabled",
+                format!("board-wide clearance rule {rname} is disabled; the board setup has no place for a value that does not apply, so it is not carried"),
+                json!({ "rule": rname, "clearance_mm": mm(generic) }),
+            );
+            return;
+        }
+        self.write("disabled ", &rname, "", &shape.when(), mm(generic));
+    }
+
+    /// The rule's object-pair lines, and what of its pairs is not held or
+    /// Signex reads stricter. `board` holds the board-wide rule's pair
+    /// values; `board_mm` is the board's clearance.
+    fn pairs(&mut self, kept: &Kept, board: Option<&Widest>, board_mm: f64) {
         let when = kept.shape.when();
         let generic = mm(kept.values.generic);
         let mut mixed = Vec::new();
-        for (i, (a, a_kinds)) in OBJECTS.iter().enumerate() {
-            for (b, b_kinds) in &OBJECTS[i..] {
-                let values: Vec<f64> = (a_kinds.iter())
-                    .flat_map(|x| b_kinds.iter().map(move |y| (*x, *y)))
-                    .map(|(x, y)| mm(kept.values.pair(x, y)))
-                    .collect();
-                let widest = values.iter().copied().fold(0.0_f64, f64::max);
-                if values.iter().any(|v| !same_mm(*v, widest)) {
-                    mixed.push(format!("{a}-{b}"));
-                }
-                if !same_mm(widest, generic) {
-                    let between = format!(" between {a} and {b}");
-                    self.line(&kept.rule, &format!("{a}_{b}"), &between, &when, widest);
-                }
+        for ((a, b), (widest, differ)) in kept.values.widest() {
+            if differ {
+                mixed.push(format!("{a}-{b}"));
+            }
+            if !same_mm(widest, generic) {
+                let between = format!(" between {a} and {b}");
+                self.line(&kept.rule, &format!("{a}_{b}"), &between, &when, widest);
+            }
+            let on_board = (board.and_then(|w| w.iter().find(|(p, _)| *p == (a, b))))
+                .map_or(board_mm, |(_, v)| v.0);
+            if kept.shape.one_sided() && widest < on_board && !same_mm(widest, on_board) {
+                self.note(
+                    "pcb.clearance_rule_stricter",
+                    format!(
+                        "clearance rule {} asks {} mm between {a} and {b}, less than the board's {} mm; Signex keeps the larger value of the two sides, so against copper the rule does not cover the board's applies",
+                        kept.rule,
+                        length(widest),
+                        length(on_board)
+                    ),
+                    json!({ "rule": kept.rule, "pair": format!("{a}-{b}"), "clearance_mm": widest, "board_mm": on_board }),
+                );
             }
         }
         let mut unheld = Vec::new();
         for u in UNHELD {
-            for k in KINDS.iter().filter(|k| **k != "Poly") {
+            // Pours keep their own clearance against all but texts and
+            // holes (#123).
+            let with_pours = u == "Text" || u == "Hole";
+            for k in KINDS.iter().filter(|k| **k != "Poly" || with_pours) {
                 let v = mm(kept.values.pair(u, k));
                 let lost = if u == "Hole" || *k == "Hole" {
                     v > 0.0
@@ -350,7 +446,7 @@ impl Plan {
             self.note(
                 "pcb.clearance_by_object",
                 format!(
-                    "clearance rule {}: object-pair values the rule text cannot hold; where one rule-text object stands for several kinds, the widest is kept",
+                    "clearance rule {}: object-pair values the rule text cannot hold; where one rule-text object stands for several kinds the widest is kept, fills, regions and texts are checked with the rule's own value, and holes are not checked against copper",
                     kept.rule
                 ),
                 json!({ "rule": kept.rule, "mixed": mixed, "unheld": unheld }),
@@ -366,7 +462,21 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
     let mut plan = Plan::default();
     let mut kept: Vec<Kept> = Vec::new();
     let mut board_rule: Option<Kept> = None;
-    for rule in of_kind(&doc.rules.rules, CLEARANCE) {
+    // A rule whose ENABLED or PRIORITY does not read may rank anywhere.
+    let uncertain = (doc.rules.rules.iter()).filter(|r| {
+        r.is_kind(CLEARANCE)
+            && (r.enabled_value().is_none() || (r.enabled() && r.priority_value().is_none()))
+    });
+    for rule in uncertain {
+        let rname = name(rule);
+        plan.note(
+            "pcb.clearance_rule_uncertain",
+            format!("clearance rule {rname} is not carried: its ENABLED or PRIORITY does not read, so whether and where it applies is not known"),
+            json!({ "rule": rname }),
+        );
+    }
+    let ranked = of_kind(&doc.rules.rules, CLEARANCE);
+    for rule in ranked.into_iter().filter(|r| r.priority_value().is_some()) {
         let rname = name(rule);
         if let Some(by) = &board_rule {
             let by = by.rule.clone();
@@ -433,6 +543,13 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
                 json!({ "rule": rname, "netscope": net_scope }),
             );
         }
+        if flag(rule, "IGNOREPADTOPADCLEARANCEINFOOTPRINT") == Some(true) {
+            plan.note(
+                "pcb.clearance_ignore_pad_to_pad",
+                format!("clearance rule {rname} sets IGNOREPADTOPADCLEARANCEINFOOTPRINT, whose meaning is not settled; it is not carried"),
+                json!({ "rule": rname }),
+            );
+        }
         if (rule.params.str("LAYERKIND").trim()).eq_ignore_ascii_case("AdjacentLayer") {
             plan.note(
                 "pcb.clearance_adjacent_layer",
@@ -466,37 +583,15 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
             );
         }
     }
+    let board_name = (board_rule.as_ref()).map(|b| b.rule.as_str());
+    overlap::compare(&mut plan, &kept, &names, board, board_name);
     for (i, k) in kept.iter().enumerate() {
-        if k.shape.one_sided() && k.gap < board && !same_mm(k.gap, board) {
-            plan.note(
-                "pcb.clearance_rule_stricter",
-                format!(
-                    "clearance rule {} asks less than the board's {} mm; Signex keeps the larger value of the two sides, so against copper the rule does not cover the board's applies",
-                    k.rule,
-                    length(board)
-                ),
-                json!({ "rule": k.rule, "clearance_mm": k.gap, "board_mm": board }),
-            );
-        }
-        if let Shape::Net(net) = &k.shape {
-            let folded = net.to_ascii_lowercase();
-            let above = kept[..i].iter().find(|c| match &c.shape {
-                Shape::Class(class) => (names.classes.get(&class.to_ascii_lowercase()))
-                    .is_some_and(|(_, members)| members.contains(&folded)),
-                _ => false,
-            });
-            if let Some(class_rule) = above {
-                plan.note(
-                    "pcb.clearance_rule_order",
-                    format!(
-                        "clearance rule {} for net {net} ranks below rule {} for a class holding it; Signex picks the net's own rule",
-                        k.rule, class_rule.rule
-                    ),
-                    json!({ "rule": k.rule, "above": class_rule.rule }),
-                );
-            }
-        }
-        if same_mm(k.gap, board) {
+        overlap::report_class_overlap(&mut plan, k, &names);
+        // A rule equal to the board writes no line only when no other kept
+        // rule covers any of its copper: else Signex could apply that one.
+        let alone = (kept.iter().enumerate())
+            .all(|(o, other)| o == i || !overlap::overlaps(&k.shape, &other.shape, &names));
+        if same_mm(k.gap, board) && alone {
             plan.note(
                 "pcb.clearance_rule_redundant",
                 format!("clearance rule {} equals the board's clearance", k.rule),
@@ -507,11 +602,18 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
             plan.line(&k.rule, "", "", &when, k.gap);
         }
     }
+    let board_pairs = (board_rule.as_ref()).map(|b| b.values.widest());
     for k in kept.iter().chain(board_rule.as_ref()) {
-        plan.pairs(k);
+        plan.pairs(k, board_pairs.as_ref(), board);
+    }
+    for rule in rules_of(&doc.rules.rules, &[CLEARANCE], false) {
+        plan.disabled(rule, &names);
     }
     plan
 }
+
+#[path = "clearance_overlap.rs"]
+mod overlap;
 
 /// Set `board`'s clearance from `doc`'s board-wide rule, and say what its
 /// clearance rules leave out; once per board.

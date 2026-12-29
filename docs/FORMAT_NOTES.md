@@ -794,6 +794,9 @@ copper on adjacent layers.
 - **Open:** the clearance rule's fields, the 0.0001 mil unit and the
   order of the implied zeros are from a reader's notes, not yet proven
   from a sample with such a rule and its own check results.
+- **Open:** what `IGNOREPADTOPADCLEARANCEINFOOTPRINT=TRUE` changes beyond
+  the key's presence (above) is not known; the importer says such a rule
+  and does not carry the setting.
 
 - Proven by the object-list export of `simple.PcbDoc`: its rules
   `SolderMaskExpansion` (`EXPANSION=4mil`, both scopes `All`, priority 1)
