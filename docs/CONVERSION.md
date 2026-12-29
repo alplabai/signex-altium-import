@@ -882,6 +882,15 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Loss counts split by object kind (#136).** The single-file `--json`
+  summary gave each message one count. An entry whose report items name
+  their object kind now also has `kinds`, the count split by kind
+  (`docs/APP_INTEGRATION.md`), so a corpus run can tell, for example, how
+  many "text style not carried" lines are on net labels and how many on
+  part texts. Board and library runs can carry `kinds` too, as some PCB
+  codes set a detail kind (for a dimension it is the dimension kind; for
+  a keepout flag or a multi-layer drop, the object). Messages and counts
+  are unchanged.
 - **Library pads' own mask and paste margins (#130).** A library pad's own
   solder mask or paste expansion was written as its margin and reported as
   kept in the library but not used on a board

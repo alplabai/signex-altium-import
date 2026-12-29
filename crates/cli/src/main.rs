@@ -621,10 +621,16 @@ fn print_summary(s: &Summary) {
 }
 
 fn summary_json(s: &Summary, error: Option<&str>) -> String {
-    let warnings: Vec<serde_json::Value> = s
-        .report
-        .entries()
-        .map(|(m, n)| serde_json::json!({ "message": m, "count": n }))
+    // A message whose items name their object kind also says how many of
+    // each (#136), so a corpus run can split a loss by kind.
+    let warnings: Vec<serde_json::Value> = (s.report.entries_by_kind().into_iter())
+        .map(|(m, n, kinds)| {
+            let mut line = serde_json::json!({ "message": m, "count": n });
+            if !kinds.is_empty() {
+                line["kinds"] = serde_json::json!(kinds);
+            }
+            line
+        })
         .collect();
     let track_ends = s.track_ends.map(|t| {
         serde_json::json!({
