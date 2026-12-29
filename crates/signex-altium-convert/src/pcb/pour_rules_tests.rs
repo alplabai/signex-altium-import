@@ -169,7 +169,7 @@ fn connect_rules_the_pour_cannot_hold_are_said() {
 
 /// #123 point 3: a board-wide outline clearance becomes the project's
 /// edge rule; a gap for pours alone (here 12 mil over 0 for all copper)
-/// is said and not written, as the edge rule covers all copper; a board
+/// writes no rule and is not said, as each pour keeps it (#128); a board
 /// imported alone says its rule has no project.
 #[test]
 fn the_outline_clearance_becomes_the_projects_edge_rule() {
@@ -189,11 +189,7 @@ fn the_outline_clearance_becomes_the_projects_edge_rule() {
     );
     let mut report = Report::default();
     assert_eq!(outline_rule_text(&board_with(&[&pours]), &mut report), None);
-    let lost = detail(&report, "pcb.edge_clearance_pours");
-    assert_eq!(
-        (lost["pours_mm"].as_f64(), lost["all_mm"].as_f64()),
-        (Some(0.3048), Some(0.0))
-    );
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
 
     let mut report = Report::default();
     report_outline_rule_without_project(&board_with(&[&all]), &mut report);
@@ -216,4 +212,35 @@ fn the_outline_clearance_becomes_the_projects_edge_rule() {
         detail(&report, "pcb.edge_clearance_scoped")["rules"],
         serde_json::json!(["Edge_GND"])
     );
+}
+
+/// #128: each pour keeps the board-wide outline clearance as its own: the
+/// value for pours when the rule has one (also above or below the value
+/// for all copper), else the rule's gap. No rule, a rule for some objects
+/// only, or a gap of 0 for both: the pour follows the board's edge rule.
+#[test]
+fn a_pour_keeps_the_outline_clearance_as_its_own() {
+    let rule = |extra: &str| {
+        format!(
+            "{OUTLINE}|NAME=BoardOutlineClearance|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|{extra}|"
+        )
+    };
+    let edge = |rules: &[&str]| applied(&board_with(rules), "GND").0.edge_clearance;
+    assert_eq!(edge(&[&rule("GAP=15mil")]), Some(0.381));
+    let pours = "OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:120000";
+    assert_eq!(edge(&[&rule(&format!("GAP=0mil|{pours}"))]), Some(0.3048));
+    assert_eq!(edge(&[&rule(&format!("GAP=20mil|{pours}"))]), Some(0.3048));
+    let none = "OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:0";
+    assert_eq!(edge(&[&rule(&format!("GAP=20mil|{none}"))]), Some(0.0));
+    assert_eq!(edge(&[&rule("GAP=0mil")]), None);
+    assert_eq!(edge(&[]), None);
+    let scoped = format!(
+        "{OUTLINE}|NAME=Edge_GND|PRIORITY=1|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION=All|GAP=20mil|"
+    );
+    assert_eq!(edge(&[&scoped]), None);
+    // The first whole-board rule by priority decides.
+    let low = format!(
+        "{OUTLINE}|NAME=Low|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=40mil|"
+    );
+    assert_eq!(edge(&[&low, &rule("GAP=15mil")]), Some(0.381));
 }

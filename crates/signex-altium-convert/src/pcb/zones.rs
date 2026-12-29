@@ -270,4 +270,56 @@ mod tests {
         assert!(!dead);
         assert!(near(area, 1.6129));
     }
+
+    /// #128: a board-wide outline clearance with a value for pours alone
+    /// (12 mil, over 20 mil for all copper) is each pour's own edge
+    /// clearance, written as `snxpcb/1.26` and read back; the board says
+    /// nothing about it.
+    #[test]
+    fn a_pour_keeps_its_own_edge_clearance_on_the_board() {
+        let mut doc = pours_board(&["|KIND=0|"]);
+        doc.rules.rules = vec![altium_format::pcb_rules::Rule {
+            number: 0,
+            params: altium_format::Params::parse(
+                b"|RULEKIND=BoardOutlineClearance|ENABLED=TRUE|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=20mil|OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:120000|",
+            ),
+        }];
+        let mut report = Report::default();
+        let board = crate::pcb::convert(&doc, &mut report).expect("converts");
+        let pours: Vec<&Zone> = (board.zones.iter())
+            .filter(|z| z.fill_type == POUR_FILL)
+            .collect();
+        assert_eq!(pours.len(), 1);
+        assert_eq!(pours[0].edge_clearance, Some(0.3048));
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        assert!(
+            codes.iter().all(|c| !c.starts_with("pcb.edge_clearance")),
+            "{codes:?}"
+        );
+
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let token = text.lines().next().and_then(|l| l.split('"').nth(1));
+        assert_eq!(token, Some("snxpcb/1.26"));
+        let back = signex_types::format::SnxPcb::parse(&text)
+            .expect("reads")
+            .board;
+        let back = back
+            .zones
+            .iter()
+            .find(|z| z.fill_type == POUR_FILL)
+            .unwrap();
+        assert_eq!(back.edge_clearance, Some(0.3048));
+    }
+
+    /// #128: with no outline clearance rule a pour sets none, so the board
+    /// keeps its format version.
+    #[test]
+    fn a_pour_without_an_outline_rule_sets_no_edge_clearance() {
+        let mut report = Report::default();
+        let board =
+            crate::pcb::convert(&pours_board(&["|KIND=0|"]), &mut report).expect("converts");
+        assert!(board.zones.iter().all(|z| z.edge_clearance.is_none()));
+    }
 }

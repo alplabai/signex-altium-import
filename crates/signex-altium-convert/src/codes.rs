@@ -128,7 +128,6 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pour_connect_scoped", A),
     ("pcb.pour_relief_spokes", A),
     ("pcb.pour_rule_unread", A),
-    ("pcb.edge_clearance_pours", D),
     ("pcb.edge_clearance_scoped", D),
     ("pcb.edge_clearance_no_project", D),
     ("pcb.region_too_few_points", D),

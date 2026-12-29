@@ -135,6 +135,8 @@ struct Notes {
 pub(crate) struct PourRules<'a> {
     clearance: Vec<&'a Rule>,
     connect: Vec<&'a Rule>,
+    /// The board-edge clearance every pour keeps, mm ([`pour_edge_mm`]).
+    edge: Option<f64>,
     notes: Notes,
 }
 
@@ -144,14 +146,19 @@ impl<'a> PourRules<'a> {
         Self {
             clearance: of_kind(rules, CLEARANCE),
             connect: of_kind(rules, POLYGON_CONNECT),
+            edge: pour_edge_mm(rules),
             notes: Notes::default(),
         }
     }
 
-    /// Set `zone`'s clearance and relief from the rules that cover it.
+    /// Set `zone`'s clearance, board-edge clearance and relief from the
+    /// rules that cover it.
     pub(crate) fn apply(&mut self, zone: &mut Zone) {
         if let Some(mm) = self.clearance_mm(&zone.net_name) {
             zone.clearance = mm;
+        }
+        if self.edge.is_some() {
+            zone.edge_clearance = self.edge;
         }
         self.connect(zone);
     }
@@ -334,9 +341,9 @@ pub(crate) const RULE_UNREAD: &str = "a pour rule's value does not read: the pou
 
 /// The board outline clearance as a line of the project's DRC rule text,
 /// from the first rule by priority that covers the whole board; `None`
-/// when no such rule sets a gap above 0. What the text cannot hold is
-/// reported: a gap for pours alone (the rule covers all copper), and
-/// rules for some objects only.
+/// when no such rule sets a gap above 0. Rules for some objects only are
+/// reported. A gap for pours alone is not the rule's: each pour keeps it
+/// as its own ([`pour_edge_mm`]).
 pub fn outline_rule_text(doc: &PcbDoc, report: &mut Report) -> Option<String> {
     let mut scoped = Vec::new();
     let mut text = None;
@@ -353,14 +360,6 @@ pub fn outline_rule_text(doc: &PcbDoc, report: &mut Report) -> Option<String> {
             );
             break;
         };
-        let pours = pair_mils(rule, POUR, OUTLINE_EDGE).unwrap_or(all);
-        if mm(pours) != mm(all) {
-            report.warn_detail(
-                "pcb.edge_clearance_pours",
-                EDGE_POURS,
-                serde_json::json!({ "rule": name(rule), "pours_mm": mm(pours), "all_mm": mm(all) }),
-            );
-        }
         if mm(all) > 0.0 {
             text = Some(format!(
                 "rule {OUTLINE_RULE_NAME} on edge require clearance >= {}mm",
@@ -386,13 +385,27 @@ fn length(mm: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-pub(crate) const EDGE_POURS: &str = "the board outline clearance the source sets for pours \
-     alone is not carried: the Signex rule covers all copper, so it takes the clearance for all \
-     copper";
+/// The board-edge clearance a pour keeps, mm (#128): from the first
+/// board outline clearance rule by priority that covers the whole board,
+/// its value for pours (`ClearanceObj_Poly-ClearanceObj_OutlineEdge`), else
+/// its own (`GAP`). `None` when no such rule reads, or both are 0: the pour
+/// then follows the board's edge rule, as before. Each pour keeps it as
+/// its own (`Zone::edge_clearance`), so a value for pours alone is carried,
+/// and a board imported alone keeps it too.
+fn pour_edge_mm(rules: &[Rule]) -> Option<f64> {
+    let rule = of_kind(rules, OUTLINE_CLEARANCE)
+        .into_iter()
+        .find(|r| is_all(&scope(r, 1)) && is_all(&scope(r, 2)))?;
+    let all = gap_mils(rule)?;
+    let pours = pair_mils(rule, POUR, OUTLINE_EDGE).unwrap_or(all);
+    (mm(pours) > 0.0 || mm(all) > 0.0).then_some(mm(pours))
+}
+
 pub(crate) const EDGE_SCOPED: &str = "a board outline clearance rule for some objects only is \
      not carried";
-pub(crate) const EDGE_NO_PROJECT: &str = "the board outline clearance is not carried: a board \
-     imported alone has no project to hold the rule; import the project to keep it";
+pub(crate) const EDGE_NO_PROJECT: &str = "the board outline clearance is not carried for tracks, \
+     pads and other copper: a board imported alone has no project to hold the rule (its pours keep \
+     theirs); import the project to keep it";
 
 /// For a board imported alone: [`outline_rule_text`]'s reports, and when
 /// it gives a rule, that no project holds it.

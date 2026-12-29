@@ -713,7 +713,7 @@ Read for each polygon pour from the board's enabled rules, highest priority (1) 
 
 - **Clearance** (`Clearance`, not `NETSCOPE=SameNet`): the first rule with the pour on one side and `All` on the other sets `Zone.clearance`. Its value against a pour is the `OBJECTCLEARANCES` entry for each copper kind paired with `ClearanceObj_Poly` (Arc, Track, SMDPad, THPad, Via, Fill, Region, Poly; 1/10000 mil), else its `GAP`. Where these differ the pour keeps the widest, reported (`pcb.pour_clearance_by_object`). A rule above it that covers the pour against some objects only (another net, a class, a layer) is not carried, reported (`pcb.pour_clearance_scoped`). With no deciding rule, or a value that does not read or is 0, the pour defers to the board's clearance (`pcb.pour_rule_unread` for the value).
 - **Connect** (`PolygonConnect`): the first rule with `All` on both sides. `CONNECTSTYLE=Direct` turns thermal relief off; `Relief` turns it on with `AIRGAPWIDTH` as the air gap and `RELIEFCONDUCTORWIDTH` as the spoke width. Signex draws 4 spokes along the pad's axes: other `RELIEFENTRIES` or `POLYGONRELIEFANGLE` are reported (`pcb.pour_relief_spokes`). Another style, or a value that does not read, keeps Signex's relief for that field (`pcb.pour_rule_unread`). A rule above it for some objects only is not carried (`pcb.pour_connect_scoped`), except `IsVia` with `Direct`: Signex joins vias directly already.
-- **Board outline** (`BoardOutlineClearance`): the first rule with `All` on both sides becomes the project's DRC rule `rule board_outline_clearance on edge require clearance >= <GAP>` (`rules.drc.dsl`), which Signex's pour fill also keeps from the outline. The Signex rule covers all copper, so a different value for pours alone (`ClearanceObj_Poly-ClearanceObj_OutlineEdge`) is not carried, reported (`pcb.edge_clearance_pours`); a `GAP` of 0 writes no rule. A rule for some objects only is reported (`pcb.edge_clearance_scoped`). A board imported alone has no project: its rule is reported, not written (`pcb.edge_clearance_no_project`).
+- **Board outline** (`BoardOutlineClearance`): the first rule with `All` on both sides becomes the project's DRC rule `rule board_outline_clearance on edge require clearance >= <GAP>` (`rules.drc.dsl`), and each pour keeps the rule's value for pours (`ClearanceObj_Poly-ClearanceObj_OutlineEdge`), else its `GAP`, as its own edge clearance (`Zone.edge_clearance`, signex #4389; #128), above or below the value for all copper, so Signex's fill and board check use it for that pour; a `GAP` of 0 writes no rule, and with both 0 the pour sets none and follows the board. A rule for some objects only is reported (`pcb.edge_clearance_scoped`) and sets no pour value. A board imported alone has no project: its pours keep their value, and the rule for tracks, pads and other copper is reported, not written (`pcb.edge_clearance_no_project`).
 - **Not read:** `PlaneConnect` and `PlaneClearance` (split planes keep their own handling), and the source's neck width.
 
 ## Output
@@ -882,6 +882,15 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **A pour's own board-edge clearance (#128).** The board outline
+  clearance rule's value for pours alone was not carried, and a board with
+  one said so (`pcb.edge_clearance_pours`, now gone); a board imported
+  alone lost the clearance on its pours too. Each pour now keeps the
+  whole-board rule's value for pours, else its gap, as its own edge
+  clearance (signex #4389), so Signex fills and checks it as the source
+  does. A board with such a pour is written as `snxpcb/1.26`, so builds
+  before that open it read-only; every board with a whole-board outline
+  clearance above 0 now has such pours.
 - **Library pads' own mask and paste margins (#130).** A library pad's own
   solder mask or paste expansion was written as its margin and reported as
   kept in the library but not used on a board
@@ -1688,9 +1697,8 @@ rule; a free pad names none.
 | `pcb.pour_connect_scoped` | approximated | Once per board: pour connect rules for some pads or vias only are not carried (detail `rules`) |
 | `pcb.pour_relief_spokes` | approximated | A relief connect rule with a spoke count other than 4 or an angle other than 90°: Signex draws 4 spokes along the pad's axes (detail `rule`, `entries`, `angle`) |
 | `pcb.pour_rule_unread` | approximated | A pour rule's value or style does not read: the pour keeps the board's clearance or Signex's relief for it (detail `rule`, `field`) |
-| `pcb.edge_clearance_pours` | dropped | The board outline clearance for pours alone differs from the one for all copper: the project's edge rule takes the one for all copper (detail `rule`, `pours_mm`, `all_mm`) |
 | `pcb.edge_clearance_scoped` | dropped | Board outline clearance rules for some objects only are not carried (detail `rules`) |
-| `pcb.edge_clearance_no_project` | dropped | A board imported alone: its board outline clearance rule has no project to hold it (detail `rule`, the rule text) |
+| `pcb.edge_clearance_no_project` | dropped | A board imported alone: its board outline clearance rule has no project to hold it, so tracks, pads and other copper lose it; its pours keep theirs (detail `rule`, the rule text) |
 | `pcb.region_too_few_points` | dropped | Region with fewer than 3 points not imported |
 | `pcb.footprint_region_split` | info | A footprint copper region whose outline crosses itself or folds back imported as simple polygons, the same copper, each decided on its own (#63; detail `layer`, `pieces`, `corners_dropped`) |
 | `pcb.footprint_region_dropped` | dropped | Region inside a placed footprint not imported: a cavity, a region on a plane or the multi-layer, copper whose outline does not come apart into simple loops or curls over its own area (#63), or its kind, outline or pad link is not confirmed (detail `layer`, `reason`) |
