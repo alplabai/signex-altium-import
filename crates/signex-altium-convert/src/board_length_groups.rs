@@ -70,14 +70,12 @@ pub(crate) fn length_groups(doc: &PcbDoc, report: &mut Report) -> Vec<LengthGrou
                 continue;
             }
         };
-        // A pair with a blank net name gives that side to no group.
-        for (pair, side) in blank {
+        // A pair side whose net is blank or not on the board is in no group.
+        for (pair, side, why) in blank {
             report.warn_detail(
                 "pcb.length_rule_pair_net_missing",
-                format!(
-                    "matched-length rule {base}: differential pair {pair} names no {side} net, so the group lacks it"
-                ),
-                serde_json::json!({ "rule": base, "pair": pair, "side": side }),
+                format!("matched-length rule {base}: differential pair {pair} {why}, so the group lacks it"),
+                serde_json::json!({ "rule": base, "pair": pair, "side": side, "why": why }),
             );
         }
         let skew = match rule.params.pcb_mils("TOLERANCE").filter(|t| t.is_finite()) {
@@ -257,15 +255,21 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
     let mut pairs = Vec::new();
     let mut missing = Vec::new();
     let mut blank = Vec::new();
+    // Pair names compare in any ASCII case too, as class names do.
     for name in names {
-        match doc.diff_pairs.pairs.iter().find(|p| p.name == name) {
+        match (doc.diff_pairs.pairs.iter()).find(|p| p.name.eq_ignore_ascii_case(name)) {
             Some(pair) => {
                 let mut nets = Vec::new();
                 for (net, side) in [(&pair.positive, "positive"), (&pair.negative, "negative")] {
                     if net.trim().is_empty() {
-                        blank.push((pair.name.clone(), side));
+                        blank.push((pair.name.clone(), side, format!("names no {side} net")));
+                    } else if !doc.nets.iter().any(|n| n == net) {
+                        let why = format!("names {side} net {net}, which the board does not have");
+                        blank.push((pair.name.clone(), side, why));
                     } else {
-                        nets.push(net.clone());
+                        // The board writes its nets with overlines turned
+                        // to Signex's form; members must name them so.
+                        nets.push(crate::overline::name(net));
                     }
                 }
                 pairs.push((pair.name.clone(), nets));
@@ -286,10 +290,11 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
 }
 
 /// The pairs a rule's pair class gives, each with its nets, and each
-/// (pair, side) whose net name is blank, which no group can hold.
+/// (pair, side, why) whose net is blank or not on the board, which no
+/// group can hold. Nets are named as the board writes them.
 struct RuleNets {
     pairs: Vec<(String, Vec<String>)>,
-    blank: Vec<(String, &'static str)>,
+    blank: Vec<(String, &'static str, String)>,
 }
 
 /// The class name of an `InDifferentialPairClass('<name>')` scope, the

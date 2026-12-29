@@ -50,6 +50,10 @@ fn board_with(rules: Vec<Rule>) -> PcbDoc {
     let mut doc = one_pad_board(Layer::TOP, 0.0);
     doc.rules.rules = rules;
     doc.diff_pairs.pairs = vec![pair("USB1_D"), pair("USB2_D"), pair("CP_D")];
+    // Each pair's nets are the board's.
+    for p in doc.diff_pairs.pairs.clone() {
+        doc.nets.extend([p.positive, p.negative]);
+    }
     doc.classes.classes = vec![
         pair_class("USB", &["USB1_D", "USB2_D"]),
         pair_class("CP", &["CP_D"]),
@@ -268,6 +272,7 @@ fn a_blank_or_repeated_pair_net_is_said_and_leaves_too_few_nets() {
         matched("SAME", "SAME", ""),
     ]);
     doc.diff_pairs.pairs.extend([half, same]);
+    doc.nets.extend(["H_P".to_string(), "S".to_string()]);
     doc.classes.classes.push(pair_class("HALF", &["HALF_D"]));
     doc.classes.classes.push(pair_class("SAME", &["SAME_D"]));
     let mut report = Report::default();
@@ -288,6 +293,39 @@ fn a_blank_or_repeated_pair_net_is_said_and_leaves_too_few_nets() {
             "its class has fewer than two distinct nets",
             "its class has fewer than two distinct nets"
         ]
+    );
+}
+
+/// #107 review: a pair net with an overline is a member under the name the
+/// board writes for it, so the group's skew is checked on that net; a pair
+/// net the board does not have is said and left out; pair names compare in
+/// any ASCII case.
+#[test]
+fn members_are_the_board_nets_a_pair_names() {
+    let rst = DiffPair {
+        name: "RST_D".into(),
+        positive: "RST\\".into(),
+        negative: "GONE".into(),
+    };
+    let mut doc = board_with(vec![matched("RST", "RST", "")]);
+    doc.diff_pairs.pairs.push(rst);
+    doc.nets.push("RST\\".into());
+    doc.classes
+        .classes
+        .push(pair_class("RST", &["rst_d", "CP_D"]));
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    let written = crate::overline::name("RST\\");
+    assert_ne!(written, "RST\\");
+    assert!(board.nets.iter().any(|n| n.name == written));
+    let group = &board.options.length_groups[0];
+    assert_eq!(group.members, [written.as_str(), "CP_D_P", "CP_D_N"]);
+    let missing = with_code(&report, "pcb.length_rule_pair_net_missing");
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].detail["side"], "negative");
+    assert_eq!(
+        missing[0].detail["why"],
+        "names negative net GONE, which the board does not have"
     );
 }
 
