@@ -33,6 +33,8 @@ pub(super) struct OpeningPads {
     /// Drawn with their own outline, though a custom mask shape replaces
     /// it in the source.
     shape_unheld: Vec<String>,
+    /// Not drawn: their outline has no area (a zero size).
+    no_area: Vec<String>,
 }
 
 impl OpeningPads {
@@ -68,6 +70,10 @@ impl OpeningPads {
         if world.len() > 1 && same_point(world[0], world[world.len() - 1]) {
             world.pop();
         }
+        if world.len() < 3 {
+            self.no_area.push(name);
+            return;
+        }
         let drawing = filled_poly(fp, layer, &world);
         fp.graphics.push(drawing);
         self.drawn.push(name);
@@ -75,6 +81,20 @@ impl OpeningPads {
 
     /// One line for the board, when it has opening pads.
     pub(super) fn report(self, report: &mut Report) {
+        if !self.no_area.is_empty() {
+            report.warn_detail(
+                "pcb.pad_opening_no_area",
+                format!(
+                    "{} pad(s) on a solder mask or paste layer with no copper have no area (a zero size): nothing is drawn: {}",
+                    self.no_area.len(),
+                    self.no_area.join(", ")
+                ),
+                serde_json::json!({
+                    "pads": self.no_area,
+                    "items": self.no_area.len(),
+                }),
+            );
+        }
         let count = self.drawn.len() + self.by_region.len();
         if count == 0 {
             return;

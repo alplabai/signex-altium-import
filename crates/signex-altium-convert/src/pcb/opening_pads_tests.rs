@@ -240,7 +240,17 @@ fn an_opening_pad_with_a_custom_mask_shape_draws_its_outline_and_says_so() {
     let fp = &board.footprints[0];
     assert!(fp.pads.is_empty());
     assert_eq!(fp.graphics.len(), 1);
-    assert_eq!(fp.graphics[0].points.len(), 4, "the pad's own rectangle");
+    // The pad's own 20 x 40 corners, which the 10 x 10 slot cannot match.
+    let g = &fp.graphics[0];
+    assert_eq!(g.points.len(), 4, "the pad's own rectangle");
+    for (local, source) in g.points.iter().zip(corners(0.0)) {
+        let drawn = crate::check::signex_world(fp, *local);
+        let want = world_of(&doc, source);
+        assert!(
+            (drawn.x - want.x).abs() < 1e-4 && (drawn.y - want.y).abs() < 1e-4,
+            "corner at {drawn:?}, pad corner at {want:?}"
+        );
+    }
     let line = |code: &str| {
         report
             .items()
@@ -286,6 +296,31 @@ fn a_free_opening_pad_stays_a_pad() {
     let pads = board.free.pads.len() + board.footprints.iter().map(|f| f.pads.len()).sum::<usize>();
     assert_eq!(pads, 1);
     assert!(board.footprints.iter().all(|f| f.graphics.is_empty()));
+    assert!(
+        !report
+            .items()
+            .iter()
+            .any(|i| i.code == "pcb.pad_opening_drawn")
+    );
+}
+
+/// An opening pad of zero size has no outline: nothing is drawn, and it is
+/// reported.
+#[test]
+fn a_zero_size_opening_pad_draws_nothing_and_says_so() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let pad = &mut doc.primitives.pads[0];
+    (pad.common.layer, pad.shape_top) = (Layer::TOP_SOLDER, APadShape::Rect);
+    (pad.size_top, pad.size_bottom) = (Pt::new(0.0, 0.0), Pt::new(0.0, 0.0));
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    let fp = &board.footprints[0];
+    assert!(fp.pads.is_empty());
+    assert!(fp.graphics.is_empty());
+    let line = (report.items().iter())
+        .find(|i| i.code == "pcb.pad_opening_no_area")
+        .expect("reported");
+    assert_eq!(line.detail["items"], 1);
     assert!(
         !report
             .items()
