@@ -119,6 +119,7 @@ pub(crate) fn zone(doc: &PcbDoc, net: Option<u16>, layer: String, outline: Vec<P
         .unwrap_or_default();
     Zone {
         min_island_area: 0.0,
+        neck_width: 0.0,
         remove_dead_islands: false,
         shelved: false,
         unfilled: false,

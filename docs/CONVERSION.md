@@ -184,12 +184,18 @@ once per library or sheet naming the symbols or parts
   each after the first of a run, a non-breaking space) so it reads as
   written. That escaping is the importer's choice. A tab is a space; a note
   with tabs is reported (`sch.note_tabs`), as tab stops are not kept. The
-  frame is filled in the paper's tone, or a border alone when the note's
-  fill is the paper's colour (the sheet's `AreaColor`, white when none is
-  stored: the importer's call). Every note is reported
-  (`sch.note_not_carried`): its author, its collapsed state, its own fill,
-  border and text colours, its folded corner and shadow, and its word-wrap
-  and clip switches have no place.
+  frame is a filled box, or a border alone when the note's fill is the
+  paper's colour (the sheet's `AreaColor`, white when none is stored: the
+  importer's call). A colour that is not the source's default is the
+  note's own (#109): a border or text colour other than black (also what
+  an absent colour reads as), and on a filled note a fill other than the
+  new-note pale yellow (`#FFFF96`). A filled note on the default fill is
+  filled with the theme's note fill, and a colour on its default follows
+  the theme, so a note on the default colours keeps the sheet's format
+  version. A non-blank author is the note's author. Every note is reported
+  (`sch.note_not_carried`) for what it still loses: its folded corner and
+  shadow always, its collapsed state when collapsed, and its word-wrap
+  switch when off, as Signex wraps a note's text in its box.
 - *Parameter set.* One directive per set at its foot: a set with
   `ClassName` becomes a Net Parameters directive with that net class, and a
   `DifferentialPairClassName` without a pair becomes its diff-pair class. A
@@ -891,6 +897,15 @@ requires parameters the part lacks, one `info` item lists them
   codes set a detail kind (for a dimension it is the dimension kind; for
   a keepout flag or a multi-layer drop, the object). Messages and counts
   are unchanged.
+- **Note colours and author (#109).** A note was drawn in the theme's
+  colours and lost its author. It now keeps each colour that is not the
+  source's default (black border and text, the new-note pale yellow fill;
+  a fill of the paper's colour stays a border-only note) and a non-blank
+  author, which makes the sheet use the format version that holds them; a
+  note on the default colours with no author changes nothing there. The
+  `sch.note_not_carried` line now names only what the note still loses
+  (folded corner and shadow; collapsed state and word-wrap off when they
+  apply) and its detail no longer lists the colours and author.
 - **Library pads' own mask and paste margins (#130).** A library pad's own
   solder mask or paste expansion was written as its margin and reported as
   kept in the library but not used on a board
@@ -1606,7 +1621,7 @@ rule; a free pad names none.
 | `sch.image_preview` | approximated | An image placed from its stored preview, at the preview's size: a metafile, or native bytes that do not read (#92; detail `file`) |
 | `sch.image_rotation_dropped` | approximated | A turned image placed unturned: a Signex image does not turn (#92; detail `file`, `orientation`, `rotation`) |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) whose owner keeps none, "parameter of a record of type N" (#78; detail `record`, `owner_record`) |
-| `sch.note_not_carried` | approximated | A note imported as a framed text note without its author, collapsed state, own colours, folded corner, shadow, or word-wrap and clip switches (#78; detail `author`, `collapsed`, `fill`, `border`, `text_color` as `#RRGGBB`, `word_wrap`, `clip`) |
+| `sch.note_not_carried` | approximated | A note imported as a framed text note without what it still loses: its folded corner and shadow, its collapsed state when collapsed, its word-wrap switch when off (#78, #109; detail `collapsed`, `word_wrap`, `clip`, `lost`) |
 | `sch.note_tabs` | approximated | A note's text has tabs, each imported as a space: tab stops are not kept (#78) |
 | `sch.directive_look_not_carried` | approximated | One look of a parameter set's flag that the source sets away from its default and Signex has no home for: direction, tiny style, colour or label, one line per look (#102; detail `look`, `value`, `position`, `became`: `net_parameters`, `diff_pair` or `blanket_class`). Was `sch.directive_not_carried`, one line per set |
 | `sch.directive_rule_dropped` | dropped | A `Rule` parameter of a parameter set not imported (#78; detail `name`, `text`) |

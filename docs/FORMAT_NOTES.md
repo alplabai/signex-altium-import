@@ -134,6 +134,10 @@ are BGR integers (`255` is red), black when absent.
 - `WordWrap`, `ClipToRect`, `Collapsed`: `T`/`F`, absent false.
 - `IsSolid`, `ShowBorder`, `LineWidth` are ignored: a note is always
   filled, bordered and drawn at the smallest width (M).
+- `Color` (border), `AreaColor` (fill) and `TextColor` (text) default to
+  black, also when absent (M; the corpus notes store no `Color` or
+  `TextColor`). A note made new in the source editor has the fill
+  9895935, `#FFFF96` (pale yellow), with black border and text (H).
 - `UniqueID` may be missing (H). `OwnerPartId=-1`, no `OwnerIndex`.
 
 **Parameter set (43).** A directive flag whose foot is `Location`. It owns
