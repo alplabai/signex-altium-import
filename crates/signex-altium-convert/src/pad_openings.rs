@@ -5,9 +5,23 @@
 
 use altium_format::pcb as apcb;
 use altium_format::sch::Pt;
+use signex_types::format::parse_pcb_layer;
+use signex_types::pcb::{Footprint, Pad, PcbBoard};
+use signex_types::pcb_layer::{BoardSide, CopperLayer, TechnicalLayer};
+use signex_types::pcb_pad_mask::MaskKind;
 
 use crate::report::Report;
 use crate::units::mm;
+
+/// Said for a pad that has no paste opening in the source but that Signex
+/// still opens paste on (#152); the reason goes in the detail
+/// (`PASTE_OPENED_WHY`).
+pub(crate) const PASTE_OPENED: &str =
+    "has no paste opening in the source, but Signex opens paste on it";
+
+/// Why Signex opens it: the detail `why` of `PASTE_OPENED`.
+pub(crate) const PASTE_OPENED_WHY: &str = "the pad lists no paste layer of its own, \
+     so it takes its type's openings, and its paste value leaves an opening there";
 
 /// The report codes one caller writes: library footprints or boards.
 pub(crate) struct OpeningCodes {
@@ -138,6 +152,28 @@ pub(crate) fn report_removed(
             );
         }
     }
+}
+
+/// Whether Signex opens paste on board pad `pad` of `fp`: on a face
+/// `Pad::opening_layers` names (the layers it lists, or its type's
+/// default when it lists none) where `pcb_geom::pad_openings_on` leaves a
+/// piece, the two steps the fabrication images read
+/// (`signex_drc::grown_openings`).
+pub(crate) fn signex_opens_paste(board: &PcbBoard, fp: &Footprint, pad: &Pad) -> bool {
+    let side = match parse_pcb_layer(&fp.layer).and_then(|l| l.side()) {
+        Some(BoardSide::Bottom) => BoardSide::Bottom,
+        _ => BoardSide::Top,
+    };
+    let faces = pad.opening_layers(side);
+    [
+        (TechnicalLayer::PasteTop, CopperLayer::Top),
+        (TechnicalLayer::PasteBottom, CopperLayer::Bottom),
+    ]
+    .into_iter()
+    .any(|(layer, copper)| {
+        faces.contains(&layer)
+            && !pcb_geom::pad_openings_on(board, pad, MaskKind::Paste, copper).is_empty()
+    })
 }
 
 /// The start of the line a library footprint writes for a pad left with

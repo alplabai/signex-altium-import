@@ -558,7 +558,8 @@ Reported and written:
 - each pad whose own expansion takes its paste or mask opening away
   (`footprint.pad_paste_removed`, `footprint.pad_mask_removed`, with the
   pad and the value), since the reading of the mode bytes is only partly
-  proven (`docs/FORMAT_NOTES.md`);
+  proven (`docs/FORMAT_NOTES.md`); the paste line is info (#152), as the
+  pad then lists no paste and opens none placed;
 - an unplated hole whose copper has corners reaching outside the hole,
   once per footprint (`footprint.unplated_corners_dropped`): the
   corners past the hole are not written;
@@ -971,6 +972,16 @@ requires parameters the part lacks, one `info` item lists them
   images read, and one Signex would still open is said under the new code
   `pcb.pad_mask_shape_opened`. A drilled pad's face the board opens
   (`pcb.pad_mask_shape_open`) stays a loss.
+
+- **A removed paste opening is info (#152).** A pad whose own paste
+  expansion, or the board's paste rule, takes its paste away
+  (`footprint.pad_paste_removed`, `pcb.pad_paste_removed`) was reported as
+  approximated. Since Signex keeps a pad's own paste value (signex #4295)
+  and the pad lists no paste layer, the converted pad opens no paste
+  either, as in the source, so these lines are info now; the merged line
+  per footprint is unchanged. A board pad that Signex would still open
+  paste on is said as a loss under the new code `pcb.pad_paste_opened`.
+  Exit statuses do not change: approximated items already exit 0.
 
 - **Parameter set flags keep their colour (#147).** A parameter set's flag
   colour other than the source's default red was reported
@@ -1868,7 +1879,7 @@ rule; a free pad names none.
 | `footprint.cutout` | info | A board cutout region written as a cutout (detail `region`) |
 | `footprint.keepout_flag_unexpected` | approximated | A library region or fill whose keepout flag byte has the keepout bit but is not exactly 2 is read as no keepout (#3; detail `kind`, `flags`); not said on the keep-out layer |
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
-| `footprint.pad_paste_removed` | approximated | Pads whose own paste expansion takes their paste opening away; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
+| `footprint.pad_paste_removed` | info | Pads whose own paste expansion takes their paste opening away; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`). The pad lists no paste layer, so placed it opens no paste, as in the source (#152; a pad with neither opening is refused) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away, once per pad with no face, a drilled one included; for a mask measured from the hole (#47), the disk of no size, with the file's value (detail `pad`, `expansion_mm`; `disk_mm`, `from_hole` then) |
 | `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them. Counted only when they reach outside the outline's box, an arc as its whole circle, the line width left out (#114, #137; detail `footprint`, `segments`, `outside_mm`: how far the furthest reaches past the outline's box, `search_stopped`: the search for further outlines ran out of its work budget, see `footprint.courtyard_open_bbox`) |
 | `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it. Reported only when it reaches outside the outline's box (#114, #137; detail `footprint`, `outline`, `corners`, `outside_mm`) |
@@ -1917,7 +1928,8 @@ rule; a free pad names none.
 | `pcb.free_region_pad_not_shaped` | approximated | A copper region in no component whose `PADINDEX` names a pad does not shape it, and is imported as board copper as before (detail `reason`, `padindex`; `pad`, `footprint`, and `fault` for an outline that cannot be a pad's, where the pad was found) |
 | `pcb.footprint_region_zone` | approximated | A copper region inside a placed footprint imported as board copper that does not move with the footprint, as a footprint copper drawing would take another net (detail `layer`, `reason`) |
 | `pcb.footprint_fill_zone` | approximated | A copper fill inside a placed footprint imported as board copper that does not move with the footprint, as a footprint copper drawing would take another net (detail `layer`, `reason`) |
-| `pcb.pad_paste_removed` | approximated | A board pad's own paste expansion, or the one it saved from the board's rules (`pcb.rule_cache_used`), takes its paste opening away, or the board's paste rule gives the pads it covers none (#43); the message says which (detail `pad`, `expansion_mm`; `from_rules: true` for a saved value; `from_paste_rule: true`, without `expansion_mm`, for the rule). The pads' own expansions are one item per placed footprint (#91; detail `pads`, `values_mm`, `footprint`, `items`) |
+| `pcb.pad_paste_opened` | approximated | A board pad with no paste opening in the source that Signex still opens paste on: it lists no opening, so it takes its type's mask and paste, and its paste value leaves an opening (#152; detail `pad`, `why`, and `footprint` as the other board pad lines name it, left out for a free pad) |
+| `pcb.pad_paste_removed` | info | Since #152 info: the pad lists no paste, or its own value closes the paste it takes, so Signex opens none either; where it would, `pcb.pad_paste_opened` says so. A board pad's own paste expansion, or the one it saved from the board's rules (`pcb.rule_cache_used`), takes its paste opening away, or the board's paste rule gives the pads it covers none (#43); the message says which (detail `pad`, `expansion_mm`; `from_rules: true` for a saved value; `from_paste_rule: true`, without `expansion_mm`, for the rule). The pads' own expansions are one item per placed footprint (#91; detail `pads`, `values_mm`, `footprint`, `items`) |
 | `pcb.pad_mask_removed` | approximated | A board pad's own mask expansion, or the one it saved from the board's rules (`pcb.rule_cache_used`), takes its mask opening away; on a drilled pad, once per face, judged on the imported pad's copper there (its per-layer size on that face, else its top size); the message says which value (detail `pad`, `expansion_mm`; `face` on a drilled pad; `from_rules: true` for a saved value). A tented face is reported as any other. For a mask measured from the hole (#47), a face whose disk is of no size and the imported pad's copper closes too, with the file's value of that face (`disk_mm`, `from_hole: true`); never a face a custom mask shape owns (#45). Replaces `pcb.pad_hole_mask_kept`; `pcb.pad_no_opening` is no longer written, since such a pad now opens nothing, as in the source. |
 | `pcb.pad_mode_unknown` | approximated | A board pad's paste or mask mode byte is above 2, which no file read so far shows; read as following the board's rule. Once per pad and mode (detail `pad`, `mode`: `paste` or `mask`, `byte`) |
 | `pcb.pad_mask_from_hole` | approximated | A pad whose solder mask is measured from its hole edge (a disk of the hole plus twice its expansion) cannot hold it: it has no hole, its hole is not round, or its copper is not a circle on both faces; its opening stays grown from its copper (detail `pad`, `why`, and `disk_mm` for the top face of a pad with a hole). Or a held pad's face, whose disk the one value opens to another size (its separate bottom value, or the copper it keeps there being of another size) (detail `pad`, `face`, `disk_mm`, `opened_mm`, `why`) |
