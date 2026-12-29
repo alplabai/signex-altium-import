@@ -46,7 +46,7 @@ mod geometry;
 mod layers;
 mod opening_pads;
 mod planes;
-mod pour_rules;
+pub(crate) mod pour_rules;
 mod region_openings;
 mod removed_rings;
 mod stackup;
@@ -187,6 +187,8 @@ fn convert_board(
     };
     let rules = mask_rule(doc, report);
     board.options.mask_expansion = rules.value();
+    // Matched-length rules as length groups; other rule kinds said (#107).
+    board.options.length_groups = crate::board_length_groups::length_groups(doc, report);
     report_modes(doc, report);
     // From here the pads carry the rule cache where narrower rules apply
     // or the rules do not read.

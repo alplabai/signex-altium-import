@@ -655,8 +655,52 @@ They have no form a board places today:
   octagon" above), with what the board cannot hold reported.
 - Hatched pours become solid.
 
+**Matched-length rules** (#107). Each `MatchedLengths` rule becomes a
+skew-only length-matching group of the board
+(`BoardOptions::length_groups`, signex #4365), named after the rule (a
+name an earlier group has takes a number, `pcb.length_rule_renamed`,
+info). Its first scope must be `InDifferentialPairClass('<class>')` (the
+function name in any case, the class name in any ASCII case) and its
+second `All`: the members are the positive then negative net of each
+differential pair the class lists (`DifferentialPairs6/Data`, every pair
+for the built-in all-pairs class), in the class's order. Its `TOLERANCE`
+becomes the group's skew: the longest and shortest routed member may be
+that far apart. A rule checks no target length, so the group has none
+(target and tolerance 0): only the skew is checked. A rule with
+`CHECKNETSINDIFFPAIR` `TRUE` and `CHECKDIFFPAIRVSDIFFPAIR` not `TRUE`
+matches the two nets of each pair against each other only, so it becomes
+one group per pair instead, named `<rule> <pair>`, each with the rule's
+skew. A net is in one group only: a later rule's net that an earlier
+group holds is left out (`pcb.length_rule_net_shared`). What the other
+flags ask for (`CHECKOTHERS`, `CHECKXSIGNALS`, and the two pair flags of a
+rule that gives one group) is not modelled: the groups check the skew
+over their nets, and each such flag that is `TRUE` is reported once per
+rule (`pcb.length_rule_flags`). A rule, or for groups per pair a pair, is not
+imported, with why (`pcb.length_rule_not_carried`), when it is not
+enabled or its `ENABLED` does not read; when its scopes are another form;
+when the board's classes or its differential pairs do not read (the
+pairs' fault named); when its class is not a pair class the board has,
+names a pair the board lacks, or has no net; when its tolerance does not
+read or is negative; or when fewer than two distinct nets are left (a
+skew needs two): because earlier groups hold the rest, or because its
+class (or, per pair, its pair) has fewer than two distinct nets (a pair
+whose two names are one net, or a blank net name). A pair whose positive or negative net name is
+blank, or names a net the board does not have, gives that side to no group and is said per pair
+(`pcb.length_rule_pair_net_missing`). Members are named as the board
+writes its nets, overlines in Signex's form (`RST\` as the board's net
+for it), so the skew check finds them. Pair names, like class names,
+compare in any ASCII case. A rule
+with no `NAME` is named `MatchedLengths<k>`, `k` its place among the
+matched-length rules; a group is named only once it is built. Rule kinds
+are counted in any case, as they are matched; a rule with no kind counts
+as `(none)`.
+
 **Not imported:** 3D bodies, dimensions of the kinds Signex does not hold (row "Dimension" above), board cutouts outside a footprint,
-design rules and classes other than the pour rules below. Recheck clearances in Signex before you send a board out.
+design rules other than the solder mask, paste and matched-length ones
+and the pour rules below (each kind reported once with its count,
+`pcb.rule_kind_not_imported`; a clearance rule is still reported, as only
+pours keep it), and classes. Recheck clearances in Signex before you
+send a board out.
 
 ### Removed pad and via rings
 
@@ -935,6 +979,19 @@ requires parameters the part lacks, one `info` item lists them
   outlines (`footprint.courtyard_second_outline`) follow the same rule: a
   body outline inside the courtyard box is no longer reported, one
   outside says how far. The drawings are the same.
+- **Design rules said (#107).** A board's design rules other than the
+  solder mask, paste and pour rules went unreported. Matched-length rules
+  now become skew-only length groups (one per pair for a rule that matches
+  within each pair), and every rule kind the importer does not
+  read in full is reported once with its count
+  (`pcb.rule_kind_not_imported`; a clearance rule too, as only pours keep
+  it), as is a matched-length rule that does not become a group
+  (`pcb.length_rule_not_carried`); both are *dropped*, since such a rule
+  does not arrive. A board with design rules therefore reports a dropped
+  item. The `library` command's exit status follows the worst item, but
+  it converts libraries, which hold no design rules; the single-file
+  command exits 0 whatever it reports, so the legacy `simple.PcbDoc` run
+  still exits 0, and its golden gains 28 rule-kind lines.
 - **Library pads' own mask and paste margins (#130).** A library pad's own
   solder mask or paste expansion was written as its margin and reported as
   kept in the library but not used on a board
@@ -1794,6 +1851,12 @@ rule; a free pad names none.
 | `pcb.mask_rule_tenting` | dropped | The board-wide solder mask rule tents the objects it covers. Pads that follow the rule take its tenting where it is the rule that covers them (#41; `pcb.rule_tenting_unused` where that is not known, `pcb.pad_tenting_lost` where a pad cannot hold it); other objects (vias, tracks) are not tented and keep their openings (detail `rule`) |
 | `pcb.mask_rule_unread` | dropped | The board-wide solder mask or paste rule has no value that reads or can be stored; the board's value for it is no expansion, and board pads in mode 1 take their saved values (`pcb.rule_cache_used`) (detail `rule`, `expansion`) |
 | `pcb.rules_unread` | dropped | The board's design rules do not read whole: the stream does not read, or ends in a record that does not; the rules not read are not imported, board pads in mode 1 take their saved mask and paste values (`pcb.rule_cache_used`), and the board still converts (detail `error`: the fault's text) |
+| `pcb.rule_kind_not_imported` | dropped | The board has design rules of a kind the importer does not read in full (all but the solder mask, paste, matched-length, polygon connect and board outline clearance kinds; a clearance rule is reported, as only pours keep it); once per kind, compared in any case, a rule with no kind as `(none)` (#107; detail `kind`, `count`) |
+| `pcb.length_rule_not_carried` | dropped | A matched-length rule that does not become a length group: not enabled or `ENABLED` unreadable, scopes of another form than a pair class and `All`, the board's classes or differential pairs unreadable, a class the board does not have, one naming a pair it lacks or one with no net, a tolerance that does not read or is negative, or fewer than two distinct nets left, once earlier groups' nets are taken out or because its class (per pair, its pair) has fewer than two (#107; detail `rule`, `why`; `rule` is `<rule> <pair>` for a pair) |
+| `pcb.length_rule_pair_net_missing` | approximated | A differential pair of a matched-length rule's class whose positive or negative net name is blank or names a net the board does not have: that side is in no group (#107; detail `rule`, `pair`, `side`, `why`) |
+| `pcb.length_rule_flags` | approximated | A matched-length rule with `CHECK*` flags set `TRUE` that its groups do not express (all but the two pair flags of a rule that gives one group per pair): the groups check the skew over their nets, and what those flags ask for is not modelled; once per rule (#107; detail `rule`, `flags`) |
+| `pcb.length_rule_net_shared` | approximated | A net of a matched-length rule that an earlier rule's group holds, left out of this group: a net is in one group only (#107; detail `group`, `net`) |
+| `pcb.length_rule_renamed` | info | A matched-length rule whose name an earlier group has: its group takes a number (#107; detail `rule`, `group`) |
 | `pcb.board_fill_outline` | dropped | A fill or plain region outside a footprint on a layer Signex draws as lines only (the board outline, its margin) is drawn as an outline (detail `layer`); on any other layer that is not copper it is a filled board drawing (#113) |
 | `pcb.overline_names_joined` | approximated | Two board net names written as one overlined name (`N\`, `N\\`), so Signex joins nets the source keeps apart (#30; detail `written`, `names`) |
 | `pcb.multilayer_fill_dropped` | dropped | A fill on the multi-layer not imported, rather than written as top copper alone (detail `in_footprint`) |

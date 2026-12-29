@@ -12,8 +12,8 @@ use crate::report::Report;
 use crate::units::mm;
 
 const CLEARANCE: &str = "Clearance";
-const POLYGON_CONNECT: &str = "PolygonConnect";
-const OUTLINE_CLEARANCE: &str = "BoardOutlineClearance";
+pub(crate) const POLYGON_CONNECT: &str = "PolygonConnect";
+pub(crate) const OUTLINE_CLEARANCE: &str = "BoardOutlineClearance";
 
 /// An object-pair clearance is written in 1/10000 mil.
 const PAIR_UNITS_PER_MIL: f64 = 10_000.0;

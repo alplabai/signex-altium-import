@@ -847,6 +847,24 @@ or pad class with a blank name is left out (`pcb.class_unnamed`); a
 stream that does not read
 leaves every class fact unknown (`pcb.classes_unread`). The signal and
 net-group class families live in other streams and are not read.
+`KIND=6` is a differential pair class (#107): its members are pair
+names; the built-in one (`SUPERCLASS=TRUE`, All Differential Pairs)
+holds every pair.
+
+**Differential pairs** (#107). `DifferentialPairs6/Data` holds the
+board's differential pairs, framed as `Classes6/Data` (`[u32 len][params]`
+records, a NUL at each record's end; its `Header` is 4 bytes): `NAME` is
+the pair's name, `POSITIVENETNAME` and `NEGATIVENETNAME` its two nets.
+Measured on a private board of ours: 51 records consume the stream
+exactly. Our sample has the storage but no pair. A stream that does not
+read leaves every pair unknown.
+
+**Matched-length rules** (#107). `RULEKIND=MatchedLengths`. On the board
+measured, every rule is enabled, `SCOPE1EXPRESSION` is
+`InDifferentialPairClass('<class>')` and `SCOPE2EXPRESSION` is `All`;
+`TOLERANCE` is a length (`<n>mil`); `CHECKDIFFPAIRVSDIFFPAIR`,
+`CHECKNETSINDIFFPAIR`, `CHECKOTHERS` and `CHECKXSIGNALS` are `TRUE` or
+`FALSE`, their meaning not known from our files.
 
 `InNetClass(x)`, `InComponentClass(x)` and `InPadClass(x)` take one
 quoted name, compared ASCII-folded and exact (no wildcards); a class
