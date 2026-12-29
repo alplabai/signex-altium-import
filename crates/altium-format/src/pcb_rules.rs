@@ -12,6 +12,9 @@ pub const SOLDER_MASK_EXPANSION: &str = "SolderMaskExpansion";
 /// `RULEKIND` of the paste expansion rule.
 pub const PASTE_MASK_EXPANSION: &str = "PasteMaskExpansion";
 
+/// `RULEKIND` of the matched-length rule (#107).
+pub const MATCHED_LENGTHS: &str = "MatchedLengths";
+
 /// One design rule as stored.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rule {

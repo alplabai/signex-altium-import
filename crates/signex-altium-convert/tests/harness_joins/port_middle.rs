@@ -22,7 +22,7 @@ fn a_port_is_placed_at_its_end_on_the_line() {
 
 /// #31: the port's far end is 0.3 mil off the middle of a harness line
 /// from the connector. It is moved onto the line, so the port joins the
-/// harness (its signal is named) and its label lies on the line.
+/// harness and its label lies on the line.
 #[test]
 fn a_far_end_just_off_a_lines_middle_joins_the_harness() {
     let port = "|RECORD=18|Name=P|HarnessType=BUS|Location.X=120|Location.Y=500|Width=50|";
@@ -33,7 +33,6 @@ fn a_far_end_just_off_a_lines_middle_joins_the_harness() {
     let out = sheet(&d, &flat());
     let port = out.labels.iter().find(|l| l.text == "P").unwrap();
     assert_eq!(port.position.um_key(), at(1700.3, 5000.0).um_key());
-    assert!(out.labels.iter().any(|l| l.text == "P.A"));
 }
 
 #[test]
@@ -42,7 +41,6 @@ fn a_port_is_placed_at_its_end_on_an_entry() {
     let out = sheet(&doc(&[PORT, port], &with_connector(&[])), &flat());
     let port = out.labels.iter().find(|l| l.text == "N").unwrap();
     assert_eq!(port.position.um_key(), entry(&out, "A").um_key());
-    assert!(out.labels.iter().any(|l| l.text == "P.A"));
 }
 
 #[test]

@@ -46,7 +46,7 @@ mod geometry;
 mod layers;
 mod opening_pads;
 mod planes;
-mod pour_rules;
+pub(crate) mod pour_rules;
 mod region_openings;
 mod removed_rings;
 mod stackup;
@@ -64,9 +64,11 @@ use geometry::{arc_points, outline};
 pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pairs};
 use planes::{cut_planes, plane_pours};
 use pour_rules::PourRules;
-pub use pour_rules::{outline_rule_text, report_outline_rule_without_project};
+pub use pour_rules::{
+    follow_project_edge_rule, outline_rule_text, report_outline_rule_without_project,
+};
 pub(crate) use zones::zone;
-use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
+use zones::{pour, report_dead_copper_touch};
 
 /// The footprint id of the holder a free pad (one in no component) gets.
 pub(crate) const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
@@ -185,6 +187,8 @@ fn convert_board(
     };
     let rules = mask_rule(doc, report);
     board.options.mask_expansion = rules.value();
+    // Matched-length rules as length groups; other rule kinds said (#107).
+    board.options.length_groups = crate::board_length_groups::length_groups(doc, report);
     report_modes(doc, report);
     // From here the pads carry the rule cache where narrower rules apply
     // or the rules do not read.
@@ -489,7 +493,6 @@ fn convert_board(
         .max()
         .unwrap_or(0)
         .max(0);
-    let mut necks = 0;
     let mut pour_rules = PourRules::read(doc);
     for poly in &doc.polygons {
         let pts: Vec<Point> = outline(&poly.vertices)
@@ -506,14 +509,12 @@ fn convert_board(
                 "hatched polygon pour imported as a solid pour",
             );
         }
-        necks += usize::from(removes_necks(poly));
         let mut zone = pour(doc, poly, last_pour, names.of(poly.layer), pts, report);
         pour_rules.apply(&mut zone);
         board.zones.push(zone);
     }
     pour_rules.report(report);
-    report_island_measure(&board.zones, report);
-    report_neck_removal(necks, report);
+    report_dead_copper_touch(&board.zones, report);
     let planes = plane_pours(doc, &names, &board.outline, &split_planes, report);
     // The plane pours themselves, for their voids: a polygon pour on a
     // plane layer comes first in the zones but is not the plane.

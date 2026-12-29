@@ -102,14 +102,17 @@ fn a_junction_on_a_crossing_joins_the_entry_too() {
     let (out, report) = run(&doc(&main, &with_connector(&[])), &flat());
     let nets = Nets::of(&[&out]);
     assert!(nets.joined((0, entry(&out, "A")), (0, at(1000.0, 5200.0))));
-    assert_eq!(codes(&report), ["sch.harness_port_labels"]);
+    // #119: nothing is added for the port's signals on a flat design.
+    assert!(codes(&report).is_empty(), "{report}");
 }
 
+/// #119: a net label on a wire through an entry stays a net label; it used
+/// to become the signal's global label on a flat design.
 #[test]
-fn a_name_on_a_wire_through_an_entry_is_reused() {
+fn a_name_on_a_wire_through_an_entry_stays_a_net_label() {
     let label = "|RECORD=25|Location.X=80|Location.Y=495|Text=P.A|";
     let out = sheet(&doc(&[PORT, THROUGH, label], &with_connector(&[])), &flat());
     let named: Vec<_> = out.labels.iter().filter(|l| l.text == "P.A").collect();
     assert_eq!(named.len(), 1);
-    assert_eq!(named[0].label_type, LabelType::Global);
+    assert_eq!(named[0].label_type, LabelType::Net);
 }

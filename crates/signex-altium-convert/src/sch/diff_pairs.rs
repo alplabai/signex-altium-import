@@ -97,6 +97,9 @@ fn pair(position: Point, class: Option<String>) -> SchDirective {
         position,
         class,
         display: Default::default(),
+        // The theme's directive colour, as before; the source colour is
+        // #4405's.
+        color: None,
     }
 }
 
