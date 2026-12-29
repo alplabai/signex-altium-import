@@ -141,8 +141,9 @@ impl Courtyard {
         let mut work = super::MAX_WORK;
         match self.take_loop(&all, &mut work) {
             Some((points, rest)) => {
+                let outline_box = extent_of(points.iter().copied());
                 fp.courtyard = Polygon::new(points);
-                self.keep_as_drawings(&rest, &mut work, fp, names, report);
+                self.keep_as_drawings(&rest, outline_box, &mut work, fp, names, report);
             }
             None => self.open_bounding_box(fp, report),
         }
@@ -202,10 +203,13 @@ impl Courtyard {
 
     /// Keep the lines `rest` (not in the outline) as drawings on their
     /// courtyard layers, and say what they were: each further closed
-    /// outline, and the loose lines.
+    /// outline, and the loose lines that reach outside `outline_box` (the
+    /// outline's box). A loose line inside it, such as a centre cross,
+    /// leaves the board's courtyard box as it is and is not said (#137).
     fn keep_as_drawings(
         &self,
         rest: &[usize],
+        outline_box: Extent,
         work: &mut u128,
         fp: &mut Footprint,
         names: &LayerNames,
@@ -224,8 +228,30 @@ impl Courtyard {
         let lines = units
             .iter()
             .filter(|&&unit| self.is_loose(unit, &loose))
+            .filter(|&&unit| !self.reach(unit).within(&outline_box))
             .count();
         report_kept(&fp.name, &corners, lines, stopped, report);
+    }
+
+    /// The box a unit adds to the board's courtyard box, as Signex takes it
+    /// (pcb-geom `courtyard_outline`): its points, an arc or circle as its
+    /// centre and radius (the whole circle), the line width left out.
+    fn reach(&self, unit: Unit) -> Extent {
+        match unit {
+            Unit::Line(i) => extent_of([self.segs[i].0, self.segs[i].1]),
+            Unit::Whole(k) => match &self.wholes[k].kind {
+                FpGraphicKind::Circle { center, radius }
+                | FpGraphicKind::Arc { center, radius, .. } => {
+                    let [x, y] = *center;
+                    let r = radius.abs();
+                    extent_of([[x - r, y - r], [x + r, y + r]])
+                }
+                _ => extent_of(
+                    self.lines_of(k)
+                        .flat_map(|j| [self.segs[j].0, self.segs[j].1]),
+                ),
+            },
+        }
     }
 
     /// The closed loops among the lines `drawn`, taken until none closes:
@@ -466,6 +492,32 @@ fn bounding_box(segs: &[Seg]) -> Vec<[f64; 2]> {
         (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
     }
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
+/// An axis-aligned box, footprint mm: `[x0, y0, x1, y1]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Extent([f64; 4]);
+
+/// How far, in mm, a box may pass another and still count as inside it:
+/// below the nanometre Signex stores.
+const EXTENT_TOLERANCE_MM: f64 = 1e-7;
+
+impl Extent {
+    /// Whether this box lies inside `outer`.
+    fn within(&self, outer: &Extent) -> bool {
+        let ([x0, y0, x1, y1], [ox0, oy0, ox1, oy1]) = (self.0, outer.0);
+        let t = EXTENT_TOLERANCE_MM;
+        x0 >= ox0 - t && y0 >= oy0 - t && x1 <= ox1 + t && y1 <= oy1 + t
+    }
+}
+
+/// The box of `points`.
+fn extent_of(points: impl IntoIterator<Item = [f64; 2]>) -> Extent {
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for [x, y] in points {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    Extent([x0, y0, x1, y1])
 }
 
 #[cfg(test)]

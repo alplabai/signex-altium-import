@@ -1374,9 +1374,10 @@ fn a_second_courtyard_outline_and_a_cross_are_drawn_on_their_own_layers() {
     assert_eq!(second[0].detail["footprint"], "Four pads");
     assert_eq!(second[0].detail["outline"], 2);
     assert_eq!(second[0].detail["corners"], 4);
+    // The cross lies inside the outline's box, so the board's courtyard
+    // box is unchanged and it is not reported (#137); it is still drawn.
     let loose = items_of(&report, "footprint.courtyard_lines_drawn");
-    assert_eq!(loose.len(), 1, "{:?}", codes(&report));
-    assert_eq!(loose[0].detail["segments"], 2);
+    assert!(loose.is_empty(), "{loose:?}");
     // The second rectangle stays on the top layer at its own width (6 mil).
     let top = drawn_on(&fp, "TopCourtyard");
     assert_eq!(top.len(), 4);
@@ -1390,6 +1391,54 @@ fn a_second_courtyard_outline_and_a_cross_are_drawn_on_their_own_layers() {
     for g in &bottom {
         assert!((g.stroke_width - 0.1016).abs() < 1e-6, "{g:?}");
     }
+}
+
+/// #137: only loose courtyard lines that reach outside the outline's box
+/// are reported, as only they grow the board's courtyard box: a line
+/// ending on the outline's edge does not, one passing it by a mil does.
+#[test]
+fn only_courtyard_lines_reaching_outside_the_outline_are_reported() {
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives
+            .tracks
+            .push(track(top, (0.0, 0.0), (1000.0, 500.0), 5.0));
+        f.primitives
+            .tracks
+            .push(track(top, (0.0, 0.0), (500.0, 1001.0), 5.0));
+    });
+    assert_eq!(fp.courtyard.points.len(), 4);
+    assert_eq!(drawn_on(&fp, "TopCourtyard").len(), 2);
+    let loose = items_of(&report, "footprint.courtyard_lines_drawn");
+    assert_eq!(loose.len(), 1, "{:?}", codes(&report));
+    assert_eq!(loose[0].detail["segments"], 1);
+}
+
+/// #137: an arc counts as its whole circle, as Signex boxes a courtyard
+/// arc by its centre and radius: a quarter arc inside the outline whose
+/// circle passes it is reported.
+#[test]
+fn a_courtyard_arc_counts_as_its_whole_circle() {
+    let (_, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives.arcs.push(apcb::Arc {
+            common: Common {
+                layer: top,
+                ..Default::default()
+            },
+            center: Pt::new(900.0, 0.0),
+            radius: 200.0,
+            start: 90.0,
+            end: 180.0,
+            width: 5.0,
+        });
+    });
+    let loose = items_of(&report, "footprint.courtyard_lines_drawn");
+    assert_eq!(loose.len(), 1, "{:?}", codes(&report));
 }
 
 #[test]
