@@ -883,6 +883,12 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Loss counts split by object kind (#136).** The single-file `--json`
+  summary gave each message one count. An entry whose report items name
+  their object kind now also has `kinds`, the count split by kind
+  (`docs/APP_INTEGRATION.md`), so a corpus run can tell, for example, how
+  many "text style not carried" lines are on net labels and how many on
+  part texts. Messages and counts are unchanged.
 - **Pads on a solder mask or paste layer.** A pad of a placed footprint
   with no hole on a solder mask or paste layer became a pad with no copper
   layer that also listed the top paste and top solder mask: the board
