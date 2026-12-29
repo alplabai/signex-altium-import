@@ -67,8 +67,10 @@ pub(crate) fn pad_layer_sizes(
 /// hole. The inner sizes and shapes it holds, on a board with inner
 /// copper, are `pcb.pad_layer_size_dropped`'s (`report_inner_unknown`),
 /// not said twice. Layout: `docs/FORMAT_NOTES.md`, "The pad
-/// size-and-shape block". Every board pad passes here, so a face whose
-/// shape code is an arc is reported here first (`pad_arc`, #54).
+/// size-and-shape block". Every board pad passes here, the ones built as
+/// pads (`convert_pad`) and the ones carried as drawings
+/// (`pcb::opening_pads`), so a face whose shape code is an arc is reported
+/// here first (`pad_arc`, #54).
 pub(crate) fn report_block_unread(pad: &apcb::Pad, report: &mut Report) {
     crate::pad_arc::report_arc(pad, "pcb.pad_shape_arc", report);
     if !pad.size_and_shape_unread {

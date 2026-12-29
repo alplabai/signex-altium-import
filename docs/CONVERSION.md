@@ -684,7 +684,7 @@ The source can take the ring off a via or a through-hole pad on copper layers wh
 
 ### Pads on a solder mask or paste layer
 
-A pad of a placed footprint with no hole whose layer is a solder mask or paste layer opens that layer only: it has no copper, and no opening on any other layer. A Signex pad always has copper, so such a pad is carried as a filled drawing of its footprint on its layer, with the pad's outline at its own size (a rectangle or an octagon exactly, a round or rounded shape as 32 points a quarter turn). The footprint keeps no pad for it. Once per board a line names these pads (`pcb.pad_opening_drawn`, info). A free pad of this kind is converted as before, as a pad.
+A pad of a placed footprint with no hole whose layer is a solder mask or paste layer opens that layer only: it has no copper, and no opening on any other layer. A Signex pad always has copper, so such a pad is carried as a filled drawing of its footprint on its layer, with the pad's outline at its own size (a rectangle or an octagon exactly; a round or rounded shape as the polygon that holds its curve, the one pad contacts are judged on). The footprint keeps no pad for it. A paste or solder mask region linked to the pad on its layer draws the opening instead, so the pad's own outline is not drawn too. A custom mask shape of the pad is not carried: its own outline is drawn. Its per-layer block is checked as any board pad's (`pcb.pad_shape_arc` and the unread-block report). Once per board a line names these pads (`pcb.pad_opening_drawn`, info). A free pad of this kind is converted as before, as a pad.
 
 ### Board text fonts
 
@@ -1751,7 +1751,7 @@ rule; a free pad names none.
 | `pcb.plane_not_poured` | dropped | An internal plane of a refused stack: no stack holds it, so it is not poured and its copper is missing; once per plane (detail `layer`) |
 | `pcb.via_span_provisional` | approximated | Vias with an end on a placeholder byte (31, 54) take the one drill pair that fits, whose span differs from their bytes; once per pair (detail `pair`, `low`, `high`, `count`) |
 | `pcb.via_span_ambiguous` | approximated | Vias with an end on a placeholder byte fit two or more drill pairs, so their span is not known; they keep their bytes; once per set of pairs (detail `pairs`, `from`, `to`, `count`) |
-| `pcb.pad_opening_drawn` | info | Once per board: pads of placed footprints on a solder mask or paste layer with no hole, carried as filled drawings of their footprint on that layer (detail `pads`, `items`) |
+| `pcb.pad_opening_drawn` | info | Once per board: pads of placed footprints on a solder mask or paste layer with no hole, carried as filled drawings of their footprint on that layer (detail `pads` drawn with their own outline, `by_region` left to their linked region, `shape_unheld` whose custom mask shape is not carried, `items`) |
 | `pcb.removed_rings` | info | Once per board: the via and pad rings removed in the source that are removed in Signex too (detail `vias`, `via_rings`, `pads`, `pad_rings`) |
 | `pcb.removed_ring_off_stack` | dropped | Removed rings on a layer the board's copper stack lacks, outside a via's layers, or on a surface or unplated pad, not carried; once per board (detail `rings`) |
 | `pcb.removed_ring_outer_pad` | approximated | Pads with a top or bottom ring removed in the source keep it, as a Signex pad keeps its outer rings; their inner rings are carried; once per board (detail `pads`) |

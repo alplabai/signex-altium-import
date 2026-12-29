@@ -1,5 +1,6 @@
 use altium_format::pcb::{Layer, PadShape as APadShape};
 use altium_format::sch::Pt;
+use signex_types::pcb::Point;
 
 use super::super::convert;
 use super::super::tests::{one_pad_board, world_of};
@@ -76,25 +77,169 @@ fn an_opening_pad_is_a_filled_drawing_on_its_layer() {
     }
 }
 
-/// A round opening pad is drawn as a circle of points at its radius, and
-/// a pad on copper is still a pad.
-#[test]
-fn a_round_opening_pad_is_a_circle_and_copper_pads_stay_pads() {
+/// The top-side test board with its pad on `layer` as `shape`, `size`
+/// mils, unturned; converted, with the drawing's points on the board.
+fn drawn(layer: Layer, shape: APadShape, size: Pt) -> (Vec<Point>, Report) {
     let mut doc = one_pad_board(Layer::TOP, 0.0);
     let pad = &mut doc.primitives.pads[0];
-    (pad.common.layer, pad.shape_top) = (Layer::TOP_PASTE, APadShape::Round);
-    pad.size_top = Pt::new(40.0, 40.0);
-    let board = convert(&doc, &mut Report::default()).expect("converts");
+    (pad.common.layer, pad.shape_top, pad.size_top) = (layer, shape, size);
+    pad.corner_radius_pct = 50;
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
     let fp = &board.footprints[0];
-    let g = &fp.graphics[0];
-    assert!(g.points.len() > 64, "{}", g.points.len());
-    let centre = world_of(&doc, Pt::new(1100.0, 2050.0));
-    for local in &g.points {
-        let p = crate::check::signex_world(fp, *local);
-        let r = ((p.x - centre.x).powi(2) + (p.y - centre.y).powi(2)).sqrt();
-        assert!((r - 0.508).abs() < 1e-4, "point {p:?} at {r} mm");
-    }
+    assert!(fp.pads.is_empty());
+    assert_eq!(fp.graphics.len(), 1);
+    let points = fp.graphics[0]
+        .points
+        .iter()
+        .map(|p| crate::check::signex_world(fp, *p))
+        .collect();
+    (points, report)
+}
 
+/// Distance (mm) from `p` to the segment `a`-`b`.
+fn to_segment(p: Point, a: Point, b: Point) -> f64 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let t =
+        (((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+    ((p.x - a.x - t * dx).powi(2) + (p.y - a.y - t * dy).powi(2)).sqrt()
+}
+
+/// A round opening pad is a circle, a round one longer than wide a slot:
+/// every point lies on the curve or just outside it (the outline holds
+/// the curve, `area_geom::pad_outline`).
+#[test]
+fn round_opening_pads_are_a_circle_and_a_slot() {
+    let doc = one_pad_board(Layer::TOP, 0.0);
+    let centre = world_of(&doc, Pt::new(1100.0, 2050.0));
+    let (points, _) = drawn(Layer::TOP_PASTE, APadShape::Round, Pt::new(40.0, 40.0));
+    for p in &points {
+        let r = to_segment(*p, centre, centre);
+        assert!((0.508 - 1e-6..0.511).contains(&r), "point {p:?} at {r} mm");
+    }
+    // 40 x 20 mil: a slot of radius 10 mil about a 20 mil long axis.
+    let (points, _) = drawn(Layer::TOP_SOLDER, APadShape::Round, Pt::new(40.0, 20.0));
+    let (a, b) = (
+        world_of(&doc, Pt::new(1090.0, 2050.0)),
+        world_of(&doc, Pt::new(1110.0, 2050.0)),
+    );
+    for p in &points {
+        let r = to_segment(*p, a, b);
+        assert!((0.254 - 1e-6..0.256).contains(&r), "point {p:?} at {r} mm");
+    }
+}
+
+/// A rounded-rectangle opening pad keeps its box, corners rounded; an
+/// octagonal one has the eight corners every octagon pad has.
+#[test]
+fn rounded_and_octagonal_opening_pads_keep_their_shape() {
+    let (points, _) = drawn(
+        Layer::TOP_SOLDER,
+        APadShape::RoundedRect,
+        Pt::new(40.0, 20.0),
+    );
+    assert!(points.len() > 8);
+    let xs = points.iter().map(|p| p.x);
+    let ys = points.iter().map(|p| p.y);
+    let w = xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min);
+    let h = ys.clone().fold(f64::MIN, f64::max) - ys.fold(f64::MAX, f64::min);
+    // 1.016 x 0.508 mm, a corner of half the short half side (0.127 mm).
+    assert!(
+        (1.016..1.018).contains(&w) && (0.508..0.510).contains(&h),
+        "{w} x {h}"
+    );
+    let doc = one_pad_board(Layer::TOP, 0.0);
+    let corner = world_of(&doc, Pt::new(1080.0, 2040.0));
+    let nearest = points
+        .iter()
+        .map(|p| to_segment(*p, corner, corner))
+        .fold(f64::MAX, f64::min);
+    assert!(nearest > 0.03, "the corner is rounded off: {nearest} mm");
+
+    let (points, _) = drawn(Layer::TOP_PASTE, APadShape::Octagonal, Pt::new(40.0, 20.0));
+    let want: Vec<Point> = crate::octagon::octagon_corners(20.0, 10.0)
+        .iter()
+        .map(|&(x, y)| world_of(&doc, Pt::new(1100.0 + x, 2050.0 + y)))
+        .collect();
+    assert_eq!(points.len(), 8);
+    for (p, w) in points.iter().zip(&want) {
+        assert!(to_segment(*p, *w, *w) < 1e-4, "{p:?} against {w:?}");
+    }
+}
+
+/// A region linked to the pad on its layer draws its opening: no drawing of
+/// the pad's own outline is added, and the line says so.
+#[test]
+fn a_linked_region_draws_an_opening_pad_in_its_place() {
+    let mut doc = one_pad_board(Layer::BOTTOM, 0.0);
+    let pad = &mut doc.primitives.pads[0];
+    (pad.common.layer, pad.shape_top, pad.record) = (Layer::BOTTOM_SOLDER, APadShape::Rect, 1);
+    let around = [
+        (1080.0, 2020.0),
+        (1120.0, 2020.0),
+        (1120.0, 2080.0),
+        (1080.0, 2080.0),
+    ]
+    .iter()
+    .map(|&(x, y)| Pt::new(x, y))
+    .collect();
+    doc.primitives
+        .regions
+        .push(super::super::tests::linked_region(
+            Layer::BOTTOM_SOLDER,
+            around,
+        ));
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    let fp = &board.footprints[0];
+    assert!(fp.pads.is_empty());
+    assert_eq!(fp.graphics.len(), 1, "the region's drawing only");
+    assert_eq!(fp.graphics[0].points.len(), 4);
+    let line = report
+        .items()
+        .iter()
+        .find(|i| i.code == "pcb.pad_opening_drawn")
+        .expect("reported");
+    assert_eq!(line.detail["pads"], serde_json::json!([]));
+    assert_eq!(line.detail["by_region"].as_array().map(Vec::len), Some(1));
+    assert!(line.message.contains("drawn by the region linked to them"));
+}
+
+/// An opening pad's per-layer block is still checked: an arc shape code on
+/// its face is reported as on any board pad.
+#[test]
+fn an_opening_pad_with_an_arc_face_is_still_reported() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let pad = &mut doc.primitives.pads[0];
+    (pad.common.layer, pad.shape_codes) = (Layer::TOP_SOLDER, [5, 1, 1]);
+    let mut report = Report::default();
+    convert(&doc, &mut report).expect("converts");
+    assert!(report.items().iter().any(|i| i.code == "pcb.pad_shape_arc"));
+}
+
+/// A free pad on a solder mask layer is converted as before, as a pad: no
+/// drawing, no line.
+#[test]
+fn a_free_opening_pad_stays_a_pad() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let pad = &mut doc.primitives.pads[0];
+    (pad.common.layer, pad.common.component) = (Layer::BOTTOM_SOLDER, None);
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    let pads = board.free.pads.len() + board.footprints.iter().map(|f| f.pads.len()).sum::<usize>();
+    assert_eq!(pads, 1);
+    assert!(board.footprints.iter().all(|f| f.graphics.is_empty()));
+    assert!(
+        !report
+            .items()
+            .iter()
+            .any(|i| i.code == "pcb.pad_opening_drawn")
+    );
+}
+
+/// A pad on copper is still a pad.
+#[test]
+fn copper_pads_stay_pads() {
     let mut report = Report::default();
     let board = convert(&one_pad_board(Layer::TOP, 0.0), &mut report).expect("converts");
     assert_eq!(board.footprints[0].pads.len(), 1);

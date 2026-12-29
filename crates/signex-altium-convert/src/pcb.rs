@@ -217,17 +217,16 @@ fn convert_board(
         // Openings regions and custom mask shapes draw (#45).
         drawn: drawn_openings(doc, report),
     };
-    let mut drawn_pads: Vec<String> = Vec::new();
+    let mut opening = opening_pads::OpeningPads::default();
     for (i, pad) in p.pads.iter().enumerate() {
         let net = pad_net(doc, pad.common.net);
         match owner(pad.common.component) {
             // A mask or paste opening with no copper (`opening_pads`): a
             // drawing of its footprint, not a pad.
             Some(slot) if opening_pads::is_opening_pad(pad) => {
-                let fp = &board.footprints[slot];
-                let drawing = opening_pads::opening_drawing(pad, fp, &frame, &names);
-                drawn_pads.push(opening_pads::label(fp, pad, &drawing));
-                board.footprints[slot].graphics.push(drawing);
+                let faces = placed.drawn.get(i).copied().unwrap_or_default();
+                let fp = &mut board.footprints[slot];
+                opening.carry(pad, fp, faces, &frame, &names, report);
             }
             Some(slot) => {
                 let fp = &board.footprints[slot];
@@ -259,7 +258,7 @@ fn convert_board(
             report_drilled_mask_drawn(pad, out, cached.saved(i), drawn, report);
         }
     }
-    opening_pads::report_opening_pads(&drawn_pads, report);
+    opening.report(report);
 
     // Planes with split lines, whose other nets' areas are lost.
     let mut split_planes: BTreeSet<u16> = BTreeSet::new();
