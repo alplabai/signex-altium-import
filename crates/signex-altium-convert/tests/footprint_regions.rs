@@ -1414,6 +1414,76 @@ fn only_courtyard_lines_reaching_outside_the_outline_are_reported() {
     let loose = items_of(&report, "footprint.courtyard_lines_drawn");
     assert_eq!(loose.len(), 1, "{:?}", codes(&report));
     assert_eq!(loose[0].detail["segments"], 1);
+    let outside = loose[0].detail["outside_mm"].as_f64().unwrap();
+    assert!((outside - 0.0254).abs() < 1e-9, "{outside}");
+    assert!(
+        loose[0].message.contains("0.0254 mm past its box"),
+        "{}",
+        loose[0].message
+    );
+}
+
+/// #137 review: the line width is left out, as Signex boxes a courtyard
+/// line by its centreline: a wide line whose centreline ends on the
+/// outline's edge is not said, though its stroke passes it.
+#[test]
+fn a_courtyard_line_is_boxed_by_its_centreline() {
+    let (_, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives
+            .tracks
+            .push(track(top, (0.0, 0.0), (1000.0, 0.0), 50.0));
+    });
+    assert!(items_of(&report, "footprint.courtyard_lines_drawn").is_empty());
+}
+
+/// #137 review: a circle whose whole circle stays inside the outline's
+/// box is drawn and not said.
+#[test]
+fn a_courtyard_circle_inside_the_outline_is_not_said() {
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives.arcs.push(apcb::Arc {
+            common: Common {
+                layer: top,
+                ..Default::default()
+            },
+            center: Pt::new(500.0, 500.0),
+            radius: 100.0,
+            start: 0.0,
+            end: 360.0,
+            width: 5.0,
+        });
+    });
+    assert_eq!(drawn_on(&fp, "TopCourtyard").len(), 1);
+    assert!(items_of(&report, "footprint.courtyard_lines_drawn").is_empty());
+}
+
+/// #137 review: a further closed outline (here a region) is said only when
+/// it reaches outside the outline's box, with how far: a body rectangle
+/// inside is not; one passing the edge by 300 mil is, 7.62 mm.
+#[test]
+fn a_further_outline_is_said_only_outside_the_outline() {
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives
+            .regions
+            .push(region(top, "|KIND=0|", &square(0.0, 0.0, 200.0)));
+        f.primitives
+            .regions
+            .push(region(top, "|KIND=0|", &square(1100.0, 0.0, 200.0)));
+    });
+    assert_eq!(drawn_on(&fp, "TopCourtyard").len(), 2);
+    let second = items_of(&report, "footprint.courtyard_second_outline");
+    assert_eq!(second.len(), 1, "{:?}", codes(&report));
+    let outside = second[0].detail["outside_mm"].as_f64().unwrap();
+    assert!((outside - 7.62).abs() < 1e-9, "{outside}");
 }
 
 /// #137: an arc counts as its whole circle, as Signex boxes a courtyard

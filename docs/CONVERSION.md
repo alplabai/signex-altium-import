@@ -551,10 +551,11 @@ Reported and written:
   counts here, not as a loop). Only lines that reach outside the outline's
   box are said, as only they grow the board's courtyard box: a centre
   cross inside it is drawn and not said, and an arc counts as its whole
-  circle, as Signex boxes a courtyard arc by its centre and radius (#137).
-  Each further closed
-  loop among them is said apart, one item each
-  (`footprint.courtyard_second_outline`).
+  circle, as Signex boxes a courtyard arc by its centre and radius; the
+  line width is left out. The line says how far the furthest one reaches
+  past the box (#137). Each further closed loop among them is said apart,
+  one item each (`footprint.courtyard_second_outline`), on the same rule:
+  only when it reaches outside the outline's box, with how far.
 
 A part that names a footprint that was not written is skipped with
 `part.footprint_not_written`; it never binds another library's footprint
@@ -891,8 +892,11 @@ requires parameters the part lacks, one `info` item lists them
   line was reported as `footprint.courtyard_lines_drawn`, though one
   inside the outline's box (a centre cross) leaves the board's courtyard
   box as it is. Only loose lines reaching outside that box are counted
-  now; a footprint with none has no such line. The drawings are the same.
-  Further closed outlines are still reported each.
+  now, and the line says how far the furthest one reaches past it
+  (`outside_mm`); a footprint with none has no such line. Further closed
+  outlines (`footprint.courtyard_second_outline`) follow the same rule: a
+  body outline inside the courtyard box is no longer reported, one
+  outside says how far. The drawings are the same.
 - **Pads on a solder mask or paste layer.** A pad of a placed footprint
   with no hole on a solder mask or paste layer became a pad with no copper
   layer that also listed the top paste and top solder mask: the board
@@ -1658,8 +1662,8 @@ rule; a free pad names none.
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
 | `footprint.pad_paste_removed` | approximated | Pads whose own paste expansion takes their paste opening away; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away, once per pad with no face, a drilled one included; for a mask measured from the hole (#47), the disk of no size, with the file's value (detail `pad`, `expansion_mm`; `disk_mm`, `from_hole` then) |
-| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them. Counted only when they reach outside the outline's box, an arc as its whole circle (#114, #137; detail `footprint`, `segments`, `search_stopped`: the search for further outlines ran out of its work budget, see `footprint.courtyard_open_bbox`) |
-| `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it (#114; detail `footprint`, `outline`, `corners`) |
+| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them. Counted only when they reach outside the outline's box, an arc as its whole circle, the line width left out (#114, #137; detail `footprint`, `segments`, `outside_mm`: how far the furthest reaches past the outline's box, `search_stopped`: the search for further outlines ran out of its work budget, see `footprint.courtyard_open_bbox`) |
+| `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it. Reported only when it reaches outside the outline's box (#114, #137; detail `footprint`, `outline`, `corners`, `outside_mm`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal. All the loop searches of one footprint (the outline's and each further outline's) share a budget of 200 000 000 steps, the same size as the footprint checks', a search counted as its lines cubed; when it is spent no further closed outline is looked for and the lines left are drawings, said by `search_stopped` on `footprint.courtyard_lines_drawn` |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline, each corner cut by a quarter of its shorter side (the cut is not read from the file) |
 | `footprint.pad_paste_margin_board_rule` | approximated | Pads whose own paste expansion is written as their paste margin, but a board uses its own paste rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |

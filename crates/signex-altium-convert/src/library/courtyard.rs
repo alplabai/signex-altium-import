@@ -203,9 +203,10 @@ impl Courtyard {
 
     /// Keep the lines `rest` (not in the outline) as drawings on their
     /// courtyard layers, and say what they were: each further closed
-    /// outline, and the loose lines that reach outside `outline_box` (the
-    /// outline's box). A loose line inside it, such as a centre cross,
-    /// leaves the board's courtyard box as it is and is not said (#137).
+    /// outline and the loose lines, each only when it reaches outside
+    /// `outline_box` (the outline's box), with how far. One inside it, such
+    /// as a centre cross or a body outline, leaves the board's courtyard
+    /// box as it is and is not said (#137).
     fn keep_as_drawings(
         &self,
         rest: &[usize],
@@ -216,7 +217,7 @@ impl Courtyard {
         report: &mut Report,
     ) {
         let drawn = self.drawable(rest, names, report);
-        let (corners, loose, stopped) = self.further_outlines(&drawn, work);
+        let (outlines, loose, stopped) = self.further_outlines(&drawn, work);
         let units = self.units(&drawn);
         for &unit in &units {
             if let Some((layer, g)) = self.graphic(unit)
@@ -225,12 +226,25 @@ impl Courtyard {
                 fp.layer_graphics.push(FpLayerGraphic::new(board, g));
             }
         }
-        let lines = units
-            .iter()
-            .filter(|&&unit| self.is_loose(unit, &loose))
-            .filter(|&&unit| !self.reach(unit).within(&outline_box))
-            .count();
-        report_kept(&fp.name, &corners, lines, stopped, report);
+        let past = |of: &[Unit]| {
+            (of.iter())
+                .map(|&unit| self.reach(unit).past(&outline_box))
+                .fold(0.0, f64::max)
+        };
+        let further: Vec<Outside> = (outlines.iter().enumerate())
+            .map(|(n, (corners, members))| Outside {
+                outline: n + 2,
+                corners: *corners,
+                past_mm: past(&self.units(members)),
+            })
+            .filter(|o| o.past_mm > EXTENT_TOLERANCE_MM)
+            .collect();
+        let strays: Vec<Unit> = (units.iter().copied())
+            .filter(|&unit| self.is_loose(unit, &loose))
+            .filter(|&unit| self.reach(unit).past(&outline_box) > EXTENT_TOLERANCE_MM)
+            .collect();
+        let lines = (strays.len(), past(&strays));
+        report_kept(&fp.name, &further, lines, stopped, report);
     }
 
     /// The box a unit adds to the board's courtyard box, as Signex takes it
@@ -255,13 +269,13 @@ impl Courtyard {
     }
 
     /// The closed loops among the lines `drawn`, taken until none closes:
-    /// the corner count of each further outline, and the lines that are in
-    /// none. A loop made of one circle alone is no outline: its lines stay
+    /// the corner count and lines of each further outline, and the lines
+    /// that are in none. A loop made of one circle alone is no outline: its lines stay
     /// with the loose ones, counted as a drawing. The searches take their
     /// steps off `work`; when it is spent the rest stay loose and the last
     /// value says so.
-    fn further_outlines(&self, drawn: &[usize], work: &mut u128) -> (Vec<usize>, Vec<usize>, bool) {
-        let mut corners: Vec<usize> = Vec::new();
+    fn further_outlines(&self, drawn: &[usize], work: &mut u128) -> (Vec<Loop>, Vec<usize>, bool) {
+        let mut outlines: Vec<Loop> = Vec::new();
         let mut round: Vec<usize> = Vec::new();
         let mut rest = drawn.to_vec();
         let mut stopped = false;
@@ -280,12 +294,12 @@ impl Courtyard {
             if self.is_one_circle(&members) {
                 round.extend(members);
             } else {
-                corners.push(points.len());
+                outlines.push((points.len(), members));
             }
             rest = left;
         }
         rest.extend(round);
-        (corners, rest, stopped)
+        (outlines, rest, stopped)
     }
 
     /// Whether every line of `members` is a chord of the same circle.
@@ -384,23 +398,50 @@ impl Courtyard {
     }
 }
 
-/// Say what was kept: each closed outline besides the footprint's own
-/// (`corners` each), and `lines` loose lines or arcs.
+/// A further closed outline: its corner count and its lines.
+type Loop = (usize, Vec<usize>);
+
+/// A further closed outline that reaches outside the outline's box: its
+/// number (the courtyard outline is 1), corner count and how far, mm.
+struct Outside {
+    outline: usize,
+    corners: usize,
+    past_mm: f64,
+}
+
+/// `mm` to a tenth of a micrometre, as the report gives a distance (a mil
+/// is 0.0254 mm).
+fn reported_mm(mm: f64) -> f64 {
+    (mm * 10_000.0).round() / 10_000.0
+}
+
+/// Say what was kept and reaches outside the outline's box: each further
+/// closed outline, and `lines` (a count, and the furthest reach in mm)
+/// loose lines or arcs.
 fn report_kept(
     footprint: &str,
-    corners: &[usize],
-    lines: usize,
+    further: &[Outside],
+    (lines, past_mm): (usize, f64),
     stopped: bool,
     report: &mut Report,
 ) {
-    for (n, corners) in corners.iter().enumerate() {
+    for o in further {
+        let outside_mm = reported_mm(o.past_mm);
         report.warn_detail(
             "footprint.courtyard_second_outline",
-            "a courtyard outline besides the largest kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it",
-            serde_json::json!({ "footprint": footprint, "outline": n + 2, "corners": corners }),
+            format!(
+                "a courtyard outline besides the largest kept as a drawing on its courtyard layer, not part of the courtyard outline, reaching {outside_mm} mm past its box; on a board the courtyard box includes it"
+            ),
+            serde_json::json!({
+                "footprint": footprint,
+                "outline": o.outline,
+                "corners": o.corners,
+                "outside_mm": outside_mm,
+            }),
         );
     }
     if lines > 0 {
+        let outside_mm = reported_mm(past_mm);
         let stop = if stopped {
             "; the search for further closed outlines stopped at the work budget"
         } else {
@@ -409,9 +450,14 @@ fn report_kept(
         report.warn_detail(
             "footprint.courtyard_lines_drawn",
             format!(
-                "{lines} courtyard line(s) or arc(s) outside the closed outline kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them{stop}"
+                "{lines} courtyard line(s) or arc(s) outside the closed outline kept as drawings on their courtyard layer, not part of the courtyard outline, reaching up to {outside_mm} mm past its box; on a board the courtyard box includes them{stop}"
             ),
-            serde_json::json!({ "footprint": footprint, "segments": lines, "search_stopped": stopped }),
+            serde_json::json!({
+                "footprint": footprint,
+                "segments": lines,
+                "outside_mm": outside_mm,
+                "search_stopped": stopped,
+            }),
         );
     }
 }
@@ -503,11 +549,13 @@ struct Extent([f64; 4]);
 const EXTENT_TOLERANCE_MM: f64 = 1e-7;
 
 impl Extent {
-    /// Whether this box lies inside `outer`.
-    fn within(&self, outer: &Extent) -> bool {
+    /// How far, in mm, this box reaches past `outer` on its furthest side;
+    /// 0 when it lies inside.
+    fn past(&self, outer: &Extent) -> f64 {
         let ([x0, y0, x1, y1], [ox0, oy0, ox1, oy1]) = (self.0, outer.0);
-        let t = EXTENT_TOLERANCE_MM;
-        x0 >= ox0 - t && y0 >= oy0 - t && x1 <= ox1 + t && y1 <= oy1 + t
+        [ox0 - x0, oy0 - y0, x1 - ox1, y1 - oy1]
+            .into_iter()
+            .fold(0.0, f64::max)
     }
 }
 
