@@ -150,7 +150,7 @@ fn a_rule_record_opens_paste_exactly_and_mask_by_the_default() {
         assert!((got - want).abs() < 2e-3, "{got} against {want}");
     }
     let line = detail(&report, "pcb.copper_openings").expect("reported");
-    assert_eq!(line["regions"], 2);
+    assert_eq!(line["region_openings"], 2);
     assert_eq!(
         (line["solder"].clone(), line["paste"].clone()),
         (1.into(), 1.into())
@@ -303,6 +303,180 @@ fn a_cutout_opens_no_paste() {
     doc.primitives.regions[0].kind = 1;
     let (board, _) = converted(&doc);
     assert!(drawn(&board, "TopPaste").is_empty());
+    assert_eq!(drawn(&board, "TopSolderMask").len(), 1);
+
+    let mut doc = board_with(
+        Layer::TOP,
+        vec![record(
+            MaskPrimitive::Region,
+            0,
+            MaskMode::Manual(Some(0.0)),
+            MaskMode::Rule,
+        )],
+    );
+    doc.primitives.regions[0].params = Params::parse(b"|KIND=0|ISBOARDCUTOUT=TRUE|");
+    let (board, _) = converted(&doc);
+    assert!(drawn(&board, "TopPaste").is_empty());
+    assert_eq!(drawn(&board, "TopSolderMask").len(), 1);
+}
+
+/// A bottom region under a rule with a separate bottom value opens by that
+/// value.
+#[test]
+fn a_bottom_region_takes_the_rules_bottom_value() {
+    let doc = with_rules(
+        board_with(
+            Layer::BOTTOM,
+            vec![record(
+                MaskPrimitive::Region,
+                0,
+                MaskMode::Rule,
+                MaskMode::None,
+            )],
+        ),
+        &[
+            "|RULEKIND=SolderMaskExpansion|EXPANSION=4mil|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=0mil",
+        ],
+    );
+    let (board, report) = converted(&doc);
+    let mask = drawn(&board, "BottomSolderMask");
+    assert_eq!(mask.len(), 1);
+    assert_eq!(
+        mask[0].len(),
+        4,
+        "the 0 mil bottom value opens the exact outline"
+    );
+    assert!(detail(&report, "pcb.copper_opening_approximated").is_none());
+}
+
+/// A turned fill opens its grown rectangle turned the same way.
+#[test]
+fn a_turned_fill_opens_a_turned_rectangle() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let fill = apcb::Fill {
+        common: apcb::Common {
+            layer: Layer::TOP,
+            ..Default::default()
+        },
+        a: Pt::new(1300.0, 2000.0),
+        b: Pt::new(1340.0, 2020.0),
+        rotation: 30.0,
+        expansion_bytes_set: false,
+    };
+    doc.primitives.fills.push(fill.clone());
+    doc.primitive_masks.records = vec![record(
+        MaskPrimitive::Fill,
+        0,
+        MaskMode::Manual(Some(2.0)),
+        MaskMode::None,
+    )];
+    let (board, _) = converted(&doc);
+    let opening: Vec<_> = (board.graphics.iter())
+        .filter(|g| g.layer == "TopSolderMask")
+        .collect();
+    assert_eq!(opening.len(), 1);
+    let lo = Pt::new(1298.0, 1998.0);
+    let hi = Pt::new(1342.0, 2022.0);
+    let want: Vec<Point> = (super::rect_corners(lo, hi, 30.0).into_iter())
+        .map(|p| world_of(&doc, p))
+        .collect();
+    assert_eq!(opening[0].points.len(), 4);
+    for (got, want) in opening[0].points.iter().zip(&want) {
+        assert!((got.x - want.x).abs() < 1e-6 && (got.y - want.y).abs() < 1e-6);
+    }
+    let [x0, _, x1, _] = bounds(&opening[0].points);
+    assert!(
+        (x1 - x0) > 44.0 * 0.0254 + 1e-3,
+        "turned, so wider than its side"
+    );
+}
+
+/// A fill with no area opens nothing and is no loss.
+#[test]
+fn a_fill_with_no_area_opens_nothing_quietly() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.fills.push(apcb::Fill {
+        common: apcb::Common {
+            layer: Layer::TOP,
+            ..Default::default()
+        },
+        a: Pt::new(1300.0, 2000.0),
+        b: Pt::new(1300.0, 2020.0),
+        rotation: 0.0,
+        expansion_bytes_set: false,
+    });
+    doc.primitive_masks.records = vec![record(
+        MaskPrimitive::Fill,
+        0,
+        MaskMode::Rule,
+        MaskMode::Rule,
+    )];
+    let (board, report) = converted(&doc);
+    assert!(!board.graphics.iter().any(|g| g.layer == "TopSolderMask"));
+    assert!(detail(&report, "pcb.copper_opening_not_carried").is_none());
+}
+
+/// Keepout regions, pour pieces, regions whose outline is not whole and
+/// regions whose pad link does not read open nothing and are counted.
+#[test]
+fn regions_whose_copper_is_not_carried_open_nothing() {
+    let rule = |i| record(MaskPrimitive::Region, i, MaskMode::Rule, MaskMode::Rule);
+    let mut doc = board_with(Layer::TOP, (0..4).map(rule).collect());
+    let base = doc.primitives.regions[0].clone();
+    doc.primitives.regions[0].common.keepout = true;
+    let mut piece = base.clone();
+    piece.common.polygon = Some(0);
+    let mut lossy = base.clone();
+    lossy.outline_lossy = true;
+    let mut unlinked = base;
+    unlinked.params = Params::parse(b"|KIND=0|PADINDEX=x|");
+    doc.primitives.regions.extend([piece, lossy, unlinked]);
+    let (board, report) = converted(&doc);
+    assert!(drawn(&board, "TopPaste").is_empty());
+    assert!(drawn(&board, "TopSolderMask").is_empty());
+    let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
+    assert_eq!(lost["keepouts"], 1);
+    assert_eq!(lost["pour_pieces"], 1);
+    assert_eq!(lost["outline_not_whole"], 1);
+    assert_eq!(lost["pad_link_unread"], 1);
+}
+
+/// A region of a part on the bottom side opens on the bottom films, where
+/// its copper is.
+#[test]
+fn a_region_of_a_bottom_part_opens_under_it() {
+    let mut doc = one_pad_board(Layer::BOTTOM, 0.0);
+    doc.primitives.regions.push(region(Layer::BOTTOM));
+    doc.primitive_masks.records = vec![record(
+        MaskPrimitive::Region,
+        0,
+        MaskMode::None,
+        MaskMode::Manual(Some(0.0)),
+    )];
+    let (board, _) = converted(&doc);
+    let paste = drawn(&board, "BottomPaste");
+    assert_eq!(paste.len(), 1);
+    let want: Vec<Point> = square().into_iter().map(|p| world_of(&doc, p)).collect();
+    for p in &paste[0] {
+        assert!(
+            want.iter()
+                .any(|w| (w.x - p.x).abs() < 1e-4 && (w.y - p.y).abs() < 1e-4),
+            "{p:?} is not a corner of the region"
+        );
+    }
+}
+
+/// A record whose index does not read names no primitive, also when
+/// repeated.
+#[test]
+fn records_without_an_index_name_no_primitive() {
+    let mut rec = record(MaskPrimitive::Region, 0, MaskMode::Rule, MaskMode::Rule);
+    rec.index = None;
+    let doc = board_with(Layer::TOP, vec![rec.clone(), rec]);
+    let (_, report) = converted(&doc);
+    let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
+    assert_eq!(lost["no_primitive"], 2);
+    assert!(lost.get("repeated").is_none());
 }
 
 /// A region named by several records opens once; the repeats are counted.

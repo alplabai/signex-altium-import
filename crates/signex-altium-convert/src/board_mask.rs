@@ -184,6 +184,10 @@ pub(crate) struct KindRule {
     /// The board-wide solder mask rule keeps a separate bottom value that
     /// differs from its top one (#44); the bottom value is not applied.
     pub(crate) bottom_differs: bool,
+    /// The board-wide solder mask rule's separate bottom value, when it
+    /// keeps one that reads (`Rule::bottom_expansion_mils`); the bottom
+    /// copies `value` otherwise. Only copper openings (#132) apply it.
+    pub(crate) bottom: Option<MaskValue>,
 }
 
 impl KindRule {
@@ -314,6 +318,9 @@ fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Repor
             r.bottom_expansion_mils()
                 .is_some_and(|b| r.expansion_mils() != Some(b))
         }),
+        bottom: (winner.filter(|_| kind == SOLDER_MASK_EXPANSION))
+            .and_then(|r| r.bottom_expansion_mils())
+            .and_then(length),
     }
 }
 

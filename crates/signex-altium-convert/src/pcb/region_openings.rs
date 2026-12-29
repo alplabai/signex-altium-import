@@ -66,13 +66,15 @@ struct Tally {
     /// Approximations.
     scoped_rule: usize,
     unread_rule: usize,
-    bottom_value: usize,
     paste_percent: usize,
     manual_unread: usize,
+    holes_filled: usize,
     /// Not carried.
     tracks: usize,
     arcs: usize,
     no_primitive: usize,
+    pad_link_unread: usize,
+    outline_not_whole: usize,
     pour_pieces: usize,
     keepouts: usize,
     other_kinds: usize,
@@ -92,13 +94,15 @@ pub(super) fn place_region_openings(
 ) {
     let mut tally = Tally::default();
     // A primitive opens once: a second record naming it is counted, so a
-    // file repeating one record cannot multiply the geometry work.
+    // file repeating one record cannot multiply the geometry work. A record
+    // whose index does not read names no primitive (counted below).
     let mut seen = std::collections::HashSet::new();
     for rec in &doc.primitive_masks.records {
         if !(rec.solder.opens() || rec.paste.opens()) {
             continue;
         }
         if matches!(rec.primitive, MaskPrimitive::Region | MaskPrimitive::Fill)
+            && rec.index.is_some()
             && !seen.insert((rec.primitive.clone(), rec.index))
         {
             tally.repeated += 1;
@@ -122,6 +126,12 @@ pub(super) fn place_region_openings(
             tally.pour_pieces += 1;
             continue;
         }
+        // A region whose record holds holes or arcs the vertex list does
+        // not: its copper is not carried either (OUTLINE_NOT_WHOLE).
+        if matches!(copper, Copper::Region(r) if r.outline_lossy) {
+            tally.outline_not_whole += 1;
+            continue;
+        }
         let slot = component_slot(doc, common.component);
         for (side, mode) in [(Side::Solder, rec.solder), (Side::Paste, rec.paste)] {
             if side == Side::Paste && !copper.takes_paste() {
@@ -130,7 +140,7 @@ pub(super) fn place_region_openings(
             let Some(e) = expansion(side, mode, bottom, rules, &mut tally) else {
                 continue;
             };
-            let Some(pieces) = opening(&copper, e, frame) else {
+            let Some(pieces) = opening(&copper, e, frame, &mut tally) else {
                 tally.geometry += 1;
                 continue;
             };
@@ -179,10 +189,15 @@ fn copper_of<'a>(doc: &'a PcbDoc, rec: &PrimitiveMask, tally: &mut Tally) -> Opt
                 tally.no_primitive += 1;
                 return None;
             };
-            if matches!(r.pad_record(), Ok(Some(_))) {
-                return None;
+            match r.pad_record() {
+                Ok(None) => Some(Copper::Region(r)),
+                Ok(Some(_)) => None,
+                // Its copper is dropped too: no opening without it.
+                Err(_) => {
+                    tally.pad_link_unread += 1;
+                    None
+                }
             }
-            Some(Copper::Region(r))
         }
         MaskPrimitive::Fill => {
             let Some(f) = rec.index.and_then(|i| p.fills.get(i)) else {
@@ -231,11 +246,14 @@ fn expansion(
             note_rule(rule, tally);
             match side {
                 Side::Solder => {
-                    if bottom && rule.bottom_differs {
-                        tally.bottom_value += 1;
-                    }
+                    // The bottom takes the rule's separate bottom value
+                    // when it keeps one; it copies the top otherwise.
+                    let value = match rule.bottom {
+                        Some(b) if bottom => b,
+                        _ => rule.value,
+                    };
                     Some(if rule.ruled {
-                        rule_mils(rule.value)
+                        rule_mils(value)
                     } else {
                         SOLDER_DEFAULT_MILS
                     })
@@ -277,9 +295,14 @@ fn rule_mils(value: MaskValue) -> f64 {
 }
 
 /// The opening of `copper` grown by `e` mils, as rings in the board frame
-/// (without a closing corner); empty when it shrinks to nothing, `None`
-/// when the geometry cannot hold it.
-fn opening(copper: &Copper<'_>, e: f64, frame: &Frame) -> Option<Vec<Vec<Point>>> {
+/// (without a closing corner); empty when it has no area or shrinks to
+/// nothing, `None` when the geometry cannot hold it.
+fn opening(
+    copper: &Copper<'_>,
+    e: f64,
+    frame: &Frame,
+    tally: &mut Tally,
+) -> Option<Vec<Vec<Point>>> {
     match copper {
         Copper::Region(r) => {
             let mut ring: Vec<Point> = r.outline.iter().map(|p| frame.world(*p)).collect();
@@ -292,15 +315,15 @@ fn opening(copper: &Copper<'_>, e: f64, frame: &Frame) -> Option<Vec<Vec<Point>>
             if e == 0.0 {
                 return Some(vec![ring]);
             }
-            grown(&ring, e * MM_PER_MIL)
+            grown(&ring, e * MM_PER_MIL, tally)
         }
         Copper::Fill(f) => Some(fill_opening(f, e, frame).into_iter().collect()),
     }
 }
 
 /// A fill's opening: its rectangle grown by `e` mils on every side, the
-/// corners sharp, turned as the fill is. None when it has no area, or
-/// the fill itself has none (a fill of zero width or height draws nothing).
+/// corners sharp, turned as the fill is. None (no opening, not a loss)
+/// when it has no area, or the fill itself has none.
 fn fill_opening(f: &apcb::Fill, e: f64, frame: &Frame) -> Option<Vec<Point>> {
     let (w, h) = ((f.b.x - f.a.x).abs(), (f.b.y - f.a.y).abs());
     if w <= 0.0 || h <= 0.0 || w + 2.0 * e <= 0.0 || h + 2.0 * e <= 0.0 {
@@ -318,16 +341,21 @@ fn fill_opening(f: &apcb::Fill, e: f64, frame: &Frame) -> Option<Vec<Point>> {
 
 /// `ring` (board frame, mm) grown by `by_mm` on every side with round
 /// corners, or shrunk for a negative value: the outer ring of each piece.
-fn grown(ring: &[Point], by_mm: f64) -> Option<Vec<Vec<Point>>> {
+/// A piece the offset leaves with holes (a self-touching outline) opens
+/// solid over them, counted.
+fn grown(ring: &[Point], by_mm: f64, tally: &mut Tally) -> Option<Vec<Vec<Point>>> {
     let by = mm_to_nm(by_mm, "opening expansion").ok()?;
     let nm = (ring.iter())
         .map(|&p| PointNm::from_mm(p, "opening outline"))
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
     let areas = pcb_geom::normalised(vec![Polygon::new(nm, Vec::new())]);
+    let pieces = offset(&areas, by);
+    if pieces.iter().any(|piece| !piece.holes.is_empty()) {
+        tally.holes_filled += 1;
+    }
     Some(
-        offset(&areas, by)
-            .into_iter()
+        (pieces.into_iter())
             .map(|piece| piece.outer.into_iter().map(PointNm::to_mm).collect())
             .filter(|ring: &Vec<Point>| ring.len() >= 3)
             .collect(),
@@ -343,8 +371,8 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
                 "{drawn} solder mask or paste opening(s) over copper regions and fills drawn as filled drawings on those layers"
             ),
             serde_json::json!({
-                "regions": t.region_openings,
-                "fills": t.fill_openings,
+                "region_openings": t.region_openings,
+                "fill_openings": t.fill_openings,
                 "solder": t.solder,
                 "paste": t.paste,
                 "items": drawn,
@@ -363,11 +391,6 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
             "the rules did not read, so 0 or the 4 mil default is used",
         ),
         (
-            "bottom_value",
-            t.bottom_value,
-            "the solder mask rule's separate bottom value is not applied",
-        ),
-        (
             "paste_percent",
             t.paste_percent,
             "a percent paste rule opens with no expansion",
@@ -376,6 +399,11 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
             "manual_unread",
             t.manual_unread,
             "a manual expansion that does not read opens with no expansion",
+        ),
+        (
+            "holes_filled",
+            t.holes_filled,
+            "a grown outline that leaves holes opens solid over them",
         ),
     ];
     report_counts(
@@ -387,6 +415,16 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
     let mut lost = vec![
         ("tracks", t.tracks, "tracks that open the mask or paste"),
         ("arcs", t.arcs, "arcs that open the mask or paste"),
+        (
+            "pad_link_unread",
+            t.pad_link_unread,
+            "regions whose pad link does not read, whose copper is dropped too",
+        ),
+        (
+            "outline_not_whole",
+            t.outline_not_whole,
+            "regions whose holes or arcs the outline does not hold, whose copper is dropped too",
+        ),
         (
             "no_primitive",
             t.no_primitive,
