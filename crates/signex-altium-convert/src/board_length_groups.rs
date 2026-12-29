@@ -33,7 +33,8 @@ const CHECK_NETS_IN_PAIR: &str = "CHECKNETSINDIFFPAIR";
 
 /// The rule kinds the importer reads in full. A clearance rule is read for
 /// pours (`crate::pcb::pour_rules`) and for the other copper
-/// (`crate::pcb::clearance_rules`, #155), which says what it leaves out.
+/// (`crate::pcb::clearance_rules`, #155), which says what it leaves out;
+/// width, via and hole size rules in `crate::pcb::routing_rules`.
 const READ_KINDS: [&str; 6] = [
     SOLDER_MASK_EXPANSION,
     PASTE_MASK_EXPANSION,
@@ -354,7 +355,10 @@ fn report_other_kinds(rules: &[Rule], report: &mut Report) {
     // written. A rule with no kind is "(none)".
     let mut kinds: BTreeMap<String, (String, usize)> = BTreeMap::new();
     for rule in rules {
-        if READ_KINDS.iter().any(|k| rule.is_kind(k)) {
+        let mut read = READ_KINDS
+            .iter()
+            .chain(&crate::pcb::routing_rules::READ_KINDS);
+        if read.any(|k| rule.is_kind(k)) {
             continue;
         }
         let written = rule.params.str("RULEKIND").trim();

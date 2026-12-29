@@ -798,6 +798,29 @@ copper on adjacent layers.
   the key's presence (above) is not known; the importer says such a rule
   and does not carry the setting.
 
+A width rule (`Width`, also spelled `MaxMinWidth`) holds `MINLIMIT`,
+`PREFEREDWIDTH` (one R) and `MAXLIMIT`; the minimum and the maximum, 10 mil
+when absent, are what is checked. A key `<LAYER>_MINWIDTH`,
+`<LAYER>_PREFWIDTH` or `<LAYER>_MAXWIDTH` holds the value on one copper
+layer and wins there; the layer is written in upper case letters and
+digits (`TOPLAYER`, `BOTTOMLAYER`, `MIDLAYER<n>`). `IMPEDANCEPROFILEDRIVEN`,
+`IMPEDANCEPROFILEID`, `IMPEDANCEPROFILEVALUE`, `FAVIMP`, `MINIMP` and
+`MAXIMP` may be present. A routing via rule (`RoutingVias`, also
+`RoutingViaStyle`) holds `VIASTYLE`, the via diameter as `MINWIDTH`,
+`WIDTH` and `MAXWIDTH` (smallest, preferred, largest) and the drill as
+`MINHOLEWIDTH`, `HOLEWIDTH` and `MAXHOLEWIDTH`; no default is known for an
+absent one. A hole size rule (`HoleSize`, also `MaxMinHoleSize`) holds
+`ABSOLUTEVALUES`, `MINLIMIT`, `MAXLIMIT`, `MINPERCENT` and `MAXPERCENT`. It
+is absolute unless `ABSOLUTEVALUES` is false (absent is absolute):
+absolute, its limits default to 1 mil and 100 mil; in percent, the hole is
+measured against the smallest land, 20 % and 80 % by default. A bound of 0
+is not checked. Lengths are written in mil (`8mil`); other units and a
+bare number (mil) are read too.
+
+- **Open:** the width, routing via and hole size fields are from a
+  reader's notes, not yet proven from a sample with such a rule and its
+  own check results.
+
 - Proven by the object-list export of `simple.PcbDoc`: its rules
   `SolderMaskExpansion` (`EXPANSION=4mil`, both scopes `All`, priority 1)
   and `PasteMaskExpansion` (`EXPANSION=0mil`) are the export's Solder Mask

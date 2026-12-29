@@ -51,6 +51,7 @@ mod planes;
 pub(crate) mod pour_rules;
 mod region_openings;
 mod removed_rings;
+pub(crate) mod routing_rules;
 mod rule_text;
 mod stackup;
 mod text_faces;
@@ -199,6 +200,8 @@ fn convert_board(
     board.options.length_groups = crate::board_length_groups::length_groups(doc, report);
     // The board-wide clearance rule sets the board's clearance (#155).
     clearance_rules::apply(doc, &mut board, report);
+    // Width, via and hole size rules: the setup, and the rule text.
+    routing_rules::apply(doc, &mut board, report);
     report_modes(doc, report);
     // From here the pads carry the rule cache where narrower rules apply
     // or the rules do not read.

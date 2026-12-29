@@ -57,11 +57,11 @@ fn in_net_class(text: &str) -> Option<&str> {
 /// The board's nets and net classes by folded name.
 pub(super) struct Names {
     /// Folded source name -> the name the board writes.
-    nets: BTreeMap<String, String>,
+    pub(super) nets: BTreeMap<String, String>,
     /// Folded class name -> its name and its members' folded board names.
     pub(super) classes: BTreeMap<String, (String, Vec<String>)>,
     /// Folded class names in the order the project lists them.
-    order: Vec<String>,
+    pub(super) order: Vec<String>,
 }
 
 impl Names {
@@ -92,7 +92,7 @@ impl Names {
 
     /// The members of class `class`, folded; empty for a class the board
     /// does not have.
-    fn members(&self, class: &str) -> &[String] {
+    pub(super) fn members(&self, class: &str) -> &[String] {
         (self.classes.get(&class.to_ascii_lowercase())).map_or(&[], |(_, m)| m.as_slice())
     }
 }
@@ -634,19 +634,22 @@ pub fn clearance_rule_lines(doc: &PcbDoc) -> Vec<String> {
 }
 
 /// The project's DRC rule text from `doc`, its first board: the outline
-/// clearance line, then the clearance lines, one per line; `None` when
-/// there is neither.
+/// clearance line, the clearance lines, then the width, via and hole size
+/// lines, one per line; `None` when there are none.
 pub fn project_rule_text(doc: &PcbDoc, report: &mut Report) -> Option<String> {
     let lines: Vec<String> = (super::outline_rule_text(doc, report).into_iter())
         .chain(clearance_rule_lines(doc))
+        .chain(super::routing_rules::plan(doc).lines)
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// The board's net classes as the project's (members by the names the
-/// board writes); a class whose name repeats another's, case aside, is
-/// left out and said.
+/// board writes), with the preferred track width and via size the width
+/// and via rules give them; a class whose name repeats another's, case
+/// aside, is left out and said.
 pub fn project_net_classes(doc: &PcbDoc, report: &mut Report) -> Vec<NetClass> {
+    let routing = super::routing_rules::plan(doc);
     let mut out: Vec<NetClass> = Vec::new();
     for c in board_net_classes(doc) {
         let name = c.name.trim();
@@ -660,14 +663,17 @@ pub fn project_net_classes(doc: &PcbDoc, report: &mut Report) -> Vec<NetClass> {
         }
         let mut class = NetClass::named(name);
         class.nets = c.members.iter().map(|m| crate::overline::name(m)).collect();
+        super::routing_rules::set_class_values(&routing, &mut class);
         out.push(class);
     }
     out
 }
 
 /// For a board imported alone: no project holds its scoped clearance
-/// rules or its net classes.
+/// rules or its net classes, nor the lines of its width, via and hole
+/// size rules.
 pub fn report_clearance_rules_without_project(doc: &PcbDoc, report: &mut Report) {
+    super::routing_rules::report_without_project(doc, report);
     let lines = plan(doc).lines.len();
     let classes = board_net_classes(doc).len();
     if lines == 0 && classes == 0 {

@@ -361,7 +361,8 @@ fn a_shared_net_stays_in_the_first_group_and_a_repeated_name_is_numbered() {
 }
 
 /// Every rule kind the importer does not read is said once, with its
-/// count; the mask, paste, matched-length and clearance kinds are not.
+/// count; the mask, paste, matched-length, clearance, width, via and hole
+/// size kinds are not.
 #[test]
 fn other_rule_kinds_are_reported_once_per_kind() {
     let (_, report) = run(vec![
@@ -372,6 +373,8 @@ fn other_rule_kinds_are_reported_once_per_kind() {
         // Read since #155.
         rule("RULEKIND=Clearance|NAME=G|ENABLED=TRUE"),
         rule("RULEKIND=Width|NAME=W|ENABLED=TRUE"),
+        rule("RULEKIND=RoutingVias|NAME=V|ENABLED=TRUE"),
+        rule("RULEKIND=MaxMinHoleSize|NAME=H|ENABLED=TRUE"),
         // A record with no kind is said too.
         rule("NAME=K|ENABLED=TRUE"),
         rule("RULEKIND=SolderMaskExpansion|NAME=M|ENABLED=TRUE|SCOPE1EXPRESSION=All"),
@@ -383,12 +386,5 @@ fn other_rule_kinds_are_reported_once_per_kind() {
             (kind, i.detail["count"].as_u64().unwrap())
         })
         .collect();
-    assert_eq!(
-        kinds,
-        [
-            ("(none)".to_owned(), 1),
-            ("Height".to_owned(), 3),
-            ("Width".to_owned(), 1)
-        ]
-    );
+    assert_eq!(kinds, [("(none)".to_owned(), 1), ("Height".to_owned(), 3)]);
 }
