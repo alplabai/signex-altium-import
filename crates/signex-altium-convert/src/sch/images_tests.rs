@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use altium_format::sch::{Component, Pt, SchDoc, Text};
 use altium_format::sch_image::{ImageOwner, Picture, SchImage as SourceImage, unwrap_payload};
+use signex_library::primitive::symbol::SymbolGraphicKind;
 use signex_types::schematic::{SchDrawing, SchematicSheet};
 
 use super::*;
@@ -323,33 +324,148 @@ fn a_border_width_or_colour_is_reported() {
     assert_eq!(borders, [true, true, true, false]);
 }
 
-/// An image inside a part is dropped, naming the part; the template's
-/// images are its artwork, left out like the rest of it.
+/// The sheet places neither a part's images (its symbol's, below) nor the
+/// template's, which are its artwork, left out like the rest of it.
 #[test]
-fn part_and_template_images_are_not_placed() {
+fn part_and_template_images_are_not_sheet_images() {
     let mut in_part = image("p.png", stored(0, png()));
     in_part.owner = ImageOwner::Component(0);
     let mut in_template = image("t.png", stored(1, png()));
     in_template.owner = ImageOwner::Template;
+    let doc = SchDoc {
+        components: vec![Component::default()],
+        images: vec![in_part, in_template],
+        ..SchDoc::default()
+    };
+    let (sheet, assets, report) = run_doc(&doc, &mut ImageNames::default());
+    assert!(report.items().is_empty());
+    assert!(placed(&sheet).is_empty() && assets.is_empty());
+}
+
+/// A part U7 at (1000, 1000) mil turned a quarter, with the images `images`.
+fn turned_part(images: Vec<SourceImage>) -> SchDoc {
     let part = Component {
         designator: Some(Text {
             text: "U7".into(),
             ..Text::default()
         }),
+        location: Pt::new(1000.0, 1000.0),
+        orientation: 1,
         ..Component::default()
     };
-    let doc = SchDoc {
+    let images = images
+        .into_iter()
+        .map(|mut i| {
+            i.owner = ImageOwner::Component(0);
+            i
+        })
+        .collect();
+    SchDoc {
         components: vec![part],
-        images: vec![in_part, in_template],
+        images,
         ..SchDoc::default()
+    }
+}
+
+/// #108: a part's image is a picture of its symbol in library space, in
+/// its unit, its file named by its content; one turned with the part says
+/// nothing, one with a turn of its own says so; one of another body style
+/// is not drawn.
+#[test]
+fn a_part_image_is_a_picture_of_its_symbol() {
+    let mut with_part = image("p.png", stored(0, png()));
+    with_part.orientation = 1;
+    with_part.part = 2;
+    let unturned = image("p.png", stored(0, png()));
+    let mut other_body = image("p.png", stored(0, png()));
+    other_body.display_mode = 1;
+    let doc = turned_part(vec![with_part, unturned, other_body]);
+    let mut names = ImageNames::default();
+    let mut pictures = Pictures::new(&mut names, true);
+    let mut report = Report::default();
+    let place = Placement::of(&doc.components[0]);
+    let drawn = part_pictures(&doc, 0, &place, "U7", &mut pictures, &mut report);
+    assert_eq!(drawn.len(), 2);
+    let Graphic::Image(first) = &drawn[0].graphic else {
+        panic!("a picture")
     };
-    let (sheet, assets, report) = run_doc(&doc, &mut ImageNames::default());
+    assert_eq!(drawn[0].unit, 2);
+    assert_eq!(drawn[1].unit, 0);
+    let facts = check_image(&png()).unwrap();
+    assert_eq!(first.file, symbol_picture_path(&facts.hash, facts.format));
+    assert_eq!(first.hash, facts.hash);
+    // The box (1000, 1000)-(2000, 1500) turned back a quarter about the
+    // part's origin: (0, -1000)-(500, 0) mil.
+    assert_eq!((first.position.x, first.position.y), (0.0, -25.4));
+    assert_eq!((first.width, first.height), (12.7, 25.4));
+    assert_eq!(codes(&report), ["sch.image_rotation_dropped"]);
+    assert_eq!(report.items()[0].detail["part"], "U7");
+    let assets = pictures.into_assets();
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].path, first.file);
+}
+
+/// A caller that writes no image files: a part's image is said, not drawn.
+#[test]
+fn a_part_image_with_no_files_written_is_said() {
+    let doc = turned_part(vec![image("p.png", stored(0, png()))]);
+    let mut names = ImageNames::default();
+    let mut pictures = Pictures::new(&mut names, false);
+    let mut report = Report::default();
+    let place = Placement::of(&doc.components[0]);
+    assert!(part_pictures(&doc, 0, &place, "U7", &mut pictures, &mut report).is_empty());
     assert_eq!(codes(&report), ["sch.image_dropped"]);
-    assert_eq!(
-        report.items()[0].message,
-        "image p.png not imported: inside part U7's symbol; a Signex symbol holds no images"
+    assert_eq!(report.items()[0].detail["part"], "U7");
+}
+
+/// #108: a library symbol's image is a picture of the symbol, in its unit
+/// and body, and its file is returned once; with no files written it is
+/// said instead.
+#[test]
+fn a_library_symbol_image_is_a_picture_of_it() {
+    let mut a = image("p.png", stored(0, png()));
+    a.owner = ImageOwner::Symbol;
+    a.part = 1;
+    let mut b = a.clone();
+    b.location = Pt::new(0.0, 0.0);
+    let lib = altium_format::sch::SchLib {
+        components: vec![Component {
+            lib_reference: "LOGO".into(),
+            images: vec![a, b],
+            ..Component::default()
+        }],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    let (file, assets) = crate::library::symbol_file_with_images(&lib, "lib", &mut report);
+    let pictures: Vec<_> = (file.symbols[0].graphics.iter())
+        .filter(|g| matches!(g.kind, SymbolGraphicKind::Image(_)))
+        .collect();
+    assert_eq!(pictures.len(), 2);
+    assert!(
+        pictures
+            .iter()
+            .all(|g| g.part_number == 1 && g.body_style == 1)
     );
-    assert!(placed(&sheet).is_empty() && assets.is_empty());
+    assert_eq!(assets.len(), 1);
+    assert!(
+        report
+            .items()
+            .iter()
+            .all(|i| !i.code.starts_with("sch.image"))
+    );
+
+    let mut report = Report::default();
+    let file = crate::library::symbol_file(&lib, "lib", &mut report);
+    assert!(
+        (file.symbols[0].graphics.iter()).all(|g| !matches!(g.kind, SymbolGraphicKind::Image(_)))
+    );
+    let said: Vec<_> = (report.items().iter())
+        .filter(|i| i.code.starts_with("sch.image"))
+        .collect();
+    assert_eq!(said.len(), 2);
+    assert!(said.iter().all(|i| i.code == "sch.image_dropped"));
+    assert_eq!(said[0].detail["symbol"], "LOGO");
 }
 
 #[test]

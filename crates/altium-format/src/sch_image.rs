@@ -29,6 +29,8 @@ pub enum ImageOwner {
     Template,
     /// The component at this slot of `SchDoc::components`.
     Component(usize),
+    /// A library symbol, the one whose `Component::images` holds it (#108).
+    Symbol,
 }
 
 /// One image record.
@@ -58,11 +60,16 @@ pub struct SchImage {
     pub orientation: i64,
     /// A free rotation angle in degrees, 0 when absent.
     pub rotation: f64,
+    /// The part (unit) it is drawn in (`OwnerPartId`), -1 for every part.
+    pub part: i32,
+    /// The body style it is drawn in (`OwnerPartDisplayMode`).
+    pub display_mode: i32,
     pub unique_id: String,
     pub owner: ImageOwner,
-    /// The picture of an embedded sheet image, once `Storage` is read;
-    /// `None` for a linked image, one not on the sheet, or an embedded one
-    /// with no usable row (`picture_note` says why).
+    /// The picture of an embedded image on the sheet, in a part or in a
+    /// library symbol, once `Storage` is read; `None` for a linked image,
+    /// the template's, or an embedded one with no usable row
+    /// (`picture_note` says why).
     pub picture: Option<Picture>,
     pub picture_note: Option<String>,
 }
@@ -81,6 +88,8 @@ impl SchImage {
             border_color: p.i64("Color").unwrap_or(0),
             orientation: p.i64("Orientation").unwrap_or(0),
             rotation: p.f64("RotationAngle").unwrap_or(0.0),
+            part: p.i32_or("OwnerPartId", -1),
+            display_mode: p.i32_or("OwnerPartDisplayMode", 0),
             unique_id: p.string("UniqueID"),
             owner,
             picture: None,
@@ -438,16 +447,18 @@ fn inflate(compressed: &[u8], budget: &mut u64) -> Result<Arc<[u8]>, StoredError
     Ok(out.into())
 }
 
-/// Give each embedded sheet image of `images` its picture from the
-/// `Storage` stream `data` (#92). A row is found by the image's key, ANSI
-/// name first (case ignored, the first row of a name wins), or for a
-/// turned image with no unturned image of its name, by its bare name.
-/// Each row is inflated once, within [`MAX_DOCUMENT_IMAGES`] in all.
-pub fn attach(images: &mut [SchImage], data: Option<&[u8]>) {
+/// Give each embedded image of `images` but the template's its picture
+/// from the `Storage` stream `data` (#92, #108). A row is found by the
+/// image's key, ANSI name first (case ignored, the first row of a name
+/// wins), or for a turned image with no unturned image of its name, by its
+/// bare name. Each row is inflated once, within [`MAX_DOCUMENT_IMAGES`] in
+/// all.
+pub fn attach<'a>(images: impl IntoIterator<Item = &'a mut SchImage>, data: Option<&[u8]>) {
+    let mut images: Vec<&mut SchImage> = images.into_iter().collect();
     let data = data.unwrap_or_default();
     let index = storage_rows(data);
     let find = |key: &str| (index.rows.iter()).position(|r| r.name.eq_ignore_ascii_case(key));
-    let wanted = |i: &SchImage| i.embedded && i.owner == ImageOwner::Sheet;
+    let wanted = |i: &SchImage| i.embedded && i.owner != ImageOwner::Template;
     let unturned: Vec<String> = (images.iter())
         .filter(|i| wanted(i) && i.orientation == 0)
         .flat_map(|i| {

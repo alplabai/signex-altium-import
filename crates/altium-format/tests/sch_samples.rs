@@ -204,6 +204,30 @@ fn storage_names_map_the_characters_the_file_cannot_hold() {
     assert!(!lib.components.is_empty());
 }
 
+/// #108: an image record in a symbol's stream is kept as the symbol's
+/// image, with its unit and display mode, not skipped.
+#[test]
+fn an_image_record_in_a_symbol_is_kept() {
+    let mut s = Vec::new();
+    for rec in [
+        &b"|RECORD=1|LibReference=LOGO|"[..],
+        b"|RECORD=30|OwnerIndex=0|OwnerPartId=2|OwnerPartDisplayMode=1|EmbedImage=T|FileName=C:\\a.png|",
+    ] {
+        let mut payload = rec.to_vec();
+        payload.push(0);
+        s.extend((payload.len() as u32).to_le_bytes());
+        s.extend(payload);
+    }
+    let c = altium_format::sch::parse_symbol_stream(&s).unwrap();
+    assert!(c.skipped.is_empty(), "{:?}", c.skipped);
+    assert_eq!(c.images.len(), 1);
+    let image = &c.images[0];
+    assert_eq!(image.owner, altium_format::sch_image::ImageOwner::Symbol);
+    assert!(image.embedded);
+    assert_eq!(image.file_name, "C:\\a.png");
+    assert_eq!((image.part, image.display_mode), (2, 1));
+}
+
 #[test]
 fn one_unreadable_component_is_skipped_and_listed_not_fatal() {
     use std::io::Cursor;

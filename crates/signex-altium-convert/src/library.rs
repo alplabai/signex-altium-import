@@ -30,6 +30,8 @@ use crate::pcb::{
 };
 use crate::refs::{comment_unset_in_library, resolve_in_library, resolve_shape};
 use crate::report::Report;
+use crate::sch::images::{PathKind, Pictures, shown_name, symbol_picture};
+use crate::sch::{ImageAsset, ImageNames};
 use crate::units::{MM_PER_PT, deg, mm};
 
 mod courtyard;
@@ -40,7 +42,7 @@ use courtyard::Courtyard;
 use pad_faults::{
     ANGLE_TOL, land_faults, near_angle, offset_from_hole, place_faults, unplated_corners_lost,
 };
-pub use symbols::{symbol_file, symbols_scoped};
+pub use symbols::{symbol_file, symbol_file_with_images, symbols_scoped};
 
 fn sanitize_footprint(fp: &mut Footprint, report: &mut Report) {
     let mut changed = false;
