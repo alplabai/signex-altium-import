@@ -698,6 +698,45 @@ in a placed footprint before searching by place.
 - **Open:** the units of a `CUSTOM` slot's sizes; the slot is not drawn,
   so only whether a region is drawn there is read.
 
+### Primitive mask and paste openings
+
+A copper region's, fill's, track's or arc's own solder mask and paste
+setting is not in its record. It is in `ExtendedPrimitiveInformation/Data`
+(#132): records of a `u32` little-endian length, then that many bytes of
+`|KEY=VALUE` text ending in a NUL. A zero-length record has no fields; a
+length past the stream's end stops the walk, as does a 100 001st record
+(the reader's own limit, not the format's). Keys are read in any case.
+
+- A mask record has `TYPE=Mask`; records of another type are not read.
+  `PRIMITIVEOBJECTID` names the kind (`Track`, `Arc`, `Fill`, `Region`,
+  `Polygon`; compared in any case) and `PRIMITIVEINDEX` the primitive's
+  place in its own stream from 0 (`Regions6` for a region, free and
+  footprint regions alike; `Fills6` for a fill).
+- `SOLDERMASKEXPANSIONMODE` and `PASTEMASKEXPANSIONMODE`: `Rule` or
+  `Manual`, matched exactly; anything else (`None`, empty, missing) is no
+  opening on that side. A manual side's length is
+  `SOLDERMASKEXPANSION_MANUAL` / `PASTEMASKEXPANSION_MANUAL`, a signed
+  number of mils with an optional `mil` suffix.
+- A primitive with no record opens nothing: the file stores one only where
+  a mode is not `None`.
+- Rule: the board's solder mask rule (its bottom value on the bottom), 4
+  mil without one; the paste rule, 0 without one, no paste where it uses
+  no paste. A percent paste rule has no size to take a share of.
+- Openings come only from primitives on the top and bottom copper layers;
+  a region that is a pad's custom shape is opened by its pad; a polygon or
+  board cutout opens no paste. Expansion 0 opens the exact outline; a
+  region grows with round corners, a fill's rectangle with sharp ones.
+- Measured on our boards: one board holds one record
+  (`PRIMITIVEINDEX=3|PRIMITIVEOBJECTID=Region|TYPE=Mask|SOLDERMASKEXPANSIONMODE=Rule|PASTEMASKEXPANSIONMODE=Rule`),
+  naming its only top-layer footprint copper region (8 corners), whose
+  reference Gerbers open paste on its outline and mask 4 mil wider; two
+  boards with a 36-corner footprint copper region on each outer layer have
+  an empty stream, and their reference opens nothing over those regions.
+- A fill record's i32 at bytes 37..41 and its u8 at 41 (newer files) look
+  like solder and paste expansions but do not decide its openings.
+- **Open:** the meaning of those fill bytes; manual fills, tracks and arcs
+  are not confirmed against the source's output.
+
 **Design rules.** `Rules6/Data` holds one record per rule: a `u16`, a
 `u32` length, then that many bytes of `|KEY=VALUE` text ending in a NUL.
 `RULEKIND` names the kind (`SolderMaskExpansion`, `PasteMaskExpansion`,

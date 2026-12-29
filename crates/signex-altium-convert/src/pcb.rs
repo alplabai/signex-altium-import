@@ -46,6 +46,7 @@ mod geometry;
 mod layers;
 mod planes;
 mod pour_rules;
+mod region_openings;
 mod removed_rings;
 mod stackup;
 mod text_fonts;
@@ -565,6 +566,9 @@ fn convert_board(
         apply_paste_percent(&placed, &mut board, rules.paste.sizing, report);
     }
     report_board_octagons(&placed, &board, report);
+    // Openings the board's mask records give copper regions and fills
+    // (#132).
+    region_openings::place_region_openings(doc, &frame, &rules, &names, &mut board, report);
 
     for (ty, n) in &p.skipped {
         let (code, what) = match ty {
@@ -1054,6 +1058,7 @@ pub(crate) mod tests {
             a: Pt::new(0.0, 0.0),
             b: Pt::new(50.0, 50.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         // A keepout line on the keep-out layer: a thin keepout on every
         // copper layer.
@@ -1133,6 +1138,7 @@ pub(crate) mod tests {
             a: Pt::new(0.0, 0.0),
             b: Pt::new(100.0, 100.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let board = convert(&doc, &mut Report::default()).expect("converts");
         let pours: Vec<&Zone> = board
@@ -1244,6 +1250,7 @@ pub(crate) mod tests {
             a: Pt::new(100.0, 100.0),
             b: Pt::new(200.0, 200.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         doc.primitives.regions.push(apcb::Region {
             common: apcb::Common {
@@ -2115,6 +2122,7 @@ pub(crate) mod tests {
                 a: Pt::new(1080.0, 2040.0),
                 b: Pt::new(1120.0, 2060.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
         }
         let mut report = Report::default();
@@ -2171,6 +2179,7 @@ pub(crate) mod tests {
             a: Pt::new(1080.0, 2040.0),
             b: Pt::new(1120.0, 2060.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");

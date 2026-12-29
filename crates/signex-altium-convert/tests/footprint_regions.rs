@@ -406,6 +406,7 @@ fn a_silk_fill_is_a_filled_silk_polygon_turned_about_its_middle() {
         a: Pt::new(100.0, 100.0),
         b: Pt::new(120.0, 110.0),
         rotation: 90.0,
+        expansion_bytes_set: false,
     };
     let (fp, _) = written(convert_with("Four pads", |f| f.primitives.fills.push(fill)));
     let want = ats(&[(115.0, 95.0), (115.0, 115.0), (105.0, 115.0), (105.0, 95.0)]);
@@ -1616,6 +1617,7 @@ fn other_known_layers_keep_their_graphics() {
         a: Pt::new(70.0, -10.0),
         b: Pt::new(90.0, 10.0),
         rotation: 0.0,
+        expansion_bytes_set: false,
     });
     for layer in [
         Layer::TOP_SOLDER,
@@ -1812,6 +1814,7 @@ fn keepouts_paste_and_mask_regions_are_not_written() {
         a: Pt::new(150.0, 0.0),
         b: Pt::new(160.0, 10.0),
         rotation: 0.0,
+        expansion_bytes_set: false,
     };
     let why = refused(
         convert_with("Four pads", |f| f.primitives.fills.push(fill)),
