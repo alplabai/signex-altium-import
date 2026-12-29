@@ -51,6 +51,7 @@ pub(crate) mod pour_rules;
 mod region_openings;
 mod removed_rings;
 mod stackup;
+mod text_faces;
 mod text_fonts;
 mod vias;
 mod zones;
@@ -423,16 +424,20 @@ fn convert_board(
     rings.report(report);
 
     // TrueType, inverted and barcode texts drawn in the stroke font (#126):
-    // only the texts that are imported, with something to draw.
+    // only the texts that are imported, with something to draw. A board
+    // string keeps its TrueType face instead (#145).
     let mut fonts = text_fonts::FontTally::default();
+    let mut faces = text_faces::FaceTally::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;
         }
-        if !t.text.is_empty() {
+        let slot = owner(t.common.component);
+        let keeps_face = slot.is_none() && text_faces::carried(t);
+        if !t.text.is_empty() && !keeps_face {
             fonts.add(t);
         }
-        match owner(t.common.component) {
+        match slot {
             // The designator and comment strings are the footprint's own
             // reference and value.
             Some(_) if t.is_designator || t.is_comment => {}
@@ -461,11 +466,14 @@ fn convert_board(
                 font_size: mm(t.height),
                 rotation: deg(-t.rotation),
                 locked: false,
+                face: faces.face(t),
+                drawn_glyphs: None,
             }),
             None => {}
         }
     }
     fonts.report(report);
+    faces.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);
     // plane voids, once every cutout is known (#3).

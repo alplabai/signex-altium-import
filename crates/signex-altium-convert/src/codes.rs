@@ -171,6 +171,9 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.removed_ring_outer_pad", A),
     ("pcb.removed_ring_flipped_pad", D),
     ("pcb.text_font_stroke", A),
+    // Board string faces (#145).
+    ("pcb.text_font_families", A),
+    ("pcb.text_knockout_box", A),
     ("pcb.plane_not_poured", D),
     // Mechanical layer pairs (#84).
     ("layer.mechanical_pairs_not_carried", I),
