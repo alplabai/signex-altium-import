@@ -21,6 +21,7 @@ use signex_types::pcb_layer::PcbLayer;
 use signex_types::pcb_pad_shape::outline_fault;
 use signex_types::pcb_sketch::PcbKeepout;
 use signex_types::sketch::attr::KeepoutKinds;
+use signex_types::zone_keepout::keepout_kind_names;
 use uuid::Uuid;
 
 use crate::board_areas::component_slot;
@@ -46,6 +47,8 @@ pub(crate) const KEEPOUT_RESTRICTIONS: &str =
 
 pub(crate) const KEEPOUT_BITS_UNKNOWN: &str =
     "footprint keepout restriction bits Signex does not know are not kept";
+pub(crate) const FOOTPRINT_KEEPOUT_OWNED: &str =
+    "keepout inside a placed footprint written as the footprint's own keepout";
 
 /// The board's layer names and its copper layers, which every keepout
 /// reads.
@@ -76,7 +79,7 @@ pub(crate) fn keepout_area(
     let Some(target) = keepout_target(doc, c, layers, board, report) else {
         return;
     };
-    place(&target, std::iter::once(outline.to_vec()), board);
+    place(&target, std::iter::once(outline.to_vec()), board, report);
 }
 
 /// A keepout track or arc (as a polyline) as one thin keepout per segment,
@@ -97,7 +100,7 @@ pub(crate) fn keepout_line(
         return;
     };
     let capsules = points.windows(2).map(|w| capsule(w[0], w[1], width / 2.0));
-    place(&target, capsules, board);
+    place(&target, capsules, board, report);
 }
 
 /// A keepout arc as one keepout per layer (#3): the band `width` wide about
@@ -127,7 +130,7 @@ pub(crate) fn keepout_arc(
     let Some(target) = keepout_target(doc, &a.common, layers, board, report) else {
         return;
     };
-    place(&target, outlines, board);
+    place(&target, outlines, board, report);
 }
 
 /// `sweep` degrees in chords of at most [`ARC_STEP_DEG`]: their count,
@@ -342,7 +345,12 @@ fn owned_kinds(
 /// `outlines` (board frame) as keepout zones on `target`'s copper, or as
 /// its owner's keepouts in the footprint frame. A bottom part's boundary
 /// is stored reversed, as `Footprint::placed_keepouts` reverses it back.
-fn place(target: &Target, outlines: impl IntoIterator<Item = Vec<Point>>, board: &mut PcbBoard) {
+fn place(
+    target: &Target,
+    outlines: impl IntoIterator<Item = Vec<Point>>,
+    board: &mut PcbBoard,
+    report: &mut Report,
+) {
     let Some((slot, layers, forbids)) = &target.owner else {
         for outline in outlines {
             board.zones.extend(zones_on(&target.layers, &outline));
@@ -363,6 +371,16 @@ fn place(target: &Target, outlines: impl IntoIterator<Item = Vec<Point>>, board:
             forbids: *forbids,
         });
     }
+    // Once per source item, as a footprint's own cutout is (#148).
+    report.warn_detail(
+        "pcb.footprint_keepout",
+        FOOTPRINT_KEEPOUT_OWNED,
+        serde_json::json!({
+            "footprint": fp.reference,
+            "layers": target.layers,
+            "restrictions": keepout_kind_names(*forbids),
+        }),
+    );
 }
 
 fn zones_on(layers: &[String], outline: &[Point]) -> Vec<Zone> {
@@ -678,8 +696,9 @@ mod tests {
         assert_eq!(placed.len(), 1);
         let ring = &placed[0].boundary;
         assert_eq!(ring.len(), top[0].outline.len());
+        // fp_local rounds to 1e-6 mm.
         for (a, b) in ring.iter().zip(&top[0].outline) {
-            assert!((a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9);
+            assert!((a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6);
         }
     }
 
@@ -721,6 +740,16 @@ mod tests {
         let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
         assert!(!messages.contains(&FOOTPRINT_KEEPOUT), "{messages:?}");
         assert!(!messages.contains(&KEEPOUT_RESTRICTIONS), "{messages:?}");
+        // Said once, as an owned cutout is.
+        let said: Vec<_> = (report.items().iter())
+            .filter(|i| i.code == "pcb.footprint_keepout")
+            .collect();
+        assert_eq!(said.len(), 1, "{report}");
+        assert_eq!(said[0].detail["layers"], serde_json::json!(["TopCopper"]));
+        assert_eq!(
+            said[0].detail["restrictions"],
+            serde_json::json!(keepout_kind_names(KeepoutKinds::ALL_COPPER))
+        );
 
         let fp = &board.footprints[0];
         let keepout = &fp.keepouts[0];
@@ -730,17 +759,23 @@ mod tests {
         // Where the source drew it: its first corner, at the board origin.
         let first = fp.placed_keepouts().next().unwrap().boundary[0];
         let want = crate::pcb::tests::world_of(&doc, Pt::new(0.0, 0.0));
-        assert!((first.x - want.x).abs() < 1e-9 && (first.y - want.y).abs() < 1e-9);
-        // Moved 10 mm right and turned a further 90 degrees about its origin.
-        let local = keepout.boundary.clone();
+        // fp_local rounds to 1e-6 mm.
+        assert!((first.x - want.x).abs() < 1e-6 && (first.y - want.y).abs() < 1e-6);
+        // Moved 10 mm right and turned a further 90 degrees about its
+        // origin: that corner, by hand, is the origin plus its offset
+        // (dx, dy) turned to (-dy, dx), plus 10 mm in x.
         let fp = &mut board.footprints[0];
+        let origin = fp.position;
+        let (dx, dy) = (first.x - origin.x, first.y - origin.y);
         fp.position.x += 10.0;
         fp.rotation += 90.0;
-        let moved: Vec<Point> = fp.placed_keepouts().next().unwrap().boundary;
-        for (m, l) in moved.iter().zip(&local) {
-            assert!((m.x - fp.local_to_board(*l).x).abs() < 1e-9);
-        }
-        assert!((moved[0].x - first.x).abs() > 1e-3 || (moved[0].y - first.y).abs() > 1e-3);
+        let moved = fp.placed_keepouts().next().unwrap().boundary[0];
+        let want = Point::new(origin.x + 10.0 - dy, origin.y + dx);
+        assert!(
+            (moved.x - want.x).abs() < 1e-6 && (moved.y - want.y).abs() < 1e-6,
+            "{moved:?} {want:?}"
+        );
+        assert!((moved.x - first.x).abs() > 1e-3 || (moved.y - first.y).abs() > 1e-3);
     }
 
     /// #148: a footprint keepout keeps what its mask keeps out; all five

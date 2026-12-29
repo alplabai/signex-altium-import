@@ -131,6 +131,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.footprint_region_dropped", D),
     ("pcb.region_cutout_dropped", D),
     ("pcb.footprint_cutout", I),
+    ("pcb.footprint_keepout", I),
     ("pcb.footprint_pour_cutout_board", A),
     ("pcb.region_not_drawn", I),
     ("pcb.overline_names_joined", A),

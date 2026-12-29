@@ -2363,7 +2363,9 @@ pub(crate) mod tests {
             ..Default::default()
         });
         let board = convert(&doc, &mut Report::default()).expect("converts");
-        assert!(board.zones.iter().any(|z| z.fill_type == KEEPOUT_FILL));
+        // #148: the part's own keepout, not a board keepout zone.
+        assert_eq!(board.footprints[0].keepouts.len(), 1);
+        assert!(board.zones.iter().all(|z| z.fill_type != KEEPOUT_FILL));
     }
 
     #[test]
