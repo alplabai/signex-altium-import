@@ -1723,18 +1723,11 @@ pub(crate) mod tests {
             let opening = board.pad_box_opening_on(pad, kind, top);
             assert!(opening.is_none(), "{kind:?}: {opening:?}");
         }
-        // The netlist still marks it open (signex #4298): reported once.
-        let open: Vec<_> = report
-            .items()
-            .iter()
-            .filter(|i| i.code == "pcb.pad_netlist_mask_open")
-            .collect();
-        assert_eq!(open.len(), 1, "{codes:?}");
-        assert_eq!(open[0].detail["pad"], "1");
-        assert_eq!(open[0].detail["face"], "top");
+        // The netlist reads those openings too (signex #4313): covered
+        // there as well, so nothing more is said (#153).
+        assert!(!codes.contains(&"pcb.pad_netlist_mask_open"), "{codes:?}");
 
-        // A free pad takes the netlist's face from its holder, which is on
-        // top, even when the pad is on the bottom.
+        // A free pad on the bottom left with neither opens neither either.
         let mut doc = one_pad_board(Layer::BOTTOM, 0.0);
         let mut free = doc.primitives.pads[0].clone();
         free.common.component = None;
@@ -1743,22 +1736,16 @@ pub(crate) mod tests {
         free.mask_expansion = Some(-12.0);
         doc.primitives.pads.push(free);
         let mut report = Report::default();
-        convert(&doc, &mut report).expect("converts");
-        let faces: Vec<&serde_json::Value> = report
-            .items()
-            .iter()
-            .filter(|i| i.code == "pcb.pad_netlist_mask_open")
-            .map(|i| &i.detail)
-            .collect();
-        assert_eq!(faces.len(), 1, "{faces:?}");
-        assert_eq!(faces[0]["pad"], "F");
-        assert_eq!(faces[0]["face"], "top");
-
-        // A pad that keeps its mask is not.
-        let mut doc = one_pad_board(Layer::TOP, 0.0);
-        doc.primitives.pads[0].paste_expansion = Some(-10.0);
-        let mut report = Report::default();
-        convert(&doc, &mut report).expect("converts");
+        let board = convert(&doc, &mut report).expect("converts");
+        let free = (board.footprints.iter())
+            .flat_map(|f| &f.pads)
+            .find(|p| p.number == "F")
+            .expect("the free pad");
+        let bottom = signex_types::pcb_layer::CopperLayer::Bottom;
+        for kind in [MaskKind::Solder, MaskKind::Paste] {
+            let opening = board.pad_box_opening_on(free, kind, bottom);
+            assert!(opening.is_none(), "{kind:?}: {opening:?}");
+        }
         assert!(
             report
                 .items()
@@ -1807,7 +1794,8 @@ pub(crate) mod tests {
 
     /// A drilled pad lists no mask layer; its own value that removes the
     /// opening is carried, so neither face opens, and each face is
-    /// reported, with the netlist that still marks it open (signex #4298).
+    /// reported; the netlist reads the same openings (signex #4313), so no
+    /// netlist line (#153).
     #[test]
     fn a_drilled_pad_with_its_mask_removed_carries_the_value() {
         let mut doc = one_pad_board(Layer::MULTI_LAYER, 0.0);
@@ -1833,7 +1821,7 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_eq!(faces("pcb.pad_mask_removed"), ["top", "bottom"]);
-        assert_eq!(faces("pcb.pad_netlist_mask_open"), ["top", "bottom"]);
+        assert!(faces("pcb.pad_netlist_mask_open").is_empty());
     }
 
     /// Each face of a drilled pad is judged on its own copper: a value that
@@ -1865,13 +1853,7 @@ pub(crate) mod tests {
             .iter()
             .map(|i| (i.code, i.detail["face"].as_str().unwrap_or_default()))
             .collect();
-        assert_eq!(
-            got,
-            [
-                ("pcb.pad_mask_removed", "top"),
-                ("pcb.pad_netlist_mask_open", "top")
-            ]
-        );
+        assert_eq!(got, [("pcb.pad_mask_removed", "top")]);
     }
 
     /// Gap 2 of #34: the board's whole-board mask and paste rules become

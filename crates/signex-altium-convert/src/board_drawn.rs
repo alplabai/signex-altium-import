@@ -9,7 +9,10 @@
 //! `docs/CONVERSION.md`, "PCB".
 
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
-use signex_types::pcb::{Pad, PcbBoard};
+use signex_types::format::parse_pcb_layer;
+use signex_types::pcb::{Footprint, Pad, PcbBoard};
+use signex_types::pcb_layer::{BoardSide, CopperLayer, TechnicalLayer};
+use signex_types::pcb_pad_mask::MaskKind;
 
 use crate::area_geom::{meet, pad_outline};
 use crate::board_areas::{PlacedPads, draws_opening, face_layer, record_pad};
@@ -170,6 +173,7 @@ pub(crate) fn apply_drawn(placed: &PlacedPads<'_>, board: &mut PcbBoard, report:
         if faces == DrawnFaces::default() {
             continue;
         }
+        let before = report.items().len();
         let pad = &mut board.footprints[slot].pads[k];
         let drilled = src.hole > 0.0;
         let own = src.common.layer == Layer::BOTTOM;
@@ -192,7 +196,76 @@ pub(crate) fn apply_drawn(placed: &PlacedPads<'_>, board: &mut PcbBoard, report:
                 pad.mask.solder = Some(no_paste_value());
             }
         }
+        report_still_open(board, (slot, k), &src.name, before, report);
     }
+}
+
+/// #153: each face said since `from` to open nothing
+/// (`pcb.pad_mask_shape_no_region`) is checked on the final pad by the rule
+/// the fabrication images read; one Signex still opens is a loss, said.
+fn report_still_open(
+    board: &PcbBoard,
+    (slot, k): (usize, usize),
+    name: &str,
+    from: usize,
+    report: &mut Report,
+) {
+    let fp = &board.footprints[slot];
+    let said: Vec<String> = (report.items()[from..].iter())
+        .filter(|i| i.code == NO_REGION)
+        .filter_map(|i| i.detail["layer"].as_str().map(str::to_string))
+        .collect();
+    for layer in said {
+        let Some((face, what)) = layer.split_once(' ') else {
+            continue;
+        };
+        let kind = if what == "paste" {
+            MaskKind::Paste
+        } else {
+            MaskKind::Solder
+        };
+        let side = if face == "bottom" {
+            BoardSide::Bottom
+        } else {
+            BoardSide::Top
+        };
+        if signex_opens(board, fp, &fp.pads[k], kind, side) {
+            report.warn_detail(
+                "pcb.pad_mask_shape_opened",
+                format!(
+                    "pad {name}: a custom mask shape with no linked region closes its {layer} opening in the source, but Signex still opens it there"
+                ),
+                serde_json::json!({ "pad": name, "layer": layer }),
+            );
+        }
+    }
+}
+
+/// Whether Signex opens `kind` on `side` of board pad `pad` of `fp`: a face
+/// `Pad::opening_layers` names (the layers it lists, or its type's default
+/// when it lists none) where `pcb_geom::pad_openings_on` leaves a piece,
+/// the two steps the fabrication images and the netlist read
+/// (`signex_drc::grown_openings`).
+pub(crate) fn signex_opens(
+    board: &PcbBoard,
+    fp: &Footprint,
+    pad: &Pad,
+    kind: MaskKind,
+    side: BoardSide,
+) -> bool {
+    use TechnicalLayer as T;
+    let placed = match parse_pcb_layer(&fp.layer).and_then(|l| l.side()) {
+        Some(BoardSide::Bottom) => BoardSide::Bottom,
+        _ => BoardSide::Top,
+    };
+    let (layer, copper) = match (kind, side) {
+        (MaskKind::Paste, BoardSide::Top) => (T::PasteTop, CopperLayer::Top),
+        (MaskKind::Paste, BoardSide::Bottom) => (T::PasteBottom, CopperLayer::Bottom),
+        (MaskKind::Solder, BoardSide::Top) => (T::SolderMaskTop, CopperLayer::Top),
+        (MaskKind::Solder, BoardSide::Bottom) => (T::SolderMaskBottom, CopperLayer::Bottom),
+    };
+    pad.opening_layers(placed).contains(&layer)
+        && !pcb_geom::pad_openings_on(board, pad, kind, copper).is_empty()
 }
 
 /// One face's drawn paste.
@@ -338,14 +411,19 @@ fn report_mask_unread(pad: &str, face: &str, report: &mut Report) {
     );
 }
 
+/// The code of a face a custom mask shape closes and the board holds
+/// closed: info, as Signex opens nothing there either (checked per pad by
+/// `report_still_open`, #153).
+const NO_REGION: &str = "pcb.pad_mask_shape_no_region";
+
 /// Report a custom mask shape slot with no region linked to it: the source
-/// opens nothing there. Held (`carried`, approximated) or, on a drilled
-/// pad whose other face opens, not: the board opens it (dropped).
+/// opens nothing there. Held (`carried`, info, #153) or, on a drilled pad
+/// whose other face opens, not: the board opens it (dropped).
 fn report_no_region(pad: &str, what: &str, face: &str, carried: bool, report: &mut Report) {
     let detail = serde_json::json!({ "pad": pad, "layer": format!("{face} {what}") });
     if carried {
         report.warn_detail(
-            "pcb.pad_mask_shape_no_region",
+            NO_REGION,
             format!(
                 "pad {pad}: a custom mask shape replaces its {face} {what} opening, and no region linked by PADINDEX is drawn there: it opens nothing there"
             ),
@@ -465,6 +543,34 @@ mod tests {
 
     fn of<'a>(report: &'a Report, code: &str) -> Vec<&'a crate::report::Item> {
         (report.items().iter()).filter(|i| i.code == code).collect()
+    }
+
+    /// Whether Signex opens `kind` on `side` of the board's one pad.
+    fn opens(board: &PcbBoard, kind: MaskKind, side: BoardSide) -> bool {
+        let fp = &board.footprints[0];
+        signex_opens(board, fp, &fp.pads[0], kind, side)
+    }
+
+    /// #153: a no-region face is info and Signex opens nothing there; no
+    /// face is said still open.
+    fn closed_in_signex(board: &PcbBoard, report: &Report) {
+        for item in of(report, NO_REGION) {
+            assert_eq!(item.severity, crate::report::Severity::Info);
+            let layer = item.detail["layer"].as_str().unwrap_or_default();
+            let (face, what) = layer.split_once(' ').expect("face and what");
+            let kind = if what == "paste" {
+                MaskKind::Paste
+            } else {
+                MaskKind::Solder
+            };
+            let side = if face == "bottom" {
+                BoardSide::Bottom
+            } else {
+                BoardSide::Top
+            };
+            assert!(!opens(board, kind, side), "{layer}");
+        }
+        assert!(of(report, "pcb.pad_mask_shape_opened").is_empty());
     }
 
     /// The `face` details of `report`'s items of `code`.
@@ -622,6 +728,8 @@ mod tests {
         assert_eq!(gone.len(), 1);
         assert_eq!(gone[0].detail["layer"], "top solder mask");
         assert!(of(&report, "pcb.pad_mask_removed").is_empty());
+        closed_in_signex(&board, &report);
+        assert!(opens(&board, MaskKind::Paste, BoardSide::Top));
     }
 
     /// A bottom pad's bottom slot drops its bottom mask.
@@ -632,6 +740,47 @@ mod tests {
         let (board, report) = converted(&doc);
         assert_eq!(pad(&board).layers, ["BottomCopper", "BottomPaste"]);
         assert_eq!(of(&report, "pcb.pad_mask_shape_no_region").len(), 1);
+        closed_in_signex(&board, &report);
+    }
+
+    /// #153: every carried no-region face, surface paste and mask, both
+    /// at once (the pad then lists its copper alone and takes its type's
+    /// openings, which its closing values shut), and a drilled pad's two
+    /// held faces, opens nothing in Signex, so each is info.
+    #[test]
+    fn every_carried_no_region_face_opens_nothing_in_signex() {
+        let cases: [(PcbDoc, &[Layer]); 4] = [
+            (one_pad_board(Layer::TOP, 0.0), &[Layer::TOP_PASTE]),
+            (one_pad_board(Layer::TOP, 0.0), &[Layer::TOP_SOLDER]),
+            (
+                one_pad_board(Layer::TOP, 0.0),
+                &[Layer::TOP_PASTE, Layer::TOP_SOLDER],
+            ),
+            (drilled(2.0), &[Layer::TOP_SOLDER, Layer::BOTTOM_SOLDER]),
+        ];
+        for (mut doc, slots) in cases {
+            with_slots(&mut doc, slots);
+            let (board, report) = converted(&doc);
+            assert_eq!(of(&report, NO_REGION).len(), slots.len(), "{slots:?}");
+            closed_in_signex(&board, &report);
+        }
+    }
+
+    /// #153: the check says a face Signex still opens: here a board pad
+    /// that lists copper only and keeps no closing value takes its type's
+    /// paste and mask.
+    #[test]
+    fn a_face_signex_still_opens_is_said() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        with_slots(&mut doc, &[Layer::TOP_PASTE]);
+        let (mut board, mut report) = converted(&doc);
+        let pad = &mut board.footprints[0].pads[0];
+        pad.layers = vec!["TopCopper".into()];
+        pad.mask = Default::default();
+        report_still_open(&board, (0, 0), "1", 0, &mut report);
+        let opened = of(&report, "pcb.pad_mask_shape_opened");
+        assert_eq!(opened.len(), 1, "{:?}", codes(&report));
+        assert_eq!(opened[0].detail["layer"], "top paste");
     }
 
     /// A custom mask shape with a linked paste region: the region is the
@@ -669,8 +818,9 @@ mod tests {
     }
 
     /// A tented pad whose paste a region replaces opens no mask either (the
-    /// source covers it): it lists its copper alone, both values close, and
-    /// the netlist line is said, as Signex's netlist still marks it open.
+    /// source covers it): it lists its copper alone, both values close, so
+    /// Signex opens neither; its netlist reads the same openings (signex
+    /// #4313), so no netlist line (#153).
     #[test]
     fn a_tented_pad_with_a_drawn_paste_opens_nothing() {
         let mut doc = with_region(one_pad_board(Layer::TOP, 0.0), Layer::TOP_PASTE, "1");
@@ -680,11 +830,14 @@ mod tests {
         assert_eq!(pad(&board).layers, ["TopCopper"]);
         assert_eq!(pad(&board).mask.solder, Some(no_paste_value()));
         assert!(of(&report, "pcb.pad_tenting_lost").is_empty());
-        assert_eq!(faces(&report, "pcb.pad_netlist_mask_open"), ["top"]);
+        assert!(!opens(&board, MaskKind::Solder, BoardSide::Top));
+        assert!(!opens(&board, MaskKind::Paste, BoardSide::Top));
+        assert!(faces(&report, "pcb.pad_netlist_mask_open").is_empty());
     }
 
     /// A drilled pad with a slot on both faces is held closed: each face is
-    /// said once, and the netlist line on each, as the Gerber covers it.
+    /// said once, as info, and Signex opens neither, netlist included
+    /// (#153).
     #[test]
     fn a_drilled_pad_with_both_mask_faces_gone_is_closed() {
         let mut doc = drilled(2.0);
@@ -692,8 +845,8 @@ mod tests {
         let (board, report) = converted(&doc);
         assert_eq!(pad(&board).mask.solder, Some(no_paste_value()));
         assert_eq!(of(&report, "pcb.pad_mask_shape_no_region").len(), 2);
-        let netlist = faces(&report, "pcb.pad_netlist_mask_open");
-        assert_eq!(netlist, ["top", "bottom"]);
+        closed_in_signex(&board, &report);
+        assert!(faces(&report, "pcb.pad_netlist_mask_open").is_empty());
     }
 
     /// One face only: the board, drilled, opens it (not carried); the other
@@ -739,20 +892,22 @@ mod tests {
 
     /// One face only, held: the pad's own -12 mil closes its 20 x 40 mil
     /// bottom copper but not its 60 mil top. The slotted bottom is held
-    /// closed, so the netlist line is said there (the Gerber covers it),
-    /// and the open top says nothing.
+    /// closed: Signex opens nothing there, netlist included (#153), so the
+    /// line is info; the open top says nothing and Signex opens it.
     #[test]
-    fn a_slotted_face_its_own_value_closes_keeps_its_netlist_line() {
+    fn a_slotted_face_its_own_value_closes_is_closed_in_signex() {
         let mut doc = drilled(-12.0);
         let p = &mut doc.primitives.pads[0];
         (p.size_top, p.size_bottom) = (Pt::new(60.0, 60.0), Pt::new(20.0, 40.0));
         with_slots(&mut doc, &[Layer::BOTTOM_SOLDER]);
-        let (_, report) = converted(&doc);
+        let (board, report) = converted(&doc);
         let held = of(&report, "pcb.pad_mask_shape_no_region");
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].detail["layer"], "bottom solder mask");
         assert!(of(&report, "pcb.pad_mask_shape_open").is_empty());
-        assert_eq!(faces(&report, "pcb.pad_netlist_mask_open"), ["bottom"]);
+        closed_in_signex(&board, &report);
+        assert!(opens(&board, MaskKind::Solder, BoardSide::Top));
+        assert!(faces(&report, "pcb.pad_netlist_mask_open").is_empty());
         assert!(faces(&report, "pcb.pad_mask_removed").is_empty());
     }
 
