@@ -7,7 +7,7 @@
 
 use altium_format::sch::SchDoc;
 use altium_format::sch_directives::ParameterSet;
-use signex_types::schematic::{Point, SchDirective};
+use signex_types::schematic::{FlagDirection, Point, SchDirective};
 use uuid::Uuid;
 
 use super::Frame;
@@ -16,6 +16,7 @@ use super::diff_pairs::{on_run, pair_directives, xy};
 use super::notes::hex;
 use crate::report::Report;
 
+/// Said only of a pair's glyph and of a set folded into a blanket (#149).
 const DIRECTION_NOT_CARRIED: &str =
     "parameter set's flag direction not carried: Signex draws this directive in one direction";
 const COLOUR_NOT_CARRIED: &str = "parameter set's flag colour not carried: the set became a \
@@ -38,6 +39,17 @@ const BLANKET_CLASS_INFERRED: &str = "net class of a parameter set on a blanket'
 /// theme's) when it is the source's default.
 pub(super) fn flag_colour(set: &ParameterSet) -> Option<signex_types::theme::Color> {
     super::notes::own(set.color, DEFAULT_COLOUR)
+}
+
+/// The way `set`'s flag points (#149): its orientation's low two bits, in
+/// quarter turns counter-clockwise from +X (docs/FORMAT_NOTES.md).
+fn flag_direction(set: &ParameterSet) -> FlagDirection {
+    match set.orientation & 3 {
+        0 => FlagDirection::Right,
+        1 => FlagDirection::Up,
+        2 => FlagDirection::Left,
+        _ => FlagDirection::Down,
+    }
 }
 
 /// Add `doc`'s blankets and parameter sets to `directives`, in that order.
@@ -83,7 +95,11 @@ pub(super) fn add_directives(
             Became::DiffPair
         } else if !took || pair_class.is_some() {
             let flag = net_parameters(position, class.clone(), pair_class, shown_pair_class);
-            flags.push((i, with_colour(flag, set)));
+            let mut flag = with_colour(flag, set);
+            // Its own flag points the set's way (#149); a pair set's class
+            // flag above keeps pointing up, where its glyph is the look.
+            flag.set_flag_direction(flag_direction(set));
+            flags.push((i, flag));
             Became::NetParameters
         } else {
             Became::BlanketClass
@@ -142,7 +158,7 @@ fn net_parameters(
         show_on_flag,
         display: Default::default(),
         // The theme's directive colour until `with_colour` gives the set's
-        // own; an upward flag, as before.
+        // own; an upward flag until the caller gives the set's direction.
         color: None,
         direction: Default::default(),
     }
@@ -194,13 +210,11 @@ fn report_looks(
     };
     let pair = became == Became::DiffPair;
     let tiny = set.style == 1;
-    // Signex draws a Net Parameters flag up (the source's 1), a pair's
-    // glyph as the source's 0, and no flag for a folded set. The source's
-    // default 0 on a Net Parameters flag is Signex's own drawing rule, not
-    // a lost look (docs/CONVERSION.md).
+    // A Net Parameters flag points the set's way (#149). Signex draws a
+    // pair's glyph as the source's 0, and no flag for a folded set.
     let orientation = set.orientation & 3;
     let direction_lost = match became {
-        Became::NetParameters => orientation > 1,
+        Became::NetParameters => false,
         Became::DiffPair | Became::BlanketClass => orientation != 0,
     };
     if direction_lost {
@@ -571,9 +585,8 @@ mod tests {
             .collect()
     }
 
-    /// #102: a set at its defaults says nothing about its flag; orientation
-    /// 0 on a Net Parameters flag is the source's default, and orientation
-    /// 1 is the way Signex draws it.
+    /// #102: a set at its defaults says nothing about its flag; #149: its
+    /// orientation 0 is its flag pointing right.
     #[test]
     fn a_set_at_its_defaults_reports_no_look() {
         for orientation in [0, 1] {
@@ -583,21 +596,45 @@ mod tests {
         }
     }
 
-    /// #102: a turned Net Parameters flag gives one direction line.
+    /// #149: a Net Parameters flag points the set's way, counter-clockwise
+    /// quarter turns from +X, only the low two bits counting; up, the
+    /// source's 1, is Signex's default and needs no newer format. Nothing
+    /// is said of any of them.
     #[test]
-    fn a_turned_net_parameters_flag_reports_its_direction() {
-        let (_, report) = convert(&doc(&[], vec![class_set(|s| s.orientation = 3)]));
-        let want = (
-            "orientation".to_string(),
-            serde_json::json!(3),
-            "net_parameters".to_string(),
+    fn a_net_parameters_flag_keeps_its_direction() {
+        let cases = [
+            (0, FlagDirection::Right),
+            (1, FlagDirection::Up),
+            (2, FlagDirection::Left),
+            (3, FlagDirection::Down),
+            (5, FlagDirection::Up),
+        ];
+        for (orientation, want) in cases {
+            let s = class_set(|s| s.orientation = orientation);
+            let (out, report) = convert(&doc(&[], vec![s]));
+            assert_eq!(out.len(), 1, "{out:?}");
+            assert_eq!(out[0].flag_direction(), want, "{orientation}");
+            assert_eq!(out[0].needs_look_format(), !want.is_up(), "{orientation}");
+            assert!(looks(&report).is_empty(), "{orientation}: {report}");
+        }
+    }
+
+    /// #149: a pair set's class flag keeps pointing up (its glyph is the
+    /// set's look), and its turned glyph is still said.
+    #[test]
+    fn a_pair_sets_class_flag_points_up() {
+        let mut pair = pair_set((500.0, 500.0), Some("USB0"));
+        pair.children.push(child("ClassName", "HS", true));
+        pair.color = DEFAULT_COLOUR;
+        pair.orientation = 3;
+        let (out, report) = convert(&doc(&["USB_P"], vec![pair]));
+        assert!(out.iter().all(|d| d.flag_direction().is_up()), "{out:?}");
+        let got = looks(&report);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            (got[0].0.as_str(), got[0].2.as_str()),
+            ("orientation", "diff_pair")
         );
-        assert_eq!(looks(&report), [want]);
-        let item = report
-            .items()
-            .iter()
-            .find(|i| i.code == "sch.directive_look_not_carried");
-        assert!(item.unwrap().message.contains("direction"));
     }
 
     /// #147: a Net Parameters flag keeps a colour of its own (an absent

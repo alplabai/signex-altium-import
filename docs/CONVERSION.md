@@ -210,10 +210,9 @@ once per library or sheet naming the symbols or parts
   Net Parameters directive. A flag's look is judged once the set's kind
   is known (#102), and each look the source sets away from its default
   that Signex has no home for is reported on a line of its own
-  (`sch.directive_look_not_carried`): a direction other than the one
-  Signex draws (a Net Parameters flag points up, the source's 1; a pair's
-  glyph sits as the source's 0; a set folded into a blanket has no flag,
-  so any turn is said), a tiny style on a set that is no pair (Signex
+  (`sch.directive_look_not_carried`): a direction Signex cannot draw (a
+  pair's glyph sits as the source's 0; a set folded into a blanket has no
+  flag, so any turn is said), a tiny style on a set that is no pair (Signex
   here has no small flag), a colour other than the source's default red
   only where it has no directive to keep it (a set folded into a blanket's
   class, and the negative half's own colour when a merged pair's two sets
@@ -221,9 +220,11 @@ once per library or sheet naming the symbols or parts
   large flag that is no pair when it is
   not the class Signex draws in its place (a `=Name` label reads the
   sheet parameter). A pair set's style and label show nothing in the
-  source and are never said. The source's default direction on a Net
-  Parameters flag (0, pointing right) is not reported: Signex always
-  draws that flag pointing up, its own drawing rule. A visible
+  source and are never said. A Net Parameters flag points the set's way
+  (#149): the orientation's low two bits, 0 right (the source's default),
+  1 up, 2 left, 3 down; up is Signex's default and is not written, any
+  other way makes the sheet at least `snxsch/1.15`. A pair set's own
+  class flag keeps pointing up, as its glyph is the set's look. A visible
   `DifferentialPairClassName` child of a Net Parameters flag is shown on
   the flag (`show_on_flag`). A `Rule` child (`sch.directive_rule_dropped`),
   a `CompClassName` or a child no directive reads
@@ -962,6 +963,16 @@ requires parameters the part lacks, one `info` item lists them
 (`part.template_incomplete`).
 
 ## Behaviour changes
+
+- **Parameter set flags keep their direction (#149).** A Net Parameters
+  flag was always drawn pointing up; one the source turned past up was
+  reported (`sch.directive_look_not_carried`, look `orientation`), and the
+  source's default, pointing right, was drawn up without a word. The flag
+  now points the set's way and the line is gone. Every flag not pointing
+  up, the source's default included, makes the sheet at least
+  `snxsch/1.15`, which a Signex build before directive looks opens
+  read-only; a sheet whose flags all point up keeps its bytes and token.
+  A pair's glyph and a set folded into a blanket still report a turn.
 
 - **Parameter set flags keep their colour (#147).** A parameter set's flag
   colour other than the source's default red was reported
@@ -1811,7 +1822,7 @@ rule; a free pad names none.
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) whose owner keeps none, "parameter of a record of type N" (#78; detail `record`, `owner_record`) |
 | `sch.note_not_carried` | approximated | A note imported as a framed text note without what it still loses: its folded corner and shadow, its collapsed state when collapsed, its word-wrap switch when off (#78, #109; detail `collapsed`, `word_wrap`, `clip`, `lost`) |
 | `sch.note_tabs` | approximated | A note's text has tabs, each imported as a space: tab stops are not kept (#78) |
-| `sch.directive_look_not_carried` | approximated | One look of a parameter set's flag that the source sets away from its default and Signex has no home for: direction, tiny style, colour (only a set folded into a blanket, or a merged pair's other half, #147) or label, one line per look (#102; detail `look`, `value`, `position`, `became`: `net_parameters`, `diff_pair` or `blanket_class`). Was `sch.directive_not_carried`, one line per set |
+| `sch.directive_look_not_carried` | approximated | One look of a parameter set's flag that the source sets away from its default and Signex has no home for: direction (only a pair's glyph or a set folded into a blanket, #149), tiny style, colour (only a set folded into a blanket, or a merged pair's other half, #147) or label, one line per look (#102; detail `look`, `value`, `position`, `became`: `net_parameters`, `diff_pair` or `blanket_class`). Was `sch.directive_not_carried`, one line per set |
 | `sch.directive_rule_dropped` | dropped | A `Rule` parameter of a parameter set not imported (#78; detail `name`, `text`) |
 | `sch.directive_child_dropped` | dropped | A `CompClassName` parameter, or one no directive reads, of a parameter set not imported (#78; detail `name`, `text`) |
 | `sch.directive_text_dropped` | dropped | A visible parameter of a parameter set whose text is not drawn (#78; detail `name`, `text`) |
