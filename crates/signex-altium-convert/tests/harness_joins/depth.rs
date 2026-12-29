@@ -37,11 +37,13 @@ fn chain(n: usize) -> SchDoc {
 }
 
 /// The walk over nested harnesses stops at its depth limit, so a chain far
-/// past it converts; nothing is added for the port on a flat design (#119).
+/// past it converts and the cut is reported; nothing is added for the port
+/// on a flat design (#119).
 #[test]
 fn a_long_chain_converts() {
     let mut report = Report::default();
     let sheet = convert(&chain(4000), &flat(), &mut report);
+    assert!(codes(&report).contains(&"sch.harness_too_deep"));
     assert_eq!(sheet.labels.len(), 1);
     assert_eq!(sheet.labels[0].text, "P");
 }
