@@ -6,8 +6,12 @@
 
 use crate::params::Params;
 
+/// The most mask records read from one board; past it the walk stops as
+/// for a stream cut short.
+pub const MAX_RECORDS: usize = 100_000;
+
 /// The kind of primitive a record names (`PRIMITIVEOBJECTID`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MaskPrimitive {
     Track,
     Arc,
@@ -85,7 +89,8 @@ pub struct PrimitiveMask {
 }
 
 /// A board's mask records, and whether the stream was cut short (a record
-/// whose length runs past the end stops the walk).
+/// whose length runs past the end, or one past [`MAX_RECORDS`], stops the
+/// walk).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PrimitiveMasks {
     pub records: Vec<PrimitiveMask>,
@@ -112,6 +117,10 @@ pub fn primitive_masks(data: &[u8]) -> PrimitiveMasks {
     let mut out = PrimitiveMasks::default();
     let mut at = 0usize;
     while data.len() - at >= 4 {
+        if out.records.len() >= MAX_RECORDS {
+            out.cut_short = true;
+            break;
+        }
         let mut len = [0u8; 4];
         len.copy_from_slice(&data[at..at + 4]);
         let n = u32::from_le_bytes(len) as usize;

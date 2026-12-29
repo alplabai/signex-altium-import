@@ -704,7 +704,8 @@ A copper region's, fill's, track's or arc's own solder mask and paste
 setting is not in its record. It is in `ExtendedPrimitiveInformation/Data`
 (#132): records of a `u32` little-endian length, then that many bytes of
 `|KEY=VALUE` text ending in a NUL. A zero-length record has no fields; a
-length past the stream's end stops the walk. Keys are read in any case.
+length past the stream's end stops the walk, as does a 100 001st record
+(the reader's own limit, not the format's). Keys are read in any case.
 
 - A mask record has `TYPE=Mask`; records of another type are not read.
   `PRIMITIVEOBJECTID` names the kind (`Track`, `Arc`, `Fill`, `Region`,

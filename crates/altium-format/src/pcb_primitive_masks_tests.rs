@@ -76,3 +76,13 @@ fn other_types_are_left_out_and_an_overrun_stops_the_walk() {
     assert_eq!(got.records[0].primitive, MaskPrimitive::Polygon);
     assert_eq!(primitive_masks(&[]), PrimitiveMasks::default());
 }
+
+/// Past the record limit the walk stops as for a stream cut short.
+#[test]
+fn records_past_the_limit_are_not_read() {
+    let one = record_bytes("|TYPE=Mask|PRIMITIVEOBJECTID=Region|PRIMITIVEINDEX=0");
+    let data = one.repeat(MAX_RECORDS + 1);
+    let got = primitive_masks(&data);
+    assert_eq!(got.records.len(), MAX_RECORDS);
+    assert!(got.cut_short);
+}

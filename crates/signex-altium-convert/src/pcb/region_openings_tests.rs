@@ -305,6 +305,18 @@ fn a_cutout_opens_no_paste() {
     assert!(drawn(&board, "TopPaste").is_empty());
 }
 
+/// A region named by several records opens once; the repeats are counted.
+#[test]
+fn a_repeated_record_opens_once() {
+    let rec = record(MaskPrimitive::Region, 0, MaskMode::Rule, MaskMode::Rule);
+    let doc = board_with(Layer::TOP, vec![rec.clone(), rec.clone(), rec]);
+    let (board, report) = converted(&doc);
+    assert_eq!(drawn(&board, "TopPaste").len(), 1);
+    assert_eq!(drawn(&board, "TopSolderMask").len(), 1);
+    let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
+    assert_eq!(lost["repeated"], 2);
+}
+
 /// Fills whose unsettled bytes are set are reported once.
 #[test]
 fn fills_with_unsettled_bytes_are_reported() {

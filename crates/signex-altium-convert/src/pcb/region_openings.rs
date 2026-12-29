@@ -77,6 +77,7 @@ struct Tally {
     keepouts: usize,
     other_kinds: usize,
     geometry: usize,
+    repeated: usize,
 }
 
 /// Draw every opening the board's mask records give its top and bottom
@@ -90,8 +91,17 @@ pub(super) fn place_region_openings(
     report: &mut Report,
 ) {
     let mut tally = Tally::default();
+    // A primitive opens once: a second record naming it is counted, so a
+    // file repeating one record cannot multiply the geometry work.
+    let mut seen = std::collections::HashSet::new();
     for rec in &doc.primitive_masks.records {
         if !(rec.solder.opens() || rec.paste.opens()) {
+            continue;
+        }
+        if matches!(rec.primitive, MaskPrimitive::Region | MaskPrimitive::Fill)
+            && !seen.insert((rec.primitive.clone(), rec.index))
+        {
+            tally.repeated += 1;
             continue;
         }
         let Some(copper) = copper_of(doc, rec, &mut tally) else {
@@ -397,6 +407,11 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
             "geometry",
             t.geometry,
             "outlines the board geometry cannot grow",
+        ),
+        (
+            "repeated",
+            t.repeated,
+            "records repeating a region or fill already opened",
         ),
     ];
     if cut_short {
