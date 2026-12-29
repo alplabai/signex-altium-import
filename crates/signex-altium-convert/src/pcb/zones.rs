@@ -283,6 +283,10 @@ mod tests {
         ));
         assert!(near(width("|NECKWIDTHTHRESHOLD=0.3mm|"), 0.3));
         assert_eq!(width("|REMOVENECKS=FALSE|NECKWIDTHTHRESHOLD=8mil|"), 0.0);
+        let mut zero = Report::default();
+        let none = neck_width(&pour_with("|NECKWIDTHTHRESHOLD=0mil|", None), &mut zero);
+        assert_eq!(none, 0.0);
+        assert!(zero.items().is_empty());
         let board = pours_board(&["|NECKWIDTHTHRESHOLD=10mil|", "|REMOVENECKS=FALSE|"], None);
         let (board, lost) = converted(&board, "pcb.pour_neck_width_unread");
         let necks: Vec<f64> = board.zones.iter().map(|z| z.neck_width).collect();
