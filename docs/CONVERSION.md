@@ -215,8 +215,10 @@ once per library or sheet naming the symbols or parts
   glyph sits as the source's 0; a set folded into a blanket has no flag,
   so any turn is said), a tiny style on a set that is no pair (Signex
   here has no small flag), a colour other than the source's default red
-  (an absent colour is black, and said; Signex draws every directive in
-  one colour), and the label of a large flag that is no pair when it is
+  only where it has no directive to keep it (a set folded into a blanket's
+  class, and the negative half's own colour when a merged pair's two sets
+  differ: the one directive keeps the positive half's), and the label of a
+  large flag that is no pair when it is
   not the class Signex draws in its place (a `=Name` label reads the
   sheet parameter). A pair set's style and label show nothing in the
   source and are never said. The source's default direction on a Net
@@ -226,7 +228,14 @@ once per library or sheet naming the symbols or parts
   the flag (`show_on_flag`). A `Rule` child (`sch.directive_rule_dropped`),
   a `CompClassName` or a child no directive reads
   (`sch.directive_child_dropped`), and any other visible child's text
-  (`sch.directive_text_dropped`) are reported too.
+  (`sch.directive_text_dropped`) are reported too. A Net Parameters
+  directive and a Differential Pair keep the set's own flag colour (#147):
+  any colour other than the source's default red (an absent colour reads
+  black, a colour too) is the directive's colour; the default red keeps the
+  theme's directive colour, so such a sheet is written as before. A sheet
+  with a directive in a colour of its own is written as at least
+  `snxsch/1.15` (note colours or an author, or symbol pictures, raise it
+  further).
 - *Parameters of other records.* A parameter whose owner keeps none (a
   pin, the sheet record) is reported by the owner's record type
   (`sch.record_dropped`, "parameter of a record of type N"), no longer
@@ -953,6 +962,16 @@ requires parameters the part lacks, one `info` item lists them
 (`part.template_incomplete`).
 
 ## Behaviour changes
+
+- **Parameter set flags keep their colour (#147).** A parameter set's flag
+  colour other than the source's default red was reported
+  (`sch.directive_look_not_carried`, look `colour`) and the directive drawn
+  in the theme's colour. Its Net Parameters directive and Differential Pair
+  now take the colour, and the line is gone; such a sheet is written as at
+  least `snxsch/1.15`, which a Signex build before directive colours opens
+  read-only. A flag in the default red is converted as before. The line
+  stays for a set folded into a blanket's class and for a merged pair's
+  negative half in a colour other than the positive half's.
 
 - **Board strings keep their TrueType face (#145).** A free board text in
   a TrueType font was drawn with Signex's stroke font and counted in
@@ -1792,7 +1811,7 @@ rule; a free pad names none.
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) whose owner keeps none, "parameter of a record of type N" (#78; detail `record`, `owner_record`) |
 | `sch.note_not_carried` | approximated | A note imported as a framed text note without what it still loses: its folded corner and shadow, its collapsed state when collapsed, its word-wrap switch when off (#78, #109; detail `collapsed`, `word_wrap`, `clip`, `lost`) |
 | `sch.note_tabs` | approximated | A note's text has tabs, each imported as a space: tab stops are not kept (#78) |
-| `sch.directive_look_not_carried` | approximated | One look of a parameter set's flag that the source sets away from its default and Signex has no home for: direction, tiny style, colour or label, one line per look (#102; detail `look`, `value`, `position`, `became`: `net_parameters`, `diff_pair` or `blanket_class`). Was `sch.directive_not_carried`, one line per set |
+| `sch.directive_look_not_carried` | approximated | One look of a parameter set's flag that the source sets away from its default and Signex has no home for: direction, tiny style, colour (only a set folded into a blanket, or a merged pair's other half, #147) or label, one line per look (#102; detail `look`, `value`, `position`, `became`: `net_parameters`, `diff_pair` or `blanket_class`). Was `sch.directive_not_carried`, one line per set |
 | `sch.directive_rule_dropped` | dropped | A `Rule` parameter of a parameter set not imported (#78; detail `name`, `text`) |
 | `sch.directive_child_dropped` | dropped | A `CompClassName` parameter, or one no directive reads, of a parameter set not imported (#78; detail `name`, `text`) |
 | `sch.directive_text_dropped` | dropped | A visible parameter of a parameter set whose text is not drawn (#78; detail `name`, `text`) |
