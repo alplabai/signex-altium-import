@@ -165,6 +165,9 @@ pub(crate) fn report_netlist_open(p: &apcb::Pad, face: &str, report: &mut Report
 pub(crate) struct KindRule {
     /// The board's value: its whole-board rule's.
     pub(crate) value: MaskValue,
+    /// The board has an enabled whole-board rule of this kind; without
+    /// one `value` is 0.
+    pub(crate) ruled: bool,
     /// Narrower rules, or rules whose ENABLED or PRIORITY does not read,
     /// may rank above the board-wide one: each pad's rule is chosen by
     /// scope (`board_scoped_rules`, #50).
@@ -300,6 +303,7 @@ fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Repor
     let value = board_value(winner.copied(), !of_kind.is_empty(), name, report);
     KindRule {
         value: value.unwrap_or(MaskValue::ZERO),
+        ruled: winner.is_some(),
         scoped: scoped > 0,
         unread: value.is_none(),
         tenting: winner.map(|r| r.tenting()).unwrap_or_default(),

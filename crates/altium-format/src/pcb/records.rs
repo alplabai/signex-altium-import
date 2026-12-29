@@ -217,7 +217,18 @@ pub(super) fn fill(b: &[u8], s: &str) -> Result<Fill> {
         a: pt(&mut r, "fill a")?,
         b: pt(&mut r, "fill b")?,
         rotation: r.f64_finite("fill rotation")?,
+        expansion_bytes_set: fill_expansion_bytes_set(b),
     })
+}
+
+/// Whether a fill record's i32 at 37..41 or its u8 at 41 (newer files) is
+/// not zero. They look like solder and paste expansions but do not decide
+/// the fill's openings; their meaning is not settled (`docs/FORMAT_NOTES.md`,
+/// "Primitive mask and paste openings").
+fn fill_expansion_bytes_set(b: &[u8]) -> bool {
+    let word = b.get(37..41).is_some_and(|w| w.iter().any(|&x| x != 0));
+    let byte = b.get(41).is_some_and(|&x| x != 0);
+    word || byte
 }
 
 fn pad(r: &mut Reader) -> Result<Pad> {

@@ -548,6 +548,7 @@ mod tests {
                 a: Pt::new(1080.0, 2040.0),
                 b: Pt::new(1120.0, 2060.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
             let (board, report) = converted(&doc);
             let graphics = &board.footprints[0].graphics;
@@ -581,6 +582,7 @@ mod tests {
                 a: Pt::new(500.0, 500.0),
                 b: Pt::new(540.0, 520.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
             let (board, report) = converted(&doc);
             assert!(board.footprints[0].graphics.is_empty(), "owned {owned}");
@@ -1049,6 +1051,7 @@ mod tests {
                 a: Pt::new(at.x + 12.0, at.y - 8.0),
                 b: Pt::new(at.x + 18.0, at.y - 2.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
             let (board, report) = converted(&doc);
             let what = format!("{layer:?} at {rotation}");
@@ -1085,6 +1088,7 @@ mod tests {
             a: Pt::new(at.x + 30.0, at.y - 3.0),
             b: Pt::new(at.x + 36.0, at.y + 3.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let (board, report) = converted(&doc);
         assert_eq!(board.footprints[0].pads[0].shape, PadShape::Custom);
