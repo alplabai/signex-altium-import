@@ -180,7 +180,7 @@ fn the_outline_clearance_becomes_the_projects_edge_rule() {
     let text = outline_rule_text(&board_with(&[&all]), &mut report);
     assert_eq!(
         text.as_deref(),
-        Some("rule board_outline_clearance on edge require clearance >= 0.381mm")
+        Some("rule board_outline_clearance on edge require clearance >= 0.381mm then error")
     );
     assert!(report.items().is_empty(), "{:?}", codes(&report));
 

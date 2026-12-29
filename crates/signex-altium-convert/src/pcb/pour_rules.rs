@@ -11,7 +11,7 @@ use signex_types::pcb::{PcbBoard, Zone};
 use crate::report::Report;
 use crate::units::mm;
 
-const CLEARANCE: &str = "Clearance";
+pub(crate) const CLEARANCE: &str = "Clearance";
 pub(crate) const POLYGON_CONNECT: &str = "PolygonConnect";
 pub(crate) const OUTLINE_CLEARANCE: &str = "BoardOutlineClearance";
 
@@ -45,7 +45,7 @@ enum Fit {
     Unknown,
 }
 
-fn is_all(text: &str) -> bool {
+pub(super) fn is_all(text: &str) -> bool {
     text.trim().eq_ignore_ascii_case("All")
 }
 
@@ -64,25 +64,25 @@ fn fits_pour(text: &str, net: &str) -> Fit {
 }
 
 /// The net name of `InNet('<name>')`, when the text is exactly that.
-fn in_net(text: &str) -> Option<&str> {
+pub(super) fn in_net(text: &str) -> Option<&str> {
     let inner = text.strip_prefix("InNet(")?.strip_suffix(')')?.trim();
     inner.strip_prefix('\'')?.strip_suffix('\'')
 }
 
-fn scope(rule: &Rule, n: u8) -> String {
+pub(super) fn scope(rule: &Rule, n: u8) -> String {
     rule.params
         .str(&format!("SCOPE{n}EXPRESSION"))
         .trim()
         .to_string()
 }
 
-fn name(rule: &Rule) -> String {
+pub(super) fn name(rule: &Rule) -> String {
     rule.params.str("NAME").trim().to_string()
 }
 
 /// The enabled rules of `kind`, highest priority (1) first, then in file
 /// order.
-fn of_kind<'a>(rules: &'a [Rule], kind: &str) -> Vec<&'a Rule> {
+pub(super) fn of_kind<'a>(rules: &'a [Rule], kind: &str) -> Vec<&'a Rule> {
     let mut out: Vec<&Rule> = rules
         .iter()
         .filter(|r| r.is_kind(kind) && r.enabled())
@@ -472,7 +472,9 @@ pub fn outline_rule_text(doc: &PcbDoc, report: &mut Report) -> Option<String> {
         };
         if mm(all) > 0.0 {
             text = Some(format!(
-                "rule {OUTLINE_RULE_NAME} on edge require clearance >= {}mm",
+                // The rule language asks for a severity (`then error`);
+                // without it the whole text does not parse (#155).
+                "rule {OUTLINE_RULE_NAME} on edge require clearance >= {}mm then error",
                 length(mm(all))
             ));
         }
@@ -490,7 +492,7 @@ pub fn outline_rule_text(doc: &PcbDoc, report: &mut Report) -> Option<String> {
 
 /// A length in mm as the rule text takes it: up to 5 decimals (10 nm),
 /// trailing zeros cut.
-fn length(mm: f64) -> String {
+pub(super) fn length(mm: f64) -> String {
     let s = format!("{mm:.5}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }

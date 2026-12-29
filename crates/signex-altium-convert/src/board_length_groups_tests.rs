@@ -361,14 +361,16 @@ fn a_shared_net_stays_in_the_first_group_and_a_repeated_name_is_numbered() {
 }
 
 /// Every rule kind the importer does not read is said once, with its
-/// count; the mask, paste and matched-length kinds are not.
+/// count; the mask, paste, matched-length and clearance kinds are not.
 #[test]
 fn other_rule_kinds_are_reported_once_per_kind() {
     let (_, report) = run(vec![
-        rule("RULEKIND=Clearance|NAME=A|ENABLED=TRUE"),
-        rule("RULEKIND=Clearance|NAME=B|ENABLED=TRUE"),
+        rule("RULEKIND=Height|NAME=A|ENABLED=TRUE"),
+        rule("RULEKIND=Height|NAME=B|ENABLED=TRUE"),
         // Kinds compare in any case, as `is_kind` does.
-        rule("RULEKIND= clearance |NAME=C|ENABLED=TRUE"),
+        rule("RULEKIND= height |NAME=C|ENABLED=TRUE"),
+        // Read since #155.
+        rule("RULEKIND=Clearance|NAME=G|ENABLED=TRUE"),
         rule("RULEKIND=Width|NAME=W|ENABLED=TRUE"),
         // A record with no kind is said too.
         rule("NAME=K|ENABLED=TRUE"),
@@ -385,7 +387,7 @@ fn other_rule_kinds_are_reported_once_per_kind() {
         kinds,
         [
             ("(none)".to_owned(), 1),
-            ("Clearance".to_owned(), 3),
+            ("Height".to_owned(), 3),
             ("Width".to_owned(), 1)
         ]
     );

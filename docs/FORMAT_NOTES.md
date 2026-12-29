@@ -772,6 +772,29 @@ a separate bottom); a face whose field is absent has no saved tenting
 (#41). Only `EXPANSION` is read as the value: a separate bottom value
 and `SOLDERMASKFROMHOLE` are not.
 
+A clearance rule (`Clearance`, and `BoardOutlineClearance` with the same
+fields) holds `GAP`, `GENERICCLEARANCE`,
+`IGNOREPADTOPADCLEARANCEINFOOTPRINT` and `OBJECTCLEARANCES` (#155). Its
+generic value is `GENERICCLEARANCE`, else `GAP`, else 10 mil.
+`OBJECTCLEARANCES` is a `;`-separated list of
+`ClearanceObj_<A>-ClearanceObj_<B>:<value>`, the value a plain
+non-negative integer in 0.0001 mil (not a length with a unit); a pair is
+unordered, a pair not listed takes the generic value, and a malformed or
+repeated pair does not read. The object kinds are `Arc`, `Track`,
+`SMDPad`, `THPad`, `Via`, `Fill`, `Poly`, `Region`, `Text` and `Hole`.
+A pair's value is settled in this order: with neither `GAP` nor
+`GENERICCLEARANCE`, every pair with `Hole` is 0; an `OBJECTCLEARANCES`
+key, even an empty one, replaces those zeros with its table; with no
+`IGNOREPADTOPADCLEARANCEINFOOTPRINT` key, every pair with `Hole` is 0
+again, whatever the table says. So a key that is present and one that is
+absent differ. `NETSCOPE` `AnyNet` or `SameNetOnly` turns the check on
+for copper of one net; `LAYERKIND` `AdjacentLayer` turns it on for
+copper on adjacent layers.
+
+- **Open:** the clearance rule's fields, the 0.0001 mil unit and the
+  order of the implied zeros are from a reader's notes, not yet proven
+  from a sample with such a rule and its own check results.
+
 - Proven by the object-list export of `simple.PcbDoc`: its rules
   `SolderMaskExpansion` (`EXPANSION=4mil`, both scopes `All`, priority 1)
   and `PasteMaskExpansion` (`EXPANSION=0mil`) are the export's Solder Mask
