@@ -44,8 +44,10 @@ mod dimensions;
 mod footprints;
 mod geometry;
 mod layers;
+mod opening_pads;
 mod planes;
 mod pour_rules;
+mod region_openings;
 mod removed_rings;
 mod stackup;
 mod text_fonts;
@@ -216,9 +218,17 @@ fn convert_board(
         // Openings regions and custom mask shapes draw (#45).
         drawn: drawn_openings(doc, report),
     };
+    let mut opening = opening_pads::OpeningPads::default();
     for (i, pad) in p.pads.iter().enumerate() {
         let net = pad_net(doc, pad.common.net);
         match owner(pad.common.component) {
+            // A mask or paste opening with no copper (`opening_pads`): a
+            // drawing of its footprint, not a pad.
+            Some(slot) if opening_pads::is_opening_pad(pad) => {
+                let faces = placed.drawn.get(i).copied().unwrap_or_default();
+                let fp = &mut board.footprints[slot];
+                opening.carry(pad, fp, faces, &frame, &names, report);
+            }
             Some(slot) => {
                 let fp = &board.footprints[slot];
                 let removed = rings.pad(pad, fp, &names);
@@ -249,6 +259,7 @@ fn convert_board(
             report_drilled_mask_drawn(pad, out, cached.saved(i), drawn, report);
         }
     }
+    opening.report(report);
 
     // Planes with split lines, whose other nets' areas are lost.
     let mut split_planes: BTreeSet<u16> = BTreeSet::new();
@@ -565,6 +576,9 @@ fn convert_board(
         apply_paste_percent(&placed, &mut board, rules.paste.sizing, report);
     }
     report_board_octagons(&placed, &board, report);
+    // Openings the board's mask records give copper regions and fills
+    // (#132).
+    region_openings::place_region_openings(doc, &frame, &rules, &names, &mut board, report);
 
     for (ty, n) in &p.skipped {
         let (code, what) = match ty {
@@ -1054,6 +1068,7 @@ pub(crate) mod tests {
             a: Pt::new(0.0, 0.0),
             b: Pt::new(50.0, 50.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         // A keepout line on the keep-out layer: a thin keepout on every
         // copper layer.
@@ -1133,6 +1148,7 @@ pub(crate) mod tests {
             a: Pt::new(0.0, 0.0),
             b: Pt::new(100.0, 100.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let board = convert(&doc, &mut Report::default()).expect("converts");
         let pours: Vec<&Zone> = board
@@ -1244,6 +1260,7 @@ pub(crate) mod tests {
             a: Pt::new(100.0, 100.0),
             b: Pt::new(200.0, 200.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         doc.primitives.regions.push(apcb::Region {
             common: apcb::Common {
@@ -2115,6 +2132,7 @@ pub(crate) mod tests {
                 a: Pt::new(1080.0, 2040.0),
                 b: Pt::new(1120.0, 2060.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
         }
         let mut report = Report::default();
@@ -2171,6 +2189,7 @@ pub(crate) mod tests {
             a: Pt::new(1080.0, 2040.0),
             b: Pt::new(1120.0, 2060.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");

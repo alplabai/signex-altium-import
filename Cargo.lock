@@ -1253,6 +1253,7 @@ dependencies = [
  "altium-format",
  "chrono",
  "csv",
+ "pcb-geom",
  "serde",
  "serde_json",
  "sha2",
