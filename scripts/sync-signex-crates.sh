@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Re-vendor signex-expr, signex-types, signex-sketch and signex-library, with
 # signex-library's own dependencies (pcb-geom, signex-drc, signex-bom,
-# signex-i18n-ids, signex-3d-model-importer), from a checkout of
+# signex-i18n-ids, signex-3d-model-importer, signex-io), from a checkout of
 # alplabai/signex:
 #
 #   scripts/sync-signex-crates.sh ../signex
@@ -23,9 +23,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 test -f "$SRC/crates/signex-types/Cargo.toml" || { echo "not a signex checkout: $SRC" >&2; exit 1; }
 COMMIT="$(git -C "$SRC" rev-parse HEAD)"
 # signex-library's own non-optional dependencies (its 3D model reader, the
-# DRC body models and their geometry, the BOM books, the message ids),
-# vendored and trimmed like it.
-LIBRARY_DEPS="pcb-geom signex-drc signex-bom signex-i18n-ids signex-3d-model-importer"
+# DRC body models and their geometry, the BOM books, the message ids, the
+# IO contract types of its ports), vendored and trimmed like it.
+LIBRARY_DEPS="pcb-geom signex-drc signex-bom signex-i18n-ids signex-3d-model-importer signex-io"
 for crate in signex-expr signex-types signex-sketch signex-library $LIBRARY_DEPS; do
   rm -rf "$ROOT/crates/$crate"
   cp -r "$SRC/crates/$crate" "$ROOT/crates/$crate"

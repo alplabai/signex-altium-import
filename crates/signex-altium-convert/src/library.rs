@@ -548,29 +548,12 @@ fn pad(p: &apcb::Pad, report: &mut Report, refusals: &mut Vec<String>) -> Pad {
     }
     land_faults(p, kind, refusals);
     place_faults(p, kind, refusals);
-    let mut margin = |e: Option<f64>, what: &str, code: &'static str| {
-        e.filter(|e| *e != 0.0).map(|e| {
-            report.warn_detail(
-                code,
-                format!(
-                    "pad {} has its own {what} expansion; it is kept in the library, but a board uses its own {what} rule",
-                    p.name
-                ),
-                serde_json::json!({ "pad": p.name, "margin_mm": mm(e) }),
-            );
-            mm(e)
-        })
-    };
-    let paste_margin = margin(
-        p.paste_expansion.filter(|_| paste),
-        "paste",
-        "footprint.pad_paste_margin_board_rule",
-    );
-    let solder_mask_margin = margin(
-        p.mask_expansion.filter(|_| mask),
-        "solder mask",
-        "footprint.pad_mask_margin_board_rule",
-    );
+    // A pad's own expansion is kept on the library pad, and a footprint
+    // placed on a board carries it as the pad's own value (Signex #4295):
+    // nothing is lost, so nothing is reported (#130).
+    let margin = |e: Option<f64>| e.filter(|e| *e != 0.0).map(mm);
+    let paste_margin = margin(p.paste_expansion.filter(|_| paste));
+    let solder_mask_margin = margin(p.mask_expansion.filter(|_| mask));
     // A drilled footprint pad has one solder mask margin, its top value: a
     // separate bottom value is classified as on a board (#44).
     // The source's bottom on its bottom copper; the footprint pad's on the
