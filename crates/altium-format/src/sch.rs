@@ -15,6 +15,7 @@ use crate::sch_directives::{
     Blanket, Note, ParameterSet, SymbolRecords, blankets, note, parameter_set, unowned_parameter,
 };
 use crate::sch_harness::{Harnesses, distance_from_top, harness_type, is_harness_record};
+use crate::sch_setup::sheet_setup;
 use crate::sch_shape::shape;
 use crate::sch_stream::{Frame, frames};
 
@@ -381,6 +382,8 @@ pub enum Shape {
         b: Pt,
         text: String,
         filled: bool,
+        /// `FontID` (#106).
+        font_id: i64,
     },
 }
 
@@ -460,6 +463,8 @@ pub struct SheetEntry {
     pub io_type: u8,
     /// The harness type of an entry that carries a harness.
     pub harness_type: Option<String>,
+    /// `TextFontID`: the font of the entry's name (#106).
+    pub font_id: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -469,6 +474,9 @@ pub struct SheetSymbol {
     pub size: Pt,
     pub name: String,
     pub file_name: String,
+    /// The `FontID` of the sheet name and of the file name records (#106).
+    pub name_font_id: i64,
+    pub file_name_font_id: i64,
     pub entries: Vec<SheetEntry>,
     /// The record's `UniqueID`, the source's id for this placement.
     pub unique_id: String,
@@ -485,6 +493,8 @@ pub struct PowerPort {
     pub cross_sheet: bool,
     /// The record's `UniqueID`, the source's id for this port.
     pub unique_id: String,
+    /// `FontID` (#106).
+    pub font_id: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -499,49 +509,11 @@ pub struct Port {
     pub style: i64,
     /// The harness type of a port that carries a harness.
     pub harness_type: Option<String>,
+    /// `FontID` (#106).
+    pub font_id: i64,
 }
 
-/// Page setup from the `RECORD=31` sheet record.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct SheetSetup {
-    pub style: i64,
-    pub custom: Option<Pt>,
-    pub fonts: HashMap<i64, f64>,
-    /// The sheet shows metric units (`Display_Unit` odd); missing is imperial.
-    pub metric: bool,
-    /// The paper colour (`AreaColor`, BGR); `None` when not stored.
-    pub paper: Option<u32>,
-}
-
-impl SheetSetup {
-    /// Drawing size in mils.
-    pub fn size(&self) -> Pt {
-        if let Some(c) = self.custom {
-            return c;
-        }
-        let (w, h) = match self.style {
-            1 => (1550.0, 1110.0),
-            2 => (2230.0, 1570.0),
-            3 => (3150.0, 2230.0),
-            4 => (4460.0, 3150.0),
-            5 => (950.0, 750.0),
-            6 => (1500.0, 950.0),
-            7 => (2000.0, 1500.0),
-            8 => (3200.0, 2000.0),
-            9 => (4200.0, 3200.0),
-            10 => (1100.0, 850.0),
-            11 => (1400.0, 850.0),
-            12 => (1700.0, 1100.0),
-            _ => (1150.0, 760.0),
-        };
-        Pt::new(w * 10.0, h * 10.0)
-    }
-
-    /// Font size in points for a `FontID`.
-    pub fn font_size(&self, id: i64) -> f64 {
-        self.fonts.get(&id).copied().unwrap_or(10.0)
-    }
-}
+pub use crate::sch_setup::{Font, SheetSetup};
 
 /// One schematic document.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -751,6 +723,7 @@ impl SchDoc {
                     show_net_name: p.bool("ShowNetName"),
                     cross_sheet: p.bool("IsCrossSheetConnector"),
                     unique_id: p.string("UniqueID"),
+                    font_id: p.i64("FontID").unwrap_or(1),
                 }),
                 kind::PORT => doc.ports.push(Port {
                     name: p.string("Name"),
@@ -760,6 +733,7 @@ impl SchDoc {
                     io_type: p.i64("IOType").unwrap_or(0) as u8,
                     style: p.i64("Style").unwrap_or(0),
                     harness_type: harness_type(p),
+                    font_id: p.i64("FontID").unwrap_or(1),
                 }),
                 kind::SHEET_SYMBOL => {
                     sheet_slot.insert(index, doc.sheet_symbols.len());
@@ -782,9 +756,16 @@ impl SchDoc {
                             distance: distance_from_top(p),
                             io_type: p.i64("IOType").unwrap_or(0) as u8,
                             harness_type: harness_type(p),
+                            font_id: p.i64("TextFontID").unwrap_or(1),
                         }),
-                        kind::SHEET_NAME => s.name = p.string("Text"),
-                        _ => s.file_name = p.string("Text"),
+                        kind::SHEET_NAME => {
+                            s.name = p.string("Text");
+                            s.name_font_id = p.i64("FontID").unwrap_or(1);
+                        }
+                        _ => {
+                            s.file_name = p.string("Text");
+                            s.file_name_font_id = p.i64("FontID").unwrap_or(1);
+                        }
                     }
                 }
                 kind::SHEET => doc.setup = sheet_setup(p),
@@ -1014,26 +995,6 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
         .read_to_end(&mut out)
         .ok()?;
     Some(out)
-}
-
-fn sheet_setup(p: &Params) -> SheetSetup {
-    let n = p.i64("FontIdCount").unwrap_or(0);
-    let fonts = (1..=n)
-        .map(|i| (i, p.f64_or(&format!("Size{i}"), 10.0)))
-        .collect();
-    let custom = p.bool("UseCustomSheet").then(|| {
-        Pt::new(
-            p.i64("CustomX").unwrap_or(1150) as f64 * 10.0,
-            p.i64("CustomY").unwrap_or(760) as f64 * 10.0,
-        )
-    });
-    SheetSetup {
-        style: p.i64("SheetStyle").unwrap_or(0),
-        custom,
-        fonts,
-        metric: p.i64("Display_Unit").is_some_and(|u| u % 2 != 0),
-        paper: p.i64("AreaColor").and_then(|c| u32::try_from(c).ok()),
-    }
 }
 
 pub(crate) fn loc(p: &Params, base: &str) -> Pt {

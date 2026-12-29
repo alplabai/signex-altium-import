@@ -192,6 +192,10 @@ pub struct Via {
     pub hole: f64,
     pub start_layer: Layer,
     pub end_layer: Layer,
+    /// The copper layers whose ring is removed, by legacy copper index
+    /// (0 top, 1..30 Mid 1..30, 31 bottom), from [`VIA_RING_MAP_AT`]; none
+    /// where the record ends before the map.
+    pub removed_rings: [bool; 32],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -286,6 +290,25 @@ pub struct Pad {
     pub layers: Option<PadLayers>,
     /// The pad has a per-layer block that does not read whole.
     pub size_and_shape_unread: bool,
+    /// The copper layers whose ring is removed, by legacy copper index
+    /// (0 top, 1..30 Mid 1..30, 31 bottom): the per-layer block's map at
+    /// [`PAD_RING_MAP_AT`]; none where the block is shorter. On a
+    /// bottom-side pad the map follows the side flip.
+    pub removed_rings: [bool; 32],
+}
+
+/// Where the removed-ring map starts in a pad's per-layer block: right
+/// after its 596-byte geometry part, one byte per legacy copper index.
+pub const PAD_RING_MAP_AT: usize = 596;
+
+/// Where the removed-ring map starts in a via's record, one byte per
+/// legacy copper index; byte 241 after it is not part of the map.
+pub const VIA_RING_MAP_AT: usize = 209;
+
+/// The 32 removed-ring flags of a map at `at` in `block`: a byte that is
+/// not 0 is removed, and a byte past the block's end is kept.
+pub fn ring_map(block: &[u8], at: usize) -> [bool; 32] {
+    std::array::from_fn(|i| block.get(at + i).is_some_and(|b| *b != 0))
 }
 
 /// A pad's per-layer block (`docs/FORMAT_NOTES.md`): 29 mid-layer sizes
@@ -336,6 +359,9 @@ pub struct Fill {
     pub a: Pt,
     pub b: Pt,
     pub rotation: f64,
+    /// The record's bytes 37..42 are not all zero: values that look like
+    /// expansions but whose meaning is not settled (#132); not used.
+    pub expansion_bytes_set: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -349,6 +375,87 @@ pub struct Text {
     pub is_comment: bool,
     pub is_designator: bool,
     pub text: String,
+    /// How the text is drawn: stroke font, TrueType font or barcode
+    /// (`docs/FORMAT_NOTES.md`, "Board text fonts").
+    pub font: TextFont,
+    /// The TrueType font's name, for a TrueType text only: "Arial" when the
+    /// record names none or its block ends before the whole name field;
+    /// `None` otherwise, as a stroke text's name is stale.
+    pub font_name: Option<String>,
+    /// The inverted (knockout) flag as stored. It decides a TrueType text's
+    /// knockout; a stroke text is drawn plainly with it, and a barcode has
+    /// its own.
+    pub inverted: bool,
+}
+
+/// How a board text is drawn, from its font kind byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextFont {
+    #[default]
+    Stroke,
+    TrueType,
+    Barcode,
+    /// A kind byte other than 0, 1 and 2, as stored.
+    Other(u8),
+}
+
+impl TextFont {
+    pub(crate) fn from_code(code: u8) -> Self {
+        match code {
+            0 => Self::Stroke,
+            1 => Self::TrueType,
+            2 => Self::Barcode,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// Offsets in a text's main block of the font fields (layout:
+/// `docs/FORMAT_NOTES.md`, "Board text fonts").
+pub const TEXT_FONT_KIND_AT: usize = 43;
+/// The copy of the font kind inside the barcode block, which decides the
+/// kind when the block reaches [`TEXT_BARCODE_BLOCK_END`].
+pub const TEXT_FONT_KIND_COPY_AT: usize = 160;
+pub const TEXT_BARCODE_BLOCK_END: usize = 230;
+pub const TEXT_FONT_NAME_AT: usize = 46;
+/// The font name's field: 32 UTF-16LE code units.
+pub const TEXT_FONT_NAME_LEN: usize = 64;
+pub const TEXT_INVERTED_AT: usize = 110;
+
+/// The name a TrueType text with an empty name field is drawn in.
+pub const TEXT_DEFAULT_TRUETYPE_FONT: &str = "Arial";
+
+/// The font kind, TrueType name and inverted flag of a text's `main`
+/// block, each read only when the block reaches the end of its field.
+pub fn text_font_fields(main: &[u8]) -> (TextFont, Option<String>, bool) {
+    let kind_at = if main.len() >= TEXT_BARCODE_BLOCK_END {
+        TEXT_FONT_KIND_COPY_AT
+    } else {
+        TEXT_FONT_KIND_AT
+    };
+    let font = TextFont::from_code(main.get(kind_at).copied().unwrap_or(0));
+    let truetype = matches!(font, TextFont::TrueType | TextFont::Other(_));
+    let font_name = truetype.then(|| {
+        let end = TEXT_FONT_NAME_AT + TEXT_FONT_NAME_LEN;
+        let name = main.get(TEXT_FONT_NAME_AT..end).map(utf16_until_nul);
+        match name {
+            Some(n) if !n.is_empty() => n,
+            _ => TEXT_DEFAULT_TRUETYPE_FONT.to_string(),
+        }
+    });
+    let inverted = main.get(TEXT_INVERTED_AT).is_some_and(|b| *b != 0);
+    (font, font_name, inverted)
+}
+
+/// UTF-16LE code units up to the first NUL unit; what follows it is
+/// leftover bytes and is not decoded.
+fn utf16_until_nul(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|u| *u != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 /// A copper region, cutout, or board cutout.
@@ -511,6 +618,9 @@ pub struct PcbDoc {
     pub rules: crate::pcb_rules::Rules,
     /// The pads' custom mask shapes (`CustomMaskShapes/Data`, #45).
     pub mask_shapes: crate::pcb_mask_shapes::MaskShapes,
+    /// Which tracks, arcs, fills and regions open the solder mask or paste
+    /// (`ExtendedPrimitiveInformation/Data`, #132).
+    pub primitive_masks: crate::pcb_primitive_masks::PrimitiveMasks,
     /// The object classes (`Classes6/Data`, #55).
     pub classes: crate::pcb_classes::Classes,
     /// The differential pairs (`DifferentialPairs6/Data`, #107).
@@ -571,6 +681,10 @@ impl PcbDoc {
             layer_kinds,
             rules,
             mask_shapes,
+            // Optional too: a fault opens nothing and is reported.
+            primitive_masks: crate::pcb_primitive_masks::primitive_masks_read(
+                c.stream_opt("ExtendedPrimitiveInformation/Data"),
+            ),
             classes: crate::pcb_classes::classes_read(c.stream_opt("Classes6/Data")),
             diff_pairs: crate::pcb_diff_pairs::diff_pairs_read(
                 c.stream_opt("DifferentialPairs6/Data"),
@@ -775,6 +889,202 @@ impl PcbLib {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One via record of `len` zero bytes whose removed-ring bytes at
+    /// `removed` (legacy copper indexes) are set to `value`.
+    fn via_record(len: usize, removed: &[usize], value: u8) -> Vec<u8> {
+        let mut block = vec![0u8; len];
+        for i in removed {
+            block[VIA_RING_MAP_AT + i] = value;
+        }
+        let mut data = vec![3u8];
+        data.extend_from_slice(&(len as u32).to_le_bytes());
+        data.extend(block);
+        data
+    }
+
+    fn parsed_via(data: &[u8]) -> Via {
+        let mut out = Primitives::default();
+        parse_primitives(data, "Vias6", &HashMap::new(), &mut out).expect("parses");
+        out.vias.into_iter().next().expect("one via")
+    }
+
+    /// #125: a via's map runs from byte 209 (top) through 240 (bottom), one
+    /// byte per legacy copper index; any byte but 0 is removed, and byte
+    /// 241 (the separate mask flag) is not part of it.
+    #[test]
+    fn a_vias_removed_rings_are_read_by_legacy_copper_index() {
+        let mut data = via_record(321, &[1, 30], 1);
+        data[5 + 241] = 1;
+        let via = parsed_via(&data);
+        let removed: Vec<usize> = (0..32).filter(|i| via.removed_rings[*i]).collect();
+        assert_eq!(removed, [1, 30]);
+        let odd = parsed_via(&via_record(321, &[2], 0x7F));
+        assert!(
+            odd.removed_rings[2],
+            "a nonzero byte other than 1 is removed"
+        );
+    }
+
+    /// #125: a record that ends at or before the map removes nothing; one
+    /// that ends inside it reads the bytes it holds.
+    #[test]
+    fn a_short_via_record_removes_what_it_holds() {
+        let short = parsed_via(&via_record(209, &[], 0));
+        assert_eq!(short.removed_rings, [false; 32]);
+        let via = parsed_via(&via_record(VIA_RING_MAP_AT + 3, &[1], 1));
+        assert!(via.removed_rings[1]);
+        assert!(!via.removed_rings[5]);
+    }
+
+    /// Review of #125: a whole pad record (type 2, six blocks) whose sixth
+    /// block is 628 bytes with Mid 1 and Mid 2 removed: the map is read
+    /// from that block, and a byte at the same place in the main block
+    /// is not.
+    #[test]
+    fn a_pad_records_map_comes_from_its_sixth_block() {
+        let block = |bytes: Vec<u8>| {
+            let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
+            out.extend(bytes);
+            out
+        };
+        let mut sixth = vec![0u8; 628];
+        sixth[PAD_RING_MAP_AT + 1] = 1;
+        sixth[PAD_RING_MAP_AT + 2] = 1;
+        let mut main = vec![0u8; PAD_RING_MAP_AT + 32];
+        main[PAD_RING_MAP_AT + 5] = 1;
+        let mut data = vec![2u8];
+        data.extend(block(vec![0]));
+        data.extend(block(Vec::new()));
+        data.extend(block(Vec::new()));
+        data.extend(block(Vec::new()));
+        data.extend(block(main));
+        data.extend(block(sixth));
+        let mut out = Primitives::default();
+        parse_primitives(&data, "Pads6", &HashMap::new(), &mut out).expect("parses");
+        let pad = out.pads.first().expect("one pad");
+        let removed: Vec<usize> = (0..32).filter(|i| pad.removed_rings[*i]).collect();
+        assert_eq!(removed, [1, 2]);
+    }
+
+    /// #125: a pad's map sits at 596..627 of its per-layer block; a block
+    /// of 596 bytes or none removes nothing, a partial one reads what it
+    /// holds.
+    #[test]
+    fn a_pads_ring_map_follows_its_per_layer_block() {
+        let mut block = vec![0u8; 651];
+        block[PAD_RING_MAP_AT + 3] = 1;
+        block[PAD_RING_MAP_AT + 31] = 2;
+        let map = ring_map(&block, PAD_RING_MAP_AT);
+        let removed: Vec<usize> = (0..32).filter(|i| map[*i]).collect();
+        assert_eq!(removed, [3, 31]);
+        assert_eq!(ring_map(&block[..596], PAD_RING_MAP_AT), [false; 32]);
+        assert_eq!(ring_map(&[], PAD_RING_MAP_AT), [false; 32]);
+        let partial = ring_map(&block[..600], PAD_RING_MAP_AT);
+        assert!(partial[3] && !partial[31]);
+    }
+
+    /// A text main block of `len` zero bytes with font kind `kind` at 43,
+    /// `name` written as UTF-16LE at 46 (then a NUL, then `leftover`), and
+    /// the inverted byte at 110.
+    fn text_main(len: usize, kind: u8, name: &str, leftover: &str, inverted: u8) -> Vec<u8> {
+        let mut main = vec![0u8; len];
+        let mut field: Vec<u8> = Vec::new();
+        for unit in name
+            .encode_utf16()
+            .chain([0])
+            .chain(leftover.encode_utf16())
+        {
+            field.extend(unit.to_le_bytes());
+        }
+        field.truncate(TEXT_FONT_NAME_LEN);
+        let end = (TEXT_FONT_NAME_AT + field.len()).min(len);
+        if end > TEXT_FONT_NAME_AT {
+            main[TEXT_FONT_NAME_AT..end].copy_from_slice(&field[..end - TEXT_FONT_NAME_AT]);
+        }
+        if len > TEXT_FONT_KIND_AT {
+            main[TEXT_FONT_KIND_AT] = kind;
+        }
+        if len > TEXT_FONT_KIND_COPY_AT {
+            main[TEXT_FONT_KIND_COPY_AT] = kind;
+        }
+        if len > TEXT_INVERTED_AT {
+            main[TEXT_INVERTED_AT] = inverted;
+        }
+        main
+    }
+
+    /// One text record (type 5): `main`, then a string block holding "T".
+    fn parsed_text(main: Vec<u8>) -> Text {
+        let mut data = vec![5u8];
+        data.extend((main.len() as u32).to_le_bytes());
+        data.extend(main);
+        data.extend(2u32.to_le_bytes());
+        data.extend([1u8, b'T']);
+        let mut out = Primitives::default();
+        parse_primitives(&data, "Texts6", &HashMap::new(), &mut out).expect("parses");
+        out.texts.into_iter().next().expect("one text")
+    }
+
+    /// #126: a TrueType text names its font up to the first NUL, whatever
+    /// leftovers follow; a stroke text's name is stale and not read; the
+    /// inverted byte at 110 is read as stored.
+    #[test]
+    fn a_texts_font_kind_name_and_inverted_flag_are_read() {
+        let t = parsed_text(text_main(252, 1, "Roboto Mono", "Calibri", 1));
+        assert_eq!(t.font, TextFont::TrueType);
+        assert_eq!(t.font_name.as_deref(), Some("Roboto Mono"));
+        assert!(t.inverted);
+        let stroke = parsed_text(text_main(252, 0, "Arial", "", 0));
+        assert_eq!((stroke.font, stroke.font_name), (TextFont::Stroke, None));
+        assert!(!stroke.inverted);
+        let empty = parsed_text(text_main(252, 1, "", "Fira Code", 0));
+        assert_eq!(
+            empty.font_name.as_deref(),
+            Some("Arial"),
+            "an empty name is Arial"
+        );
+    }
+
+    /// #126: from 230 bytes the kind copy at 160 decides, so a barcode with
+    /// 0 at 43 is a barcode; a shorter block has only the byte at 43.
+    #[test]
+    fn the_kind_copy_decides_on_a_block_with_a_barcode_part() {
+        let mut main = text_main(252, 0, "Arial", "", 0);
+        main[TEXT_FONT_KIND_COPY_AT] = 2;
+        assert_eq!(parsed_text(main).font, TextFont::Barcode);
+        let mut short = text_main(226, 1, "Calibri", "", 0);
+        short[TEXT_FONT_KIND_COPY_AT] = 0;
+        let t = parsed_text(short);
+        assert_eq!(t.font, TextFont::TrueType);
+        assert_eq!(t.font_name.as_deref(), Some("Calibri"));
+    }
+
+    /// Review of #126: a kind byte the format does not define is kept as
+    /// stored, with its name read; a name filling all 32 units with no NUL
+    /// is read whole.
+    #[test]
+    fn an_undefined_kind_and_a_full_name_field() {
+        let odd = parsed_text(text_main(252, 3, "Calibri", "", 0));
+        assert_eq!(odd.font, TextFont::Other(3));
+        assert_eq!(odd.font_name.as_deref(), Some("Calibri"));
+        let full = "A".repeat(32);
+        let t = parsed_text(text_main(252, 1, &full, "", 0));
+        assert_eq!(t.font_name.as_deref(), Some(full.as_str()));
+    }
+
+    /// #126: a block too short for a field takes its default: a kind byte
+    /// past the end reads stroke, a name field cut short reads Arial, an
+    /// inverted byte past the end reads off.
+    #[test]
+    fn a_short_text_block_takes_the_defaults() {
+        let stroke = parsed_text(text_main(43, 1, "", "", 0));
+        assert_eq!(stroke.font, TextFont::Stroke);
+        let cut = parsed_text(text_main(100, 1, "Calibri", "", 0));
+        assert_eq!(cut.font, TextFont::TrueType);
+        assert_eq!(cut.font_name.as_deref(), Some("Arial"));
+        assert!(!cut.inverted);
+    }
 
     #[test]
     fn layer_names() {

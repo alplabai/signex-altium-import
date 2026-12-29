@@ -203,6 +203,7 @@ fn via(b: &[u8], s: &str) -> Result<Via> {
         hole,
         start_layer,
         end_layer,
+        removed_rings: ring_map(b, VIA_RING_MAP_AT),
     })
 }
 
@@ -216,7 +217,18 @@ pub(super) fn fill(b: &[u8], s: &str) -> Result<Fill> {
         a: pt(&mut r, "fill a")?,
         b: pt(&mut r, "fill b")?,
         rotation: r.f64_finite("fill rotation")?,
+        expansion_bytes_set: fill_expansion_bytes_set(b),
     })
+}
+
+/// Whether a fill record's i32 at 37..41 or its u8 at 41 (newer files) is
+/// not zero. They look like solder and paste expansions but do not decide
+/// the fill's openings; their meaning is not settled (`docs/FORMAT_NOTES.md`,
+/// "Primitive mask and paste openings").
+fn fill_expansion_bytes_set(b: &[u8]) -> bool {
+    let word = b.get(37..41).is_some_and(|w| w.iter().any(|&x| x != 0));
+    let byte = b.get(41).is_some_and(|&x| x != 0);
+    word || byte
 }
 
 fn pad(r: &mut Reader) -> Result<Pad> {
@@ -268,6 +280,9 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         mask_expansion_bottom: manual_bottom_mask_expansion(main),
         mask_from_hole: manual_mask_from_hole(main),
         shape_codes,
+        // Read whether or not the block's geometry reads whole: the map
+        // has its own place, and a shorter block removes nothing.
+        removed_rings: ring_map(shape_block, PAD_RING_MAP_AT),
         ..Default::default()
     };
     // A short or odd block leaves the pad as the main block has it, and
@@ -427,7 +442,11 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
     let ansi = Reader::new(string, s)
         .pascal_str("text")
         .unwrap_or_default();
+    let (font, font_name, inverted) = text_font_fields(main);
     Ok(Text {
+        font,
+        font_name,
+        inverted,
         common,
         position,
         height,

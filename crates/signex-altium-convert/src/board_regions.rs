@@ -309,7 +309,7 @@ pub(crate) fn place_free(
     let why = match RegionKind::of(r) {
         RegionKind::Plain | RegionKind::PolygonCutout if r.outline_lossy => OUTLINE_NOT_WHOLE,
         RegionKind::Plain if layer != Layer::MULTI_LAYER => {
-            return board_outline(layer, token, world, board, report);
+            return board_outline(token, world, board, report);
         }
         RegionKind::Plain => "a plain region on the multi-layer",
         RegionKind::BoardCutout => {
@@ -548,6 +548,7 @@ mod tests {
                 a: Pt::new(1080.0, 2040.0),
                 b: Pt::new(1120.0, 2060.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
             let (board, report) = converted(&doc);
             let graphics = &board.footprints[0].graphics;
@@ -581,6 +582,7 @@ mod tests {
                 a: Pt::new(500.0, 500.0),
                 b: Pt::new(540.0, 520.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
             let (board, report) = converted(&doc);
             assert!(board.footprints[0].graphics.is_empty(), "owned {owned}");
@@ -727,9 +729,10 @@ mod tests {
         assert_eq!(reasons(&report, "pcb.footprint_region_dropped"), [CAVITY]);
     }
 
-    /// A free silkscreen region is a board outline, as a free fill is.
+    /// A free silkscreen region is a filled board drawing, as a free fill
+    /// is (#113): a silkscreen block, with no outline report.
     #[test]
-    fn a_free_silkscreen_region_is_a_board_outline() {
+    fn a_free_silkscreen_region_is_a_filled_board_drawing() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
         let outline = square(Pt::new(500.0, 500.0), 20.0);
         doc.primitives
@@ -738,8 +741,37 @@ mod tests {
         let (board, report) = converted(&doc);
         assert_eq!(board.graphics.len(), 1);
         assert_eq!(board.graphics[0].layer, "TopSilkscreen");
-        assert!(codes(&report).contains(&"pcb.board_fill_outline"));
+        assert!(board.graphics[0].drawn_filled(), "{:?}", board.graphics[0]);
+        assert!(!codes(&report).contains(&"pcb.board_fill_outline"));
         no_loss(&report, "free silkscreen");
+    }
+
+    /// Where Signex draws only lines (the board outline, its margin) a
+    /// free filled shape stays an outline, and says so (#113).
+    #[test]
+    fn a_filled_shape_on_the_board_outline_layer_stays_an_outline() {
+        // A converted board (PcbBoard has no Default), its own drawings
+        // cleared, so only the two shapes below are there.
+        let (mut board, _) = converted(&one_pad_board(Layer::TOP, 0.0));
+        board.graphics.clear();
+        let mut report = Report::default();
+        let world = vec![
+            Point::new(0.0, 0.0),
+            Point::new(1.0, 0.0),
+            Point::new(1.0, 1.0),
+        ];
+        for token in ["EdgeCuts", "Margin"] {
+            crate::board_areas::board_outline(token.into(), world.clone(), &mut board, &mut report);
+        }
+        assert!(
+            board.graphics.iter().all(|g| !g.filled),
+            "{:?}",
+            board.graphics
+        );
+        let outlines = (report.items().iter())
+            .filter(|i| i.code == "pcb.board_fill_outline")
+            .count();
+        assert_eq!(outlines, 2);
     }
 
     /// Unchanged: an owned paste region is still its footprint's paste
@@ -884,7 +916,7 @@ mod tests {
     }
 
     /// A component index past the board's list is no owner: the region is
-    /// free, here a silkscreen board outline.
+    /// free, here a filled silkscreen board drawing.
     #[test]
     fn a_region_of_a_component_the_board_lacks_is_free() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -894,7 +926,8 @@ mod tests {
         doc.primitives.regions.push(r);
         let (board, report) = converted(&doc);
         assert_eq!(board.graphics.len(), 1);
-        assert!(codes(&report).contains(&"pcb.board_fill_outline"));
+        assert!(board.graphics[0].drawn_filled(), "{:?}", board.graphics[0]);
+        assert!(board.footprints[0].graphics.is_empty());
         no_loss(&report, "component past the list");
     }
 
@@ -1018,6 +1051,7 @@ mod tests {
                 a: Pt::new(at.x + 12.0, at.y - 8.0),
                 b: Pt::new(at.x + 18.0, at.y - 2.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
             let (board, report) = converted(&doc);
             let what = format!("{layer:?} at {rotation}");
@@ -1054,6 +1088,7 @@ mod tests {
             a: Pt::new(at.x + 30.0, at.y - 3.0),
             b: Pt::new(at.x + 36.0, at.y + 3.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let (board, report) = converted(&doc);
         assert_eq!(board.footprints[0].pads[0].shape, PadShape::Custom);

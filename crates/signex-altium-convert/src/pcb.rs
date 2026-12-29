@@ -44,8 +44,13 @@ mod dimensions;
 mod footprints;
 mod geometry;
 mod layers;
+mod opening_pads;
 mod planes;
+pub(crate) mod pour_rules;
+mod region_openings;
+mod removed_rings;
 mod stackup;
+mod text_fonts;
 mod vias;
 mod zones;
 
@@ -58,6 +63,8 @@ pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
 pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pairs};
 use planes::{cut_planes, plane_pours};
+use pour_rules::PourRules;
+pub use pour_rules::{outline_rule_text, report_outline_rule_without_project};
 pub(crate) use zones::zone;
 use zones::{pour, removes_necks, report_island_measure, report_neck_removal};
 
@@ -204,6 +211,8 @@ fn convert_board(
     let comp_rotation = |slot: usize| doc.components[slot].rotation;
 
     let p = &doc.primitives;
+    // Removed pad and via rings (#125), said once for the board.
+    let mut rings = removed_rings::Rings::default();
     let mut placed = PlacedPads {
         doc,
         at: vec![None; p.pads.len()],
@@ -211,12 +220,23 @@ fn convert_board(
         // Openings regions and custom mask shapes draw (#45).
         drawn: drawn_openings(doc, report),
     };
+    let mut opening = opening_pads::OpeningPads::default();
     for (i, pad) in p.pads.iter().enumerate() {
         let net = pad_net(doc, pad.common.net);
         match owner(pad.common.component) {
+            // A mask or paste opening with no copper (`opening_pads`): a
+            // drawing of its footprint, not a pad.
+            Some(slot) if opening_pads::is_opening_pad(pad) => {
+                let faces = placed.drawn.get(i).copied().unwrap_or_default();
+                let fp = &mut board.footprints[slot];
+                opening.carry(pad, fp, faces, &frame, &names, report);
+            }
             Some(slot) => {
                 let fp = &board.footprints[slot];
-                let pad = convert_pad(pad, fp, comp_rotation(slot), &frame, &names, net, report);
+                let removed = rings.pad(pad, fp, &names);
+                let mut pad =
+                    convert_pad(pad, fp, comp_rotation(slot), &frame, &names, net, report);
+                pad.removed_rings = removed;
                 placed.at[i] = Some((slot, board.footprints[slot].pads.len()));
                 board.footprints[slot].pads.push(pad);
             }
@@ -226,7 +246,9 @@ fn convert_board(
                 let mut fp = free_pad_holder(pad, &frame);
                 // By its pad's place in the file, so a re-import keeps it.
                 fp.uuid = free_ids.indexed(i);
-                let pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
+                let removed = rings.pad(pad, &fp, &names);
+                let mut pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
+                pad.removed_rings = removed;
                 placed.at[i] = Some((board.footprints.len(), 0));
                 fp.pads.push(pad);
                 board.footprints.push(fp);
@@ -239,6 +261,7 @@ fn convert_board(
             report_drilled_mask_drawn(pad, out, cached.saved(i), drawn, report);
         }
     }
+    opening.report(report);
 
     // Planes with split lines, whose other nets' areas are lost.
     let mut split_planes: BTreeSet<u16> = BTreeSet::new();
@@ -377,7 +400,7 @@ fn convert_board(
         board.vias.push(Via {
             attributes: Default::default(),
             layer_sizes: None,
-            removed_rings: Vec::new(),
+            removed_rings: rings.via(v, start, end, &names),
             locked: false,
             uuid: Uuid::new_v4(),
             position: frame.world(v.position),
@@ -394,10 +417,17 @@ fn convert_board(
         });
     }
     via_spans.report(report);
+    rings.report(report);
 
+    // TrueType, inverted and barcode texts drawn in the stroke font (#126):
+    // only the texts that are imported, with something to draw.
+    let mut fonts = text_fonts::FontTally::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;
+        }
+        if !t.text.is_empty() {
+            fonts.add(t);
         }
         match owner(t.common.component) {
             // The designator and comment strings are the footprint's own
@@ -432,6 +462,7 @@ fn convert_board(
             None => {}
         }
     }
+    fonts.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);
     // plane voids, once every cutout is known (#3).
@@ -461,6 +492,7 @@ fn convert_board(
         .unwrap_or(0)
         .max(0);
     let mut necks = 0;
+    let mut pour_rules = PourRules::read(doc);
     for poly in &doc.polygons {
         let pts: Vec<Point> = outline(&poly.vertices)
             .into_iter()
@@ -477,15 +509,11 @@ fn convert_board(
             );
         }
         necks += usize::from(removes_necks(poly));
-        board.zones.push(pour(
-            doc,
-            poly,
-            last_pour,
-            names.of(poly.layer),
-            pts,
-            report,
-        ));
+        let mut zone = pour(doc, poly, last_pour, names.of(poly.layer), pts, report);
+        pour_rules.apply(&mut zone);
+        board.zones.push(zone);
     }
+    pour_rules.report(report);
     report_island_measure(&board.zones, report);
     report_neck_removal(necks, report);
     let planes = plane_pours(doc, &names, &board.outline, &split_planes, report);
@@ -550,6 +578,9 @@ fn convert_board(
         apply_paste_percent(&placed, &mut board, rules.paste.sizing, report);
     }
     report_board_octagons(&placed, &board, report);
+    // Openings the board's mask records give copper regions and fills
+    // (#132).
+    region_openings::place_region_openings(doc, &frame, &rules, &names, &mut board, report);
 
     for (ty, n) in &p.skipped {
         let (code, what) = match ty {
@@ -1039,6 +1070,7 @@ pub(crate) mod tests {
             a: Pt::new(0.0, 0.0),
             b: Pt::new(50.0, 50.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         // A keepout line on the keep-out layer: a thin keepout on every
         // copper layer.
@@ -1118,6 +1150,7 @@ pub(crate) mod tests {
             a: Pt::new(0.0, 0.0),
             b: Pt::new(100.0, 100.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let board = convert(&doc, &mut Report::default()).expect("converts");
         let pours: Vec<&Zone> = board
@@ -1229,6 +1262,7 @@ pub(crate) mod tests {
             a: Pt::new(100.0, 100.0),
             b: Pt::new(200.0, 200.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         doc.primitives.regions.push(apcb::Region {
             common: apcb::Common {
@@ -2088,7 +2122,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_paste_fill_is_filled_in_its_footprint_and_an_outline_outside() {
+    fn a_paste_fill_is_filled_in_its_footprint_and_on_the_board() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
         for component in [Some(0), None] {
             doc.primitives.fills.push(apcb::Fill {
@@ -2100,6 +2134,7 @@ pub(crate) mod tests {
                 a: Pt::new(1080.0, 2040.0),
                 b: Pt::new(1120.0, 2060.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
         }
         let mut report = Report::default();
@@ -2112,14 +2147,31 @@ pub(crate) mod tests {
             ("poly", "TopPaste", "solid")
         );
         assert_eq!(g.points.len(), 4);
+        // Outside its footprint it is a filled board drawing (#113): a
+        // paste opening, and no outline report.
         assert_eq!(board.graphics.len(), 1);
-        assert_eq!(board.graphics[0].layer, "TopPaste");
+        let free = &board.graphics[0];
+        assert_eq!(free.layer, "TopPaste");
+        assert!(free.filled && free.drawn_filled(), "{free:?}");
+        assert_eq!(free.points.len(), 4);
         assert!(
-            report
-                .entries()
-                .any(|(m, n)| m == board_areas::OPENING_FILL_OUTLINE && n == 1)
+            !report
+                .items()
+                .iter()
+                .any(|i| i.code == "pcb.board_fill_outline")
         );
         assert!(board.zones.is_empty());
+        // The fill survives a save and a read.
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let back = signex_types::format::SnxPcb::parse(&text)
+            .expect("reads")
+            .board;
+        assert_eq!(back.graphics.len(), 1);
+        assert!(back.graphics[0].filled, "{:?}", back.graphics[0]);
+        assert_eq!(back.graphics[0].layer, "TopPaste");
+        assert_eq!(back.graphics[0].points.len(), 4);
     }
 
     /// Copper a placed footprint's fill draws on a net none of its pads
@@ -2139,6 +2191,7 @@ pub(crate) mod tests {
             a: Pt::new(1080.0, 2040.0),
             b: Pt::new(1120.0, 2060.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");

@@ -15,6 +15,7 @@ use altium_format::pcb_rules::{
 use signex_types::pcb_length::{LengthGroup, LengthTopology};
 use uuid::Uuid;
 
+use crate::pcb::pour_rules;
 use crate::report::Report;
 use crate::units::mm;
 
@@ -32,8 +33,16 @@ const CHECK_FLAGS: [&str; 4] = [
     "CHECKXSIGNALS",
 ];
 
-/// The rule kinds the importer reads.
-const READ_KINDS: [&str; 3] = [SOLDER_MASK_EXPANSION, PASTE_MASK_EXPANSION, MATCHED_LENGTHS];
+/// The rule kinds the importer reads in full. A clearance rule is read for
+/// pours only (`crate::pcb::pour_rules`), so it is still reported: the
+/// board's other copper does not keep it.
+const READ_KINDS: [&str; 5] = [
+    SOLDER_MASK_EXPANSION,
+    PASTE_MASK_EXPANSION,
+    MATCHED_LENGTHS,
+    pour_rules::POLYGON_CONNECT,
+    pour_rules::OUTLINE_CLEARANCE,
+];
 
 /// The length-matching groups of `doc`'s matched-length rules, each rule
 /// that cannot become one reported; then each other kind of rule, once.

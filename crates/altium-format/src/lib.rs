@@ -26,6 +26,7 @@ pub mod pcb_diff_pairs;
 pub mod pcb_dimensions;
 pub mod pcb_mask_shapes;
 mod pcb_pad_corners;
+pub mod pcb_primitive_masks;
 pub mod pcb_rules;
 pub mod prj;
 pub mod sch;
@@ -33,6 +34,7 @@ pub mod sch_directives;
 pub mod sch_harness;
 pub mod sch_image;
 pub mod sch_image_png;
+mod sch_setup;
 mod sch_shape;
 pub mod sch_stream;
 
