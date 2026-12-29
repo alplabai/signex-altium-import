@@ -5,9 +5,8 @@
 
 use altium_format::pcb as apcb;
 use altium_format::sch::Pt;
-use signex_types::format::parse_pcb_layer;
 use signex_types::pcb::{Footprint, Pad, PcbBoard};
-use signex_types::pcb_layer::{BoardSide, CopperLayer, TechnicalLayer};
+use signex_types::pcb_layer::BoardSide;
 use signex_types::pcb_pad_mask::MaskKind;
 
 use crate::report::Report;
@@ -154,26 +153,19 @@ pub(crate) fn report_removed(
     }
 }
 
-/// Whether Signex opens paste on board pad `pad` of `fp`: on a face
-/// `Pad::opening_layers` names (the layers it lists, or its type's
-/// default when it lists none) where `pcb_geom::pad_openings_on` leaves a
-/// piece, the two steps the fabrication images read
-/// (`signex_drc::grown_openings`).
-pub(crate) fn signex_opens_paste(board: &PcbBoard, fp: &Footprint, pad: &Pad) -> bool {
-    let side = match parse_pcb_layer(&fp.layer).and_then(|l| l.side()) {
-        Some(BoardSide::Bottom) => BoardSide::Bottom,
-        _ => BoardSide::Top,
-    };
-    let faces = pad.opening_layers(side);
-    [
-        (TechnicalLayer::PasteTop, CopperLayer::Top),
-        (TechnicalLayer::PasteBottom, CopperLayer::Bottom),
-    ]
-    .into_iter()
-    .any(|(layer, copper)| {
-        faces.contains(&layer)
-            && !pcb_geom::pad_openings_on(board, pad, MaskKind::Paste, copper).is_empty()
-    })
+/// Whether Signex opens `kind` on board pad `pad` of `fp`, on `side` or,
+/// with `None`, on either face (#152, #153): an opening
+/// `signex_drc::grown_openings` gives, the one sweep the fabrication
+/// images, the netlist and the board check read.
+pub(crate) fn signex_opens(
+    board: &PcbBoard,
+    fp: &Footprint,
+    pad: &Pad,
+    kind: MaskKind,
+    side: Option<BoardSide>,
+) -> bool {
+    (signex_drc::grown_openings(board, fp, pad).iter())
+        .any(|o| o.kind == kind && side.is_none_or(|s| o.side == s))
 }
 
 /// The start of the line a library footprint writes for a pad left with

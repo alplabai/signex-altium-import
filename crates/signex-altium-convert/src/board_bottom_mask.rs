@@ -287,7 +287,6 @@ mod tests {
         let (pad, report) = converted(&board(Layer::TOP, true, 2, 1.0, -12.0));
         assert_eq!(pad.mask.solder, Some(MaskValue::Length { mm: 0.0254 }));
         assert!(faces(&report, "pcb.pad_mask_removed").is_empty());
-        assert!(faces(&report, "pcb.pad_netlist_mask_open").is_empty());
         let lost = of(&report, "pcb.pad_mask_bottom_lost");
         assert_eq!(lost.len(), 1);
         assert_eq!(lost[0].detail["outcome"], "opened");

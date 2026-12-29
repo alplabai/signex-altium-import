@@ -7,6 +7,7 @@
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 use altium_format::sch::Pt;
 use signex_types::pcb::{BoardGraphic, Footprint, FpGraphic, Pad, PadShape, PcbBoard, Point};
+use signex_types::pcb_pad_mask::MaskKind;
 use signex_types::pcb_pad_shape::outline_fault;
 use uuid::Uuid;
 
@@ -25,8 +26,7 @@ use crate::footprint_areas::{open_ring, pad_frame_outline};
 use crate::octagon::is_board_octagon;
 use crate::outline_loops::simple_loops;
 use crate::pad_openings::{
-    BOARD_CODES, Openings, PASTE_OPENED, PASTE_OPENED_WHY, decide, report_removed,
-    signex_opens_paste,
+    BOARD_CODES, Openings, PASTE_OPENED, PASTE_OPENED_WHY, decide, report_removed, signex_opens,
 };
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, is_keepout, zone};
 use crate::report::Report;
@@ -198,7 +198,7 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         // Those lines are info: the pad lists no paste, so Signex opens none
         // either. Where it still would, that is said as a loss (#152).
         let no_paste = (!open.paste || ruled) && !paste_drawn;
-        if no_paste && signex_opens_paste(board, fp, &fp.pads[k]) {
+        if no_paste && signex_opens(board, fp, &fp.pads[k], MaskKind::Paste, None) {
             let mut detail = serde_json::json!({ "pad": src.name, "why": PASTE_OPENED_WHY });
             if let Some(label) = &label {
                 detail["footprint"] = label.clone().into();
