@@ -7,11 +7,13 @@
 
 use altium_format::sch::{Pt, SchDoc};
 use signex_types::schematic::{Point, SchDirective, diff_pair_halves};
+use signex_types::theme::Color;
 use uuid::Uuid;
 
 use super::Frame;
 use super::blankets::on_outline;
-use super::directives::child_text;
+use super::directives::{DEFAULT_COLOUR, child_text, flag_colour};
+use super::notes::hex;
 use crate::geom::{SegmentIndex, Sets, segments};
 use crate::report::Report;
 
@@ -19,6 +21,9 @@ const PAIR_MERGED: &str = "differential pair set on the other half of a pair mer
      pair's one directive";
 const PAIR_CLASS_MISMATCH: &str = "the two sets of a differential pair name different pair \
      classes: the positive half's is kept";
+const PAIR_COLOUR_DROPPED: &str = "parameter set's flag colour not carried: the two sets of \
+     a differential pair have different colours, and the merged directive keeps the positive \
+     half's";
 const PAIR_UNMERGED: &str = "differential pair set kept as a directive of its own: its net's \
      name does not match it with the other half's set, so Signex may list the pair twice";
 
@@ -67,7 +72,7 @@ pub(super) fn pair_directives(
         let detail = serde_json::json!({ "position": xy(position) });
         report.warn_detail("sch.diff_pair_unmerged", PAIR_UNMERGED, detail);
         let class = child_text(&sets[i], "DifferentialPairClassName");
-        out.push((i, pair(position, class)));
+        out.push((i, pair(position, class, flag_colour(&sets[i]))));
     }
     out
 }
@@ -88,18 +93,33 @@ fn merged(doc: &SchDoc, i: usize, j: usize, frame: &Frame, report: &mut Report) 
         (None, Some(named)) => class = Some(named),
         _ => {}
     }
-    pair(kept, class)
+    // The one directive draws in the positive half's colour (#147); a
+    // negative half in another colour of its own loses it, said here.
+    let (kept_colour, other_colour) = (sets[i].color, sets[j].color);
+    if other_colour != kept_colour && other_colour != DEFAULT_COLOUR {
+        let detail = serde_json::json!({
+            "look": "colour",
+            "value": hex(other_colour),
+            "position": xy(other),
+            "became": "diff_pair",
+        });
+        report.warn_detail(
+            "sch.directive_look_not_carried",
+            PAIR_COLOUR_DROPPED,
+            detail,
+        );
+    }
+    pair(kept, class, flag_colour(&sets[i]))
 }
 
-fn pair(position: Point, class: Option<String>) -> SchDirective {
+fn pair(position: Point, class: Option<String>, color: Option<Color>) -> SchDirective {
     SchDirective::DiffPair {
         uuid: Uuid::new_v4(),
         position,
         class,
         display: Default::default(),
-        // The theme's directive colour, as before; the source colour is
-        // #4405's.
-        color: None,
+        // The set's own flag colour, `None` for the theme's (#147).
+        color,
     }
 }
 

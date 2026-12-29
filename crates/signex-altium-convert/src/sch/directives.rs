@@ -18,13 +18,20 @@ use crate::report::Report;
 
 const DIRECTION_NOT_CARRIED: &str =
     "parameter set's flag direction not carried: Signex draws this directive in one direction";
-const COLOUR_NOT_CARRIED: &str =
-    "parameter set's flag colour not carried: Signex draws directives in one colour";
+const COLOUR_NOT_CARRIED: &str = "parameter set's flag colour not carried: the set became a blanket's net class, which has \
+     no colour of its own";
 const TINY_NOT_CARRIED: &str = "parameter set's tiny flag style not carried";
 const LABEL_NOT_CARRIED: &str =
     "parameter set's flag label not carried: Signex draws the class in its place";
-/// The colour a new flag gets in the source (pure red, BGR 255).
-const DEFAULT_COLOUR: u32 = 255;
+/// The colour a new flag gets in the source (pure red, BGR 255); a flag in
+/// it keeps the theme's directive colour (#147).
+pub(super) const DEFAULT_COLOUR: u32 = 255;
+
+/// The flag colour of `set` a directive keeps: its own, or `None` (the
+/// theme's) when it is the source's default.
+pub(super) fn flag_colour(set: &ParameterSet) -> Option<signex_types::theme::Color> {
+    super::notes::own(set.color, DEFAULT_COLOUR)
+}
 const RULE_DROPPED: &str = "rule parameter of a parameter set not imported";
 const COMP_CLASS_DROPPED: &str = "component class parameter of a parameter set not imported";
 const UNKNOWN_DROPPED: &str = "parameter of a parameter set with a name no directive reads \
@@ -70,14 +77,13 @@ pub(super) fn add_directives(
         let became = if set.is_diff_pair() {
             pairs.push(i);
             if let Some(net_class) = class.clone() {
-                flags.push((i, net_parameters(position, Some(net_class), None, false)));
+                let flag = net_parameters(position, Some(net_class), None, false);
+                flags.push((i, with_colour(flag, set)));
             }
             Became::DiffPair
         } else if !took || pair_class.is_some() {
-            flags.push((
-                i,
-                net_parameters(position, class.clone(), pair_class, shown_pair_class),
-            ));
+            let flag = net_parameters(position, class.clone(), pair_class, shown_pair_class);
+            flags.push((i, with_colour(flag, set)));
             Became::NetParameters
         } else {
             Became::BlanketClass
@@ -135,11 +141,17 @@ fn net_parameters(
         rules: Default::default(),
         show_on_flag,
         display: Default::default(),
-        // The theme's directive colour and an upward flag, as before; the
-        // source colour is #4405's.
+        // The theme's directive colour until `with_colour` gives the set's
+        // own; an upward flag, as before.
         color: None,
         direction: Default::default(),
     }
+}
+
+/// `directive` in `set`'s own flag colour, if it has one (#147).
+fn with_colour(mut directive: SchDirective, set: &ParameterSet) -> SchDirective {
+    directive.set_color(flag_colour(set));
+    directive
 }
 
 /// What a parameter set became.
@@ -198,7 +210,9 @@ fn report_looks(
     if tiny && !pair {
         look("style", "tiny".into(), TINY_NOT_CARRIED);
     }
-    if set.color != DEFAULT_COLOUR {
+    // A Net Parameters flag and a Differential Pair keep the colour (#147);
+    // a merged pair's other half is judged in `diff_pairs`.
+    if became == Became::BlanketClass && set.color != DEFAULT_COLOUR {
         look("colour", hex(set.color).into(), COLOUR_NOT_CARRIED);
     }
     // Only a large ordinary flag draws its label.
@@ -583,19 +597,83 @@ mod tests {
         assert!(item.unwrap().message.contains("direction"));
     }
 
-    /// #102: a custom colour gives one colour line; an absent colour reads
-    /// black, a real look too.
+    /// #147: a Net Parameters flag keeps a colour of its own (an absent
+    /// colour reads black, a real colour too) and says nothing of it; the
+    /// source's default red keeps the theme's colour.
     #[test]
-    fn a_custom_colour_reports_its_colour() {
-        for (color, hex) in [(4_408_131, "#434343"), (0, "#000000")] {
-            let (_, report) = convert(&doc(&[], vec![class_set(|s| s.color = color)]));
-            let got = looks(&report);
-            assert_eq!(got.len(), 1, "{got:?}");
-            assert_eq!(
-                (got[0].0.as_str(), &got[0].1),
-                ("colour", &serde_json::json!(hex))
-            );
+    fn a_net_parameters_flag_keeps_its_own_colour() {
+        use signex_types::theme::Color;
+        let cases = [
+            (4_408_131, Some(Color::new(0x43, 0x43, 0x43, 255))),
+            (0, Some(Color::new(0, 0, 0, 255))),
+            (0x00_FF_00_00, Some(Color::new(0, 0, 0xFF, 255))),
+            (DEFAULT_COLOUR, None),
+        ];
+        for (bgr, want) in cases {
+            let (out, report) = convert(&doc(&[], vec![class_set(|s| s.color = bgr)]));
+            assert_eq!(out.len(), 1, "{out:?}");
+            assert_eq!(out[0].color(), want, "{bgr}");
+            assert!(looks(&report).is_empty(), "{bgr}: {report}");
         }
+    }
+
+    /// #147: a pair set's colour is its Differential Pair's, and a pair set
+    /// that also names a net class gives it to its Net Parameters flag too.
+    #[test]
+    fn a_pair_set_keeps_its_colour_on_each_directive() {
+        let mut pair = pair_set((500.0, 500.0), Some("USB0"));
+        pair.children.push(child("ClassName", "HS", true));
+        pair.color = 0x00_00_FF_00;
+        let (out, report) = convert(&doc(&["USB_P"], vec![pair]));
+        let green = Some(signex_types::theme::Color::new(0, 0xFF, 0, 255));
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().all(|d| d.color() == green), "{out:?}");
+        assert!(looks(&report).is_empty(), "{report}");
+    }
+
+    /// #147: a merged pair draws in the positive half's colour; the other
+    /// half's own colour, when different, is said lost. Same colours, or the
+    /// other at the default, say nothing.
+    #[test]
+    fn a_merged_pair_keeps_the_positive_halfs_colour() {
+        let sets = |negative: u32, positive: u32| {
+            let mut n = pair_set((500.0, 400.0), Some("USB0"));
+            n.color = negative;
+            let mut p = pair_set((500.0, 500.0), Some("USB0"));
+            p.color = positive;
+            vec![n, p]
+        };
+        let blue = 0x00_FF_00_00;
+        let (out, report) = convert(&doc(&["USB_P", "USB_N"], sets(0, blue)));
+        let want = Some(signex_types::theme::Color::new(0, 0, 0xFF, 255));
+        assert_eq!(out[0].color(), want, "{out:?}");
+        let got = looks(&report);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            (got[0].0.as_str(), &got[0].1, got[0].2.as_str()),
+            ("colour", &serde_json::json!("#000000"), "diff_pair")
+        );
+        for (negative, positive) in [(blue, blue), (DEFAULT_COLOUR, blue)] {
+            let (_, report) = convert(&doc(&["USB_P", "USB_N"], sets(negative, positive)));
+            assert!(looks(&report).is_empty(), "{negative}: {report}");
+        }
+    }
+
+    /// #147: a set folded into a blanket's class has no directive to draw
+    /// in its colour, so a colour of its own is still said lost.
+    #[test]
+    fn a_folded_sets_colour_is_still_reported() {
+        let mut sheet = blanket_sheet(&[(300.0, 800.0, "CLASS_RAM")]);
+        let s = &mut sheet.parameter_sets[0];
+        s.color = 4_408_131;
+        s.name = "CLASS_RAM".into();
+        let (_, report) = convert(&sheet);
+        let want = (
+            "colour".to_string(),
+            serde_json::json!("#434343"),
+            "blanket_class".to_string(),
+        );
+        assert_eq!(looks(&report), [want]);
     }
 
     /// #102: a pair set's style and label have no visible effect: nothing
