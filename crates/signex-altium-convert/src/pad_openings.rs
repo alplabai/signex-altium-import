@@ -14,10 +14,14 @@ use crate::report::Report;
 use crate::units::mm;
 
 /// Said for a pad that has no paste opening in the source but that Signex
-/// still opens paste on (#152).
-pub(crate) const PASTE_OPENED: &str = "has no paste opening in the source, but Signex \
-     opens paste on it: it lists no opening, so it takes its type's mask and paste, and \
-     its paste value leaves an opening";
+/// still opens paste on (#152); the reason goes in the detail
+/// (`PASTE_OPENED_WHY`).
+pub(crate) const PASTE_OPENED: &str =
+    "has no paste opening in the source, but Signex opens paste on it";
+
+/// Why Signex opens it: the detail `why` of `PASTE_OPENED`.
+pub(crate) const PASTE_OPENED_WHY: &str = "the pad lists no paste layer of its own, \
+     so it takes its type's openings, and its paste value leaves an opening there";
 
 /// The report codes one caller writes: library footprints or boards.
 pub(crate) struct OpeningCodes {
@@ -152,9 +156,9 @@ pub(crate) fn report_removed(
 
 /// Whether Signex opens paste on board pad `pad` of `fp`: on a face
 /// `Pad::opening_layers` names (the layers it lists, or its type's
-/// default when it lists none), sized there by its value
-/// (`PcbBoard::pad_box_opening_on`), the rule the fabrication images read.
-/// A custom pad is judged by its box.
+/// default when it lists none) where `pcb_geom::pad_openings_on` leaves a
+/// piece, the two steps the fabrication images read
+/// (`signex_drc::grown_openings`).
 pub(crate) fn signex_opens_paste(board: &PcbBoard, fp: &Footprint, pad: &Pad) -> bool {
     let side = match parse_pcb_layer(&fp.layer).and_then(|l| l.side()) {
         Some(BoardSide::Bottom) => BoardSide::Bottom,
@@ -168,9 +172,7 @@ pub(crate) fn signex_opens_paste(board: &PcbBoard, fp: &Footprint, pad: &Pad) ->
     .into_iter()
     .any(|(layer, copper)| {
         faces.contains(&layer)
-            && board
-                .pad_box_opening_on(pad, MaskKind::Paste, copper)
-                .is_some()
+            && !pcb_geom::pad_openings_on(board, pad, MaskKind::Paste, copper).is_empty()
     })
 }
 

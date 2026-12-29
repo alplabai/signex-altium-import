@@ -1712,33 +1712,48 @@ pub(crate) mod tests {
     fn a_removed_paste_opening_is_none_in_signex_too() {
         use crate::pad_openings::signex_opens_paste;
         use crate::report::Severity;
-        for expansion in [-15.0, -99_999.0] {
-            let mut doc = one_pad_board(Layer::TOP, 0.0);
-            doc.primitives.pads[0].paste_expansion = Some(expansion);
-            let mut report = Report::default();
-            let board = convert(&doc, &mut report).expect("converts");
-            let fp = &board.footprints[0];
-            assert!(!signex_opens_paste(&board, fp, &fp.pads[0]), "{expansion}");
-            let top = signex_types::pcb_layer::CopperLayer::Top;
-            let paste = board.pad_box_opening_on(&fp.pads[0], MaskKind::Paste, top);
-            let lists = fp.pads[0].opening_layers(signex_types::pcb_layer::BoardSide::Top);
-            assert!(
-                !lists.contains(&signex_types::pcb_layer::TechnicalLayer::PasteTop)
-                    || paste.is_none(),
-                "{expansion}: {lists:?} {paste:?}"
-            );
-            let removed: Vec<_> = (report.items().iter())
-                .filter(|i| i.code == "pcb.pad_paste_removed")
-                .collect();
-            assert_eq!(removed.len(), 1, "{expansion}: {report}");
-            assert_eq!(removed[0].severity, Severity::Info);
-            assert!(
-                report
-                    .items()
-                    .iter()
-                    .all(|i| i.code != "pcb.pad_paste_opened"),
-                "{expansion}: {report}"
-            );
+        use signex_types::pcb_layer::{BoardSide, CopperLayer, TechnicalLayer};
+        let faces = [
+            (
+                Layer::TOP,
+                BoardSide::Top,
+                CopperLayer::Top,
+                TechnicalLayer::PasteTop,
+            ),
+            (
+                Layer::BOTTOM,
+                BoardSide::Bottom,
+                CopperLayer::Bottom,
+                TechnicalLayer::PasteBottom,
+            ),
+        ];
+        for (layer, side, copper, paste_layer) in faces {
+            for expansion in [-15.0, -99_999.0] {
+                let mut doc = one_pad_board(layer, 0.0);
+                doc.primitives.pads[0].paste_expansion = Some(expansion);
+                let mut report = Report::default();
+                let board = convert(&doc, &mut report).expect("converts");
+                let fp = &board.footprints[0];
+                assert!(!signex_opens_paste(&board, fp, &fp.pads[0]), "{expansion}");
+                let paste = board.pad_box_opening_on(&fp.pads[0], MaskKind::Paste, copper);
+                let lists = fp.pads[0].opening_layers(side);
+                assert!(
+                    !lists.contains(&paste_layer) || paste.is_none(),
+                    "{side:?} {expansion}: {lists:?} {paste:?}"
+                );
+                let removed: Vec<_> = (report.items().iter())
+                    .filter(|i| i.code == "pcb.pad_paste_removed")
+                    .collect();
+                assert_eq!(removed.len(), 1, "{expansion}: {report}");
+                assert_eq!(removed[0].severity, Severity::Info);
+                assert!(
+                    report
+                        .items()
+                        .iter()
+                        .all(|i| i.code != "pcb.pad_paste_opened"),
+                    "{expansion}: {report}"
+                );
+            }
         }
         let board =
             convert(&one_pad_board(Layer::TOP, 0.0), &mut Report::default()).expect("converts");

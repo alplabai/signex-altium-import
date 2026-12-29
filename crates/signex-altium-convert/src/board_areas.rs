@@ -27,7 +27,8 @@ use crate::footprint_areas::{open_ring, pad_frame_outline};
 use crate::octagon::is_board_octagon;
 use crate::outline_loops::simple_loops;
 use crate::pad_openings::{
-    BOARD_CODES, Openings, PASTE_OPENED, decide, report_removed, signex_opens_paste,
+    BOARD_CODES, Openings, PASTE_OPENED, PASTE_OPENED_WHY, decide, report_removed,
+    signex_opens_paste,
 };
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, is_keepout, zone};
 use crate::report::Report;
@@ -189,8 +190,8 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         } else {
             None
         };
-        if let Some(label) = label {
-            report.tag_since(before, "footprint", label.into());
+        if let Some(label) = &label {
+            report.tag_since(before, "footprint", label.clone().into());
         }
         report.tag_since(before, "footprint_slot", slot.into());
         if ruled {
@@ -200,10 +201,14 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         // either. Where it still would, that is said as a loss (#152).
         let no_paste = (!open.paste || ruled) && !paste_drawn;
         if no_paste && signex_opens_paste(board, fp, &fp.pads[k]) {
+            let mut detail = serde_json::json!({ "pad": src.name, "why": PASTE_OPENED_WHY });
+            if let Some(label) = &label {
+                detail["footprint"] = label.clone().into();
+            }
             report.warn_detail(
                 "pcb.pad_paste_opened",
                 format!("pad {} {PASTE_OPENED}", src.name),
-                serde_json::json!({ "pad": src.name, "footprint": fp.reference }),
+                detail,
             );
         }
         // Tenting and the netlist follow the openings the pad lists in the
