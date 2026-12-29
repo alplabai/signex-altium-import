@@ -8,7 +8,6 @@ use altium_format::pcb_diff_pairs::{DIFF_PAIR_CLASS, DiffPair};
 use altium_format::pcb_rules::Rule;
 use signex_types::pcb_length::LengthGroup;
 
-use super::SKEW_ONLY_BAND_MM;
 use crate::pcb::convert;
 use crate::pcb::tests::one_pad_board;
 use crate::report::Report;
@@ -81,10 +80,9 @@ fn a_rule_becomes_a_skew_group_of_its_class_pairs_nets() {
     assert_eq!(g.members, ["USB1_D_P", "USB1_D_N", "USB2_D_P", "USB2_D_N"]);
     let skew = g.skew_mm.expect("a skew");
     assert_eq!(skew, 0.254);
-    assert_eq!(
-        (g.target_mm, g.tolerance_mm),
-        (SKEW_ONLY_BAND_MM, SKEW_ONLY_BAND_MM)
-    );
+    // Skew only: no target band.
+    assert_eq!((g.target_mm, g.tolerance_mm), (0.0, 0.0));
+    assert!(!g.has_target());
     assert!(with_code(&report, "pcb.length_rule_not_carried").is_empty());
     assert!(with_code(&report, "pcb.length_rule_flags").is_empty());
 }
@@ -97,15 +95,50 @@ fn the_all_pairs_class_takes_every_pair() {
 
 #[test]
 fn a_true_check_flag_is_reported_as_not_modelled() {
-    let flags = "|CHECKNETSINDIFFPAIR=TRUE|CHECKDIFFPAIRVSDIFFPAIR=FALSE|CHECKOTHERS=TRUE";
+    let flags = "|CHECKNETSINDIFFPAIR=TRUE|CHECKDIFFPAIRVSDIFFPAIR=TRUE|CHECKOTHERS=TRUE";
     let (groups, report) = run(vec![matched("CP_MATCH", "CP", flags)]);
     assert_eq!(groups.len(), 1, "carried all the same");
     let lines = with_code(&report, "pcb.length_rule_flags");
     assert_eq!(lines.len(), 1);
     assert_eq!(
         lines[0].detail["flags"],
-        serde_json::json!(["CHECKNETSINDIFFPAIR", "CHECKOTHERS"])
+        serde_json::json!([
+            "CHECKDIFFPAIRVSDIFFPAIR",
+            "CHECKNETSINDIFFPAIR",
+            "CHECKOTHERS"
+        ])
     );
+}
+
+/// Nets matched within each pair only: one skew group per pair, named
+/// `<rule> <pair>`; the two pair flags are what the groups express, so only
+/// the others are said, once for the rule.
+#[test]
+fn a_rule_matching_within_each_pair_gives_a_group_per_pair() {
+    let flags = "|CHECKNETSINDIFFPAIR=TRUE|CHECKDIFFPAIRVSDIFFPAIR=FALSE|CHECKOTHERS=TRUE";
+    let (groups, report) = run(vec![matched("USB_MATCH", "USB", flags)]);
+    let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["USB_MATCH USB1_D", "USB_MATCH USB2_D"]);
+    assert_eq!(groups[0].members, ["USB1_D_P", "USB1_D_N"]);
+    assert_eq!(groups[1].members, ["USB2_D_P", "USB2_D_N"]);
+    for g in &groups {
+        assert_eq!(g.skew_mm, Some(0.254));
+        assert!(!g.has_target());
+    }
+    let lines = with_code(&report, "pcb.length_rule_flags");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].detail["rule"], "USB_MATCH");
+    assert_eq!(lines[0].detail["flags"], serde_json::json!(["CHECKOTHERS"]));
+    assert!(with_code(&report, "pcb.length_rule_not_carried").is_empty());
+}
+
+/// A pair class is named in the rule's scope in any ASCII case.
+#[test]
+fn the_class_name_of_a_scope_compares_in_any_case() {
+    let (groups, report) = run(vec![matched("CP_MATCH", "cp", "")]);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].members, ["CP_D_P", "CP_D_N"]);
+    assert!(with_code(&report, "pcb.length_rule_not_carried").is_empty());
 }
 
 /// A scope that is not a pair class, a second scope that is not All, a

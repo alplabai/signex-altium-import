@@ -1,6 +1,7 @@
-//! A board's matched-length rules as Signex length-matching groups (#107):
-//! one group per enabled rule, named after it, whose members are the nets
-//! of the differential pairs in the rule's pair class, with the rule's
+//! A board's matched-length rules as Signex skew-only length-matching
+//! groups (#107): per enabled rule, one group of the nets of the
+//! differential pairs in the rule's pair class, or one group per pair when
+//! the rule matches the nets within each pair only, with the rule's
 //! tolerance as the group's skew (signex #4365, `LengthGroup::skew_mm`).
 //! Every other rule kind the importer does not read is reported once per
 //! kind. Rules: `docs/CONVERSION.md`, "Matched-length rules".
@@ -19,19 +20,16 @@ use crate::pcb::pour_rules;
 use crate::report::Report;
 use crate::units::mm;
 
-/// The target and tolerance of a group made from a matched-length rule,
-/// which checks only the spread of its nets: a band from 0 to 1 m that no
-/// routed net falls outside, so only the skew is checked
-/// (`docs/PCB_LENGTH_MATCHING.md`, "Skew").
-pub(crate) const SKEW_ONLY_BAND_MM: f64 = 500.0;
-
-/// The rule flags a group does not model: reported when `TRUE`.
+/// The rule flags a group does not model: reported when `TRUE`, except the
+/// two a per-pair group expresses ([`per_pair`]).
 const CHECK_FLAGS: [&str; 4] = [
-    "CHECKDIFFPAIRVSDIFFPAIR",
-    "CHECKNETSINDIFFPAIR",
+    CHECK_PAIR_VS_PAIR,
+    CHECK_NETS_IN_PAIR,
     "CHECKOTHERS",
     "CHECKXSIGNALS",
 ];
+const CHECK_PAIR_VS_PAIR: &str = "CHECKDIFFPAIRVSDIFFPAIR";
+const CHECK_NETS_IN_PAIR: &str = "CHECKNETSINDIFFPAIR";
 
 /// The rule kinds the importer reads in full. A clearance rule is read for
 /// pours only (`crate::pcb::pour_rules`), so it is still reported: the
@@ -65,7 +63,7 @@ pub(crate) fn length_groups(doc: &PcbDoc, report: &mut Report) -> Vec<LengthGrou
                 continue;
             }
         }
-        let RuleNets { nets, blank } = match rule_nets(doc, rule) {
+        let RuleNets { pairs, blank } = match rule_nets(doc, rule) {
             Ok(found) => found,
             Err(why) => {
                 not_carried(report, &base, &why);
@@ -93,50 +91,99 @@ pub(crate) fn length_groups(doc: &PcbDoc, report: &mut Report) -> Vec<LengthGrou
                 continue;
             }
         };
-        let mut members = Vec::new();
-        let mut shared = Vec::new();
-        for net in nets {
-            if taken.contains(&net) {
-                shared.push(net);
-            } else if !members.contains(&net) {
-                members.push(net);
-            }
-        }
-        // A skew needs two nets to measure.
-        if members.len() < 2 {
-            let why = match (shared.is_empty(), members.len()) {
-                // Nothing taken: a blank net, or a pair whose two names
-                // are one net.
-                (true, _) => "its class has fewer than two distinct nets",
-                (false, 0) => "every net is in an earlier group",
-                (false, _) => "every net but one is in an earlier group",
+        let each_pair = per_pair(rule);
+        // One group per pair, named `<rule> <pair>`, or one of every net.
+        let units: Vec<(String, Vec<String>)> = if each_pair {
+            (pairs.into_iter())
+                .map(|(pair, nets)| (format!("{base} {pair}"), nets))
+                .collect()
+        } else {
+            vec![(
+                base.clone(),
+                pairs.into_iter().flat_map(|(_, n)| n).collect(),
+            )]
+        };
+        let mut built = None;
+        for unit in units {
+            let shape = (skew, each_pair);
+            let Some(group) = build_group(unit, shape, &groups, &mut taken, report) else {
+                continue;
             };
-            not_carried(report, &base, why);
-            continue;
+            built.get_or_insert_with(|| group.name.clone());
+            groups.push(group);
         }
-        let name = group_name(&base, &groups, report);
-        for net in shared {
-            report.warn_detail(
-                "pcb.length_rule_net_shared",
-                format!(
-                    "net {net} left out of length group {name}: it is in an earlier matched-length rule's group, and a net is in one group only"
-                ),
-                serde_json::json!({ "group": name, "net": net }),
-            );
+        // Said once per rule: of the rule when it gave groups per pair,
+        // else of its one group.
+        if let Some(group) = built {
+            let name = if each_pair { base } else { group };
+            report_flags(rule, &name, each_pair, report);
         }
-        taken.extend(members.iter().cloned());
-        report_flags(rule, &name, report);
-        groups.push(LengthGroup {
-            uuid: Uuid::new_v4(),
-            name,
-            target_mm: SKEW_ONLY_BAND_MM,
-            tolerance_mm: SKEW_ONLY_BAND_MM,
-            topology: LengthTopology::default(),
-            members,
-            skew_mm: Some(skew),
-        });
     }
     groups
+}
+
+/// Whether `rule` matches the two nets of each pair against each other
+/// only (`CHECKNETSINDIFFPAIR` on, `CHECKDIFFPAIRVSDIFFPAIR` off): then each
+/// pair is a group of its own.
+fn per_pair(rule: &Rule) -> bool {
+    flag_set(rule, CHECK_NETS_IN_PAIR) && !flag_set(rule, CHECK_PAIR_VS_PAIR)
+}
+
+fn flag_set(rule: &Rule, flag: &str) -> bool {
+    rule.params.str(flag).trim().eq_ignore_ascii_case("TRUE")
+}
+
+/// The skew-only group `unit` of `nets` (target and tolerance 0, so only
+/// the skew is checked), less the nets an earlier group holds; `None`, said,
+/// when fewer than two nets are left, as a skew needs two to measure.
+fn build_group(
+    (unit, nets): (String, Vec<String>),
+    (skew, each_pair): (f64, bool),
+    groups: &[LengthGroup],
+    taken: &mut HashSet<String>,
+    report: &mut Report,
+) -> Option<LengthGroup> {
+    let mut members = Vec::new();
+    let mut shared = Vec::new();
+    for net in nets {
+        if taken.contains(&net) {
+            shared.push(net);
+        } else if !members.contains(&net) {
+            members.push(net);
+        }
+    }
+    if members.len() < 2 {
+        let why = match (shared.is_empty(), members.len()) {
+            // Nothing taken: a blank net, or a pair whose two names are one
+            // net.
+            (true, _) if each_pair => "its pair has fewer than two distinct nets",
+            (true, _) => "its class has fewer than two distinct nets",
+            (false, 0) => "every net is in an earlier group",
+            (false, _) => "every net but one is in an earlier group",
+        };
+        not_carried(report, &unit, why);
+        return None;
+    }
+    let name = group_name(&unit, groups, report);
+    for net in shared {
+        report.warn_detail(
+            "pcb.length_rule_net_shared",
+            format!(
+                "net {net} left out of length group {name}: it is in an earlier matched-length rule's group, and a net is in one group only"
+            ),
+            serde_json::json!({ "group": name, "net": net }),
+        );
+    }
+    taken.extend(members.iter().cloned());
+    Some(LengthGroup {
+        uuid: Uuid::new_v4(),
+        name,
+        target_mm: 0.0,
+        tolerance_mm: 0.0,
+        topology: LengthTopology::default(),
+        members,
+        skew_mm: Some(skew),
+    })
 }
 
 /// The rule's `NAME`, or `MatchedLengths<k>` with none (`k` from 1, the
@@ -171,8 +218,8 @@ fn group_name(base: &str, groups: &[LengthGroup], report: &mut Report) -> String
     name
 }
 
-/// The nets of the pairs in the class `rule`'s first scope names, positive
-/// then negative, in the class's order; why when the rule's scope is not
+/// The pairs in the class `rule`'s first scope names, in the class's order,
+/// each with its nets, positive then negative; why when the rule's scope is not
 /// one the importer reads or its pairs are not known.
 fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
     let scope1 = rule.params.str("SCOPE1EXPRESSION");
@@ -194,8 +241,9 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
             "the board's differential pairs do not read ({error})"
         ));
     }
+    // Class names compare in any ASCII case, as the other class scopes do.
     let class = (doc.classes.classes.iter())
-        .find(|c| c.kind == DIFF_PAIR_CLASS && c.name == class_name)
+        .find(|c| c.kind == DIFF_PAIR_CLASS && c.name.eq_ignore_ascii_case(class_name))
         .ok_or_else(|| format!("the board has no differential pair class {class_name}"))?;
     let names: Vec<&str> = if class.superclass {
         doc.diff_pairs
@@ -206,12 +254,13 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
     } else {
         class.members.iter().map(String::as_str).collect()
     };
-    let mut nets = Vec::new();
+    let mut pairs = Vec::new();
     let mut missing = Vec::new();
     let mut blank = Vec::new();
     for name in names {
         match doc.diff_pairs.pairs.iter().find(|p| p.name == name) {
             Some(pair) => {
+                let mut nets = Vec::new();
                 for (net, side) in [(&pair.positive, "positive"), (&pair.negative, "negative")] {
                     if net.trim().is_empty() {
                         blank.push((pair.name.clone(), side));
@@ -219,6 +268,7 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
                         nets.push(net.clone());
                     }
                 }
+                pairs.push((pair.name.clone(), nets));
             }
             None => missing.push(name.to_string()),
         }
@@ -229,16 +279,16 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
             missing.join(", ")
         ));
     }
-    if nets.is_empty() {
+    if pairs.iter().all(|(_, nets)| nets.is_empty()) {
         return Err(format!("its class {class_name} has no net"));
     }
-    Ok(RuleNets { nets, blank })
+    Ok(RuleNets { pairs, blank })
 }
 
-/// The nets a rule's pair class gives, and each (pair, side) whose net name
-/// is blank, which no group can hold.
+/// The pairs a rule's pair class gives, each with its nets, and each
+/// (pair, side) whose net name is blank, which no group can hold.
 struct RuleNets {
-    nets: Vec<String>,
+    pairs: Vec<(String, Vec<String>)>,
     blank: Vec<(String, &'static str)>,
 }
 
@@ -264,20 +314,27 @@ fn not_carried(report: &mut Report, name: &str, why: &str) {
     );
 }
 
-/// Each `CHECK*` flag of `rule` that is `TRUE`: the group checks the skew
-/// over all its nets, which may not be what the flag asks for.
-fn report_flags(rule: &Rule, name: &str, report: &mut Report) {
+/// Each `CHECK*` flag of `rule` that is `TRUE` and that its groups do not
+/// express: a group checks the skew over all its nets, which may not be
+/// what the flag asks for. Groups per pair express the two pair flags.
+fn report_flags(rule: &Rule, name: &str, each_pair: bool, report: &mut Report) {
+    let expressed = |f: &&str| each_pair && [CHECK_NETS_IN_PAIR, CHECK_PAIR_VS_PAIR].contains(f);
     let set: Vec<&str> = (CHECK_FLAGS.iter())
         .copied()
-        .filter(|f| rule.params.str(f).trim().eq_ignore_ascii_case("TRUE"))
+        .filter(|f| flag_set(rule, f) && !expressed(f))
         .collect();
     if set.is_empty() {
         return;
     }
+    let checks = if each_pair {
+        "each pair's group checks the skew of its two nets"
+    } else {
+        "the group checks the skew over all its nets"
+    };
     report.warn_detail(
         "pcb.length_rule_flags",
         format!(
-            "matched-length rule {name}: the group checks the skew over all its nets; what {} asks for is not modelled",
+            "matched-length rule {name}: {checks}; what {} asks for is not modelled",
             set.join(", ")
         ),
         serde_json::json!({ "rule": name, "flags": set }),
