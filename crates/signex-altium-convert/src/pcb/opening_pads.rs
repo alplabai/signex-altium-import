@@ -58,9 +58,6 @@ impl OpeningPads {
             self.by_region.push(name);
             return;
         }
-        if face.slot {
-            self.shape_unheld.push(name.clone());
-        }
         let mut world: Vec<Point> = pad_outline(pad, pad.common.layer, 0.0)
             .into_iter()
             .map(|p| frame.world(p))
@@ -73,6 +70,10 @@ impl OpeningPads {
         if world.len() < 3 {
             self.no_area.push(name);
             return;
+        }
+        // Only a drawn outline stands in for the custom shape.
+        if face.slot {
+            self.shape_unheld.push(name.clone());
         }
         let drawing = filled_poly(fp, layer, &world);
         fp.graphics.push(drawing);
