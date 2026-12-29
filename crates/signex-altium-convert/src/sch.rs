@@ -61,9 +61,6 @@ pub struct SchOptions {
     pub sheet_files: HashMap<String, String>,
     /// Project-level parameters, used to resolve `=Name` special strings.
     pub project_parameters: Vec<(String, String)>,
-    /// Net names of harness port signals on a flat design, from
-    /// [`crate::harness::port_signal_names`]. Empty for a sheet converted alone.
-    pub harness_net_names: HashMap<String, String>,
     /// Harness entries written with another name, from
     /// [`crate::harness::entry_names`]. Empty for a sheet converted alone.
     pub harness_entry_names: HashMap<String, String>,

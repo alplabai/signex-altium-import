@@ -3,7 +3,7 @@
 use altium_format::sch::{Pin, Pt, SchDoc};
 
 use super::bundles::Bundles;
-use crate::geom::{PointIndex, Segment, SegmentIndex, Sets, directions, near, segments};
+use crate::geom::{PointIndex, Segment, SegmentIndex, directions, near, segments};
 
 pub(super) struct Wiring {
     /// Every wire, piece by piece.
@@ -56,11 +56,6 @@ impl Wiring {
         self.at(p).into_iter().any(|s| self.has_end(s, p))
     }
 
-    /// The side of its connector the entry at `at` is on.
-    pub(super) fn entry_side(&self, at: Pt) -> u8 {
-        self.entries.at(at).next().unwrap_or(0)
-    }
-
     /// How many wires run through `at` without a junction. Wires along one
     /// line count as one.
     fn through(&self, at: Pt) -> usize {
@@ -94,34 +89,5 @@ impl Wiring {
             || !self.at(at).is_empty()
             || self.entries.at(at).nth(1).is_some();
         touched && !self.crossed(at, bundles)
-    }
-
-    /// The net of each segment as the source joins wires: an end on another
-    /// wire, or a junction.
-    pub(super) fn source_nets(&self, doc: &SchDoc) -> Vec<usize> {
-        let mut sets = Sets::new(self.segments.len());
-        let ends = self.segments.iter().flat_map(|s| [s.0, s.1]);
-        for p in ends.chain(doc.junctions.iter().copied()) {
-            sets.join_all(&self.at(p));
-        }
-        sets.finish()
-    }
-
-    /// The net of each segment as Signex joins wires: end to end, or at one of
-    /// the junctions `dots`.
-    pub(super) fn written_nets(&self, dots: &[Pt]) -> Vec<usize> {
-        let mut sets = Sets::new(self.segments.len());
-        let ends = self.segments.iter().enumerate();
-        let ends: Vec<(Pt, usize)> = ends.flat_map(|(i, s)| [(s.0, i), (s.1, i)]).collect();
-        let index = PointIndex::new(ends.iter().copied());
-        for (p, i) in ends {
-            if let Some(first) = index.at(p).min() {
-                sets.join(i, first);
-            }
-        }
-        for p in dots {
-            sets.join_all(&self.at(*p));
-        }
-        sets.finish()
     }
 }

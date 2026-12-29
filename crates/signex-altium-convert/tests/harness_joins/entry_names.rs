@@ -5,9 +5,10 @@ use std::collections::HashSet;
 use altium_format::harness_file::HarnessFile;
 use altium_format::sch::SchDoc;
 use signex_altium_convert::Report;
-use signex_altium_convert::harness::{definitions, entry_names, port_signal_names};
-use signex_altium_convert::sch::{PortScope, SchOptions};
+use signex_altium_convert::harness::{definitions, entry_names};
+use signex_altium_convert::sch::SchOptions;
 
+use crate::netlist::{on_one_net, one_pin_part, project_netlist};
 use crate::support::*;
 
 /// Port P on a connector UP with entry X, that goes on as [`CONNECTOR`], and
@@ -66,13 +67,32 @@ fn a_renamed_entry_has_the_new_name_on_every_sheet() {
     assert_eq!(names.len(), 1);
     let opts = SchOptions {
         harness_entry_names: names,
-        harness_net_names: port_signal_names([&one, &two]),
         ..flat()
     };
-    let out = [sheet(&one, &opts), sheet(&two, &opts)];
-    let nets = Nets::of(&[&out[0], &out[1]]);
-    let (a, b) = (entry(&out[0], "X_A"), entry(&out[1], "X_A"));
-    assert!(nets.joined((0, a), (1, b)));
+    // Both sheets write the entry as X_A, the path Signex joins them by
+    // (#119); neither gets a label for it.
+    let mut out = [sheet(&one, &opts), sheet(&two, &opts)];
+    for s in &out {
+        let texts: Vec<&str> = s.labels.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["P"]);
+    }
+    // A part on X_A of each sheet, and one on the other leaf of each: X.A
+    // (entry A under X) on the first, B on the second.
+    let points = [
+        (entry(&out[0], "X_A"), entry(&out[0], "A")),
+        (entry(&out[1], "X_A"), entry(&out[1], "B")),
+    ];
+    let parts = [("U1", "U3"), ("U2", "U4")];
+    for ((s, (renamed, other)), (a, b)) in out.iter_mut().zip(points).zip(parts) {
+        one_pin_part(s, a, renamed);
+        one_pin_part(s, b, other);
+    }
+    let [one_out, two_out] = out;
+    let nets = project_netlist(vec![("one.snxsch", one_out), ("two.snxsch", two_out)]);
+    assert!(on_one_net(&nets, "U1", "U2"), "X_A with X_A");
+    assert!(!on_one_net(&nets, "U1", "U3"));
+    assert!(!on_one_net(&nets, "U2", "U4"));
+    assert!(!on_one_net(&nets, "U3", "U4"), "X.A is not B");
 
     let file = HarnessFile::parse("UP=X,X.A");
     let defs = definitions(&[("S".into(), file)], [&one, &two], &mut Report::default());
@@ -90,9 +110,9 @@ fn two_entries_without_a_name_are_two_signals() {
         assert_eq!(names, ["", "UNNAMED_2"]);
         let nets = Nets::of(&[&out]);
         assert!(!nets.joined((0, at(800.0, 4950.0)), (0, at(800.0, 4850.0))));
+        // #119: no label for the renamed signal on either design.
         let labels: HashSet<&str> = out.labels.iter().map(|l| l.text.as_str()).collect();
-        let flat = opts.port_scope == PortScope::Global;
-        assert_eq!(labels.contains("P.UNNAMED_2"), flat);
+        assert!(!labels.contains("P.UNNAMED_2"));
     }
 }
 

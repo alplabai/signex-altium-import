@@ -1,16 +1,13 @@
-//! Signal harnesses of a sheet. How Signex joins them, and why a flat design
-//! needs labels: `docs/CONVERSION.md`, "Signal harnesses".
+//! Signal harnesses of a sheet. How Signex joins them: `docs/CONVERSION.md`,
+//! "Signal harnesses".
 
 mod bundles;
 mod connector;
 mod definitions;
 mod entry_names;
 mod junctions;
-mod labels;
 mod lost;
 mod members;
-mod names;
-mod stubs;
 mod wiring;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -26,12 +23,13 @@ use wiring::Wiring;
 
 pub use definitions::definitions;
 pub use entry_names::entry_names;
-pub use names::port_signal_names;
 
-/// Fill `sheet.harness`, and join a flat design's harness ports. The sheet's
-/// child sheets must be converted already, in the order of `doc`'s, and so
-/// must its ports: `port_labels`. Returns the labels, sheet pins and connector
-/// entries that a harness joins, where no signal wire belongs.
+/// Fill `sheet.harness`. On a flat design Signex joins harness ports that
+/// are global labels by name itself (signex #4374), so nothing is added for
+/// them. The sheet's child sheets must be converted already, in the order of
+/// `doc`'s, and so must its ports: `port_labels`. Returns the labels, sheet
+/// pins and connector entries that a harness joins, where no signal wire
+/// belongs.
 pub(crate) fn convert(
     doc: &SchDoc,
     opts: &SchOptions,
@@ -81,19 +79,62 @@ pub(crate) fn convert(
     lost::bundles(doc, opts, &bundles, report);
     lost::contacts(doc, &bundles, &wiring, report);
     lost::lines_over(doc, &bundles, report);
+    report_too_deep(doc, opts, &bundles, report);
     junctions::crossings(doc, &bundles, &wiring, frame, report);
     let dots = junctions::missing(doc, &bundles, &wiring);
     for at in &dots {
         sheet.junctions.push(junction(frame.world(*at)));
     }
-    if opts.port_scope == PortScope::Global {
-        // Every junction written besides the source's: the sheet's (#28) and
-        // the entries'.
-        let written = [added, &dots[..]].concat();
-        let placer = labels::Placer::new(doc, &bundles, &wiring, &written, frame, sheet);
-        global_signals(doc, opts, &bundles, &wiring, placer, sheet, report);
-    }
     members::of(doc, &bundles, port_labels, frame, sheet)
+}
+
+/// On a flat design, each harness port whose harness nests deeper than the
+/// walk follows: the overline and entry-name checks miss the signals below
+/// the cut.
+fn report_too_deep(doc: &SchDoc, opts: &SchOptions, bundles: &Bundles<'_>, report: &mut Report) {
+    if opts.port_scope != PortScope::Global {
+        return;
+    }
+    let mut cut: HashMap<usize, bool> = HashMap::new();
+    for (i, port) in doc.ports.iter().enumerate() {
+        let class = bundles.port_class(i);
+        if !bundles.is_harness(class) || port.name.trim().is_empty() {
+            continue;
+        }
+        let deep = *cut
+            .entry(class)
+            .or_insert_with(|| bundles.leaves(class).iter().any(|l| l.too_deep));
+        if deep {
+            report.warn_detail(
+                "sch.harness_too_deep",
+                format!(
+                    "harness port {}: harnesses nested too deep are not followed",
+                    port.name
+                ),
+                serde_json::json!({ "port": port.name }),
+            );
+        }
+    }
+}
+
+/// The signals each harness port of `doc` carries, as source names: the
+/// port's name and each leaf's entry path, nested harnesses expanded.
+pub(crate) fn port_signal_paths(doc: &SchDoc) -> Vec<(&str, Vec<String>)> {
+    if doc.harness.connectors.is_empty() {
+        return Vec::new();
+    }
+    let bundles = Bundles::new(doc, &entry_names([doc]));
+    let mut out = Vec::new();
+    for (i, port) in doc.ports.iter().enumerate() {
+        let class = bundles.port_class(i);
+        if !bundles.is_harness(class) || port.name.trim().is_empty() {
+            continue;
+        }
+        for leaf in bundles.leaves(class) {
+            out.push((port.name.trim(), leaf.path));
+        }
+    }
+    out
 }
 
 fn connectors(
@@ -214,108 +255,4 @@ fn ports(
             }
         }
     }
-}
-
-/// The signals of one bundle, for the ports on it.
-struct Signals {
-    /// Whether some of them have no connector here.
-    through: bool,
-    too_deep: bool,
-    /// Each path that has a net, with its entries on it.
-    wired: Vec<(Vec<String>, Vec<Pt>)>,
-}
-
-impl Signals {
-    fn of(class: usize, bundles: &Bundles<'_>, wiring: &Wiring) -> Self {
-        let leaves = bundles.leaves(class);
-        let mut wired = Vec::new();
-        for (path, mut points) in names::by_path(&leaves) {
-            points.retain(|p| wiring.is_wired(*p, bundles));
-            if !points.is_empty() {
-                wired.push((path.to_vec(), points));
-            }
-        }
-        Self {
-            through: leaves.is_empty() || leaves.iter().any(|l| l.through),
-            too_deep: leaves.iter().any(|l| l.too_deep),
-            wired,
-        }
-    }
-}
-
-/// Signex joins a harness port only with the sheet entry of its parent sheet.
-/// Where ports join by name instead, each signal of the port gets a global
-/// label, so its net stays one net across the sheets.
-fn global_signals(
-    doc: &SchDoc,
-    opts: &SchOptions,
-    bundles: &Bundles<'_>,
-    wiring: &Wiring,
-    mut placer: labels::Placer<'_>,
-    sheet: &mut SchematicSheet,
-    report: &mut Report,
-) {
-    // Empty when nothing in the project needs another name than `PORT.ENTRY`,
-    // which this sheet then does not either, or when the sheet is alone.
-    let own;
-    let signal_names = if opts.harness_net_names.is_empty() {
-        own = names::sheet_signal_names(doc);
-        &own
-    } else {
-        &opts.harness_net_names
-    };
-    let mut by_class: HashMap<usize, Signals> = HashMap::new();
-    for (i, port) in doc.ports.iter().enumerate() {
-        let class = bundles.port_class(i);
-        if !bundles.is_harness(class) || port.name.trim().is_empty() {
-            continue;
-        }
-        let signals = by_class
-            .entry(class)
-            .or_insert_with(|| Signals::of(class, bundles, wiring));
-        if signals.through {
-            report.warn_detail(
-                "sch.harness_port_unjoined",
-                format!(
-                    "harness port {}: signals without a connector on this sheet are not joined to the other sheets",
-                    port.name
-                ),
-                serde_json::json!({ "port": port.name }),
-            );
-        }
-        if signals.too_deep {
-            report.warn_detail(
-                "sch.harness_too_deep",
-                format!(
-                    "harness port {}: harnesses nested too deep not followed",
-                    port.name
-                ),
-                serde_json::json!({ "port": port.name }),
-            );
-        }
-        for (path, points) in &signals.wired {
-            let plain = names::fallback(&port.name, path);
-            let name = signal_names.get(&names::signal_key(&port.name, path));
-            let text = name.cloned().unwrap_or_else(|| plain.clone());
-            if names::is_numbered(&text, &plain) {
-                report.warn_detail(
-                    "sch.harness_name_changed",
-                    format!("harness signal {plain} named {text}: another net has its name"),
-                    serde_json::json!({ "port": port.name, "name": plain, "written": text }),
-                );
-            }
-            placer.name_net(text, points, sheet, report);
-        }
-        if !signals.wired.is_empty() {
-            report.warn_detail(
-                "sch.harness_port_labels",
-                format!(
-                    "harness port {}: its signals joined across sheets by global labels",
-                    port.name
-                ),
-                serde_json::json!({ "port": port.name, "labels": signals.wired.len() }),
-            );
-        }
-    }
-    placer.label_crossings(report);
 }
