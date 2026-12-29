@@ -124,6 +124,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pour_island_area_measure", A),
     ("pcb.pour_neck_removal_lost", A),
     ("pcb.pour_clearance_scoped", A),
+    ("pcb.pour_edge_scoped", A),
     ("pcb.pour_clearance_by_object", A),
     ("pcb.pour_connect_scoped", A),
     ("pcb.pour_relief_spokes", A),

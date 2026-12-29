@@ -351,6 +351,20 @@ mod tests {
         let mut board = crate::pcb::convert(&differs, &mut report).expect("converts");
         crate::pcb::follow_project_edge_rule(&mut board, &differs);
         assert_eq!(pour_edge(&board), Some(0.3048));
+
+        // No rule for the whole board, so the project writes none: a pour
+        // keeping no gap of its own (0) keeps that.
+        let mut pours_only = pours_board(&["|KIND=0|"]);
+        pours_only.rules.rules = vec![altium_format::pcb_rules::Rule {
+            number: 0,
+            params: altium_format::Params::parse(
+                b"|RULEKIND=BoardOutlineClearance|ENABLED=TRUE|PRIORITY=1|SCOPE1EXPRESSION=InPolygon|SCOPE2EXPRESSION=All|GAP=15mil|OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:0|",
+            ),
+        }];
+        let mut board = crate::pcb::convert(&pours_only, &mut report).expect("converts");
+        assert_eq!(pour_edge(&board), Some(0.0));
+        crate::pcb::follow_project_edge_rule(&mut board, &pours_only);
+        assert_eq!(pour_edge(&board), Some(0.0));
     }
 
     /// #128: with no outline clearance rule a pour sets none, so the board

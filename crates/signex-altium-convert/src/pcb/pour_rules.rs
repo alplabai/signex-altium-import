@@ -150,6 +150,9 @@ struct Notes {
     /// Outline clearance values that do not read for a pour: (rule,
     /// field, what the pour keeps instead).
     edge_unread: Vec<(String, &'static str, &'static str)>,
+    /// Outline clearance rules that may cover a pour in a scope not read
+    /// for it.
+    edge_skipped: Vec<String>,
 }
 
 /// The board's pour rules, read once and applied to each pour.
@@ -191,11 +194,24 @@ impl<'a> PourRules<'a> {
     /// `None` when no rule decides, its values do not read, or both are 0:
     /// the pour then follows the board's edge rule.
     fn edge_mm(&mut self, net: &str) -> Option<f64> {
-        let rule = self.outline.clone().into_iter().find(|rule| {
+        let mut found = None;
+        for rule in self.outline.clone() {
             let (s1, s2) = (scope(rule, 1), scope(rule, 2));
-            (fits_pour(&s1, net) == Fit::Yes && is_all(&s2))
-                || (fits_pour(&s2, net) == Fit::Yes && is_all(&s1))
-        })?;
+            let (f1, f2) = (fits_pour(&s1, net), fits_pour(&s2, net));
+            if (f1 == Fit::Yes && is_all(&s2)) || (f2 == Fit::Yes && is_all(&s1)) {
+                found = Some(rule);
+                break;
+            }
+            // May cover this pour, but its scope is not read for it: the
+            // pour goes on to the next rule, and the board says so.
+            let unknown =
+                (f1 == Fit::Unknown && f2 != Fit::No) || (f2 == Fit::Unknown && f1 != Fit::No);
+            let unpaired = !is_all(&s1) && !is_all(&s2) && (f1 == Fit::Yes || f2 == Fit::Yes);
+            if unknown || unpaired {
+                push_once(&mut self.notes.edge_skipped, name(rule));
+            }
+        }
+        let rule = found?;
         let board_wide = is_all(&scope(rule, 1)) && is_all(&scope(rule, 2));
         let gap = gap_mils(rule);
         // The board-wide rule's GAP is reported with the project rule
@@ -376,6 +392,13 @@ impl<'a> PourRules<'a> {
                 serde_json::json!({ "rule": rule, "field": field }),
             );
         }
+        if !n.edge_skipped.is_empty() {
+            report.warn_detail(
+                "pcb.pour_edge_scoped",
+                EDGE_POURS_SCOPED,
+                serde_json::json!({ "rules": n.edge_skipped }),
+            );
+        }
         for (rule, field, keeps) in n.edge_unread {
             report.warn_detail(
                 "pcb.pour_rule_unread",
@@ -473,13 +496,14 @@ fn length(mm: f64) -> String {
 }
 
 /// The gap of the project's edge rule [`outline_rule_text`] writes for
-/// `doc`, mm; 0 when it writes none.
-fn project_edge_mm(doc: &PcbDoc) -> f64 {
+/// `doc`, mm; `None` when it writes none.
+fn project_edge_mm(doc: &PcbDoc) -> Option<f64> {
     of_kind(&doc.rules.rules, OUTLINE_CLEARANCE)
         .into_iter()
         .find(|r| is_all(&scope(r, 1)) && is_all(&scope(r, 2)))
         .and_then(gap_mils)
-        .map_or(0.0, mm)
+        .map(mm)
+        .filter(|v| *v > 0.0)
 }
 
 /// For a board in a project whose edge rule comes from `project_board`
@@ -488,7 +512,10 @@ fn project_edge_mm(doc: &PcbDoc) -> f64 {
 /// whose value differs keeps it. A board imported alone has no rule to
 /// follow and keeps every pour's value.
 pub fn follow_project_edge_rule(board: &mut PcbBoard, project_board: &PcbDoc) {
-    let rule = project_edge_mm(project_board);
+    // No project rule: each pour keeps its own value, 0 included.
+    let Some(rule) = project_edge_mm(project_board) else {
+        return;
+    };
     for zone in &mut board.zones {
         if zone.edge_clearance == Some(rule) {
             zone.edge_clearance = None;
@@ -497,7 +524,11 @@ pub fn follow_project_edge_rule(board: &mut PcbBoard, project_board: &PcbDoc) {
 }
 
 pub(crate) const EDGE_SCOPED: &str = "a board outline clearance rule for some objects only is \
-     not carried for tracks, pads and other copper; the pours it covers keep its value";
+     not carried for tracks, pads and other copper; one for a net (InNet) is kept on that net's \
+     pours";
+pub(crate) const EDGE_POURS_SCOPED: &str = "a board outline clearance rule that may cover a pour \
+     in a scope not read for pours is not carried for them: each pour takes the next rule that \
+     covers it";
 pub(crate) const EDGE_NO_PROJECT: &str = "the board outline clearance is not carried for tracks, \
      pads and other copper: a board imported alone has no project to hold the rule (its pours keep \
      theirs); import the project to keep it";

@@ -256,12 +256,28 @@ fn a_pour_takes_the_first_outline_rule_that_covers_it() {
     let pours = rule("Pours", 1, "InPolygon", "40mil");
     let gnd = rule("Edge_GND", 1, "InNet('GND')", "20mil");
     let tracks = rule("Tracks", 1, "IsTrack", "30mil");
+    let class = rule("Class", 1, "InNetClass('PWR')", "40mil");
     let edge = |rules: &[&str], net: &str| applied(&board_with(rules), net).0.edge_clearance;
     assert_eq!(edge(&[&pours, &board], "GND"), Some(1.016));
     assert_eq!(edge(&[&gnd, &board], "GND"), Some(0.508));
     assert_eq!(edge(&[&gnd, &board], "VCC"), Some(0.381));
     assert_eq!(edge(&[&gnd], "VCC"), None);
     assert_eq!(edge(&[&tracks, &board], "GND"), Some(0.381));
+    // A scope not read for a pour: the next rule decides, and the board
+    // says the pours did not take that rule.
+    let (zone, report) = applied(&board_with(&[&class, &board]), "GND");
+    assert_eq!(zone.edge_clearance, Some(0.381));
+    assert_eq!(
+        detail(&report, "pcb.pour_edge_scoped")["rules"],
+        serde_json::json!(["Class"])
+    );
+    let (_, quiet) = applied(&board_with(&[&gnd, &board]), "VCC");
+    assert!(
+        quiet
+            .items()
+            .iter()
+            .all(|i| i.code != "pcb.pour_edge_scoped")
+    );
     // A rule for pours alone loses nothing: it is not reported as scoped;
     // one for a net's objects or for tracks is (their other copper).
     let mut report = Report::default();
