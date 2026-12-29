@@ -1,10 +1,12 @@
 //! Signal harnesses to native harness objects, over small synthetic sheets.
 //! Every sheet is 10000 mil square, so `y` mils land at `(10000 - y)` down.
 
-use std::collections::HashMap;
+#[path = "shared/netlist.rs"]
+mod netlist;
 
 use altium_format::harness_file::HarnessFile;
 use altium_format::sch::SchDoc;
+use netlist::{on_one_net, one_pin_part, project_netlist};
 use signex_altium_convert::Report;
 use signex_altium_convert::harness::definitions;
 use signex_altium_convert::sch::{PortScope, SchOptions, convert};
@@ -242,100 +244,30 @@ fn a_flat_design_adds_nothing_for_its_harness_port() {
     assert_eq!(plain.labels.len(), out.labels.len());
 }
 
-/// A part `reference` with one pin `1` whose end is at `at`, on `sheet`.
-fn one_pin_part(sheet: &mut SchematicSheet, reference: &str, at: Point) {
-    use signex_types::schematic::{LibPin, LibSymbol, Pin, PinDirection, PinShapeStyle, Symbol};
-    let lib_id = format!("test:{reference}");
-    let pin = Pin {
-        direction: PinDirection::Passive,
-        shape_style: PinShapeStyle::Plain,
-        inside_mark: None,
-        position: Point::new(0.0, 0.0),
-        rotation: 0.0,
-        length: 0.0,
-        name: String::new(),
-        number: "1".into(),
-        visible: true,
-        name_visible: true,
-        number_visible: true,
-    };
-    let symbol = LibSymbol {
-        id: lib_id.clone(),
-        reference: String::new(),
-        value: String::new(),
-        footprint: String::new(),
-        datasheet: String::new(),
-        description: String::new(),
-        keywords: String::new(),
-        fp_filters: String::new(),
-        in_bom: true,
-        on_board: true,
-        in_pos_files: true,
-        duplicate_pin_numbers_are_jumpers: false,
-        graphics: Vec::new(),
-        pins: vec![LibPin {
-            unit: 0,
-            body_style: 1,
-            pin,
-        }],
-        show_pin_numbers: true,
-        show_pin_names: true,
-        pin_name_offset: 0.0,
-    };
-    sheet.lib_symbols.insert(lib_id.clone(), symbol);
-    sheet.symbols.push(Symbol {
-        uuid: uuid::Uuid::new_v4(),
-        lib_id,
-        reference: reference.into(),
-        position: at,
-        ..Default::default()
-    });
-}
-
-/// A flat project of `sheets` (each a root page) as Signex nets it.
-fn project_netlist(sheets: Vec<(&str, SchematicSheet)>) -> signex_net::ProjectNetlist {
-    use signex_net::{ProjectGraph, ProjectRoot, SheetKey, build_project_netlist};
-    let roots: Vec<ProjectRoot> = sheets
-        .iter()
-        .map(|(key, _)| ProjectRoot {
-            key: SheetKey::new(*key),
-        })
-        .collect();
-    let sheets: HashMap<SheetKey, SchematicSheet> = sheets
-        .into_iter()
-        .map(|(key, sheet)| (SheetKey::new(key), sheet))
-        .collect();
-    let resolved: HashMap<SheetKey, HashMap<String, SheetKey>> =
-        sheets.keys().map(|k| (k.clone(), HashMap::new())).collect();
-    build_project_netlist(&ProjectGraph {
-        sheets: &sheets,
-        resolved: &resolved,
-        roots: &roots,
-    })
-}
-
-fn on_one_net(p: &signex_net::ProjectNetlist, a: &str, b: &str) -> bool {
-    let has = |net: &signex_types::net::Net, reference: &str| {
-        net.terminals
-            .iter()
-            .any(|t| t.reference == reference && t.pin == "1")
-    };
-    p.netlist.nets.iter().any(|net| has(net, a) && has(net, b))
-}
-
 /// #119: two flat sheets with the harness port P: with the ports global,
 /// Signex's own project netlist joins signal A of one sheet with signal A of
 /// the other and B with B, and never A with B; with hierarchical ports the
-/// sheets join nothing.
+/// sheets join nothing. Sheet b lists its entries B, A from the top, so
+/// only a join by the entry path passes, not one by place.
 #[test]
 fn a_flat_two_sheet_harness_joins_per_leaf_in_signexs_netlist() {
+    let swapped: Vec<String> = (RIGHT.iter())
+        .map(|r| r.replace("Name=A|", "Name=@|"))
+        .map(|r| r.replace("Name=B|", "Name=A|"))
+        .map(|r| r.replace("Name=@|", "Name=B|"))
+        .collect();
+    let swapped: Vec<&str> = swapped.iter().map(String::as_str).collect();
     let sheets = |opts: &SchOptions| {
         let mut out = Vec::new();
-        for (key, refs) in [("a.snxsch", ["U1", "U2"]), ("b.snxsch", ["U3", "U4"])] {
+        for (key, refs, connector) in [
+            ("a.snxsch", ["U1", "U2"], &RIGHT[..]),
+            ("b.snxsch", ["U3", "U4"], &swapped[..]),
+        ] {
             let (mut sheet, _) = run(
-                &doc(&[PORT, SIGNAL_A, SIGNAL_B], &[&RIGHT[..], &[WIRE]].concat()),
+                &doc(&[PORT, SIGNAL_A, SIGNAL_B], &[connector, &[WIRE]].concat()),
                 opts,
             );
+            // On a, U1 is on entry A and U2 on B; on b, U3 is on B, U4 on A.
             one_pin_part(&mut sheet, refs[0], at(800.0, 4950.0));
             one_pin_part(&mut sheet, refs[1], at(800.0, 4850.0));
             out.push((key, sheet));
@@ -343,14 +275,14 @@ fn a_flat_two_sheet_harness_joins_per_leaf_in_signexs_netlist() {
         out
     };
     let flat_nets = project_netlist(sheets(&flat()));
-    assert!(on_one_net(&flat_nets, "U1", "U3"), "A with A");
-    assert!(on_one_net(&flat_nets, "U2", "U4"), "B with B");
-    assert!(!on_one_net(&flat_nets, "U1", "U4"));
+    assert!(on_one_net(&flat_nets, "U1", "U4"), "A with A");
+    assert!(on_one_net(&flat_nets, "U2", "U3"), "B with B");
+    assert!(!on_one_net(&flat_nets, "U1", "U3"), "joined by place");
     assert!(!on_one_net(&flat_nets, "U1", "U2"));
 
     let apart = project_netlist(sheets(&hierarchical()));
-    assert!(!on_one_net(&apart, "U1", "U3"));
-    assert!(!on_one_net(&apart, "U2", "U4"));
+    assert!(!on_one_net(&apart, "U1", "U4"));
+    assert!(!on_one_net(&apart, "U2", "U3"));
 }
 
 /// #119: a net label whose text a harness signal would have taken stays a
@@ -390,11 +322,8 @@ fn a_flat_signal_joined_through_an_added_junction_gets_only_the_junction() {
     assert_eq!(codes(&report), ["sch.junction_added"]);
     assert_eq!(out.junctions.len(), 1);
     assert_eq!(out.wires.len(), 3);
-    assert!(
-        globals(&out).iter().all(|(t, _)| *t == "X"),
-        "{:?}",
-        globals(&out)
-    );
+    let texts: Vec<&str> = globals(&out).iter().map(|(t, _)| *t).collect();
+    assert_eq!(texts, ["X"]);
 }
 
 #[test]

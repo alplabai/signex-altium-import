@@ -23,6 +23,9 @@ pub(super) struct EntryAt {
 pub(super) struct Leaf {
     /// Entry names from the connector down, as written.
     pub path: Vec<String>,
+    /// A harness continues here that is not followed because of
+    /// [`MAX_DEPTH`].
+    pub too_deep: bool,
 }
 
 /// Harnesses nested deeper than this are not followed. Real ones nest two or
@@ -265,7 +268,10 @@ impl<'a> Bundles<'a> {
                     self.leaves_under(n, seen, path, out);
                 }
                 if out.len() == before {
-                    out.push(Leaf { path: path.clone() });
+                    out.push(Leaf {
+                        path: path.clone(),
+                        too_deep,
+                    });
                 }
                 path.pop();
             }

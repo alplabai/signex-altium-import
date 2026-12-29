@@ -10,13 +10,13 @@ mod lost;
 mod members;
 mod wiring;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use altium_format::sch::{Pt, SchDoc};
 use signex_types::schematic::{FALLBACK_HARNESS_TYPE, SchematicSheet};
 
 use crate::report::Report;
-use crate::sch::{Frame, SchOptions, junction};
+use crate::sch::{Frame, PortScope, SchOptions, junction};
 use bundles::Bundles;
 use uuid::Uuid;
 use wiring::Wiring;
@@ -79,12 +79,62 @@ pub(crate) fn convert(
     lost::bundles(doc, opts, &bundles, report);
     lost::contacts(doc, &bundles, &wiring, report);
     lost::lines_over(doc, &bundles, report);
+    report_too_deep(doc, opts, &bundles, report);
     junctions::crossings(doc, &bundles, &wiring, frame, report);
     let dots = junctions::missing(doc, &bundles, &wiring);
     for at in &dots {
         sheet.junctions.push(junction(frame.world(*at)));
     }
     members::of(doc, &bundles, port_labels, frame, sheet)
+}
+
+/// On a flat design, each harness port whose harness nests deeper than the
+/// walk follows: the overline and entry-name checks miss the signals below
+/// the cut.
+fn report_too_deep(doc: &SchDoc, opts: &SchOptions, bundles: &Bundles<'_>, report: &mut Report) {
+    if opts.port_scope != PortScope::Global {
+        return;
+    }
+    let mut cut: HashMap<usize, bool> = HashMap::new();
+    for (i, port) in doc.ports.iter().enumerate() {
+        let class = bundles.port_class(i);
+        if !bundles.is_harness(class) || port.name.trim().is_empty() {
+            continue;
+        }
+        let deep = *cut
+            .entry(class)
+            .or_insert_with(|| bundles.leaves(class).iter().any(|l| l.too_deep));
+        if deep {
+            report.warn_detail(
+                "sch.harness_too_deep",
+                format!(
+                    "harness port {}: harnesses nested too deep are not followed",
+                    port.name
+                ),
+                serde_json::json!({ "port": port.name }),
+            );
+        }
+    }
+}
+
+/// The signals each harness port of `doc` carries, as source names: the
+/// port's name and each leaf's entry path, nested harnesses expanded.
+pub(crate) fn port_signal_paths(doc: &SchDoc) -> Vec<(&str, Vec<String>)> {
+    if doc.harness.connectors.is_empty() {
+        return Vec::new();
+    }
+    let bundles = Bundles::new(doc, &entry_names([doc]));
+    let mut out = Vec::new();
+    for (i, port) in doc.ports.iter().enumerate() {
+        let class = bundles.port_class(i);
+        if !bundles.is_harness(class) || port.name.trim().is_empty() {
+            continue;
+        }
+        for leaf in bundles.leaves(class) {
+            out.push((port.name.trim(), leaf.path));
+        }
+    }
+    out
 }
 
 fn connectors(

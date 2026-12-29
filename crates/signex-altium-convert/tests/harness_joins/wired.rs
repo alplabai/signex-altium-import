@@ -22,7 +22,17 @@ fn a_contact_without_a_wire_gets_no_signal_label() {
         let out = sheet(&d, &flat());
         let added = out.labels.iter().filter(|l| l.text.starts_with("P."));
         assert_eq!(added.count(), 0, "{contact:?}");
-        entry(&out, "A");
+        // The contact at (1000, 4950) is on A's net, and nothing touches B.
+        let nets = Nets::of(&[&out]);
+        let contact_at = (0, at(1000.0, 4950.0));
+        assert!(
+            nets.joined((0, entry(&out, "A")), contact_at),
+            "{contact:?}"
+        );
+        assert!(
+            !nets.joined((0, entry(&out, "B")), contact_at),
+            "{contact:?}"
+        );
     }
 }
 

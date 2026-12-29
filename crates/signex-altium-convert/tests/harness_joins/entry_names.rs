@@ -8,6 +8,7 @@ use signex_altium_convert::Report;
 use signex_altium_convert::harness::{definitions, entry_names};
 use signex_altium_convert::sch::SchOptions;
 
+use crate::netlist::{on_one_net, one_pin_part, project_netlist};
 use crate::support::*;
 
 /// Port P on a connector UP with entry X, that goes on as [`CONNECTOR`], and
@@ -68,14 +69,30 @@ fn a_renamed_entry_has_the_new_name_on_every_sheet() {
         harness_entry_names: names,
         ..flat()
     };
-    // Both sheets write the entry as X_A, the name Signex joins them by
+    // Both sheets write the entry as X_A, the path Signex joins them by
     // (#119); neither gets a label for it.
-    for d in [&one, &two] {
-        let out = sheet(d, &opts);
-        entry(&out, "X_A");
-        let texts: Vec<&str> = out.labels.iter().map(|l| l.text.as_str()).collect();
+    let mut out = [sheet(&one, &opts), sheet(&two, &opts)];
+    for s in &out {
+        let texts: Vec<&str> = s.labels.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, ["P"]);
     }
+    // A part on X_A of each sheet, and one on the other leaf of each: X.A
+    // (entry A under X) on the first, B on the second.
+    let points = [
+        (entry(&out[0], "X_A"), entry(&out[0], "A")),
+        (entry(&out[1], "X_A"), entry(&out[1], "B")),
+    ];
+    let parts = [("U1", "U3"), ("U2", "U4")];
+    for ((s, (renamed, other)), (a, b)) in out.iter_mut().zip(points).zip(parts) {
+        one_pin_part(s, a, renamed);
+        one_pin_part(s, b, other);
+    }
+    let [one_out, two_out] = out;
+    let nets = project_netlist(vec![("one.snxsch", one_out), ("two.snxsch", two_out)]);
+    assert!(on_one_net(&nets, "U1", "U2"), "X_A with X_A");
+    assert!(!on_one_net(&nets, "U1", "U3"));
+    assert!(!on_one_net(&nets, "U2", "U4"));
+    assert!(!on_one_net(&nets, "U3", "U4"), "X.A is not B");
 
     let file = HarnessFile::parse("UP=X,X.A");
     let defs = definitions(&[("S".into(), file)], [&one, &two], &mut Report::default());

@@ -11,6 +11,8 @@ mod keys;
 mod line_over;
 mod lost;
 mod many;
+#[path = "../shared/netlist.rs"]
+mod netlist;
 mod overline_names;
 mod port_middle;
 mod sides;

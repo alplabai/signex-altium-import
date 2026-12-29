@@ -106,17 +106,6 @@ fn outer(text: &str) -> (&str, &str, &str) {
     (lead, core, tail)
 }
 
-/// The characters `text` shows as a name: its trimmed core converted, the
-/// outer whitespace plain; a name kept as it is, all plain.
-fn name_chars(text: &str) -> Vec<(char, bool)> {
-    let (lead, core, tail) = outer(text);
-    let plain = |s: &str| s.chars().map(|c| (c, false)).collect::<Vec<_>>();
-    let Some(core) = convert(core) else {
-        return plain(text);
-    };
-    [plain(lead), core, plain(tail)].concat()
-}
-
 /// The name `text` is written as: its trimmed core with overbars in Signex
 /// markup, else `text`.
 pub(crate) fn name(text: &str) -> String {
@@ -125,24 +114,6 @@ pub(crate) fn name(text: &str) -> String {
         Some(chars) => format!("{lead}{}{tail}", written(&chars)),
         None => text.to_string(),
     }
-}
-
-/// `parts` written and joined with `.` (a harness signal's `PORT.ENTRY`):
-/// each part read as a name on its own, and the joined text checked as a
-/// whole, so markup across a `.` reads back too. With no backslash, the
-/// parts are joined as they are.
-pub(crate) fn join(parts: &[&str]) -> String {
-    if !parts.iter().any(|p| p.contains('\\')) {
-        return parts.join(".");
-    }
-    let mut chars: Vec<(char, bool)> = Vec::new();
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            chars.push(('.', false));
-        }
-        chars.extend(name_chars(part));
-    }
-    written(&chars)
 }
 
 /// Report the names of `doc` that join nets: two source names written as
@@ -185,25 +156,42 @@ pub(crate) fn report(doc: &SchDoc, report: &mut Report) {
 /// report the global names that are one name when written but not in the
 /// source, across sheets (#65): power ports and off-sheet connectors, and
 /// ports when `ports_global`. A group one sheet holds whole is that
-/// sheet's own report ([`report`]). Harness signals get no names here:
-/// Signex names them itself (signex #4374).
+/// sheet's own report ([`report`]). With global ports, each harness port's
+/// signals too: Signex joins them across sheets by the port's name and the
+/// entry path as written (signex #4374).
 pub fn report_project_joins<'a>(
     sheets: impl IntoIterator<Item = (&'a str, &'a SchDoc)>,
     ports_global: bool,
     report: &mut Report,
 ) {
-    // Written name, then each source name with the sheets it is on.
-    let mut groups: BTreeMap<String, BTreeMap<&str, BTreeSet<&str>>> = BTreeMap::new();
+    // (harness port as written, for a harness signal; written name), then
+    // each source name with the sheets it is on.
+    let mut groups: Groups<'a> = BTreeMap::new();
     for (sheet, doc) in sheets {
         let power = doc.power_ports.iter().map(|p| p.text.as_str());
         let ports = doc.ports.iter().filter(|_| ports_global);
         let names = power.chain(ports.map(|p| p.name.as_str())).map(str::trim);
         for source in names {
-            let on = groups.entry(name(source)).or_default();
-            on.entry(source).or_default().insert(sheet);
+            let on = groups.entry((None, name(source))).or_default();
+            on.entry(source.to_string()).or_default().insert(sheet);
+        }
+        if ports_global {
+            for (port, path) in crate::harness::port_signal_paths(doc) {
+                let written = path.iter().map(|p| name(p.trim()));
+                let written: Vec<String> = std::iter::once(name(port)).chain(written).collect();
+                let key = (Some(name(port)), written.join("."));
+                let source = std::iter::once(port).chain(path.iter().map(|p| p.trim()));
+                let source = source.collect::<Vec<_>>().join(".");
+                groups
+                    .entry(key)
+                    .or_default()
+                    .entry(source)
+                    .or_default()
+                    .insert(sheet);
+            }
         }
     }
-    for (as_written, names) in groups.iter().filter(|(_, n)| n.len() > 1) {
+    for ((harness, as_written), names) in groups.iter().filter(|(_, n)| n.len() > 1) {
         let mut sheet_sets = names.values();
         let first = sheet_sets.next().cloned().unwrap_or_default();
         let shared = sheet_sets.fold(first, |a, b| &a & b);
@@ -214,20 +202,28 @@ pub fn report_project_joins<'a>(
         let shown: Vec<String> = (names.iter())
             .map(|(n, sheets)| format!("{n} ({})", on(sheets)))
             .collect();
+        let mut detail = serde_json::json!({
+            "written": as_written,
+            "names": names.keys().collect::<Vec<_>>(),
+            "sheets": names,
+        });
+        if let Some(h) = harness {
+            detail["harness"] = h.as_str().into();
+        }
         report.warn_detail(
             "sch.overline_names_joined",
             format!(
                 "names {} are all written {as_written} across sheets, so Signex joins nets the source keeps apart",
                 shown.join(", ")
             ),
-            serde_json::json!({
-                "written": as_written,
-                "names": names.keys().collect::<Vec<_>>(),
-                "sheets": names,
-            }),
+            detail,
         );
     }
 }
+
+/// Names across sheets: (harness port as written, for a harness signal;
+/// the written name) to each source name and the sheets it is on.
+type Groups<'a> = BTreeMap<(Option<String>, String), BTreeMap<String, BTreeSet<&'a str>>>;
 
 /// Report the nets of board `doc` whose names are one name when written.
 pub(crate) fn report_board(doc: &altium_format::pcb::PcbDoc, report: &mut Report) {
@@ -331,20 +327,6 @@ mod tests {
         assert_eq!(name(" \\E\\"), " _~E~_");
         assert_eq!(name(" \\E\\").trim(), name("\\E\\"));
         assert_eq!(name("E\\N\\  "), "_~EN~_  ");
-    }
-
-    /// A joined `PORT.ENTRY` reads back as its parts do, also where markup
-    /// would run across the `.`.
-    #[test]
-    fn joined_parts_read_back_across_the_dot() {
-        let joined = join(&["*A\\", "B\\*"]);
-        let want: Vec<(char, bool)> = [('*', false), ('A', true), ('.', false)]
-            .into_iter()
-            .chain([('B', true), ('*', false)])
-            .collect();
-        assert_eq!(read(&joined), want, "{joined}");
-        assert_eq!(join(&["B\\U\\S\\", "D\\0\\"]), "_~BUS~_._~D0~_");
-        assert_eq!(join(&["P", "A*"]), "P.A*");
     }
 
     /// A sheet with power ports `power` and ports `ports`.
