@@ -185,8 +185,8 @@ pub(crate) fn report(doc: &SchDoc, report: &mut Report) {
 /// report the global names that are one name when written but not in the
 /// source, across sheets (#65): power ports and off-sheet connectors, and
 /// ports when `ports_global`. A group one sheet holds whole is that
-/// sheet's own report ([`report`]). Harness signal names need no check
-/// here: a clash among them is numbered (`sch.harness_name_changed`).
+/// sheet's own report ([`report`]). Harness signals get no names here:
+/// Signex names them itself (signex #4374).
 pub fn report_project_joins<'a>(
     sheets: impl IntoIterator<Item = (&'a str, &'a SchDoc)>,
     ports_global: bool,

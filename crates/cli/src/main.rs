@@ -424,11 +424,6 @@ fn convert_project(
     signex_altium_convert::report_project_joins(named, scope == PortScope::Global, report);
     let mut opts = SchOptions {
         port_scope: scope,
-        harness_net_names: if scope == PortScope::Global {
-            harness::port_signal_names(sheets.iter().map(|(_, d)| d))
-        } else {
-            HashMap::new()
-        },
         sheet_files: sheets
             .iter()
             .zip(&sheet_names)

@@ -1,9 +1,13 @@
 //! An entry joined to something other than a wire or a pin.
 
+use signex_types::schematic::LabelType;
+
 use crate::support::*;
 
+/// #119: an entry on a net label, a port or a sheet entry gets no signal
+/// label on a flat design; Signex joins the signal by the entry path.
 #[test]
-fn a_contact_without_a_wire_is_a_net() {
+fn a_contact_without_a_wire_gets_no_signal_label() {
     let symbol = "|RECORD=15|UniqueID=SH1|Location.X=50|Location.Y=500|XSize=50|YSize=50|";
     let on_a = [
         vec!["|RECORD=25|Location.X=100|Location.Y=495|Text=N|"],
@@ -16,30 +20,30 @@ fn a_contact_without_a_wire_is_a_net() {
     for contact in on_a {
         let d = doc(&[&[PORT], &contact[..]].concat(), &with_connector(&[]));
         let out = sheet(&d, &flat());
-        let label = out.labels.iter().find(|l| l.text == "P.A");
-        let label = label.unwrap_or_else(|| panic!("no name for {contact:?}"));
-        let joined = Nets::of(&[&out]).joined((0, label.position), (0, entry(&out, "A")));
-        assert!(joined, "{contact:?}");
-        // Nothing touches B.
-        assert!(out.labels.iter().all(|l| l.text != "P.B"));
+        let added = out.labels.iter().filter(|l| l.text.starts_with("P."));
+        assert_eq!(added.count(), 0, "{contact:?}");
+        entry(&out, "A");
     }
 }
 
 #[test]
-fn an_entry_on_another_connectors_entry_is_a_net() {
+fn an_entry_on_another_connectors_entry_gets_no_signal_label() {
     let other = [
         "|RECORD=215|Location.X=40|Location.Y=500|XSize=60|YSize=20|PrimaryConnectionPosition=10|",
         "|RECORD=216|OwnerIndexAdditionalList=T|OwnerIndex=5|DistanceFromTop_Frac1=500000|Name=C|",
         "|RECORD=217|OwnerIndexAdditionalList=T|OwnerIndex=5|Text=UP|",
     ];
     let out = sheet(&doc(&[PORT], &with_connector(&other)), &flat());
-    assert!(out.labels.iter().any(|l| l.text == "P.A"));
-    assert!(out.labels.iter().all(|l| l.text != "P.B"));
+    let texts: Vec<&str> = out.labels.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["P"]);
 }
 
+/// #119: a net label on the entry itself stays the one net label there.
 #[test]
-fn a_label_on_the_entry_itself_becomes_the_global_one() {
+fn a_label_on_the_entry_itself_stays_a_net_label() {
     let label = "|RECORD=25|Location.X=100|Location.Y=495|Text=P.A|";
     let out = sheet(&doc(&[PORT, label], &with_connector(&[])), &flat());
-    assert_eq!(out.labels.iter().filter(|l| l.text == "P.A").count(), 1);
+    let named: Vec<_> = out.labels.iter().filter(|l| l.text == "P.A").collect();
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0].label_type, LabelType::Net);
 }

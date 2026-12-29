@@ -37,7 +37,7 @@ Each approximation is also counted in the run's report.
 | Component | `Symbol` and an embedded `LibSymbol`. Designator → reference, `Value` (else resolved `Comment`) → value, current PCB footprint model → footprint, the other parameters → fields. |
 | Part *n* of a multi-part component | `unit` *n*. Graphics with `OwnerPartId` -1 are shared (unit 0). |
 | Pin | Pin at its electrical end, rotated to point at the body. Electrical type → `PinDirection`; clock and dot → `PinShapeStyle`. |
-| Overlined names (`E\N\`) | The source bars the character before each backslash and shows none of them: a leading backslash bars nothing, a doubled one bars the same character again. Such a name is written in Signex's overbar markup, each run of barred characters as one `_~…~_` (`E\N\` → `_~EN~_`, `PE_14/E\M\C\_\D\Y\C\S\3\/GPIO7[14]` → `PE_14/_~EMC_DYCS3~_/GPIO7[14]`), with a markup character escaped (`\X`) only where Signex would otherwise read it as markup, so the markup shows exactly the source's characters (#30). One conversion for pin names (sheet and library), net labels, ports, power ports and off-sheet connectors, sheet entries and harness entries and signal names (each part of `PORT.ENTRY` converted before the parts are joined; names are compared as written), so the ends of a net keep one name; the source keeps `EN` and `E\N\` apart, and so does Signex. A name with no backslash is unchanged; one that would be only spaces is kept as written (`sch.overline_kept`). A name is converted trimmed, its outer spaces kept plain, so ` \E\` and `\E\` are one name; a harness signal's `PORT.ENTRY` is checked to read back as a whole. Board net names are written the same way, so the board and the schematic agree; a rule's `InNet` scope still matches the source name. Two source names written as one on a sheet (`N\`, `N\\`, also two harness entries) join nets the source keeps apart (`sch.overline_names_joined`). Sheets converted together as a project are also checked across sheets (#65), on the names that join sheets: power ports and off-sheet connectors, and ports when they are global; a group one sheet holds whole is that sheet's report. Harness signal names are not in this check: a clash among them is numbered and reported (`sch.harness_name_changed`), so they cannot join silently. Pin numbers, designators, parameters and free text are not touched. **Open:** the source tool's "single backslash" preference (not in the file) is taken as off. |
+| Overlined names (`E\N\`) | The source bars the character before each backslash and shows none of them: a leading backslash bars nothing, a doubled one bars the same character again. Such a name is written in Signex's overbar markup, each run of barred characters as one `_~…~_` (`E\N\` → `_~EN~_`, `PE_14/E\M\C\_\D\Y\C\S\3\/GPIO7[14]` → `PE_14/_~EMC_DYCS3~_/GPIO7[14]`), with a markup character escaped (`\X`) only where Signex would otherwise read it as markup, so the markup shows exactly the source's characters (#30). One conversion for pin names (sheet and library), net labels, ports, power ports and off-sheet connectors, sheet entries and harness entries and signal names (each part of `PORT.ENTRY` converted before the parts are joined; names are compared as written), so the ends of a net keep one name; the source keeps `EN` and `E\N\` apart, and so does Signex. A name with no backslash is unchanged; one that would be only spaces is kept as written (`sch.overline_kept`). A name is converted trimmed, its outer spaces kept plain, so ` \E\` and `\E\` are one name; a harness signal's `PORT.ENTRY` is checked to read back as a whole. Board net names are written the same way, so the board and the schematic agree; a rule's `InNet` scope still matches the source name. Two source names written as one on a sheet (`N\`, `N\\`, also two harness entries) join nets the source keeps apart (`sch.overline_names_joined`). Sheets converted together as a project are also checked across sheets (#65), on the names that join sheets: power ports and off-sheet connectors, and ports when they are global; a group one sheet holds whole is that sheet's report. Harness signals are not in this check: the converter names none of them (signex #4374, "Signal harnesses" below). Pin numbers, designators, parameters and free text are not touched. **Open:** the source tool's "single backslash" preference (not in the file) is taken as off. |
 | Grouped pin numbers (a designator listing pads, `1,10`) | The board gives the pin's net to each pad it lists, and a Signex pin has one number, so the pin is written once per pad, stacked at one point (#30): split at every comma, each part trimmed, empty parts and repeats left out (`A4B9`, with no comma, is one pad). The first pin is drawn as the source shows it, the others are hidden, so the drawn number shows the first pad. Same on a sheet and in a library symbol (`sch.pin_numbers_split`, `symbol.pin_numbers_split`); a pad number another pin of the same unit and mode also has is reported (`sch.pin_number_duplicate`, `symbol.pin_number_duplicate`). The pads-joined-by-copper check takes one pin per pad, as written. A designator of nothing but commas is kept as it is. **Open:** a footprint pad really named with the whole text (`1,10`) is not kept: the writers do not see the footprint's pads. |
 | Wire, bus, bus entry, junction | the same object. The source joins a wire's end or bend point, the electrical end of a pin the symbol shows, and a power port's point (power symbol or off-sheet connector) to the middle of any wire it lies on, with or without a junction; Signex joins wires only end to end or at a junction. So each such point with no junction of the source gets one, once (#28; reported as info, `sch.junction_added`). A plain crossing, where neither wire has a point, gets none. A wire end on a crossing gets one, joining all three wires as the source does (detail `crossing`). **Open:** a port (a short wire between its ends in the source) on a crossing is left out: its label anchors to one wire only. |
 | Net label | `Label` (net) |
@@ -154,9 +154,6 @@ once per library or sheet naming the symbols or parts
     value, parameter or body text and a power port with its net name
     hidden are not reported; a sheet symbol's name and file name are
     reported as they are, since our records carry no hidden flag for them.
-  - A harness signal's global label is the converter's own text (its
-    harness records carry no font) and takes Signex's text size and the
-    default family.
 - *Angle.* The source turns text counter-clockwise on the sheet, whatever the
   turn of its part. Signex turns and mirrors a part's text with the part, so
   the angle and justification written for a field or a text in a symbol's
@@ -336,41 +333,18 @@ display modes other than the one in use.
   and whether the source does is not known. None is written, the entry is
   joined to neither wire, and it is reported with its place
   (`sch.harness_entry_crossing`); a third wire that ends there gets a junction
-  (#28), which joins the entry to all of them. On a flat design such an entry
-  gets no global label, so it is not joined to the other sheets.
+  (#28), which joins the entry to all of them.
 - **Buses.** An entry is one net in Signex, so a bus that ends on an entry
   joins nothing there (`sch.harness_bus_dropped`).
-- **Between sheets, flat.** Signex does not join harnesses by port name, so
-  each signal of a harness port gets a global label
-  (`sch.harness_port_labels`). When a net label on the entry's wire already
-  has the text, that label becomes the global one. A label where two wires meet
-  without a junction is on one of them in Signex: the one that ends there, else
-  the one whose ends come first. Where wires cross at such a label and the other
-  one gets a global label of that name, the name makes them one net, and that is
-  reported (`sch.harness_label_crossing`). Otherwise the global label goes to
-  the nearest loose end of the wire, pointing away from it. With none, it
-  goes at the end of a 100 mil stub wire added from a point of the net (a
-  wire end or bend point, the nearest to the entry first), in the first
-  direction where the stub touches nothing (away from the connector, then
-  across, then toward it): no wire, bus or harness line, pin end, junction,
-  label, sheet entry, no-connect or no-ERC mark, pin line, sheet symbol,
-  connector body or symbol body, an edge or a stub placed before it; a
-  junction is added, unless one is there,
-  where the stub's start then has three wire ends (#31,
-  `sch.harness_label_stub`, info). Only when no stub is clear does it go on
-  the entry, pointing away from the connector, over its wire
-  (`sch.harness_label_on_wire`). **Open:** the stub's length and direction
-  order are the conversion's choice; symbol bodies are their drawn boxes,
-  without field or pin texts. Its text is
-  the net label the sheets already put on that net, so the nets keep matching
-  the board, when all sheets agree on one and no other net could claim it;
-  otherwise it is `PORT.ENTRY` (`PORT.ENTRY.ENTRY` for a harness in a
-  harness). When another net has that name, through a net label, a port, a
-  power port or another harness signal, it gets a number: `PORT.ENTRY_2`
-  (`sch.harness_name_changed`). A harness port on a sheet without a connector
-  cannot be joined this way (`sch.harness_port_unjoined`). The name choice
-  needs the whole project: a `.SchDoc` converted alone with `--ports global`
-  uses `PORT.ENTRY`, numbered only against the names on that sheet.
+- **Between sheets, flat.** A harness port of a flat design stays a global
+  label on its harness wire, and Signex joins every global harness port of the
+  same name across the project itself, signal by signal on the entry path
+  (`UART.TX` with `UART.TX`; signex #4374), as the source joins ports by name.
+  Nothing is added for it: no label on a signal wire, no stub wire, and no net
+  label becomes a global one. Each signal keeps the name its net labels give
+  it; one with none is named by Signex (`<Type>.<path>`). A port with no
+  connector and no typed sheet entry on its harness joins nothing, which
+  Signex's own design check reports (`harness_port_unjoined`).
 - **Definitions.** The source defines a harness type in a `.Harness` file per
   sheet, Signex once per project. The files the project lists and the one
   beside each sheet are read, then the connectors on the sheets add what the
@@ -883,6 +857,17 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Harness ports of a flat design (#119).** Each signal of a harness port
+  got a global label on its wire, or at the end of an added stub wire, a net
+  label on it could become a global one, and a clashing name got a number;
+  seven report codes said where. Signex now joins global harness ports by
+  name itself (signex #4374), so the port stays a global label and nothing
+  else is added. `sch.harness_port_labels`, `sch.harness_label_stub`,
+  `sch.harness_label_on_wire`, `sch.harness_label_crossing`,
+  `sch.harness_name_changed`, `sch.harness_port_unjoined` and
+  `sch.harness_too_deep` are gone; Signex's own design check reports a port
+  that joins nothing. A signal whose net has no label is now named by
+  Signex (`<Type>.<path>`), not `PORT.ENTRY`.
 - **Pads on a solder mask or paste layer.** A pad of a placed footprint
   with no hole on a solder mask or paste layer became a pad with no copper
   layer that also listed the top paste and top solder mask: the board
@@ -1210,7 +1195,8 @@ requires parameters the part lacks, one `info` item lists them
   loose end, its global label went on the entry, along its wire. It now
   goes at the end of a short stub wire from a clear point of the net
   (`sch.harness_label_stub`), and only else on the entry, reported
-  (`sch.harness_label_on_wire`).
+  (`sch.harness_label_on_wire`). No longer since #119: no signal label is
+  added.
 - **Port ends (#31).** On a sheet in metric units a port end touches what
   lies within 2 mil of it, as in the source (0.5 mil, as before, in
   imperial units), and the label is placed on the point the end touched,
@@ -1270,7 +1256,8 @@ requires parameters the part lacks, one `info` item lists them
 - Parameter references with a quoted name resolve, chains of references are
   followed, and library symbols, part fields and text drawn in a symbol
   resolve too. Those kept the raw text before.
-- Signal harnesses are imported. On a flat design this adds global labels.
+- Signal harnesses are imported. On a flat design this added global labels
+  (no longer since #119).
 - A record of the main stream whose owner is in the harness stream
   (`OwnerIndexAdditionalList=T`) is reported as `sch.record_dropped`. Its
   owner index was looked up in the main stream before, which could give the
@@ -1605,8 +1592,6 @@ rule; a free pad names none.
 | `sch.blanket_class_inferred` | approximated | A blanket's net class taken from a parameter set on its outline, inferred from where the set stands, on no wire (#78; detail `class`, `position` and `blanket` corners in mm) |
 | `sch.junction_added` | info | A junction added where a wire end, bend point, pin end or power port lies on the middle of a wire, which the source joins there (detail `x`, `y` in mm, `objects`, `wires`: the directions through the point, `crossing`: two or more, so all are one net) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
-| `sch.harness_label_stub` | info | A harness signal's global label placed at the end of an added 100 mil stub: its net has no loose end (detail `name`, `x`, `y` in mm) |
-| `sch.harness_label_on_wire` | approximated | A harness signal's global label placed on its entry, over its wire: no loose end and no clear stub (detail `name`, `harness`, `entry`, `x`, `y` in mm) |
 | `sch.port_end_unmatched` | approximated | A port touches nothing, but an end is within 10 mil of a wire end, pin end or harness point (detail `port`, `distance_mil`: the nearest, `x`, `y` in mm) |
 | `sch.pin_numbers_split` | approximated | A placed part's pin listing several pads written as one stacked pin per pad, the first drawn (detail `designator`, `pin`, `pads`) |
 | `sch.overline_names_joined` | approximated | Two source names written as one overlined name on a sheet, so Signex joins nets the source keeps apart: net names together, and the entries of one harness together (detail `written`, `names`, and `harness` for entries); in a project also across sheets, for power ports, off-sheet connectors and global ports (#65; detail `written`, `names`, `sheets`: each name's sheets) |
@@ -1629,11 +1614,6 @@ rule; a free pad names none.
 | `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction, and none ends there; the entry is joined to none of them (detail `harness`, `entry`, `wire_ends`: false since a wire that ends there gets a junction, #28, and the place `x`, `y` in mm) |
 | `sch.harness_line_over_entry` | dropped | A line of another harness runs over a connector's entry; Signex joins the two, the source does not (detail `harness`, `entry`, `line`: the line's type) |
 | `sch.harness_entry_renamed` | approximated | A connector's entry got another name, since Signex would join it to another harness signal (detail `harness`, `entry`, `written`) |
-| `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
-| `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
-| `sch.harness_label_crossing` | approximated | A net label is where wires cross without a junction, and the wire Signex does not give it to got a global label of the same name; both wires are one net (detail `label`, and the place `x`, `y` in mm) |
-| `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
-| `sch.harness_too_deep` | dropped | Harnesses nested more than 64 deep under a port of a flat design are not followed, their signals not joined (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
 | `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer Signex does not know (a mechanical layer past 16: "no such layer") or on the board outline or its margin ("a footprint does not draw the board's edge"); mechanical and the other known layers are kept as layer graphics (signex #3133; detail `layer`) |
 | `footprint.keepout_line_dropped` | dropped | A keepout track, arc or text off copper in a library footprint (flagged, or on the keep-out layer) not imported: a keepout is a rule, not a drawing (detail `kind`, `layer`) |

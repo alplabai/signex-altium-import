@@ -13,15 +13,15 @@ const CONNECTOR: [&str; 4] = [
 const PORT: &str =
     "|RECORD=18|Name=B\\U\\S\\|HarnessType=BUS|Location.X=170|Location.Y=490|Width=50|";
 
+/// The port and each entry are written with their overbars; Signex joins
+/// the signals by those written names (#119), so no signal label is added.
 #[test]
-fn a_signal_name_joins_the_written_parts() {
+fn the_port_and_entries_are_written_with_their_overbars() {
     let d = doc(&[PORT, WIRE_A, WIRE_B], &[&CONNECTOR[..], &[LINE]].concat());
     let out = sheet(&d, &flat());
     let texts: Vec<&str> = out.labels.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["_~BUS~_"]);
     // A leading backslash bars nothing: `\X\` is `X` barred.
-    for want in ["_~BUS~_._~D0~_", "_~BUS~_._~X~_"] {
-        assert!(texts.contains(&want), "{want} not in {texts:?}");
-    }
     let entries = out.harness.connectors[0].entries.iter();
     let mut names: Vec<&str> = entries.map(|e| e.name.as_str()).collect();
     names.sort_unstable();

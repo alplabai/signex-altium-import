@@ -36,17 +36,22 @@ fn chain(n: usize) -> SchDoc {
     d
 }
 
+/// The walk over nested harnesses stops at its depth limit, so a chain far
+/// past it converts; nothing is added for the port on a flat design (#119).
 #[test]
-fn a_long_chain_is_cut_and_reported() {
+fn a_long_chain_converts() {
     let mut report = Report::default();
-    convert(&chain(4000), &flat(), &mut report);
-    assert!(codes(&report).contains(&"sch.harness_too_deep"));
+    let sheet = convert(&chain(4000), &flat(), &mut report);
+    assert_eq!(sheet.labels.len(), 1);
+    assert_eq!(sheet.labels[0].text, "P");
 }
 
+/// #119: a port at the end of a real nesting depth stays the one label of
+/// the sheet; Signex joins its signals by the entry path itself.
 #[test]
-fn a_real_depth_is_not_cut() {
+fn a_real_depth_adds_no_label() {
     let (out, report) = run(&chain(10), &flat());
-    let name = format!("P{}", ".A".repeat(10));
-    assert!(out.labels.iter().any(|l| l.text == name));
-    assert_eq!(codes(&report), ["sch.harness_port_labels"]);
+    let texts: Vec<&str> = out.labels.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["P"]);
+    assert!(codes(&report).is_empty(), "{report}");
 }
