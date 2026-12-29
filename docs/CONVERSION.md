@@ -939,7 +939,11 @@ requires parameters the part lacks, one `info` item lists them
   symbol (signex #4367), its file under `assets/images/` named by its
   content, so a sheet with such a part is `snxsch/1.16` and a library
   with such a symbol `snxsym/v6`. A library build and callers that write
-  no image files report each as not imported.
+  no image files report each as not imported. Converting a single
+  `.SchLib` whose symbols hold an embedded image now also writes that
+  picture under `assets/images/` beside the `.snxsym`, and the `--json`
+  summary lists it after the `.snxsym` (the sample libraries
+  `simple.SchLib` and `graphic-mixed.SchLib` each gain one such file).
 - **Loss counts split by object kind (#136).** The single-file `--json`
   summary gave each message one count. An entry whose report items name
   their object kind now also has `kinds`, the count split by kind
