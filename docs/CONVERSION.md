@@ -37,7 +37,7 @@ Each approximation is also counted in the run's report.
 | Component | `Symbol` and an embedded `LibSymbol`. Designator → reference, `Value` (else resolved `Comment`) → value, current PCB footprint model → footprint, the other parameters → fields. |
 | Part *n* of a multi-part component | `unit` *n*. Graphics with `OwnerPartId` -1 are shared (unit 0). |
 | Pin | Pin at its electrical end, rotated to point at the body. Electrical type → `PinDirection`; clock and dot → `PinShapeStyle`. |
-| Overlined names (`E\N\`) | The source bars the character before each backslash and shows none of them: a leading backslash bars nothing, a doubled one bars the same character again. Such a name is written in Signex's overbar markup, each run of barred characters as one `_~…~_` (`E\N\` → `_~EN~_`, `PE_14/E\M\C\_\D\Y\C\S\3\/GPIO7[14]` → `PE_14/_~EMC_DYCS3~_/GPIO7[14]`), with a markup character escaped (`\X`) only where Signex would otherwise read it as markup, so the markup shows exactly the source's characters (#30). One conversion for pin names (sheet and library), net labels, ports, power ports and off-sheet connectors, sheet entries and harness entries and signal names (each part of `PORT.ENTRY` converted before the parts are joined; names are compared as written), so the ends of a net keep one name; the source keeps `EN` and `E\N\` apart, and so does Signex. A name with no backslash is unchanged; one that would be only spaces is kept as written (`sch.overline_kept`). A name is converted trimmed, its outer spaces kept plain, so ` \E\` and `\E\` are one name; a harness signal's `PORT.ENTRY` is checked to read back as a whole. Board net names are written the same way, so the board and the schematic agree; a rule's `InNet` scope still matches the source name. Two source names written as one on a sheet (`N\`, `N\\`, also two harness entries) join nets the source keeps apart (`sch.overline_names_joined`). Sheets converted together as a project are also checked across sheets (#65), on the names that join sheets: power ports and off-sheet connectors, and ports when they are global; a group one sheet holds whole is that sheet's report. Harness signal names are not in this check: a clash among them is numbered and reported (`sch.harness_name_changed`), so they cannot join silently. Pin numbers, designators, parameters and free text are not touched. **Open:** the source tool's "single backslash" preference (not in the file) is taken as off. |
+| Overlined names (`E\N\`) | The source bars the character before each backslash and shows none of them: a leading backslash bars nothing, a doubled one bars the same character again. Such a name is written in Signex's overbar markup, each run of barred characters as one `_~…~_` (`E\N\` → `_~EN~_`, `PE_14/E\M\C\_\D\Y\C\S\3\/GPIO7[14]` → `PE_14/_~EMC_DYCS3~_/GPIO7[14]`), with a markup character escaped (`\X`) only where Signex would otherwise read it as markup, so the markup shows exactly the source's characters (#30). One conversion for pin names (sheet and library), net labels, ports, power ports and off-sheet connectors, sheet entries and harness entries, so the ends of a net keep one name; the source keeps `EN` and `E\N\` apart, and so does Signex. A name with no backslash is unchanged; one that would be only spaces is kept as written (`sch.overline_kept`). A name is converted trimmed, its outer spaces kept plain, so ` \E\` and `\E\` are one name. Board net names are written the same way, so the board and the schematic agree; a rule's `InNet` scope still matches the source name. Two source names written as one on a sheet (`N\`, `N\\`, also two harness entries) join nets the source keeps apart (`sch.overline_names_joined`). Sheets converted together as a project are also checked across sheets (#65), on the names that join sheets: power ports and off-sheet connectors, and ports when they are global; a group one sheet holds whole is that sheet's report. With global ports the check also takes each harness port's signals, the port's name and the entry path written (`P` and `A\` against `P` and `A\\`, both `P._~A~_`): Signex joins such signals across sheets by the written path (signex #4374), the source keeps them apart (`sch.overline_names_joined`, detail `harness`: the written port name). Pin numbers, designators, parameters and free text are not touched. **Open:** the source tool's "single backslash" preference (not in the file) is taken as off. |
 | Grouped pin numbers (a designator listing pads, `1,10`) | The board gives the pin's net to each pad it lists, and a Signex pin has one number, so the pin is written once per pad, stacked at one point (#30): split at every comma, each part trimmed, empty parts and repeats left out (`A4B9`, with no comma, is one pad). The first pin is drawn as the source shows it, the others are hidden, so the drawn number shows the first pad. Same on a sheet and in a library symbol (`sch.pin_numbers_split`, `symbol.pin_numbers_split`); a pad number another pin of the same unit and mode also has is reported (`sch.pin_number_duplicate`, `symbol.pin_number_duplicate`). The pads-joined-by-copper check takes one pin per pad, as written. A designator of nothing but commas is kept as it is. **Open:** a footprint pad really named with the whole text (`1,10`) is not kept: the writers do not see the footprint's pads. |
 | Wire, bus, bus entry, junction | the same object. The source joins a wire's end or bend point, the electrical end of a pin the symbol shows, and a power port's point (power symbol or off-sheet connector) to the middle of any wire it lies on, with or without a junction; Signex joins wires only end to end or at a junction. So each such point with no junction of the source gets one, once (#28; reported as info, `sch.junction_added`). A plain crossing, where neither wire has a point, gets none. A wire end on a crossing gets one, joining all three wires as the source does (detail `crossing`). **Open:** a port (a short wire between its ends in the source) on a crossing is left out: its label anchors to one wire only. |
 | Net label | `Label` (net) |
@@ -154,9 +154,6 @@ once per library or sheet naming the symbols or parts
     value, parameter or body text and a power port with its net name
     hidden are not reported; a sheet symbol's name and file name are
     reported as they are, since our records carry no hidden flag for them.
-  - A harness signal's global label is the converter's own text (its
-    harness records carry no font) and takes Signex's text size and the
-    default family.
 - *Angle.* The source turns text counter-clockwise on the sheet, whatever the
   turn of its part. Signex turns and mirrors a part's text with the part, so
   the angle and justification written for a field or a text in a symbol's
@@ -184,12 +181,18 @@ once per library or sheet naming the symbols or parts
   each after the first of a run, a non-breaking space) so it reads as
   written. That escaping is the importer's choice. A tab is a space; a note
   with tabs is reported (`sch.note_tabs`), as tab stops are not kept. The
-  frame is filled in the paper's tone, or a border alone when the note's
-  fill is the paper's colour (the sheet's `AreaColor`, white when none is
-  stored: the importer's call). Every note is reported
-  (`sch.note_not_carried`): its author, its collapsed state, its own fill,
-  border and text colours, its folded corner and shadow, and its word-wrap
-  and clip switches have no place.
+  frame is a filled box, or a border alone when the note's fill is the
+  paper's colour (the sheet's `AreaColor`, white when none is stored: the
+  importer's call). A colour that is not the source's default is the
+  note's own (#109): a border or text colour other than black (also what
+  an absent colour reads as), and on a filled note a fill other than the
+  new-note pale yellow (`#FFFF96`). A filled note on the default fill is
+  filled with the theme's note fill, and a colour on its default follows
+  the theme, so a note on the default colours keeps the sheet's format
+  version. A non-blank author is the note's author. Every note is reported
+  (`sch.note_not_carried`) for what it still loses: its folded corner and
+  shadow always, its collapsed state when collapsed, and its word-wrap
+  switch when off, as Signex wraps a note's text in its box.
 - *Parameter set.* One directive per set at its foot: a set with
   `ClassName` becomes a Net Parameters directive with that net class, and a
   `DifferentialPairClassName` without a pair becomes its diff-pair class. A
@@ -355,41 +358,21 @@ display modes other than the one in use.
   and whether the source does is not known. None is written, the entry is
   joined to neither wire, and it is reported with its place
   (`sch.harness_entry_crossing`); a third wire that ends there gets a junction
-  (#28), which joins the entry to all of them. On a flat design such an entry
-  gets no global label, so it is not joined to the other sheets.
+  (#28), which joins the entry to all of them.
 - **Buses.** An entry is one net in Signex, so a bus that ends on an entry
   joins nothing there (`sch.harness_bus_dropped`).
-- **Between sheets, flat.** Signex does not join harnesses by port name, so
-  each signal of a harness port gets a global label
-  (`sch.harness_port_labels`). When a net label on the entry's wire already
-  has the text, that label becomes the global one. A label where two wires meet
-  without a junction is on one of them in Signex: the one that ends there, else
-  the one whose ends come first. Where wires cross at such a label and the other
-  one gets a global label of that name, the name makes them one net, and that is
-  reported (`sch.harness_label_crossing`). Otherwise the global label goes to
-  the nearest loose end of the wire, pointing away from it. With none, it
-  goes at the end of a 100 mil stub wire added from a point of the net (a
-  wire end or bend point, the nearest to the entry first), in the first
-  direction where the stub touches nothing (away from the connector, then
-  across, then toward it): no wire, bus or harness line, pin end, junction,
-  label, sheet entry, no-connect or no-ERC mark, pin line, sheet symbol,
-  connector body or symbol body, an edge or a stub placed before it; a
-  junction is added, unless one is there,
-  where the stub's start then has three wire ends (#31,
-  `sch.harness_label_stub`, info). Only when no stub is clear does it go on
-  the entry, pointing away from the connector, over its wire
-  (`sch.harness_label_on_wire`). **Open:** the stub's length and direction
-  order are the conversion's choice; symbol bodies are their drawn boxes,
-  without field or pin texts. Its text is
-  the net label the sheets already put on that net, so the nets keep matching
-  the board, when all sheets agree on one and no other net could claim it;
-  otherwise it is `PORT.ENTRY` (`PORT.ENTRY.ENTRY` for a harness in a
-  harness). When another net has that name, through a net label, a port, a
-  power port or another harness signal, it gets a number: `PORT.ENTRY_2`
-  (`sch.harness_name_changed`). A harness port on a sheet without a connector
-  cannot be joined this way (`sch.harness_port_unjoined`). The name choice
-  needs the whole project: a `.SchDoc` converted alone with `--ports global`
-  uses `PORT.ENTRY`, numbered only against the names on that sheet.
+- **Between sheets, flat.** A harness port of a flat design stays a global
+  label on its harness wire, and Signex joins every global harness port of the
+  same name across the project itself, signal by signal on the entry path
+  (`UART.TX` with `UART.TX`; signex #4374), as the source joins ports by name.
+  Nothing is added for it: no label on a signal wire, no stub wire, and no net
+  label becomes a global one. Each signal keeps the name its net labels give
+  it; one with none is named by Signex (`<Type>.<path>`). The board's nets
+  keep the names the source board gives them, which the importer does not
+  change, so for such a signal the board's net name and the schematic's can
+  differ. A port with no
+  connector and no typed sheet entry on its harness joins nothing, which
+  Signex's own design check reports (`harness_port_unjoined`).
 - **Definitions.** The source defines a harness type in a `.Harness` file per
   sheet, Signex once per project. The files the project lists and the one
   beside each sheet are read, then the connectors on the sheets add what the
@@ -567,9 +550,14 @@ Reported and written:
   largest closed loop is the outline), kept as drawings on their courtyard
   layer, not part of the courtyard outline (on a board the courtyard box
   includes them) (`footprint.courtyard_lines_drawn`; a circle drawn alone
-  counts here, not as a loop); each further closed
-  loop among them is said apart, one item each
-  (`footprint.courtyard_second_outline`).
+  counts here, not as a loop). Only lines that reach outside the outline's
+  box are said, as only they grow the board's courtyard box: a centre
+  cross inside it is drawn and not said, and an arc counts as its whole
+  circle, as Signex boxes a courtyard arc by its centre and radius; the
+  line width is left out. The line says how far the furthest one reaches
+  past the box (#137). Each further closed loop among them is said apart,
+  one item each (`footprint.courtyard_second_outline`), on the same rule:
+  only when it reaches outside the outline's box, with how far.
 
 A part that names a footprint that was not written is skipped with
 `part.footprint_not_written`; it never binds another library's footprint
@@ -664,7 +652,7 @@ They have no form a board places today:
 | Track on copper | `Segment`. Tracks on other layers (not the multi-layer, row above) become board or footprint graphics. |
 | Arc on copper, free or of a placed footprint | A board arc (`TrackArc` in `free.arcs`) of its net and width, through the source arc's start, middle and end in the Y-down frame (#76); a full circle is two half arcs. A bottom-side part's copper arc is placed where the source has it, as its tracks are. Points are rounded to the importer's 10 nm. A nearly full arc whose ends are one point after that rounding, while its middle is not, is two halves of its sweep, as a full circle is. An arc with no radius, one with two of its points one after the rounding or all three on a line (`zero_sweep`), or one on a layer Signex does not have is cut into straight segments, 10° per chord, instead, and reported with the reason (`pcb.copper_arc_flattened`). The board's track-end check counts an arc's two ends as track ends. A library footprint's copper arc is still refused, as its copper tracks are. Other arcs become graphics. |
 | Via | `Via`. Blind or buried when it does not span top to bottom. A via with an end on the placeholder byte of Mid 30 or Plane 16 is resolved through the board's drill pairs (#86): when exactly one pair fits, and the stack does not also hold the layer the byte names (Mid 30, Plane 16), it takes that pair's span (`pcb.via_span_provisional`); when two or more readings fit (pairs, or a pair and the byte's own layer) it keeps its bytes and is reported (`pcb.via_span_ambiguous`), so it is never moved off a layer it may really be on. Removed rings: see "Removed pad and via rings" below. |
-| Polygon pour (not on the multi-layer, row above) | A pour (`fill_type = "pour"`) with the polygon's outline and net; Signex refills it. Altium pours the lowest `POURINDEX` first, Signex fills the highest priority first, so priority = the board's last pour index − `POURINDEX`. Clearance and relief come from the board's rules (#123, see "Pour rules" below); with no rule the clearance defers to the board's. Island removal (#3): `remove_dead_islands` from `REMOVEDEAD` (on unless set off; off for a pour with no net), `min_island_area` from `AREATHRESHOLD` (internal units squared, ×6.4516e-12 for mm²; 2500 mil² when absent) when `REMOVEISLANDSBYAREA` is on, as it is unless set off, else 0. An `AREATHRESHOLD` that is no number takes the default, reported (`pcb.pour_island_area_unread`). **Open:** the source's narrow-neck removal (`REMOVENECKS`, `NECKWIDTHTHRESHOLD`) has no Signex setting and is not carried; the source runs it first, and a neck it cuts can leave an island dead there, so Signex can keep copper the source removes; the board says so once, with the point-touch difference below (`pcb.pour_neck_removal_lost`). **Known gaps:** Signex measures an island's area with its holes subtracted, the source by its outer contour, so an island with holes can be removed that the source keeps; the limit is kept as set and the board says so once (`pcb.pour_island_area_measure`, signex #4322). Signex keeps an island that only touches copper of its net at a point, where the source needs more than 1 nm² of overlap. |
+| Polygon pour (not on the multi-layer, row above) | A pour (`fill_type = "pour"`) with the polygon's outline and net; Signex refills it. Altium pours the lowest `POURINDEX` first, Signex fills the highest priority first, so priority = the board's last pour index − `POURINDEX`. Clearance and relief come from the board's rules (#123, see "Pour rules" below); with no rule the clearance defers to the board's. Island removal (#3): `remove_dead_islands` from `REMOVEDEAD` (on unless set off; off for a pour with no net), `min_island_area` from `AREATHRESHOLD` (internal units squared, ×6.4516e-12 for mm²; 2500 mil² when absent) when `REMOVEISLANDSBYAREA` is on, as it is unless set off, else 0. An `AREATHRESHOLD` that is no number takes the default, reported (`pcb.pour_island_area_unread`). Both measure an island inside its outer contour, holes not subtracted (signex #4322), so the limit is carried as set. Narrow-neck removal (#110): `neck_width` from `NECKWIDTHTHRESHOLD` (a length such as `5mil`; 5 mil when absent) when `REMOVENECKS` is on, as it is unless set off, else 0; Signex, like the source, cuts necks before it removes islands (signex #4371). A board with a pour whose neck width is above 0 is written as `snxpcb/1.25`; since neck removal is on by default, that is nearly every board with a pour. A neck width that is no length, or below 0, takes the default, reported (`pcb.pour_neck_width_unread`). **Known gap:** Signex keeps an island that only touches copper of its net at a point, where the source needs more than 1 nm² of overlap; a board with a pour that removes dead copper says so once (`pcb.pour_dead_copper_touch`). |
 | Fill on copper, free copper region | Solid copper (`fill_type = "solid"`) |
 | Fill on another layer, outside a footprint | A filled `poly` board drawing (`filled`, signex #4324, #113): a mask or paste opening, a silkscreen block; the board is written as `snxpcb/1.23`. On a layer Signex draws as lines only (the board outline, its margin) an outline, reported (`pcb.board_fill_outline`) |
 | Keepout fill or region (flagged keepout, or on the keep-out layer, also inside a footprint) | Keepout zones (`fill_type = "keepout"`): one per copper layer for the keep-out layer and for the multi-layer, which the source keeps clear on all copper (#73), else on the item's own copper layer; on any other layer not imported (`pcb.keepout_non_copper`). Per-object restrictions (tracks, vias, pads) become a keepout of all copper, reported only when the item's restriction mask (#3: a track's, arc's or fill's binary field, a region's `KEEPOUTRESTRICTIONS` property; all five when the record has none) is not all of them, and a footprint's keepout becomes a board keepout that does not move with the footprint; both are reported. |
@@ -686,8 +674,52 @@ They have no form a board places today:
   octagon" above), with what the board cannot hold reported.
 - Hatched pours become solid.
 
+**Matched-length rules** (#107). Each `MatchedLengths` rule becomes a
+skew-only length-matching group of the board
+(`BoardOptions::length_groups`, signex #4365), named after the rule (a
+name an earlier group has takes a number, `pcb.length_rule_renamed`,
+info). Its first scope must be `InDifferentialPairClass('<class>')` (the
+function name in any case, the class name in any ASCII case) and its
+second `All`: the members are the positive then negative net of each
+differential pair the class lists (`DifferentialPairs6/Data`, every pair
+for the built-in all-pairs class), in the class's order. Its `TOLERANCE`
+becomes the group's skew: the longest and shortest routed member may be
+that far apart. A rule checks no target length, so the group has none
+(target and tolerance 0): only the skew is checked. A rule with
+`CHECKNETSINDIFFPAIR` `TRUE` and `CHECKDIFFPAIRVSDIFFPAIR` not `TRUE`
+matches the two nets of each pair against each other only, so it becomes
+one group per pair instead, named `<rule> <pair>`, each with the rule's
+skew. A net is in one group only: a later rule's net that an earlier
+group holds is left out (`pcb.length_rule_net_shared`). What the other
+flags ask for (`CHECKOTHERS`, `CHECKXSIGNALS`, and the two pair flags of a
+rule that gives one group) is not modelled: the groups check the skew
+over their nets, and each such flag that is `TRUE` is reported once per
+rule (`pcb.length_rule_flags`). A rule, or for groups per pair a pair, is not
+imported, with why (`pcb.length_rule_not_carried`), when it is not
+enabled or its `ENABLED` does not read; when its scopes are another form;
+when the board's classes or its differential pairs do not read (the
+pairs' fault named); when its class is not a pair class the board has,
+names a pair the board lacks, or has no net; when its tolerance does not
+read or is negative; or when fewer than two distinct nets are left (a
+skew needs two): because earlier groups hold the rest, or because its
+class (or, per pair, its pair) has fewer than two distinct nets (a pair
+whose two names are one net, or a blank net name). A pair whose positive or negative net name is
+blank, or names a net the board does not have, gives that side to no group and is said per pair
+(`pcb.length_rule_pair_net_missing`). Members are named as the board
+writes its nets, overlines in Signex's form (`RST\` as the board's net
+for it), so the skew check finds them. Pair names, like class names,
+compare in any ASCII case. A rule
+with no `NAME` is named `MatchedLengths<k>`, `k` its place among the
+matched-length rules; a group is named only once it is built. Rule kinds
+are counted in any case, as they are matched; a rule with no kind counts
+as `(none)`.
+
 **Not imported:** 3D bodies, dimensions of the kinds Signex does not hold (row "Dimension" above), board cutouts outside a footprint,
-design rules and classes other than the pour rules below. Recheck clearances in Signex before you send a board out.
+design rules other than the solder mask, paste and matched-length ones
+and the pour rules below (each kind reported once with its count,
+`pcb.rule_kind_not_imported`; a clearance rule is still reported, as only
+pours keep it), and classes. Recheck clearances in Signex before you
+send a board out.
 
 ### Removed pad and via rings
 
@@ -732,8 +764,8 @@ Read for each polygon pour from the board's enabled rules, highest priority (1) 
 
 - **Clearance** (`Clearance`, not `NETSCOPE=SameNet`): the first rule with the pour on one side and `All` on the other sets `Zone.clearance`. Its value against a pour is the `OBJECTCLEARANCES` entry for each copper kind paired with `ClearanceObj_Poly` (Arc, Track, SMDPad, THPad, Via, Fill, Region, Poly; 1/10000 mil), else its `GAP`. Where these differ the pour keeps the widest, reported (`pcb.pour_clearance_by_object`). A rule above it that covers the pour against some objects only (another net, a class, a layer) is not carried, reported (`pcb.pour_clearance_scoped`). With no deciding rule, or a value that does not read or is 0, the pour defers to the board's clearance (`pcb.pour_rule_unread` for the value).
 - **Connect** (`PolygonConnect`): the first rule with `All` on both sides. `CONNECTSTYLE=Direct` turns thermal relief off; `Relief` turns it on with `AIRGAPWIDTH` as the air gap and `RELIEFCONDUCTORWIDTH` as the spoke width. Signex draws 4 spokes along the pad's axes: other `RELIEFENTRIES` or `POLYGONRELIEFANGLE` are reported (`pcb.pour_relief_spokes`). Another style, or a value that does not read, keeps Signex's relief for that field (`pcb.pour_rule_unread`). A rule above it for some objects only is not carried (`pcb.pour_connect_scoped`), except `IsVia` with `Direct`: Signex joins vias directly already.
-- **Board outline** (`BoardOutlineClearance`): the first rule with `All` on both sides becomes the project's DRC rule `rule board_outline_clearance on edge require clearance >= <GAP>` (`rules.drc.dsl`), which Signex's pour fill also keeps from the outline. The Signex rule covers all copper, so a different value for pours alone (`ClearanceObj_Poly-ClearanceObj_OutlineEdge`) is not carried, reported (`pcb.edge_clearance_pours`); a `GAP` of 0 writes no rule. A rule for some objects only is reported (`pcb.edge_clearance_scoped`). A board imported alone has no project: its rule is reported, not written (`pcb.edge_clearance_no_project`).
-- **Not read:** `PlaneConnect` and `PlaneClearance` (split planes keep their own handling), and the source's neck width.
+- **Board outline** (`BoardOutlineClearance`): the first rule with `All` on both sides becomes the project's DRC rule `rule board_outline_clearance on edge require clearance >= <GAP>` (`rules.drc.dsl`); a `GAP` of 0 writes no rule. Each pour takes its own edge clearance (`Zone.edge_clearance`, signex #4389; #128) from the first rule by priority with the pour on one side (`All`, `InPolygon`, or `InNet('<net>')` of its net) and `All` on the other: the rule's value for pours (`ClearanceObj_Poly-ClearanceObj_OutlineEdge`), else its `GAP`, above or below the value for all copper, so Signex's fill and board check use it for that pour. With both 0, or no such rule, the pour sets none and follows the board. In a project, a pour whose value equals the project's edge rule also sets none and follows the rule; a board imported alone has no rule to follow, so its pours keep their value. A value for pours that is present but not a length is reported (`pcb.pour_rule_unread`, field `ClearanceObj_Poly-ClearanceObj_OutlineEdge`) and the pour keeps the `GAP`; a readable value for pours is kept when the `GAP` does not read. A rule for some objects other than pours alone is reported (`pcb.edge_clearance_scoped`): its tracks, pads and other copper lose it; one for a net (`InNet`) is kept on that net's pours. A rule that may cover a pour in a scope not read for pours (`InNetClass`, or the pour paired with something other than `All`) is skipped for the pours, which take the next rule, and reported (`pcb.pour_edge_scoped`). A board imported alone has no project: the rule for tracks, pads and other copper is reported, not written (`pcb.edge_clearance_no_project`).
+- **Not read:** `PlaneConnect` and `PlaneClearance` (split planes keep their own handling). A pour's neck width is its own setting, not a rule (Island removal, above).
 
 ## Output
 
@@ -917,6 +949,75 @@ requires parameters the part lacks, one `info` item lists them
   codes set a detail kind (for a dimension it is the dimension kind; for
   a keepout flag or a multi-layer drop, the object). Messages and counts
   are unchanged.
+- **Note colours and author (#109).** A note was drawn in the theme's
+  colours and lost its author. It now keeps each colour that is not the
+  source's default (black border and text, the new-note pale yellow fill;
+  a fill of the paper's colour stays a border-only note) and a non-blank
+  author, which makes the sheet use the format version that holds them; a
+  note on the default colours with no author changes nothing there. The
+  `sch.note_not_carried` line now names only what the note still loses
+  (folded corner and shadow; collapsed state and word-wrap off when they
+  apply) and its detail no longer lists the colours and author.
+- **Harness ports of a flat design (#119).** Each signal of a harness port
+  got a global label on its wire, or at the end of an added stub wire, a net
+  label on it could become a global one, and a clashing name got a number;
+  report codes said where. Signex now joins global harness ports by name
+  itself (signex #4374), so the port stays a global label and nothing else
+  is added. `sch.harness_port_labels`, `sch.harness_label_stub`,
+  `sch.harness_label_on_wire`, `sch.harness_label_crossing`,
+  `sch.harness_name_changed` and `sch.harness_port_unjoined` are gone;
+  Signex's own design check reports a port that joins nothing.
+  `sch.harness_too_deep` stays. A signal whose net has no label is now
+  named by Signex (`<Type>.<path>`), not `PORT.ENTRY`, so its board net
+  name (the source board's, unchanged) can differ from the schematic's.
+  Two harness signals that differ only by an overline escape on different
+  sheets are now reported by the project check
+  (`sch.overline_names_joined`, detail `harness`).
+- **Pour neck removal and island area (#110).** A pour's narrow-neck
+  removal was not carried, and every board with such a pour said so; a
+  board with pours that remove islands by area also said Signex measures
+  an island otherwise. A pour now keeps its neck width as `neck_width`
+  (signex #4371), and Signex measures an island inside its outer contour as
+  the source does (signex #4322), so both lines are gone. A board whose
+  pours remove dead copper now says once that Signex keeps an island
+  touching its net at a single point (`pcb.pour_dead_copper_touch`); that
+  was part of the neck line before. A board with a pour whose neck width
+  is above 0 is written as `snxpcb/1.25`, so builds before that open it
+  read-only; neck removal is on by default (5 mil), so nearly every
+  imported board with a pour is now `snxpcb/1.25`.
+- **A pour's own board-edge clearance (#128).** The board outline
+  clearance rule's value for pours alone was not carried, and a board with
+  one said so (`pcb.edge_clearance_pours`, now gone); a board imported
+  alone lost the clearance on its pours too, and a rule for pours or one
+  net (`InPolygon`, `InNet`) was dropped. Each pour now keeps the value of
+  the first rule that covers it, for pours else its gap, as its own edge
+  clearance (signex #4389), so Signex fills and checks it as the source
+  does. A board with such a pour is written as `snxpcb/1.26`, so builds
+  before that open it read-only. In a project that is only a board with a
+  pour whose value differs from the project's edge rule; a board imported
+  alone with an outline clearance above 0 always has one.
+- **Courtyard strays inside the outline (#137).** Every loose courtyard
+  line was reported as `footprint.courtyard_lines_drawn`, though one
+  inside the outline's box (a centre cross) leaves the board's courtyard
+  box as it is. Only loose lines reaching outside that box are counted
+  now, and the line says how far the furthest one reaches past it
+  (`outside_mm`); a footprint with none has no such line. Further closed
+  outlines (`footprint.courtyard_second_outline`) follow the same rule: a
+  body outline inside the courtyard box is no longer reported, one
+  outside says how far. The drawings are the same.
+- **Design rules said (#107).** A board's design rules other than the
+  solder mask, paste and pour rules went unreported. Matched-length rules
+  now become skew-only length groups (one per pair for a rule that matches
+  within each pair), and every rule kind the importer does not
+  read in full is reported once with its count
+  (`pcb.rule_kind_not_imported`; a clearance rule too, as only pours keep
+  it), as is a matched-length rule that does not become a group
+  (`pcb.length_rule_not_carried`); both are *dropped*, since such a rule
+  does not arrive. A board with design rules therefore reports a dropped
+  item. The `library` command's exit status follows the worst item, but
+  it converts libraries, which hold no design rules; the single-file
+  command exits 0 whatever it reports, so the legacy `simple.PcbDoc` run
+  still exits 0, and its golden gains 28 rule-kind lines.
 - **Library pads' own mask and paste margins (#130).** A library pad's own
   solder mask or paste expansion was written as its margin and reported as
   kept in the library but not used on a board
@@ -1253,7 +1354,8 @@ requires parameters the part lacks, one `info` item lists them
   loose end, its global label went on the entry, along its wire. It now
   goes at the end of a short stub wire from a clear point of the net
   (`sch.harness_label_stub`), and only else on the entry, reported
-  (`sch.harness_label_on_wire`).
+  (`sch.harness_label_on_wire`). No longer since #119: no signal label is
+  added.
 - **Port ends (#31).** On a sheet in metric units a port end touches what
   lies within 2 mil of it, as in the source (0.5 mil, as before, in
   imperial units), and the label is placed on the point the end touched,
@@ -1313,7 +1415,8 @@ requires parameters the part lacks, one `info` item lists them
 - Parameter references with a quoted name resolve, chains of references are
   followed, and library symbols, part fields and text drawn in a symbol
   resolve too. Those kept the raw text before.
-- Signal harnesses are imported. On a flat design this adds global labels.
+- Signal harnesses are imported. On a flat design this added global labels
+  (no longer since #119).
 - A record of the main stream whose owner is in the harness stream
   (`OwnerIndexAdditionalList=T`) is reported as `sch.record_dropped`. Its
   owner index was looked up in the main stream before, which could give the
@@ -1632,7 +1735,7 @@ rule; a free pad names none.
 | `sch.image_preview` | approximated | An image placed from its stored preview, at the preview's size: a metafile, or native bytes that do not read (#92; detail `file`) |
 | `sch.image_rotation_dropped` | approximated | A turned sheet image placed unturned: a Signex image does not turn; or a part's or library symbol's picture with a turn of its own, which turns with the part only (#92, #108; detail `file`, `orientation`, `rotation`, and `part` or `symbol`) |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) whose owner keeps none, "parameter of a record of type N" (#78; detail `record`, `owner_record`) |
-| `sch.note_not_carried` | approximated | A note imported as a framed text note without its author, collapsed state, own colours, folded corner, shadow, or word-wrap and clip switches (#78; detail `author`, `collapsed`, `fill`, `border`, `text_color` as `#RRGGBB`, `word_wrap`, `clip`) |
+| `sch.note_not_carried` | approximated | A note imported as a framed text note without what it still loses: its folded corner and shadow, its collapsed state when collapsed, its word-wrap switch when off (#78, #109; detail `collapsed`, `word_wrap`, `clip`, `lost`) |
 | `sch.note_tabs` | approximated | A note's text has tabs, each imported as a space: tab stops are not kept (#78) |
 | `sch.directive_look_not_carried` | approximated | One look of a parameter set's flag that the source sets away from its default and Signex has no home for: direction, tiny style, colour or label, one line per look (#102; detail `look`, `value`, `position`, `became`: `net_parameters`, `diff_pair` or `blanket_class`). Was `sch.directive_not_carried`, one line per set |
 | `sch.directive_rule_dropped` | dropped | A `Rule` parameter of a parameter set not imported (#78; detail `name`, `text`) |
@@ -1647,8 +1750,6 @@ rule; a free pad names none.
 | `sch.blanket_class_inferred` | approximated | A blanket's net class taken from a parameter set on its outline, inferred from where the set stands, on no wire (#78; detail `class`, `position` and `blanket` corners in mm) |
 | `sch.junction_added` | info | A junction added where a wire end, bend point, pin end or power port lies on the middle of a wire, which the source joins there (detail `x`, `y` in mm, `objects`, `wires`: the directions through the point, `crossing`: two or more, so all are one net) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
-| `sch.harness_label_stub` | info | A harness signal's global label placed at the end of an added 100 mil stub: its net has no loose end (detail `name`, `x`, `y` in mm) |
-| `sch.harness_label_on_wire` | approximated | A harness signal's global label placed on its entry, over its wire: no loose end and no clear stub (detail `name`, `harness`, `entry`, `x`, `y` in mm) |
 | `sch.port_end_unmatched` | approximated | A port touches nothing, but an end is within 10 mil of a wire end, pin end or harness point (detail `port`, `distance_mil`: the nearest, `x`, `y` in mm) |
 | `sch.pin_numbers_split` | approximated | A placed part's pin listing several pads written as one stacked pin per pad, the first drawn (detail `designator`, `pin`, `pads`) |
 | `sch.overline_names_joined` | approximated | Two source names written as one overlined name on a sheet, so Signex joins nets the source keeps apart: net names together, and the entries of one harness together (detail `written`, `names`, and `harness` for entries); in a project also across sheets, for power ports, off-sheet connectors and global ports (#65; detail `written`, `names`, `sheets`: each name's sheets) |
@@ -1668,14 +1769,10 @@ rule; a free pad names none.
 | `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
 | `sch.harness_bus_dropped` | dropped | A bus on a harness connector's entry is drawn but not joined to the entry (detail `harness`, `entry`) |
 | `sch.harness_entry_side` | dropped | A connector's entry touches nothing and a wire ends straight across the connector; the entry's side may be read wrongly (detail `harness`, `entry`, `side`) |
+| `sch.harness_too_deep` | dropped | On a flat design, harnesses nested more than 64 deep under a port are not followed by the import's checks of the signals' names (detail `port`) |
 | `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction, and none ends there; the entry is joined to none of them (detail `harness`, `entry`, `wire_ends`: false since a wire that ends there gets a junction, #28, and the place `x`, `y` in mm) |
 | `sch.harness_line_over_entry` | dropped | A line of another harness runs over a connector's entry; Signex joins the two, the source does not (detail `harness`, `entry`, `line`: the line's type) |
 | `sch.harness_entry_renamed` | approximated | A connector's entry got another name, since Signex would join it to another harness signal (detail `harness`, `entry`, `written`) |
-| `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
-| `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
-| `sch.harness_label_crossing` | approximated | A net label is where wires cross without a junction, and the wire Signex does not give it to got a global label of the same name; both wires are one net (detail `label`, and the place `x`, `y` in mm) |
-| `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
-| `sch.harness_too_deep` | dropped | Harnesses nested more than 64 deep under a port of a flat design are not followed, their signals not joined (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
 | `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer Signex does not know (a mechanical layer past 16: "no such layer") or on the board outline or its margin ("a footprint does not draw the board's edge"); mechanical and the other known layers are kept as layer graphics (signex #3133; detail `layer`) |
 | `footprint.keepout_line_dropped` | dropped | A keepout track, arc or text off copper in a library footprint (flagged, or on the keep-out layer) not imported: a keepout is a rule, not a drawing (detail `kind`, `layer`) |
@@ -1690,8 +1787,8 @@ rule; a free pad names none.
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
 | `footprint.pad_paste_removed` | approximated | Pads whose own paste expansion takes their paste opening away; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away, once per pad with no face, a drilled one included; for a mask measured from the hole (#47), the disk of no size, with the file's value (detail `pad`, `expansion_mm`; `disk_mm`, `from_hole` then) |
-| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them (#114; detail `footprint`, `segments`, `search_stopped`: the search for further outlines ran out of its work budget, see `footprint.courtyard_open_bbox`) |
-| `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it (#114; detail `footprint`, `outline`, `corners`) |
+| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them. Counted only when they reach outside the outline's box, an arc as its whole circle, the line width left out (#114, #137; detail `footprint`, `segments`, `outside_mm`: how far the furthest reaches past the outline's box, `search_stopped`: the search for further outlines ran out of its work budget, see `footprint.courtyard_open_bbox`) |
+| `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it. Reported only when it reaches outside the outline's box (#114, #137; detail `footprint`, `outline`, `corners`, `outside_mm`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal. All the loop searches of one footprint (the outline's and each further outline's) share a budget of 200 000 000 steps, the same size as the footprint checks', a search counted as its lines cubed; when it is spent no further closed outline is looked for and the lines left are drawings, said by `search_stopped` on `footprint.courtyard_lines_drawn` |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline, each corner cut by a quarter of its shorter side (the cut is not read from the file) |
 | `footprint.unplated_corners_dropped` | dropped | An unplated hole's copper has corners (a rectangle, an octagon, or a rounded rectangle under 100 %) whose corner point lies outside the hole (round, or a slot with round ends): the pad is written as the hole, and the corners past it are lost. Once per footprint, naming it and the pads (detail `footprint`, `pads`) |
@@ -1716,16 +1813,16 @@ rule; a free pad names none.
 | `pcb.plane_void_keepout` | approximated | A plane void (fill or region on an internal plane) or a footprint cutout grown by the plane's pullback could not be a hole in the plane's pour, and is a keepout zone on the plane (detail `layer`, `kind`: `void` or `cutout`; each kind has its own message). The hole goes in the plane's own pour, never in a polygon pour on the plane layer. |
 | `pcb.pour_hatch_solid` | approximated | Hatched polygon pour imported as a solid pour |
 | `pcb.pour_island_area_unread` | approximated | A pour's `AREATHRESHOLD` is no number: the default 2500 mil² is used (#3; detail `value`) |
-| `pcb.pour_island_area_measure` | approximated | Once per board with a pour that removes islands by area: Signex measures an island with its holes subtracted, the source by its outer contour (#3, signex #4322; detail `pours`) |
-| `pcb.pour_neck_removal_lost` | approximated | Once per board with a pour that removes narrow necks (`REMOVENECKS`, on unless set off): Signex has no such setting, and the source cuts necks before it removes islands, so Signex can keep copper the source removes; it also keeps an island touching its net's copper at a single point, where the source needs them to overlap (detail `pours`) |
+| `pcb.pour_neck_width_unread` | approximated | A pour's `NECKWIDTHTHRESHOLD` is no length or below 0: the default 5 mil is used (#110; detail `value`) |
+| `pcb.pour_dead_copper_touch` | approximated | Once per board with a pour that removes dead copper: Signex keeps an island touching its net's copper at a single point, where the source needs them to overlap (#110; detail `pours`) |
 | `pcb.pour_clearance_scoped` | approximated | Once per board: clearance rules that cover a pour against some objects only are not carried; each pour keeps one clearance to all copper of other nets (detail `rules`) |
+| `pcb.pour_edge_scoped` | approximated | Once per board: board outline clearance rules that may cover a pour in a scope not read for pours are not carried for them; each pour takes the next rule that covers it (detail `rules`) |
 | `pcb.pour_clearance_by_object` | approximated | A clearance rule whose values against a pour differ by object kind: the pour keeps the widest (detail `rule`, `narrowest_mm`, `widest_mm`) |
 | `pcb.pour_connect_scoped` | approximated | Once per board: pour connect rules for some pads or vias only are not carried (detail `rules`) |
 | `pcb.pour_relief_spokes` | approximated | A relief connect rule with a spoke count other than 4 or an angle other than 90°: Signex draws 4 spokes along the pad's axes (detail `rule`, `entries`, `angle`) |
-| `pcb.pour_rule_unread` | approximated | A pour rule's value or style does not read: the pour keeps the board's clearance or Signex's relief for it (detail `rule`, `field`) |
-| `pcb.edge_clearance_pours` | dropped | The board outline clearance for pours alone differs from the one for all copper: the project's edge rule takes the one for all copper (detail `rule`, `pours_mm`, `all_mm`) |
-| `pcb.edge_clearance_scoped` | dropped | Board outline clearance rules for some objects only are not carried (detail `rules`) |
-| `pcb.edge_clearance_no_project` | dropped | A board imported alone: its board outline clearance rule has no project to hold it (detail `rule`, the rule text) |
+| `pcb.pour_rule_unread` | approximated | A pour rule's value or style does not read: the pour keeps the board's clearance or Signex's relief for it (detail `rule`, `field`); for a board outline clearance, `falls_back_to` says what the pour keeps |
+| `pcb.edge_clearance_scoped` | dropped | Board outline clearance rules for some objects only, other than pours alone, are not carried for tracks, pads and other copper; one for a net (`InNet`) is kept on that net's pours (detail `rules`) |
+| `pcb.edge_clearance_no_project` | dropped | A board imported alone: its board outline clearance rule has no project to hold it, so tracks, pads and other copper lose it; its pours keep theirs (detail `rule`, the rule text) |
 | `pcb.region_too_few_points` | dropped | Region with fewer than 3 points not imported |
 | `pcb.footprint_region_split` | info | A footprint copper region whose outline crosses itself or folds back imported as simple polygons, the same copper, each decided on its own (#63; detail `layer`, `pieces`, `corners_dropped`) |
 | `pcb.footprint_region_dropped` | dropped | Region inside a placed footprint not imported: a cavity, a region on a plane or the multi-layer, copper whose outline does not come apart into simple loops or curls over its own area (#63), or its kind, outline or pad link is not confirmed (detail `layer`, `reason`) |
@@ -1780,6 +1877,12 @@ rule; a free pad names none.
 | `pcb.mask_rule_tenting` | dropped | The board-wide solder mask rule tents the objects it covers. Pads that follow the rule take its tenting where it is the rule that covers them (#41; `pcb.rule_tenting_unused` where that is not known, `pcb.pad_tenting_lost` where a pad cannot hold it); other objects (vias, tracks) are not tented and keep their openings (detail `rule`) |
 | `pcb.mask_rule_unread` | dropped | The board-wide solder mask or paste rule has no value that reads or can be stored; the board's value for it is no expansion, and board pads in mode 1 take their saved values (`pcb.rule_cache_used`) (detail `rule`, `expansion`) |
 | `pcb.rules_unread` | dropped | The board's design rules do not read whole: the stream does not read, or ends in a record that does not; the rules not read are not imported, board pads in mode 1 take their saved mask and paste values (`pcb.rule_cache_used`), and the board still converts (detail `error`: the fault's text) |
+| `pcb.rule_kind_not_imported` | dropped | The board has design rules of a kind the importer does not read in full (all but the solder mask, paste, matched-length, polygon connect and board outline clearance kinds; a clearance rule is reported, as only pours keep it); once per kind, compared in any case, a rule with no kind as `(none)` (#107; detail `rule_kind`, `count`) |
+| `pcb.length_rule_not_carried` | dropped | A matched-length rule that does not become a length group: not enabled or `ENABLED` unreadable, scopes of another form than a pair class and `All`, the board's classes or differential pairs unreadable, a class the board does not have, one naming a pair it lacks or one with no net, a tolerance that does not read or is negative, or fewer than two distinct nets left, once earlier groups' nets are taken out or because its class (per pair, its pair) has fewer than two (#107; detail `rule`, `why`; `rule` is `<rule> <pair>` for a pair) |
+| `pcb.length_rule_pair_net_missing` | approximated | A differential pair of a matched-length rule's class whose positive or negative net name is blank or names a net the board does not have: that side is in no group (#107; detail `rule`, `pair`, `side`, `why`) |
+| `pcb.length_rule_flags` | approximated | A matched-length rule with `CHECK*` flags set `TRUE` that its groups do not express (all but the two pair flags of a rule that gives one group per pair): the groups check the skew over their nets, and what those flags ask for is not modelled; once per rule (#107; detail `rule`, `flags`) |
+| `pcb.length_rule_net_shared` | approximated | A net of a matched-length rule that an earlier rule's group holds, left out of this group: a net is in one group only (#107; detail `group`, `net`) |
+| `pcb.length_rule_renamed` | info | A matched-length rule whose name an earlier group has: its group takes a number (#107; detail `rule`, `group`) |
 | `pcb.board_fill_outline` | dropped | A fill or plain region outside a footprint on a layer Signex draws as lines only (the board outline, its margin) is drawn as an outline (detail `layer`); on any other layer that is not copper it is a filled board drawing (#113) |
 | `pcb.overline_names_joined` | approximated | Two board net names written as one overlined name (`N\`, `N\\`), so Signex joins nets the source keeps apart (#30; detail `written`, `names`) |
 | `pcb.multilayer_fill_dropped` | dropped | A fill on the multi-layer not imported, rather than written as top copper alone (detail `in_footprint`) |

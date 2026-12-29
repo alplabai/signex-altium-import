@@ -1,11 +1,13 @@
 //! Pours and solid copper zones.
 
+use altium_format::params::parse_length_mils;
 use altium_format::pcb::{self as apcb, PcbDoc};
 use signex_types::pcb::{Point, Zone};
 use uuid::Uuid;
 
 use super::pad_net;
 use crate::report::Report;
+use crate::units::MM_PER_MIL;
 
 /// The `fill_type` of a polygon pour, whose copper Signex computes.
 pub(super) const POUR_FILL: &str = "pour";
@@ -32,6 +34,7 @@ pub(super) fn pour(
     z.priority = u32::try_from((last_pour - index).max(0)).unwrap_or(u32::MAX);
     z.clearance = 0.0;
     (z.remove_dead_islands, z.min_island_area) = islands(poly);
+    z.neck_width = neck_width(poly, report);
     z
 }
 
@@ -46,7 +49,9 @@ const DEFAULT_AREA_THRESHOLD: f64 = 250_000_000_000.0;
 /// with no net, which would drop every island), and the area, mm², under
 /// which it drops an island (`AREATHRESHOLD` in internal units squared,
 /// when `REMOVEISLANDSBYAREA` is on, as it is unless set off; 0 when off
-/// or the threshold is not above 0).
+/// or the threshold is not above 0). Both measure an island inside its
+/// outer contour, holes not subtracted (Signex #4322), so the limit is
+/// carried as is (#110).
 fn islands(poly: &apcb::Polygon) -> (bool, f64) {
     let p = &poly.params;
     let on = |key: &str| p.get(key).is_none() || p.bool(key);
@@ -60,39 +65,48 @@ fn islands(poly: &apcb::Polygon) -> (bool, f64) {
     (dead, area)
 }
 
-pub(super) const ISLAND_AREA_MEASURE: &str = "pour island area limit kept as the source sets it, \
-     but Signex measures an island with its holes subtracted and the source by its outer contour: \
-     an island with holes may be removed that the source keeps";
+/// The source's neck width limit when it sets none: 5 mil.
+const DEFAULT_NECK_MILS: f64 = 5.0;
 
-/// Report once per board, when any of its polygon pours removes islands
-/// by area, that Signex measures that area differently (#3; signex #4322).
-pub(super) fn report_island_measure(zones: &[Zone], report: &mut Report) {
-    let by_area = |z: &&Zone| z.fill_type == POUR_FILL && z.min_island_area > 0.0;
-    let pours = zones.iter().filter(by_area).count();
-    if pours > 0 {
-        let detail = serde_json::json!({ "pours": pours });
-        report.warn_detail("pcb.pour_island_area_measure", ISLAND_AREA_MEASURE, detail);
-    }
-}
-
-pub(super) const NECK_REMOVAL_LOST: &str = "pour neck removal not carried, as Signex has no such \
-     setting: the source cuts narrow necks before it removes islands, so Signex can keep copper the \
-     source removes; Signex also keeps an island that touches copper of its net at a single point, \
-     where the source needs them to overlap";
-
-/// Whether polygon pour `poly` removes narrow necks (`REMOVENECKS`, on
-/// unless set off), which Signex cannot do (#3).
-pub(super) fn removes_necks(poly: &apcb::Polygon) -> bool {
+/// A pour's neck width, mm (#110): the copper narrower than this that the
+/// source cuts before it removes islands, as Signex's `neck_width` does
+/// (#4371). `NECKWIDTHTHRESHOLD` is a length text such as `5mil`, used when
+/// `REMOVENECKS` is on, as it is unless set off; 0 when off. A limit that is
+/// no length, or below 0, takes the default and is reported.
+fn neck_width(poly: &apcb::Polygon, report: &mut Report) -> f64 {
     let p = &poly.params;
-    p.get("REMOVENECKS").is_none() || p.bool("REMOVENECKS")
+    if !(p.get("REMOVENECKS").is_none() || p.bool("REMOVENECKS")) {
+        return 0.0;
+    }
+    let mils = match p.get("NECKWIDTHTHRESHOLD") {
+        None => DEFAULT_NECK_MILS,
+        Some(raw) => match parse_length_mils(raw).filter(|mils| *mils >= 0.0) {
+            Some(mils) => mils,
+            None => {
+                report.warn_detail(
+                    "pcb.pour_neck_width_unread",
+                    "pour neck width limit is no length: the default 5 mil is used",
+                    serde_json::json!({ "value": raw }),
+                );
+                DEFAULT_NECK_MILS
+            }
+        },
+    };
+    mils * MM_PER_MIL
 }
 
-/// Report once per board, when `pours` of its polygon pours remove necks,
-/// what Signex fills differently (#3).
-pub(super) fn report_neck_removal(pours: usize, report: &mut Report) {
+pub(super) const DEAD_COPPER_TOUCH: &str = "pour dead copper removal carried, but Signex keeps \
+     an island that touches copper of its net at a single point, where the source needs them to \
+     overlap";
+
+/// Report once per board, when any of its polygon pours removes dead
+/// copper, the one way Signex tells live copper apart differently (#3).
+pub(super) fn report_dead_copper_touch(zones: &[Zone], report: &mut Report) {
+    let dead = |z: &&Zone| z.fill_type == POUR_FILL && z.remove_dead_islands;
+    let pours = zones.iter().filter(dead).count();
     if pours > 0 {
         let detail = serde_json::json!({ "pours": pours });
-        report.warn_detail("pcb.pour_neck_removal_lost", NECK_REMOVAL_LOST, detail);
+        report.warn_detail("pcb.pour_dead_copper_touch", DEAD_COPPER_TOUCH, detail);
     }
 }
 
@@ -208,8 +222,9 @@ mod tests {
         assert!(quiet.items().is_empty());
     }
 
-    /// A board of `params` polygon pours, each a 100 mil square on top.
-    fn pours_board(params: &[&str]) -> PcbDoc {
+    /// A board of `params` polygon pours of net `net`, each a 100 mil square
+    /// on top.
+    fn pours_board(params: &[&str], net: Option<u16>) -> PcbDoc {
         let mut doc = crate::pcb::tests::one_pad_board(apcb::Layer::TOP, 0.0);
         let corners = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
         let vertex = |&(x, y): &(f64, f64)| apcb::Vertex {
@@ -219,47 +234,104 @@ mod tests {
         for p in params {
             doc.polygons.push(apcb::Polygon {
                 layer: apcb::Layer::TOP,
+                net,
                 vertices: corners.iter().map(vertex).collect(),
                 params: altium_format::Params::parse(p.as_bytes()),
-                ..Default::default()
             });
         }
         doc
     }
 
-    fn measure_reports(doc: &PcbDoc) -> Vec<serde_json::Value> {
+    /// The board `doc` converts to, and the details of its `code` lines.
+    fn converted(
+        doc: &PcbDoc,
+        code: &str,
+    ) -> (signex_types::pcb::PcbBoard, Vec<serde_json::Value>) {
         let mut report = Report::default();
-        crate::pcb::convert(doc, &mut report).expect("converts");
+        let board = crate::pcb::convert(doc, &mut report).expect("converts");
         let items = report.items().iter();
-        let found = items.filter(|i| i.code == "pcb.pour_island_area_measure");
-        found.map(|i| i.detail.clone()).collect()
+        let found = items.filter(|i| i.code == code);
+        (board, found.map(|i| i.detail.clone()).collect())
     }
 
-    /// #3: a board with pours that remove islands by area is told once
-    /// that Signex measures an island's area otherwise; with no such pour,
-    /// nothing is said.
+    /// #110: Signex measures an island inside its outer contour as the
+    /// source does (signex #4322), so the island limit is carried as set
+    /// and the board says nothing about how it is measured.
     #[test]
-    fn the_island_area_measure_is_said_once_per_board() {
-        let two = pours_board(&["|KIND=0|", "|AREATHRESHOLD=1.0E10|"]);
-        assert_eq!(measure_reports(&two), [serde_json::json!({ "pours": 2 })]);
-        let off = ["|REMOVEISLANDSBYAREA=FALSE|", "|AREATHRESHOLD=0|"];
-        assert!(measure_reports(&pours_board(&off)).is_empty());
+    fn the_island_area_limit_is_carried_without_a_measure_line() {
+        let two = pours_board(&["|KIND=0|", "|AREATHRESHOLD=1.0E10|"], None);
+        let mut report = Report::default();
+        let board = crate::pcb::convert(&two, &mut report).expect("converts");
+        let areas: Vec<f64> = board.zones.iter().map(|z| z.min_island_area).collect();
+        assert!(
+            near(areas[0], 1.6129) && near(areas[1], 0.064516),
+            "{areas:?}"
+        );
+        assert!(report.items().iter().all(|i| !i.code.contains("island")));
     }
 
-    /// Review of #3: a board whose pours remove necks (on unless set off)
-    /// is told once that Signex does not; with necks off, nothing is said.
+    /// #110: a pour that removes necks (on unless set off) cuts copper
+    /// narrower than its `NECKWIDTHTHRESHOLD` (5 mil when absent) before it
+    /// drops islands, as Signex's `neck_width` does; with necks off it cuts
+    /// nothing.
     #[test]
-    fn lost_neck_removal_is_said_once_per_board() {
-        let necks = |doc: &PcbDoc| -> Vec<serde_json::Value> {
+    fn a_pour_carries_its_neck_width() {
+        let width = |params: &str| neck_width(&pour_with(params, None), &mut Report::default());
+        assert!(near(width("|KIND=0|"), 0.127));
+        assert!(near(
+            width("|REMOVENECKS=TRUE|NECKWIDTHTHRESHOLD=8mil|"),
+            0.2032
+        ));
+        assert!(near(width("|NECKWIDTHTHRESHOLD=0.3mm|"), 0.3));
+        assert_eq!(width("|REMOVENECKS=FALSE|NECKWIDTHTHRESHOLD=8mil|"), 0.0);
+        let mut zero = Report::default();
+        let none = neck_width(&pour_with("|NECKWIDTHTHRESHOLD=0mil|", None), &mut zero);
+        assert_eq!(none, 0.0);
+        assert!(zero.items().is_empty());
+        let board = pours_board(&["|NECKWIDTHTHRESHOLD=10mil|", "|REMOVENECKS=FALSE|"], None);
+        let (board, lost) = converted(&board, "pcb.pour_neck_width_unread");
+        let necks: Vec<f64> = board.zones.iter().map(|z| z.neck_width).collect();
+        assert!(near(necks[0], 0.254) && necks[1] == 0.0, "{necks:?}");
+        assert!(lost.is_empty());
+    }
+
+    /// #110: a neck width limit that is no length, or below 0, takes the
+    /// default 5 mil and is reported with its value.
+    #[test]
+    fn odd_neck_widths_take_the_default() {
+        for raw in ["wide", "-3mil"] {
             let mut report = Report::default();
-            crate::pcb::convert(doc, &mut report).expect("converts");
-            let items = report.items().iter();
-            let found = items.filter(|i| i.code == "pcb.pour_neck_removal_lost");
-            found.map(|i| i.detail.clone()).collect()
-        };
-        let two = pours_board(&["|KIND=0|", "|REMOVENECKS=TRUE|", "|REMOVENECKS=FALSE|"]);
-        assert_eq!(necks(&two), [serde_json::json!({ "pours": 2 })]);
-        assert!(necks(&pours_board(&["|REMOVENECKS=FALSE|"])).is_empty());
+            let params = format!("|NECKWIDTHTHRESHOLD={raw}|");
+            assert!(near(
+                neck_width(&pour_with(&params, None), &mut report),
+                0.127
+            ));
+            let items = report.items();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].code, "pcb.pour_neck_width_unread");
+            assert_eq!(items[0].detail["value"], raw);
+        }
+    }
+
+    /// #110: the one thing still filled otherwise is how live copper is
+    /// told apart: a board whose pours remove dead copper is told once
+    /// that Signex keeps an island touching its net at a single point.
+    #[test]
+    fn the_dead_copper_touch_is_said_once_per_board() {
+        let two = pours_board(
+            &["|KIND=0|", "|REMOVEDEAD=TRUE|", "|REMOVEDEAD=FALSE|"],
+            Some(0),
+        );
+        let (_, said) = converted(&two, "pcb.pour_dead_copper_touch");
+        assert_eq!(said, [serde_json::json!({ "pours": 2 })]);
+        let none = pours_board(&["|REMOVEDEAD=FALSE|"], Some(0));
+        assert!(converted(&none, "pcb.pour_dead_copper_touch").1.is_empty());
+        let no_net = pours_board(&["|KIND=0|"], None);
+        assert!(
+            converted(&no_net, "pcb.pour_dead_copper_touch")
+                .1
+                .is_empty()
+        );
     }
 
     /// A pour with no net has no copper of its net to keep islands by: no
@@ -269,5 +341,111 @@ mod tests {
         let (dead, area) = islands(&pour_with("|REMOVEDEAD=TRUE|", None));
         assert!(!dead);
         assert!(near(area, 1.6129));
+    }
+
+    /// #128: a board-wide outline clearance with a value for pours alone
+    /// (12 mil, over 20 mil for all copper) is each pour's own edge
+    /// clearance, written as `snxpcb/1.26` and read back; the board says
+    /// nothing about it.
+    #[test]
+    fn a_pour_keeps_its_own_edge_clearance_on_the_board() {
+        let mut doc = pours_board(&["|KIND=0|"], None);
+        doc.rules.rules = vec![altium_format::pcb_rules::Rule {
+            number: 0,
+            params: altium_format::Params::parse(
+                b"|RULEKIND=BoardOutlineClearance|ENABLED=TRUE|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=20mil|OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:120000|",
+            ),
+        }];
+        let mut report = Report::default();
+        let board = crate::pcb::convert(&doc, &mut report).expect("converts");
+        let pours: Vec<&Zone> = (board.zones.iter())
+            .filter(|z| z.fill_type == POUR_FILL)
+            .collect();
+        assert_eq!(pours.len(), 1);
+        assert_eq!(pours[0].edge_clearance, Some(0.3048));
+        let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+        assert!(
+            codes.iter().all(|c| !c.starts_with("pcb.edge_clearance")),
+            "{codes:?}"
+        );
+
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let token = text.lines().next().and_then(|l| l.split('"').nth(1));
+        assert_eq!(token, Some("snxpcb/1.26"));
+        let back = signex_types::format::SnxPcb::parse(&text)
+            .expect("reads")
+            .board;
+        let back = back
+            .zones
+            .iter()
+            .find(|z| z.fill_type == POUR_FILL)
+            .unwrap();
+        assert_eq!(back.edge_clearance, Some(0.3048));
+    }
+
+    /// #128 review: a pour whose gap equals the project's edge rule sets
+    /// none in a project and follows the rule (the board keeps its older
+    /// format); imported alone, with no rule to follow, it keeps its value.
+    /// A pour whose value differs keeps it in a project too.
+    #[test]
+    fn a_pour_equal_to_the_project_edge_rule_follows_it() {
+        let with_rule = |extra: &str| {
+            let mut doc = pours_board(&["|KIND=0|"], None);
+            doc.rules.rules = vec![altium_format::pcb_rules::Rule {
+                number: 0,
+                params: altium_format::Params::parse(
+                    format!("|RULEKIND=BoardOutlineClearance|ENABLED=TRUE|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=15mil|{extra}")
+                        .as_bytes(),
+                ),
+            }];
+            doc
+        };
+        let pour_edge = |board: &signex_types::pcb::PcbBoard| {
+            let pour = board.zones.iter().find(|z| z.fill_type == POUR_FILL);
+            pour.expect("a pour").edge_clearance
+        };
+        let equal = with_rule("");
+        let mut report = Report::default();
+        let mut board = crate::pcb::convert(&equal, &mut report).expect("converts");
+        assert_eq!(pour_edge(&board), Some(0.381), "imported alone");
+        crate::pcb::follow_project_edge_rule(&mut board, &equal);
+        assert_eq!(pour_edge(&board), None, "in a project");
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        let token = text.lines().next().and_then(|l| l.split('"').nth(1));
+        assert_ne!(token, Some("snxpcb/1.26"));
+
+        let differs =
+            with_rule("OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:120000|");
+        let mut board = crate::pcb::convert(&differs, &mut report).expect("converts");
+        crate::pcb::follow_project_edge_rule(&mut board, &differs);
+        assert_eq!(pour_edge(&board), Some(0.3048));
+
+        // No rule for the whole board, so the project writes none: a pour
+        // keeping no gap of its own (0) keeps that.
+        let mut pours_only = pours_board(&["|KIND=0|"], None);
+        pours_only.rules.rules = vec![altium_format::pcb_rules::Rule {
+            number: 0,
+            params: altium_format::Params::parse(
+                b"|RULEKIND=BoardOutlineClearance|ENABLED=TRUE|PRIORITY=1|SCOPE1EXPRESSION=InPolygon|SCOPE2EXPRESSION=All|GAP=15mil|OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:0|",
+            ),
+        }];
+        let mut board = crate::pcb::convert(&pours_only, &mut report).expect("converts");
+        assert_eq!(pour_edge(&board), Some(0.0));
+        crate::pcb::follow_project_edge_rule(&mut board, &pours_only);
+        assert_eq!(pour_edge(&board), Some(0.0));
+    }
+
+    /// #128: with no outline clearance rule a pour sets none, so the board
+    /// keeps its format version.
+    #[test]
+    fn a_pour_without_an_outline_rule_sets_no_edge_clearance() {
+        let mut report = Report::default();
+        let board =
+            crate::pcb::convert(&pours_board(&["|KIND=0|"], None), &mut report).expect("converts");
+        assert!(board.zones.iter().all(|z| z.edge_clearance.is_none()));
     }
 }

@@ -623,6 +623,8 @@ pub struct PcbDoc {
     pub primitive_masks: crate::pcb_primitive_masks::PrimitiveMasks,
     /// The object classes (`Classes6/Data`, #55).
     pub classes: crate::pcb_classes::Classes,
+    /// The differential pairs (`DifferentialPairs6/Data`, #107).
+    pub diff_pairs: crate::pcb_diff_pairs::DiffPairs,
     /// The dimensions (`Dimensions6/Data`, #97).
     pub dimensions: Vec<crate::pcb_dimensions::Dimension>,
     /// How `Dimensions6/Data` read: not at all, or cut short.
@@ -684,6 +686,9 @@ impl PcbDoc {
                 c.stream_opt("ExtendedPrimitiveInformation/Data"),
             ),
             classes: crate::pcb_classes::classes_read(c.stream_opt("Classes6/Data")),
+            diff_pairs: crate::pcb_diff_pairs::diff_pairs_read(
+                c.stream_opt("DifferentialPairs6/Data"),
+            ),
             dimensions,
             dimension_storage,
         })

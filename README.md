@@ -107,6 +107,7 @@ crates/
   signex-i18n-ids/
   signex-3d-model-importer/
   signex-io/
+  signex-net/              (the converter's tests: Signex's netlist)
 tests/samples/            Altium sample files (see tests/samples/NOTICE.md)
 docs/                     format notes, conversion rules, app contract
 ```
@@ -124,7 +125,7 @@ for c in &doc.components {
 
 ```bash
 cargo fmt --all -- --check
-VENDORED="--exclude signex-library --exclude signex-sketch --exclude signex-expr --exclude pcb-geom --exclude signex-drc --exclude signex-bom --exclude signex-i18n-ids --exclude signex-3d-model-importer --exclude signex-io"
+VENDORED="--exclude signex-library --exclude signex-sketch --exclude signex-expr --exclude pcb-geom --exclude signex-drc --exclude signex-bom --exclude signex-i18n-ids --exclude signex-3d-model-importer --exclude signex-io --exclude signex-net"
 cargo clippy --workspace $VENDORED --all-targets -- -D warnings
 cargo test --workspace $VENDORED
 cargo run -p altium-format --example dump -- file.SchDoc [stream] [sch|pcbbin|pcbtext|hex]

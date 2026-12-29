@@ -187,16 +187,17 @@ fn an_entry_at_a_tee_gets_one_junction_and_no_crossing_report() {
     assert!(!codes(&report).contains(&"sch.harness_entry_crossing"));
 }
 
+/// #119: the junction joins A's signal to the upright wire; no signal label.
 #[test]
-fn a_signal_reaching_a_wire_through_a_tee_gets_one_global_label() {
+fn a_signal_reaching_a_wire_through_a_tee_gets_only_the_junction() {
     // A's wire ends on the middle of an upright wire, with no junction.
     let upright = "|RECORD=27|LocationCount=2|X1=80|Y1=520|X2=80|Y2=470|";
     let d = doc(&[PORT, WIRE_A, upright], &with_connector(&[]));
-    let (out, _) = run(&d, &flat());
-    let named: Vec<_> = out.labels.iter().filter(|l| l.text == "P.A").collect();
-    assert_eq!(named.len(), 1);
+    let (out, report) = run(&d, &flat());
+    assert_eq!(added(&report).len(), 1);
+    assert!(out.labels.iter().all(|l| l.text != "P.A"));
     let nets = Nets::of(&[&out]);
-    assert!(nets.joined((0, named[0].position), (0, at(800.0, 5200.0))));
+    assert!(nets.joined((0, entry(&out, "A")), (0, at(800.0, 5200.0))));
 }
 
 /// A wire end 0.3 mil off another wire's middle is not on it: no junction.

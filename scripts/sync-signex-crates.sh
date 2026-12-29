@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Re-vendor signex-expr, signex-types, signex-sketch and signex-library, with
 # signex-library's own dependencies (pcb-geom, signex-drc, signex-bom,
-# signex-i18n-ids, signex-3d-model-importer, signex-io), from a checkout of
+# signex-i18n-ids, signex-3d-model-importer, signex-io), and signex-net for
+# the converter's tests, from a checkout of
 # alplabai/signex:
 #
 #   scripts/sync-signex-crates.sh ../signex
@@ -26,6 +27,9 @@ COMMIT="$(git -C "$SRC" rev-parse HEAD)"
 # DRC body models and their geometry, the BOM books, the message ids, the
 # IO contract types of its ports), vendored and trimmed like it.
 LIBRARY_DEPS="pcb-geom signex-drc signex-bom signex-i18n-ids signex-3d-model-importer signex-io"
+# signex-net, a dev-dependency of signex-altium-convert: its tests build the
+# project netlist Signex makes of a converted design (#119).
+LIBRARY_DEPS="$LIBRARY_DEPS signex-net"
 for crate in signex-expr signex-types signex-sketch signex-library $LIBRARY_DEPS; do
   rm -rf "$ROOT/crates/$crate"
   cp -r "$SRC/crates/$crate" "$ROOT/crates/$crate"

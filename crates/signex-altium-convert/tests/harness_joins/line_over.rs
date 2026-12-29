@@ -18,8 +18,9 @@ const WIRE_ZA: &str = "|RECORD=27|LocationCount=2|X1=10|Y1=535|X2=30|Y2=535|";
 fn the_entry_keeps_its_own_signal() {
     let d = doc(&[PORT, WIRE_A, WIRE_B, WIRE_ZA], &with_connector(&OTHER));
     let out = sheet(&d, &flat());
+    // #119: only the port is a label; no signal label is added.
     let names: Vec<&str> = out.labels.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(names, ["P", "P.A", "P.B"]);
+    assert_eq!(names, ["P"]);
     let nets = Nets::of(&[&out]);
     assert!(!nets.joined((0, entry(&out, "A")), (0, entry(&out, "ZA"))));
 }
@@ -45,6 +46,9 @@ fn a_line_that_ends_there_is_still_nested() {
     let ends = "|RECORD=218|LocationCount=3|X1=90|Y1=530|X2=100|Y2=530|X3=100|Y3=495|";
     let other = [OTHER[0], OTHER[1], OTHER[2], ends];
     let (out, report) = run(&doc(&[PORT, WIRE_ZA], &with_connector(&other)), &flat());
-    assert!(out.labels.iter().any(|l| l.text == "P.A.ZA"));
+    // Nested: Z's line is A's harness, so ZA's signal is P.A.ZA in Signex's
+    // naming (#119); the importer adds no label for it.
+    entry(&out, "ZA");
+    assert!(out.labels.iter().all(|l| l.text != "P.A.ZA"));
     assert!(!codes(&report).contains(&"sch.harness_line_over_entry"));
 }

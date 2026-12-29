@@ -1348,22 +1348,22 @@ fn data_after_the_end_of_the_primitive_list_is_not_written() {
 }
 
 #[test]
-fn courtyard_lines_outside_the_outline_are_drawn_and_reported() {
+fn courtyard_lines_inside_the_outline_are_drawn_and_not_reported() {
     // The sample's chip footprint draws six courtyard lines; the outline
     // is the rectangle of four, and the other two are drawn on their
-    // courtyard layer (#114).
+    // courtyard layer (#114). Both lie inside the outline's box, so the
+    // board's courtyard box is the same with them and nothing is said (#137).
     let (fp, report) = written(convert_with("CAPC1608X09L", |_| {}));
     assert_eq!(fp.courtyard.points.len(), 4);
     let drawn = (fp.layer_graphics.iter())
         .filter(|g| g.layer.as_str().contains("Courtyard"))
         .count();
     assert_eq!(drawn, 2);
-    let item = report
-        .items()
-        .iter()
-        .find(|i| i.code == "footprint.courtyard_lines_drawn")
-        .unwrap();
-    assert_eq!(item.detail["segments"], 2);
+    assert!(
+        codes(&report)
+            .iter()
+            .all(|c| *c != "footprint.courtyard_lines_drawn")
+    );
     assert!(
         codes(&report)
             .iter()
@@ -1453,9 +1453,10 @@ fn a_second_courtyard_outline_and_a_cross_are_drawn_on_their_own_layers() {
     assert_eq!(second[0].detail["footprint"], "Four pads");
     assert_eq!(second[0].detail["outline"], 2);
     assert_eq!(second[0].detail["corners"], 4);
+    // The cross lies inside the outline's box, so the board's courtyard
+    // box is unchanged and it is not reported (#137); it is still drawn.
     let loose = items_of(&report, "footprint.courtyard_lines_drawn");
-    assert_eq!(loose.len(), 1, "{:?}", codes(&report));
-    assert_eq!(loose[0].detail["segments"], 2);
+    assert!(loose.is_empty(), "{loose:?}");
     // The second rectangle stays on the top layer at its own width (6 mil).
     let top = drawn_on(&fp, "TopCourtyard");
     assert_eq!(top.len(), 4);
@@ -1469,6 +1470,124 @@ fn a_second_courtyard_outline_and_a_cross_are_drawn_on_their_own_layers() {
     for g in &bottom {
         assert!((g.stroke_width - 0.1016).abs() < 1e-6, "{g:?}");
     }
+}
+
+/// #137: only loose courtyard lines that reach outside the outline's box
+/// are reported, as only they grow the board's courtyard box: a line
+/// ending on the outline's edge does not, one passing it by a mil does.
+#[test]
+fn only_courtyard_lines_reaching_outside_the_outline_are_reported() {
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives
+            .tracks
+            .push(track(top, (0.0, 0.0), (1000.0, 500.0), 5.0));
+        f.primitives
+            .tracks
+            .push(track(top, (0.0, 0.0), (500.0, 1001.0), 5.0));
+    });
+    assert_eq!(fp.courtyard.points.len(), 4);
+    assert_eq!(drawn_on(&fp, "TopCourtyard").len(), 2);
+    let loose = items_of(&report, "footprint.courtyard_lines_drawn");
+    assert_eq!(loose.len(), 1, "{:?}", codes(&report));
+    assert_eq!(loose[0].detail["segments"], 1);
+    let outside = loose[0].detail["outside_mm"].as_f64().unwrap();
+    assert!((outside - 0.0254).abs() < 1e-9, "{outside}");
+    assert!(
+        loose[0].message.contains("0.0254 mm past its box"),
+        "{}",
+        loose[0].message
+    );
+}
+
+/// #137 review: the line width is left out, as Signex boxes a courtyard
+/// line by its centreline: a wide line whose centreline ends on the
+/// outline's edge is not said, though its stroke passes it.
+#[test]
+fn a_courtyard_line_is_boxed_by_its_centreline() {
+    let (_, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives
+            .tracks
+            .push(track(top, (0.0, 0.0), (1000.0, 0.0), 50.0));
+    });
+    assert!(items_of(&report, "footprint.courtyard_lines_drawn").is_empty());
+}
+
+/// #137 review: a circle whose whole circle stays inside the outline's
+/// box is drawn and not said.
+#[test]
+fn a_courtyard_circle_inside_the_outline_is_not_said() {
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives.arcs.push(apcb::Arc {
+            common: Common {
+                layer: top,
+                ..Default::default()
+            },
+            center: Pt::new(500.0, 500.0),
+            radius: 100.0,
+            start: 0.0,
+            end: 360.0,
+            width: 5.0,
+        });
+    });
+    assert_eq!(drawn_on(&fp, "TopCourtyard").len(), 1);
+    assert!(items_of(&report, "footprint.courtyard_lines_drawn").is_empty());
+}
+
+/// #137 review: a further closed outline (here a region) is said only when
+/// it reaches outside the outline's box, with how far: a body rectangle
+/// inside is not; one passing the edge by 300 mil is, 7.62 mm.
+#[test]
+fn a_further_outline_is_said_only_outside_the_outline() {
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives
+            .regions
+            .push(region(top, "|KIND=0|", &square(0.0, 0.0, 200.0)));
+        f.primitives
+            .regions
+            .push(region(top, "|KIND=0|", &square(1100.0, 0.0, 200.0)));
+    });
+    assert_eq!(drawn_on(&fp, "TopCourtyard").len(), 2);
+    let second = items_of(&report, "footprint.courtyard_second_outline");
+    assert_eq!(second.len(), 1, "{:?}", codes(&report));
+    let outside = second[0].detail["outside_mm"].as_f64().unwrap();
+    assert!((outside - 7.62).abs() < 1e-9, "{outside}");
+}
+
+/// #137: an arc counts as its whole circle, as Signex boxes a courtyard
+/// arc by its centre and radius: a quarter arc inside the outline whose
+/// circle passes it is reported.
+#[test]
+fn a_courtyard_arc_counts_as_its_whole_circle() {
+    let (_, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives.arcs.push(apcb::Arc {
+            common: Common {
+                layer: top,
+                ..Default::default()
+            },
+            center: Pt::new(900.0, 0.0),
+            radius: 200.0,
+            start: 90.0,
+            end: 180.0,
+            width: 5.0,
+        });
+    });
+    let loose = items_of(&report, "footprint.courtyard_lines_drawn");
+    assert_eq!(loose.len(), 1, "{:?}", codes(&report));
 }
 
 #[test]

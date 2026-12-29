@@ -433,11 +433,6 @@ fn convert_project(
     signex_altium_convert::report_project_joins(named, scope == PortScope::Global, report);
     let mut opts = SchOptions {
         port_scope: scope,
-        harness_net_names: if scope == PortScope::Global {
-            harness::port_signal_names(sheets.iter().map(|(_, d)| d))
-        } else {
-            HashMap::new()
-        },
         sheet_files: sheets
             .iter()
             .zip(&sheet_names)
@@ -519,6 +514,10 @@ fn convert_project(
         let mut board = signex_altium_convert::pcb::convert_document(doc, &document, report)
             .with_context(|| format!("converting {}", path.display()))?;
         link_parts(doc, &mut board, &parts, report);
+        // The project's edge rule comes from its first board (#128).
+        if let Some((_, first)) = boards.first() {
+            signex_altium_convert::pcb::follow_project_edge_rule(&mut board, first);
+        }
         texts.push((name, SnxPcb::new(board).write_string()?));
     }
     out.check_assets(&assets)?;
