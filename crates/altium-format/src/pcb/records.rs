@@ -443,10 +443,15 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
         .pascal_str("text")
         .unwrap_or_default();
     let (font, font_name, inverted) = text_font_fields(main);
+    let face = text_face_fields(main);
     Ok(Text {
         font,
         font_name,
         inverted,
+        bold: face.bold,
+        italic: face.italic,
+        inverted_margin: face.inverted_margin,
+        inverted_box: face.inverted_box,
         common,
         position,
         height,

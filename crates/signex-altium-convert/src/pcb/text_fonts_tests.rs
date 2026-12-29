@@ -20,6 +20,13 @@ fn text(font: TextFont, name: Option<&str>, inverted: bool) -> Text {
     }
 }
 
+/// A text of the board's one footprint: it does not keep its face (#145).
+fn fp_text(font: TextFont, name: Option<&str>, inverted: bool) -> Text {
+    let mut t = text(font, name, inverted);
+    t.common.component = Some(0);
+    t
+}
+
 fn lines(report: &Report) -> Vec<serde_json::Value> {
     let items = report.items().iter();
     let found = items.filter(|i| i.code == "pcb.text_font_stroke");
@@ -36,15 +43,17 @@ fn message(report: &Report) -> String {
 
 /// #126: a board says once how many texts are in a TrueType font, each
 /// font named once and sorted, how many of those are inverted, and how
-/// many barcodes there are; an inverted stroke text is not counted.
+/// many barcodes there are; an inverted stroke text is not counted. Since
+/// #145 these are footprint texts (a board string keeps its face), and a
+/// barcode still counts as a board string.
 #[test]
 fn a_board_says_once_which_texts_lose_their_font() {
     let mut doc = one_pad_board(Layer::TOP, 0.0);
     doc.primitives.texts = vec![
-        text(TextFont::TrueType, Some("Press Start 2P"), false),
-        text(TextFont::TrueType, Some("Arial"), true),
-        text(TextFont::TrueType, Some("Arial"), false),
-        text(TextFont::Stroke, None, true),
+        fp_text(TextFont::TrueType, Some("Press Start 2P"), false),
+        fp_text(TextFont::TrueType, Some("Arial"), true),
+        fp_text(TextFont::TrueType, Some("Arial"), false),
+        fp_text(TextFont::Stroke, None, true),
         text(TextFont::Barcode, None, false),
     ];
     let mut report = Report::default();
@@ -61,7 +70,7 @@ fn a_board_says_once_which_texts_lose_their_font() {
     );
     assert_eq!(
         message(&report),
-        "3 board text(s) in a TrueType font (Arial, Press Start 2P; 1 of them inverted) \
+        "3 footprint text(s) in a TrueType font (Arial, Press Start 2P; 1 of them inverted) \
          and 1 barcode(s) are drawn with Signex's stroke font"
     );
 }
@@ -72,14 +81,14 @@ fn a_board_says_once_which_texts_lose_their_font() {
 #[test]
 fn dropped_and_empty_texts_are_not_counted() {
     let mut doc = one_pad_board(Layer::TOP, 0.0);
-    let mut dropped = text(TextFont::TrueType, Some("Calibri"), true);
+    let mut dropped = fp_text(TextFont::TrueType, Some("Calibri"), true);
     dropped.common.layer = Layer::MULTI_LAYER;
-    let mut empty = text(TextFont::TrueType, Some("Fira Code"), false);
+    let mut empty = fp_text(TextFont::TrueType, Some("Fira Code"), false);
     empty.text.clear();
     doc.primitives.texts = vec![
         dropped,
         empty,
-        text(TextFont::TrueType, Some("Arial"), false),
+        fp_text(TextFont::TrueType, Some("Arial"), false),
     ];
     let mut report = Report::default();
     convert(&doc, &mut report).expect("converts");
@@ -90,7 +99,7 @@ fn dropped_and_empty_texts_are_not_counted() {
     assert_eq!(found[0]["inverted"], 0);
     assert_eq!(
         message(&report),
-        "1 board text(s) in a TrueType font (Arial; 0 of them inverted) \
+        "1 footprint text(s) in a TrueType font (Arial; 0 of them inverted) \
          are drawn with Signex's stroke font"
     );
 }
@@ -116,7 +125,7 @@ fn unknown_kinds_are_said_and_barcodes_alone() {
     assert_eq!(lines(&report)[0]["unknown_kinds"], 1);
     assert_eq!(
         message(&report),
-        "1 board text(s) in a TrueType font (Arial; 0 of them inverted; 1 of them of a font \
+        "1 footprint text(s) in a TrueType font (Arial; 0 of them inverted; 1 of them of a font \
          kind the format does not define, read as TrueType) are drawn with Signex's stroke font"
     );
     let tally = FontTally::of(&[text(TextFont::Barcode, None, true)]);

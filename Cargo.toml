@@ -44,6 +44,9 @@ cfb = "0.10"
 flate2 = "1"
 base64 = "0.22"
 encoding_rs = "0.8"
+# TrueType glyph outlines for board string faces (vendored pcb-geom,
+# signex #4383). MIT OR Apache-2.0.
+ttf-parser = "0.25"
 # JSON schemas of signex-types' agent-facing types (vendored). MIT.
 schemars = { version = "1.2", default-features = false, features = ["derive", "std"] }
 # Point hash maps of signex-net (vendored). Zlib.

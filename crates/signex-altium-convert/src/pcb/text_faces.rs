@@ -1,0 +1,132 @@
+//! Board string faces (#145): a free board text the source draws in a
+//! TrueType font keeps its family, bold, italic and knockout on the Signex
+//! board string (`BoardText::face`). Font files are never copied: Signex
+//! reads them from the project's own fonts folder, so one line per board
+//! names the families to add there. Mapping: `docs/CONVERSION.md`, "Board
+//! text fonts".
+
+use std::collections::BTreeSet;
+
+use altium_format::pcb::{Text, TextFont};
+use signex_types::pcb_text_face::{BoardTextFace, MAX_INVERTED_MARGIN_MM};
+
+use crate::report::Report;
+use crate::units::mm;
+
+/// Whether board string `t` is carried with its face: a TrueType text, or
+/// one of a font kind the format does not define, which is read as
+/// TrueType. A stroke text and a barcode keep the stroke font.
+pub(super) fn carried(t: &Text) -> bool {
+    matches!(t.font, TextFont::TrueType | TextFont::Other(_))
+}
+
+/// What board strings carried with a face need or lose, one board.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct FaceTally {
+    pub(super) strings: usize,
+    /// The families, each once, sorted.
+    pub(super) families: BTreeSet<String>,
+    pub(super) unknown_kinds: usize,
+    /// Inverted strings whose knockout box is the saved text box.
+    pub(super) saved_box: usize,
+    /// Inverted strings whose margin was more than Signex draws.
+    pub(super) margin_capped: usize,
+}
+
+impl FaceTally {
+    /// The face of board string `t`: its family, bold and italic, and for
+    /// an inverted string the knockout with its margin. A text that is not
+    /// [`carried`] has the default face; an inverted stroke text is drawn
+    /// plainly by the source, so it is not inverted here either.
+    pub(super) fn face(&mut self, t: &Text) -> BoardTextFace {
+        if !carried(t) {
+            return BoardTextFace::default();
+        }
+        self.strings += 1;
+        if matches!(t.font, TextFont::Other(_)) {
+            self.unknown_kinds += 1;
+        }
+        if let Some(name) = &t.font_name {
+            self.families.insert(name.clone());
+        }
+        let mut face = BoardTextFace {
+            font: t.font_name.clone(),
+            bold: t.bold,
+            italic: t.italic,
+            ..BoardTextFace::default()
+        };
+        if t.inverted {
+            face.inverted = true;
+            // A margin the record lacks, or one over what Signex draws,
+            // is left unset: Signex's own share of the text height.
+            let margin = t.inverted_margin.map(mm);
+            if margin.is_some_and(|m| m > MAX_INVERTED_MARGIN_MM) {
+                self.margin_capped += 1;
+            }
+            face.inverted_margin = margin.filter(|m| *m <= MAX_INVERTED_MARGIN_MM);
+            if t.inverted_box {
+                self.saved_box += 1;
+            }
+        }
+        face
+    }
+
+    /// The board's lines: the families to add to the project's fonts, and
+    /// any knockout drawn differently. None for a board with no such string.
+    pub(super) fn report(&self, report: &mut Report) {
+        if self.strings == 0 {
+            return;
+        }
+        let families: Vec<&str> = self.families.iter().map(String::as_str).collect();
+        let mut message = format!(
+            "{} board string(s) keep their TrueType face ({}); Signex reads font files \
+             only from the project's fonts folder, so add these families there or the \
+             strings are drawn with the stroke font",
+            self.strings,
+            families.join(", ")
+        );
+        if self.unknown_kinds > 0 {
+            message.push_str(&format!(
+                "; {} of them of a font kind the format does not define, read as TrueType",
+                self.unknown_kinds
+            ));
+        }
+        report.warn_detail(
+            "pcb.text_font_families",
+            message,
+            serde_json::json!({
+                "strings": self.strings,
+                "families": families,
+                "unknown_kinds": self.unknown_kinds,
+            }),
+        );
+        let mut parts = Vec::new();
+        if self.saved_box > 0 {
+            parts.push(format!(
+                "{} have a saved knockout box, drawn as the glyphs plus the margin",
+                self.saved_box
+            ));
+        }
+        if self.margin_capped > 0 {
+            parts.push(format!(
+                "{} a margin over {MAX_INVERTED_MARGIN_MM} mm, drawn with Signex's default \
+                 margin instead",
+                self.margin_capped
+            ));
+        }
+        if !parts.is_empty() {
+            report.warn_detail(
+                "pcb.text_knockout_box",
+                format!("inverted board strings: {}", parts.join("; ")),
+                serde_json::json!({
+                    "saved_box": self.saved_box,
+                    "margin_capped": self.margin_capped,
+                }),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "text_faces_tests.rs"]
+mod tests;

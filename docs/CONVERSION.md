@@ -745,13 +745,22 @@ A pad of a placed footprint with no hole whose layer is a solder mask or paste l
 
 ### Board text fonts
 
-A Signex board text is drawn with Signex's stroke font. It has no font family, TrueType face, knockout or barcode (#126). Each source text's font kind is read (`docs/FORMAT_NOTES.md`, "Board text fonts"), and once per board a line says what is drawn differently (`pcb.text_font_stroke`):
-- the texts in a TrueType font, and their fonts, each named once;
+A free board text (one that belongs to no footprint) the source draws in a TrueType font keeps its face on the Signex board string (#145, `BoardText::face`; bytes: `docs/FORMAT_NOTES.md`, "Board text fonts"):
+- **Family, bold, italic:** the TrueType font name, bold and italic as stored. A text of a font kind the format does not define is read as TrueType, as the reader names its font.
+- **Inverted:** an inverted TrueType string is knocked out of a solid box, with the source's margin (internal units to mm). A margin over 100 mm, the most Signex draws, or one the record ends before, is left unset, so Signex uses its own share of the text height. Where the source's box is its saved text box (the "use inverted rectangle" byte, set on every inverted sample), Signex still draws the glyphs plus the margin. Follow-up: work the margin out of the saved box (width at 124, height at 128) less the text's extent; the extent needs the font's glyphs, which the importer does not read.
+- **Inverted stroke text:** stays plain, as the source draws it; Signex would knock out a stroke string with the flag set, so the flag is not carried.
+- **Font files:** never copied. Signex reads a board string's font only from the project's own fonts folder, and draws it in the stroke font with a Messages line while the family is not there.
+- **Format:** a board with such a string is written as `snxpcb/1.27`, which a Signex build before board string faces opens read-only. A board with none keeps its token and bytes.
+
+Once per board with such strings a line names the families to add to the project's fonts (`pcb.text_font_families`), and one counts the knockouts drawn differently (`pcb.text_knockout_box`).
+
+A footprint's designator, comment or other text has no face in Signex, and no text has a barcode. Those are drawn with Signex's stroke font (#126), and once per board a line says what is drawn differently (`pcb.text_font_stroke`):
+- the footprint texts in a TrueType font, and their fonts, each named once;
 - how many of those are inverted, i.e. knocked out of a solid box;
 - how many barcodes there are;
 - how many texts have a font kind the format does not define. These are counted as TrueType, as the reader names their font.
 
-Only imported texts with something to draw are counted. A text dropped from the multi-layer, or an empty one, is left out. An inverted stroke text is not counted either: the source draws it plainly too. A board of stroke texts only gets no line.
+Only imported texts with something to draw are counted. A text dropped from the multi-layer, or an empty one, is left out. An inverted stroke text is not counted either: the source draws it plainly too. A board of stroke texts only gets no line. A barcode counts whether or not it belongs to a footprint.
 
 ### Openings over copper regions and fills
 
@@ -945,6 +954,18 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Board strings keep their TrueType face (#145).** A free board text in
+  a TrueType font was drawn with Signex's stroke font and counted in
+  `pcb.text_font_stroke`. It now keeps its family, bold, italic and, when
+  inverted, its knockout and margin, so the board is written as
+  `snxpcb/1.27`; a Signex build before board string faces opens such a
+  board read-only. Font files are not copied: a new line names the
+  families to add to the project's fonts folder
+  (`pcb.text_font_families`), and one counts knockouts drawn as glyphs
+  plus margin instead of the saved box (`pcb.text_knockout_box`). The
+  `pcb.text_font_stroke` line now counts only footprint texts and
+  barcodes, and says "footprint text(s)". A board with no TrueType board
+  string keeps its output.
 - **Library builds keep their symbols' pictures (#141).** A library
   build reported each symbol image as not imported (`sch.image_dropped`).
   It now writes each picture once under the library's `assets/images/`,
@@ -1958,7 +1979,9 @@ rule; a free pad names none.
 | `pcb.removed_ring_off_stack` | dropped | Removed rings on a layer the board's copper stack lacks, outside a via's layers, or on a surface or unplated pad, not carried; once per board (detail `rings`) |
 | `pcb.removed_ring_outer_pad` | approximated | Pads with a top or bottom ring removed in the source keep it, as a Signex pad keeps its outer rings; their inner rings are carried; once per board (detail `pads`) |
 | `pcb.removed_ring_flipped_pad` | dropped | Pads of bottom-side parts with rings removed in the source keep all their rings: which inner layer each byte of a flipped map names is not confirmed; once per board (detail `pads`) |
-| `pcb.text_font_stroke` | approximated | Once per board with TrueType or barcode texts: they are drawn with Signex's stroke font, as a Signex board text has no TrueType face, knockout or barcode (detail `truetype`, `fonts` each once and sorted, `inverted` of the TrueType texts, `barcodes`, `unknown_kinds`: texts of a font kind the format does not define, counted as TrueType) |
+| `pcb.text_font_stroke` | approximated | Once per board with TrueType footprint texts or barcodes: they are drawn with Signex's stroke font, as a Signex footprint text has no TrueType face or knockout and no text has a barcode (detail `truetype` footprint texts, `fonts` each once and sorted, `inverted` of the TrueType texts, `barcodes`, `unknown_kinds`: texts of a font kind the format does not define, counted as TrueType) |
+| `pcb.text_font_families` | approximated | Once per board whose free board strings keep a TrueType face (#145): font files are not copied, so the families must be added to the project's fonts folder, else Signex draws those strings in the stroke font (detail `strings`, `families` each once and sorted, `unknown_kinds`: strings of a font kind the format does not define, read as TrueType) |
+| `pcb.text_knockout_box` | approximated | Once per board with inverted board strings whose knockout is drawn differently (#145): `saved_box` strings whose source box is the saved text box, drawn as glyphs plus margin; `margin_capped` strings with a margin over 100 mm, drawn with Signex's default margin; the message names only the counts above 0 |
 | `layer.mechanical_undefined` | info | Items on a mechanical layer past 16 that the header does not define or enable; they keep that layer (detail `mechanical`) |
 | `layer.kind_conflict` | approximated | The layer-kind table and a mechanical layer's header kind text name different kinds; the table's is used (detail `mechanical`) |
 | `layer.id_unknown` | approximated | Items whose side layer id is in no family the format defines; their layer byte places them (detail `layer_id`, `count`) |
