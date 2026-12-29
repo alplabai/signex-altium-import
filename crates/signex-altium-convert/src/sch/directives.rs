@@ -135,6 +135,10 @@ fn net_parameters(
         rules: Default::default(),
         show_on_flag,
         display: Default::default(),
+        // The theme's directive colour and an upward flag, as before; the
+        // source colour is #4405's.
+        color: None,
+        direction: Default::default(),
     }
 }
 
