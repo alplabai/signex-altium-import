@@ -696,6 +696,18 @@ A Signex board text is drawn with Signex's stroke font. It has no font family, T
 
 Only imported texts with something to draw are counted. A text dropped from the multi-layer, or an empty one, is left out. An inverted stroke text is not counted either: the source draws it plainly too. A board of stroke texts only gets no line.
 
+### Openings over copper regions and fills
+
+A copper region or fill opens the solder mask or paste over itself only where the board's mask record for it says so (`ExtendedPrimitiveInformation`, #132; `docs/FORMAT_NOTES.md`, "Primitive mask and paste openings"). With no record it opens nothing. Each opening is a filled drawing on the mask or paste layer of its side: a drawing of its footprint when it has one, so it moves with the part, else a filled board drawing. Once per board a line counts them (`pcb.copper_openings`, info).
+
+- **Side:** only regions and fills on the top and bottom copper layers open, the top films from the top, the bottom films from the bottom; inner layers never.
+- **Expansion:** `Manual` takes the record's own length. `Rule` takes the board-wide rule's value: the solder mask rule (4 mil when the board has none), on the bottom its separate bottom value when it keeps one (`USESEPARATEEXPANSIONS`, `EXPANSIONBOTTOM`); the paste rule (0 when it has none; no paste when it uses no paste).
+- **Shape:** the opening is drawn from the region's vertex list in `Regions6`, not the arc outline of `ShapeBasedRegions6`, so a region whose record holds arcs or holes that list does not is not opened (below). Expansion 0 opens the exact outline. A region grows (or shrinks) with round corners, chorded by the board geometry's own resolution rather than the source's, a difference within a chord's sag; a shrink can leave several pieces, all opened, or none. A fill's rectangle grows with sharp corners, turned as the fill; a fill with no area, or one shrunk to nothing, opens nothing and is not counted.
+- **Not opened:** a region that is a pad's custom shape (its pad opens it); paste over a polygon or board cutout (the solder side follows the record). Keepouts and pour pieces are not opened and are counted as not carried: the source format says nothing of keepouts opening, and Signex fills pours again, so a piece's outline is not the copper the board will hold. This is the conversion's choice.
+- **Approximated** (`pcb.copper_opening_approximated`, detail counts): the board-wide rule's value used where narrower rules may cover the copper (`scoped_rule`) or the rules do not read (`unread_rule`); a percent paste rule, opened with no expansion (`paste_percent`); a manual length that does not read, opened with no expansion (`manual_unread`); a grown outline that leaves holes, opened solid over them (`holes_filled`).
+- **Not carried** (`pcb.copper_opening_not_carried`, detail counts): records on tracks and arcs; records naming no region or fill of the board, or another kind; regions whose pad link does not read (`pad_link_unread`) or whose outline is not whole (`outline_not_whole`), whose copper is not carried either; keepouts and pour pieces; outlines the geometry cannot grow; records repeating a region or fill already opened, which opens once (`repeated`); a record stream that does not read to its end, or holds more than 100 000 records, which are not read (`cut_short`).
+- A fill whose bytes 37..42 are not zero is counted once per board (`pcb.fill_expansion_bytes_unused`): they look like expansions, their meaning is not settled, and they are not used.
+
 ### Pour rules
 
 Read for each polygon pour from the board's enabled rules, highest priority (1) first (#123). A rule's scope is read for a pour as `All`, `InPolygon` or `InNet('<name>')`; any other form is not evaluated.
@@ -889,6 +901,12 @@ requires parameters the part lacks, one `info` item lists them
   this was not reported. One line per board now says how many there are,
   with the fonts (`pcb.text_font_stroke`). How the texts are drawn is
   unchanged.
+- **Openings over copper regions and fills (#132).** A copper region or
+  fill whose mask record opens the solder mask or paste had copper but no
+  opening, so the Gerbers covered it. On one corpus board this was a
+  footprint copper region whose reference opens paste on its outline and
+  mask 4 mil wider. Each such opening is now a filled drawing on its
+  layer ("Openings over copper regions and fills" under "PCB").
 
 - **Pour rules (#123).** A polygon pour deferred to the board's clearance
   (Signex's 0.2 mm when the board sets none) and joined pads of its net
@@ -1754,6 +1772,10 @@ rule; a free pad names none.
 | `pcb.pad_opening_drawn` | info | Once per board: pads of placed footprints on a solder mask or paste layer with no hole, carried as filled drawings of their footprint on that layer (detail `pads` drawn with their own outline, `by_region` left to their linked region, `items`) |
 | `pcb.pad_opening_shape_unheld` | approximated | Once per board: those pads with a custom mask shape on their own layer; the shape is not carried and the pad's own outline is drawn (detail `pads`, `items`) |
 | `pcb.pad_opening_no_area` | dropped | Once per board: those pads whose outline has no area (a zero size); nothing is drawn (detail `pads`, `items`) |
+| `pcb.copper_openings` | info | Once per board: solder mask and paste openings over copper regions and fills, drawn as filled drawings (detail `region_openings`, `fill_openings`, `solder`, `paste`, `items`; one per side drawn) |
+| `pcb.copper_opening_approximated` | approximated | Once per board: openings over copper whose expansion or shape is approximated (detail counts `scoped_rule`, `unread_rule`, `paste_percent`, `manual_unread`, `holes_filled`, `items`) |
+| `pcb.copper_opening_not_carried` | dropped | Once per board: mask records over copper not carried (detail counts `tracks`, `arcs`, `no_primitive`, `pad_link_unread`, `outline_not_whole`, `pour_pieces`, `keepouts`, `other_kinds`, `geometry`, `repeated`, `cut_short`, `items`) |
+| `pcb.fill_expansion_bytes_unused` | approximated | Once per board: fills whose bytes 37..42, of unsettled meaning, are not zero; not used (detail `items`) |
 | `pcb.removed_rings` | info | Once per board: the via and pad rings removed in the source that are removed in Signex too (detail `vias`, `via_rings`, `pads`, `pad_rings`) |
 | `pcb.removed_ring_off_stack` | dropped | Removed rings on a layer the board's copper stack lacks, outside a via's layers, or on a surface or unplated pad, not carried; once per board (detail `rings`) |
 | `pcb.removed_ring_outer_pad` | approximated | Pads with a top or bottom ring removed in the source keep it, as a Signex pad keeps its outer rings; their inner rings are carried; once per board (detail `pads`) |

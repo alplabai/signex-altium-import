@@ -359,6 +359,9 @@ pub struct Fill {
     pub a: Pt,
     pub b: Pt,
     pub rotation: f64,
+    /// The record's bytes 37..42 are not all zero: values that look like
+    /// expansions but whose meaning is not settled (#132); not used.
+    pub expansion_bytes_set: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -615,6 +618,9 @@ pub struct PcbDoc {
     pub rules: crate::pcb_rules::Rules,
     /// The pads' custom mask shapes (`CustomMaskShapes/Data`, #45).
     pub mask_shapes: crate::pcb_mask_shapes::MaskShapes,
+    /// Which tracks, arcs, fills and regions open the solder mask or paste
+    /// (`ExtendedPrimitiveInformation/Data`, #132).
+    pub primitive_masks: crate::pcb_primitive_masks::PrimitiveMasks,
     /// The object classes (`Classes6/Data`, #55).
     pub classes: crate::pcb_classes::Classes,
     /// The dimensions (`Dimensions6/Data`, #97).
@@ -673,6 +679,10 @@ impl PcbDoc {
             layer_kinds,
             rules,
             mask_shapes,
+            // Optional too: a fault opens nothing and is reported.
+            primitive_masks: crate::pcb_primitive_masks::primitive_masks_read(
+                c.stream_opt("ExtendedPrimitiveInformation/Data"),
+            ),
             classes: crate::pcb_classes::classes_read(c.stream_opt("Classes6/Data")),
             dimensions,
             dimension_storage,

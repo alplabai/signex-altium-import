@@ -311,6 +311,7 @@ mod tests {
             a: Pt::new(a.0, a.1),
             b: Pt::new(b.0, b.1),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
     }
 
@@ -575,6 +576,7 @@ mod tests {
             a: Pt::new(100.0, 100.0),
             b: Pt::new(200.0, 200.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let (board, report) = converted(&unmapped);
         let off_stack = |z: &&Zone| z.layer.starts_with("Unmapped") && z.fill_type == "keepout";

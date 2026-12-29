@@ -165,6 +165,9 @@ pub(crate) fn report_netlist_open(p: &apcb::Pad, face: &str, report: &mut Report
 pub(crate) struct KindRule {
     /// The board's value: its whole-board rule's.
     pub(crate) value: MaskValue,
+    /// The board has an enabled whole-board rule of this kind; without
+    /// one `value` is 0.
+    pub(crate) ruled: bool,
     /// Narrower rules, or rules whose ENABLED or PRIORITY does not read,
     /// may rank above the board-wide one: each pad's rule is chosen by
     /// scope (`board_scoped_rules`, #50).
@@ -179,8 +182,13 @@ pub(crate) struct KindRule {
     /// expansion for the solder mask and without such a rule.
     pub(crate) sizing: PasteSizing,
     /// The board-wide solder mask rule keeps a separate bottom value that
-    /// differs from its top one (#44); the bottom value is not applied.
+    /// differs from its top one (#44); pads do not apply the bottom value
+    /// (copper openings do, through `bottom`).
     pub(crate) bottom_differs: bool,
+    /// The board-wide solder mask rule's separate bottom value, when it
+    /// keeps one that reads (`Rule::bottom_expansion_mils`); the bottom
+    /// copies `value` otherwise. Only copper openings (#132) apply it.
+    pub(crate) bottom: Option<MaskValue>,
 }
 
 impl KindRule {
@@ -300,6 +308,7 @@ fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Repor
     let value = board_value(winner.copied(), !of_kind.is_empty(), name, report);
     KindRule {
         value: value.unwrap_or(MaskValue::ZERO),
+        ruled: winner.is_some(),
         scoped: scoped > 0,
         unread: value.is_none(),
         tenting: winner.map(|r| r.tenting()).unwrap_or_default(),
@@ -310,6 +319,9 @@ fn board_rule(rules: &[Rule], kind: &str, name: &'static str, report: &mut Repor
             r.bottom_expansion_mils()
                 .is_some_and(|b| r.expansion_mils() != Some(b))
         }),
+        bottom: (winner.filter(|_| kind == SOLDER_MASK_EXPANSION))
+            .and_then(|r| r.bottom_expansion_mils())
+            .and_then(length),
     }
 }
 
