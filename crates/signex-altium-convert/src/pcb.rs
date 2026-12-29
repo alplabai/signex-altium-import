@@ -44,6 +44,7 @@ mod dimensions;
 mod footprints;
 mod geometry;
 mod layers;
+mod mech_pairs;
 mod opening_pads;
 mod planes;
 pub(crate) mod pour_rules;
@@ -599,7 +600,9 @@ fn convert_board(
     stackup::report_stack(&doc.board.stack, report);
     names.report_unmapped(report);
     report_layer_ids(&doc.primitives, report);
-    report_pairs(&doc.board.mechanical_pairs, "the board", report);
+    // Its mechanical layer pairs (#84); no drawing moves.
+    board.options.mechanical_pairs =
+        mech_pairs::board_pairs(&doc.board.mechanical_pairs, &names, report);
     // Its mechanical layers, after the copper (signex #3133).
     let mechanical = names.mechanical_rows(&board);
     board.layers.extend(mechanical);

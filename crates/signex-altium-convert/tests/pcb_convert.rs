@@ -212,3 +212,19 @@ fn converted_board_round_trips_and_matches_the_object_list() {
             .any(|v| close(v.position, csv_to_signex(18.0, 15.0)))
     );
 }
+
+/// #84: the sample board's pairs land as Signex pairs: 13-14 is held, and
+/// nothing is reported as not held.
+#[test]
+fn the_sample_boards_mechanical_pairs_are_carried() {
+    let doc = PcbDoc::open(sample("simple.PcbDoc")).unwrap();
+    let mut report = Report::default();
+    let board = signex_altium_convert::pcb::convert(&doc, &mut report).expect("converts");
+    let pairs: Vec<(u8, u8)> = board.options.mechanical_pairs.clone().into();
+    assert_eq!(pairs, [(13, 14)]);
+    assert!(
+        !(report.items().iter()).any(|i| i.code == "layer.mechanical_pair_not_held"),
+        "{:?}",
+        report.items()
+    );
+}
