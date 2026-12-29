@@ -1269,22 +1269,22 @@ fn data_after_the_end_of_the_primitive_list_is_not_written() {
 }
 
 #[test]
-fn courtyard_lines_outside_the_outline_are_drawn_and_reported() {
+fn courtyard_lines_inside_the_outline_are_drawn_and_not_reported() {
     // The sample's chip footprint draws six courtyard lines; the outline
     // is the rectangle of four, and the other two are drawn on their
-    // courtyard layer (#114).
+    // courtyard layer (#114). Both lie inside the outline's box, so the
+    // board's courtyard box is the same with them and nothing is said (#137).
     let (fp, report) = written(convert_with("CAPC1608X09L", |_| {}));
     assert_eq!(fp.courtyard.points.len(), 4);
     let drawn = (fp.layer_graphics.iter())
         .filter(|g| g.layer.as_str().contains("Courtyard"))
         .count();
     assert_eq!(drawn, 2);
-    let item = report
-        .items()
-        .iter()
-        .find(|i| i.code == "footprint.courtyard_lines_drawn")
-        .unwrap();
-    assert_eq!(item.detail["segments"], 2);
+    assert!(
+        codes(&report)
+            .iter()
+            .all(|c| *c != "footprint.courtyard_lines_drawn")
+    );
     assert!(
         codes(&report)
             .iter()
