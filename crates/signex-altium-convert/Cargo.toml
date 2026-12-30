@@ -27,6 +27,8 @@ chrono = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 signex-net = { workspace = true }
+# Every DRC rule line the converter writes must compile (#155).
+signex-drc-dsl = { workspace = true }
 
 [lints]
 workspace = true

@@ -180,7 +180,7 @@ fn the_outline_clearance_becomes_the_projects_edge_rule() {
     let text = outline_rule_text(&board_with(&[&all]), &mut report);
     assert_eq!(
         text.as_deref(),
-        Some("rule board_outline_clearance on edge require clearance >= 0.381mm")
+        Some("rule board_outline_clearance on edge require clearance >= 0.381mm then error")
     );
     assert!(report.items().is_empty(), "{:?}", codes(&report));
 
@@ -194,10 +194,9 @@ fn the_outline_clearance_becomes_the_projects_edge_rule() {
     let mut report = Report::default();
     report_outline_rule_without_project(&board_with(&[&all]), &mut report);
     let alone = detail(&report, "pcb.edge_clearance_no_project");
-    assert!(
-        alone["rule"]
-            .as_str()
-            .is_some_and(|r| r.ends_with(">= 0.381mm"))
+    assert_eq!(
+        alone["rule"],
+        "rule board_outline_clearance on edge require clearance >= 0.381mm then error"
     );
 
     let scoped = format!(

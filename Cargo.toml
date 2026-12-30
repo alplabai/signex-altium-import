@@ -15,6 +15,9 @@ members = [
     "crates/signex-3d-model-importer",
     "crates/signex-io",
     "crates/signex-net",
+    "crates/signex-drc-dsl",
+    "crates/signex-erc",
+    "crates/signex-wavedrom",
 ]
 
 [workspace.package]
@@ -51,6 +54,8 @@ ttf-parser = "0.25"
 schemars = { version = "1.2", default-features = false, features = ["derive", "std"] }
 # Point hash maps of signex-net (vendored). Zlib.
 foldhash = "0.2"
+# The DRC rule language's parser (vendored signex-drc-dsl). MIT.
+chumsky = "0.12"
 
 signex-expr = { path = "crates/signex-expr" }
 signex-types = { path = "crates/signex-types" }
@@ -65,6 +70,11 @@ signex-3d-model-importer = { path = "crates/signex-3d-model-importer" }
 signex-io = { path = "crates/signex-io" }
 # The netlist Signex makes of a design, for the converter's tests.
 signex-net = { path = "crates/signex-net" }
+# The DRC rule language, for the converter's tests (#155), with its own
+# dependencies.
+signex-drc-dsl = { path = "crates/signex-drc-dsl" }
+signex-erc = { path = "crates/signex-erc" }
+signex-wavedrom = { path = "crates/signex-wavedrom" }
 altium-format = { path = "crates/altium-format" }
 signex-altium-convert = { path = "crates/signex-altium-convert" }
 

@@ -188,6 +188,10 @@ fn run(cli: &Cli) -> Result<Summary> {
                 &doc,
                 &mut summary.report,
             );
+            signex_altium_convert::pcb::report_clearance_rules_without_project(
+                &doc,
+                &mut summary.report,
+            );
             summary.track_ends = Some(track_ends(&board));
             out.write(&name, &SnxPcb::new(board).write_string()?)?;
         }
@@ -548,11 +552,14 @@ fn convert_project(
         document_id: None,
         description: None,
         variant_settings: Default::default(),
-        net_classes: Vec::new(),
-        // The project's board's outline clearance, as its DRC rule (#123).
+        // The first board's net classes and its scoped clearance rules
+        // (#155) join the outline clearance (#123) as the project's.
+        net_classes: boards.first().map_or_else(Vec::new, |(_, doc)| {
+            signex_altium_convert::pcb::project_net_classes(doc, report)
+        }),
         rules: boards
             .first()
-            .and_then(|(_, doc)| signex_altium_convert::pcb::outline_rule_text(doc, report))
+            .and_then(|(_, doc)| signex_altium_convert::pcb::project_rule_text(doc, report))
             .map(|dsl| ProjectRules {
                 drc: DrcRuleSet {
                     dsl: Some(dsl),

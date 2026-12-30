@@ -39,6 +39,7 @@ use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
 
+mod clearance_rules;
 mod copper_arcs;
 mod dimensions;
 mod footprints;
@@ -50,12 +51,19 @@ mod planes;
 pub(crate) mod pour_rules;
 mod region_openings;
 mod removed_rings;
+pub(crate) mod routing_rules;
+mod rule_text;
+pub(crate) mod spacing_rules;
 mod stackup;
 mod text_faces;
 mod text_fonts;
 mod vias;
 mod zones;
 
+pub use clearance_rules::{
+    clearance_rule_lines, project_net_classes, project_rule_text,
+    report_clearance_rules_without_project,
+};
 use copper_arcs::add_copper_arc;
 #[cfg(test)]
 use footprints::rotate;
@@ -191,6 +199,13 @@ fn convert_board(
     board.options.mask_expansion = rules.value();
     // Matched-length rules as length groups; other rule kinds said (#107).
     board.options.length_groups = crate::board_length_groups::length_groups(doc, report);
+    // The board-wide clearance rule sets the board's clearance (#155).
+    clearance_rules::apply(doc, &mut board, report);
+    // Width, via and hole size rules: the setup, and the rule text.
+    routing_rules::apply(doc, &mut board, report);
+    for (code, message, detail) in spacing_rules::plan(doc).notes {
+        report.warn_detail(code, message, detail);
+    }
     report_modes(doc, report);
     // From here the pads carry the rule cache where narrower rules apply
     // or the rules do not read.

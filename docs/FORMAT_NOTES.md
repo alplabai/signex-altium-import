@@ -772,6 +772,79 @@ a separate bottom); a face whose field is absent has no saved tenting
 (#41). Only `EXPANSION` is read as the value: a separate bottom value
 and `SOLDERMASKFROMHOLE` are not.
 
+A clearance rule (`Clearance`, and `BoardOutlineClearance` with the same
+fields) holds `GAP`, `GENERICCLEARANCE`,
+`IGNOREPADTOPADCLEARANCEINFOOTPRINT` and `OBJECTCLEARANCES` (#155). Its
+generic value is `GENERICCLEARANCE`, else `GAP`, else 10 mil.
+`OBJECTCLEARANCES` is a `;`-separated list of
+`ClearanceObj_<A>-ClearanceObj_<B>:<value>`, the value a plain
+non-negative integer in 0.0001 mil (not a length with a unit); a pair is
+unordered, a pair not listed takes the generic value, and a malformed or
+repeated pair does not read. The object kinds are `Arc`, `Track`,
+`SMDPad`, `THPad`, `Via`, `Fill`, `Poly`, `Region`, `Text` and `Hole`.
+A pair's value is settled in this order: with neither `GAP` nor
+`GENERICCLEARANCE`, every pair with `Hole` is 0; an `OBJECTCLEARANCES`
+key, even an empty one, replaces those zeros with its table; with no
+`IGNOREPADTOPADCLEARANCEINFOOTPRINT` key, every pair with `Hole` is 0
+again, whatever the table says. So a key that is present and one that is
+absent differ. `NETSCOPE` `AnyNet` or `SameNetOnly` turns the check on
+for copper of one net; `LAYERKIND` `AdjacentLayer` turns it on for
+copper on adjacent layers.
+
+- **Open:** the clearance rule's fields, the 0.0001 mil unit and the
+  order of the implied zeros are from a reader's notes, not yet proven
+  from a sample with such a rule and its own check results.
+- **Open:** what `IGNOREPADTOPADCLEARANCEINFOOTPRINT=TRUE` changes beyond
+  the key's presence (above) is not known; the importer says such a rule
+  and does not carry the setting.
+
+A width rule (`Width`, also spelled `MaxMinWidth`) holds `MINLIMIT`,
+`PREFEREDWIDTH` (one R) and `MAXLIMIT`; the minimum and the maximum, 10 mil
+when absent, are what is checked. A key `<LAYER>_MINWIDTH`,
+`<LAYER>_PREFWIDTH` or `<LAYER>_MAXWIDTH` holds the value on one copper
+layer and wins there; the layer is written in upper case letters and
+digits (`TOPLAYER`, `BOTTOMLAYER`, `MIDLAYER<n>`). `IMPEDANCEPROFILEDRIVEN`,
+`IMPEDANCEPROFILEID`, `IMPEDANCEPROFILEVALUE`, `FAVIMP`, `MINIMP` and
+`MAXIMP` may be present. A routing via rule (`RoutingVias`, also
+`RoutingViaStyle`) holds `VIASTYLE`, the via diameter as `MINWIDTH`,
+`WIDTH` and `MAXWIDTH` (smallest, preferred, largest) and the drill as
+`MINHOLEWIDTH`, `HOLEWIDTH` and `MAXHOLEWIDTH`; no default is known for an
+absent one. A hole size rule (`HoleSize`, also `MaxMinHoleSize`) holds
+`ABSOLUTEVALUES`, `MINLIMIT`, `MAXLIMIT`, `MINPERCENT` and `MAXPERCENT`. It
+is absolute unless `ABSOLUTEVALUES` is false (absent is absolute):
+absolute, its limits default to 1 mil and 100 mil; in percent, the hole is
+measured against the smallest land, 20 % and 80 % by default. A bound of 0
+is not checked. Lengths are written in mil (`8mil`); other units and a
+bare number (mil) are read too.
+
+A hole to hole rule (`HoleToHoleClearance`) holds `GAP` (10 mil when
+absent; 0 or less checks nothing) and `ALLOWSTACKEDMICROVIAS`; holes of
+one object, and holes whose layer spans do not overlap, are not checked
+against each other, and with `ALLOWSTACKEDMICROVIAS` spans that touch end
+to end at 0 are allowed. A solder mask sliver rule
+(`MinimumSolderMaskSliver`) holds `MINSOLDERMASKWIDTH`, a silk to silk
+rule (`SilkToSilkClearance`) `SILKTOSILKCLEARANCE`. A component clearance
+rule (`ComponentClearance`) holds `GAP` (the horizontal gap),
+`VERTICALGAP`, `COLLISIONCHECKMODE`, `SHOWDISTANCES`,
+`DONOTCHECKWITHOUT3DBODY`, `CHECKBYBOUNDARY` and `VERTICALMODE`. A height
+rule (`Height`, also `MaxMinHeight`) holds `MINHEIGHT`, `PREFHEIGHT` and
+`MAXHEIGHT`. No default is known for these fields, except the hole to
+hole gap.
+
+- **Open:** the width, routing via and hole size fields are from a
+  reader's notes, not yet proven from a sample with such a rule and its
+  own check results.
+- **Open:** only a hole size bound of 0 and a hole to hole gap of 0 are
+  known not to be checked. A width or via limit of 0, and a sliver, silk
+  to silk, component clearance or largest height of 0, are read the same
+  way (no limit) by the importer; that is not proven.
+- **Open:** the spacing and height fields are from a reader's notes, and
+  that a height rule's `OnTop` / `OnBottom` scope means the parts on that
+  side is the importer's reading, not proven.
+- **Open:** a silk to silk gap of 0 is written as a 0 limit, which Signex
+  checks as overlap; whether the source checks overlap at 0 is not
+  proven.
+
 - Proven by the object-list export of `simple.PcbDoc`: its rules
   `SolderMaskExpansion` (`EXPANSION=4mil`, both scopes `All`, priority 1)
   and `PasteMaskExpansion` (`EXPANSION=0mil`) are the export's Solder Mask
