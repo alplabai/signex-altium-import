@@ -358,6 +358,49 @@ fn a_disabled_rule_keeps_its_layer_lines_and_an_unread_mode_is_said() {
     compiles(&plan.lines.join("\n"));
 }
 
+/// A hole size rule whose `ABSOLUTEVALUES` does not read still ranks
+/// above the rules below it in the source; Signex takes its nets' limits
+/// from the next written rule, and that is said, as for a rule in
+/// percent.
+#[test]
+fn nets_under_an_unread_hole_mode_take_the_next_rule() {
+    let plan = plan(&board_with(&[
+        rule(
+            "HoleSize",
+            "Odd",
+            1,
+            "InNet('GND')",
+            "|ABSOLUTEVALUES=MAYBE|MINLIMIT=4mil",
+        ),
+        rule(
+            "HoleSize",
+            "Board",
+            2,
+            "All",
+            "|MINLIMIT=4mil|MAXLIMIT=200mil",
+        ),
+    ]));
+    assert_eq!(
+        plan.lines,
+        ["rule hole_board on hole require diameter >= 0.1016mm and diameter <= 5.08mm then error"]
+    );
+    let row = |limit: &str| (limit.to_string(), "Odd".to_string(), "Board".to_string());
+    assert_eq!(
+        read_apart(&plan, "pcb.hole_rule_percent_replaced"),
+        [row("diameter >="), row("diameter <=")]
+    );
+    let said = (plan.notes.iter())
+        .find(|n| n.0 == "pcb.hole_rule_percent_replaced")
+        .unwrap();
+    assert!(
+        said.1.contains("whose ABSOLUTEVALUES does not read"),
+        "{}",
+        said.1
+    );
+    assert_eq!(said.2["net"], "GND");
+    compiles(&plan.lines.join("\n"));
+}
+
 /// A minimum above the maximum is refused by the rule text: neither is
 /// written, and it is said.
 #[test]

@@ -21,7 +21,7 @@ use signex_types::pcb::{
 use super::LayerNames;
 use super::clearance_rules::{Names, Shape, Side, same_mm, side};
 use super::pour_rules::{length, name, scope};
-use super::rule_text::{flag, ident, rules_of};
+use super::rule_text::{self, flag, ident, rules_of};
 use crate::report::Report;
 use crate::units::mm;
 
@@ -144,6 +144,9 @@ pub(super) struct Read {
     /// A hole size rule in percent: Signex has no such limit, so nothing
     /// of it is written.
     pub(super) percent: bool,
+    /// A hole size rule whose `ABSOLUTEVALUES` does not read: whether it
+    /// checks in percent or absolute is not known, so nothing is written.
+    pub(super) mode_unread: bool,
     /// The limits written as 0, read as no limit: by layer token (`None`
     /// for the rule's own), field and whether a maximum.
     zeros: Vec<(Option<String>, &'static str, bool)>,
@@ -153,6 +156,12 @@ pub(super) struct Read {
 type Zeros = Vec<(&'static str, bool)>;
 
 impl Read {
+    /// Whether the source checks this rule's nets in a way Signex holds
+    /// no limit for (in percent, or in a mode that does not read).
+    pub(super) fn held_apart(&self) -> bool {
+        self.percent || self.mode_unread
+    }
+
     fn limit(&self, field: &str, at_most: bool) -> Option<f64> {
         (self.limits.iter())
             .find(|l| l.field == field && l.at_most == at_most)
@@ -437,7 +446,10 @@ impl Plan {
                 ),
                 json!({ "rule": ctx.name, "rule_kind": ctx.kind.rule_kind(), "field": "ABSOLUTEVALUES" }),
             );
-            return Read::default();
+            return Read {
+                mode_unread: true,
+                ..Read::default()
+            };
         }
         if absolute == Some(false) {
             self.note(
@@ -666,24 +678,9 @@ fn unary_shape(rule: &Rule, names: &Names) -> Result<Shape, &'static str> {
 /// whose `ENABLED` or `PRIORITY` does not read may rank anywhere, and is
 /// said and left out.
 fn ranked<'a>(plan: &mut Plan, kind: Kind, doc: &'a PcbDoc) -> Vec<&'a Rule> {
-    let of_kind = |r: &&Rule| kind.names().iter().any(|k| r.is_kind(k));
-    let uncertain = (doc.rules.rules.iter())
-        .filter(of_kind)
-        .filter(|r| r.enabled_value().is_none() || (r.enabled() && r.priority_value().is_none()));
-    for rule in uncertain {
-        let rname = name(rule);
-        plan.note(
-            "pcb.rule_uncertain",
-            format!(
-                "{} rule {rname} is not carried: its ENABLED or PRIORITY does not read, so whether and where it applies is not known",
-                kind.word()
-            ),
-            json!({ "rule": rname, "rule_kind": kind.rule_kind() }),
-        );
-    }
-    (rules_of(&doc.rules.rules, kind.names(), true).into_iter())
-        .filter(|r| r.priority_value().is_some())
-        .collect()
+    rule_text::ranked(&doc.rules.rules, kind.names(), |rule| {
+        (plan.notes).push(rule_text::uncertain(kind.word(), kind.rule_kind(), rule));
+    })
 }
 
 /// The plan of `doc`'s width, via and hole rules: per kind, by priority,
@@ -727,7 +724,7 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
                 continue;
             }
             let read = plan.read(&ctx, layers.as_ref());
-            if read.percent {
+            if read.held_apart() {
                 // Applies in the source; nothing of it is written.
             } else if shape == Shape::Board {
                 plan.board(kind, &ctx.name, &read);
@@ -797,18 +794,20 @@ pub(super) fn set_class_values(plan: &Plan, class: &mut NetClass) {
 }
 
 /// For a board imported alone: once, the count of rule lines no project
-/// holds, and that Signex does not check the board setup's minimums the
-/// board-wide rules set. Nothing for a board with neither.
+/// holds (these and the spacing and height rules'), and that Signex does
+/// not check the board setup's minimums the board-wide rules set. Nothing
+/// for a board with neither.
 pub(crate) fn report_without_project(doc: &PcbDoc, report: &mut Report) {
     let plan = plan(doc);
     let minimums = plan.sets_setup_minimum();
-    if plan.lines.is_empty() && !minimums {
+    let lines = plan.lines.len() + super::spacing_rules::plan(doc).lines.len();
+    if lines == 0 && !minimums {
         return;
     }
     report.warn_detail(
         "pcb.rule_no_project",
-        "the board's width, via and hole rules are kept in the board setup only: a board imported alone has no project for their rule lines, and Signex does not check the setup's minimum width and via sizes yet; import the project to keep them checked",
-        json!({ "rule_lines": plan.lines.len(), "setup_minimums": minimums }),
+        "the board's width, via, hole, spacing and height rules have no project for their rule lines: a board imported alone keeps only the board setup's track and via sizes, and Signex does not check the setup's smallest sizes yet; import the project to keep them checked",
+        json!({ "rule_lines": lines, "setup_minimums": minimums }),
     );
 }
 

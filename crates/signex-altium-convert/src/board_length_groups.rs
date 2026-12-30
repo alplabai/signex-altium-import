@@ -357,7 +357,8 @@ fn report_other_kinds(rules: &[Rule], report: &mut Report) {
     for rule in rules {
         let mut read = READ_KINDS
             .iter()
-            .chain(&crate::pcb::routing_rules::READ_KINDS);
+            .chain(&crate::pcb::routing_rules::READ_KINDS)
+            .chain(&crate::pcb::spacing_rules::READ_KINDS);
         if read.any(|k| rule.is_kind(k)) {
             continue;
         }

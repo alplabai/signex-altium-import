@@ -641,6 +641,7 @@ pub fn project_rule_text(doc: &PcbDoc, report: &mut Report) -> Option<String> {
     let lines: Vec<String> = (super::outline_rule_text(doc, report).into_iter())
         .chain(clearance_rule_lines(doc))
         .chain(super::routing_rules::plan(doc).lines)
+        .chain(super::spacing_rules::plan(doc).lines)
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }

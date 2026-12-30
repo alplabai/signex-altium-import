@@ -144,7 +144,7 @@ fn a_project_import_writes_the_width_and_via_rules() {
     assert!(
         !messages(&stdout)
             .iter()
-            .any(|m| m.contains("kept in the board setup only")),
+            .any(|m| m.contains("have no project for their rule lines")),
         "{stdout}"
     );
 }

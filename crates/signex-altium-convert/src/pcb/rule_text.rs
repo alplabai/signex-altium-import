@@ -47,6 +47,41 @@ pub(super) fn rules_of<'a>(rules: &'a [Rule], kinds: &[&str], enabled: bool) -> 
     out
 }
 
+/// The enabled rules of any of `kinds` that rank, highest priority first.
+/// Each rule of those kinds whose `ENABLED` or `PRIORITY` does not read
+/// may rank anywhere: it is passed to `uncertain` and left out.
+pub(super) fn ranked<'a>(
+    rules: &'a [Rule],
+    kinds: &[&str],
+    mut uncertain: impl FnMut(&Rule),
+) -> Vec<&'a Rule> {
+    let of_kind = |r: &&Rule| kinds.iter().any(|k| r.is_kind(k));
+    (rules.iter())
+        .filter(of_kind)
+        .filter(|r| r.enabled_value().is_none() || (r.enabled() && r.priority_value().is_none()))
+        .for_each(&mut uncertain);
+    (rules_of(rules, kinds, true).into_iter())
+        .filter(|r| r.priority_value().is_some())
+        .collect()
+}
+
+/// What is said of a `word` rule (`rule_kind` in the detail) whose
+/// `ENABLED` or `PRIORITY` does not read.
+pub(super) fn uncertain(
+    word: &str,
+    rule_kind: &str,
+    rule: &Rule,
+) -> (&'static str, String, serde_json::Value) {
+    let rname = super::pour_rules::name(rule);
+    (
+        "pcb.rule_uncertain",
+        format!(
+            "{word} rule {rname} is not carried: its ENABLED or PRIORITY does not read, so whether and where it applies is not known"
+        ),
+        serde_json::json!({ "rule": rname, "rule_kind": rule_kind }),
+    )
+}
+
 /// A boolean field as the rules read it: `TRUE`, `T`, `1` or `YES`, and
 /// `FALSE`, `F`, `0` or `NO`, any case; `None` when missing or another
 /// text.

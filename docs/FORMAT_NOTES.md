@@ -817,12 +817,30 @@ measured against the smallest land, 20 % and 80 % by default. A bound of 0
 is not checked. Lengths are written in mil (`8mil`); other units and a
 bare number (mil) are read too.
 
+A hole to hole rule (`HoleToHoleClearance`) holds `GAP` (10 mil when
+absent; 0 or less checks nothing) and `ALLOWSTACKEDMICROVIAS`; holes of
+one object, and holes whose layer spans do not overlap, are not checked
+against each other, and with `ALLOWSTACKEDMICROVIAS` spans that touch end
+to end at 0 are allowed. A solder mask sliver rule
+(`MinimumSolderMaskSliver`) holds `MINSOLDERMASKWIDTH`, a silk to silk
+rule (`SilkToSilkClearance`) `SILKTOSILKCLEARANCE`. A component clearance
+rule (`ComponentClearance`) holds `GAP` (the horizontal gap),
+`VERTICALGAP`, `COLLISIONCHECKMODE`, `SHOWDISTANCES`,
+`DONOTCHECKWITHOUT3DBODY`, `CHECKBYBOUNDARY` and `VERTICALMODE`. A height
+rule (`Height`, also `MaxMinHeight`) holds `MINHEIGHT`, `PREFHEIGHT` and
+`MAXHEIGHT`. No default is known for these fields, except the hole to
+hole gap.
+
 - **Open:** the width, routing via and hole size fields are from a
   reader's notes, not yet proven from a sample with such a rule and its
   own check results.
-- **Open:** only a hole size bound of 0 is known not to be checked. A
-  width or via limit of 0 is read the same way (no limit) by the
-  importer; that is not proven.
+- **Open:** only a hole size bound of 0 and a hole to hole gap of 0 are
+  known not to be checked. A width or via limit of 0, and a sliver, silk
+  to silk, component clearance or largest height of 0, are read the same
+  way (no limit) by the importer; that is not proven.
+- **Open:** the spacing and height fields are from a reader's notes, and
+  that a height rule's `OnTop` / `OnBottom` scope means the parts on that
+  side is the importer's reading, not proven.
 
 - Proven by the object-list export of `simple.PcbDoc`: its rules
   `SolderMaskExpansion` (`EXPANSION=4mil`, both scopes `All`, priority 1)

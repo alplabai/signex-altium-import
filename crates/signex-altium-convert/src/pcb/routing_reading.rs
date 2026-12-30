@@ -85,7 +85,7 @@ fn signex_limit(
             Shape::Net(_) if net.covers[k] => 3,
             _ => continue,
         };
-        if rule.read.percent {
+        if rule.read.held_apart() {
             continue;
         }
         let own = value_of(&rule.read.limits, key).map(|v| ((scope, 0), v));
@@ -148,9 +148,10 @@ pub(super) fn compare(plan: &mut Plan, kind: Kind, kept: &[Kept], names: &Names)
         let Some(source) = net.covers.iter().position(|c| *c) else {
             continue;
         };
-        if kept[source].read.percent {
-            // The source checks these nets in percent, which Signex has no
-            // field for; Signex takes the next absolute rule, if any.
+        if kept[source].read.held_apart() {
+            // The source checks these nets in percent (or in a mode that
+            // does not read), which Signex has no field for; Signex takes
+            // the next absolute rule, if any.
             for &key in &keys {
                 let sig = signex_limit(kept, &places, net, None, key).map(|s| s.0);
                 (percent.entry((key, source, sig))).or_insert(example.as_str());
@@ -194,10 +195,15 @@ pub(super) fn compare(plan: &mut Plan, kind: Kind, kept: &[Kept], names: &Names)
             format!("net {net}")
         };
         let limit = format!("{} {}", key.0, if key.1 { "<=" } else { ">=" });
+        let how = if kept[source].read.percent {
+            "in percent of the land"
+        } else {
+            "whose ABSOLUTEVALUES does not read"
+        };
         plan.note(
             "pcb.hole_rule_percent_replaced",
             format!(
-                "hole size rules: for {at} the source applies rule {} in percent of the land, and Signex takes {limit} from {}",
+                "hole size rules: for {at} the source applies rule {} {how}, and Signex takes {limit} from {}",
                 kept[source].rule,
                 rule(signex).map_or("no rule".to_string(), |r| format!("rule {r}")),
             ),

@@ -53,6 +53,7 @@ mod region_openings;
 mod removed_rings;
 pub(crate) mod routing_rules;
 mod rule_text;
+pub(crate) mod spacing_rules;
 mod stackup;
 mod text_faces;
 mod text_fonts;
@@ -202,6 +203,9 @@ fn convert_board(
     clearance_rules::apply(doc, &mut board, report);
     // Width, via and hole size rules: the setup, and the rule text.
     routing_rules::apply(doc, &mut board, report);
+    for (code, message, detail) in spacing_rules::plan(doc).notes {
+        report.warn_detail(code, message, detail);
+    }
     report_modes(doc, report);
     // From here the pads carry the rule cache where narrower rules apply
     // or the rules do not read.
