@@ -295,6 +295,40 @@ pub struct Pad {
     /// [`PAD_RING_MAP_AT`]; none where the block is shorter. On a
     /// bottom-side pad the map follows the side flip.
     pub removed_rings: [bool; 32],
+    /// How the pad's copper sizes go by layer (#161): the main block's
+    /// byte at [`PAD_STACK_MODE_AT`]; simple when the block ends before it.
+    pub stack_mode: PadStackMode,
+}
+
+/// The main block's offset of a pad's stack mode byte (#161).
+pub const PAD_STACK_MODE_AT: usize = 62;
+
+/// How a pad's copper sizes go by layer (`docs/FORMAT_NOTES.md`, "Pad
+/// stack mode").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PadStackMode {
+    /// 0: the top size on every copper layer.
+    #[default]
+    Simple,
+    /// 1: the top size on top, the mid size on every inner layer, the
+    /// bottom size on bottom.
+    TopMiddleBottom,
+    /// 2: a size per layer: the mid size on Mid 1, the per-layer block's
+    /// slots on Mid 2 to Mid 30.
+    Full,
+    /// Another value, as stored.
+    Other(u8),
+}
+
+impl PadStackMode {
+    pub(crate) fn from_code(code: Option<u8>) -> Self {
+        match code {
+            None | Some(0) => Self::Simple,
+            Some(1) => Self::TopMiddleBottom,
+            Some(2) => Self::Full,
+            Some(other) => Self::Other(other),
+        }
+    }
 }
 
 /// Where the removed-ring map starts in a pad's per-layer block: right
@@ -1007,6 +1041,40 @@ mod tests {
         let pad = out.pads.first().expect("one pad");
         let removed: Vec<usize> = (0..32).filter(|i| pad.removed_rings[*i]).collect();
         assert_eq!(removed, [1, 2]);
+    }
+
+    /// #161: a pad's stack mode is the main block's byte at 62 (0 simple,
+    /// 1 top-middle-bottom, 2 full, another value kept); a main block that
+    /// ends before it reads simple.
+    #[test]
+    fn a_pads_stack_mode_is_read_from_its_main_block() {
+        let block = |bytes: Vec<u8>| {
+            let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
+            out.extend(bytes);
+            out
+        };
+        let read = |main: Vec<u8>| {
+            let mut data = vec![2u8];
+            data.extend(block(vec![0]));
+            for _ in 0..3 {
+                data.extend(block(Vec::new()));
+            }
+            data.extend(block(main));
+            data.extend(block(Vec::new()));
+            let mut out = Primitives::default();
+            parse_primitives(&data, "Pads6", &HashMap::new(), &mut out).expect("parses");
+            out.pads[0].stack_mode
+        };
+        let with = |code: u8| {
+            let mut main = vec![0u8; 120];
+            main[PAD_STACK_MODE_AT] = code;
+            read(main)
+        };
+        assert_eq!(with(0), PadStackMode::Simple);
+        assert_eq!(with(1), PadStackMode::TopMiddleBottom);
+        assert_eq!(with(2), PadStackMode::Full);
+        assert_eq!(with(7), PadStackMode::Other(7));
+        assert_eq!(read(vec![0u8; PAD_STACK_MODE_AT]), PadStackMode::Simple);
     }
 
     /// #125: a pad's map sits at 596..627 of its per-layer block; a block

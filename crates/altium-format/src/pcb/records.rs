@@ -283,6 +283,7 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         // Read whether or not the block's geometry reads whole: the map
         // has its own place, and a shorter block removes nothing.
         removed_rings: ring_map(shape_block, PAD_RING_MAP_AT),
+        stack_mode: PadStackMode::from_code(main.get(PAD_STACK_MODE_AT).copied()),
         ..Default::default()
     };
     // A short or odd block leaves the pad as the main block has it, and

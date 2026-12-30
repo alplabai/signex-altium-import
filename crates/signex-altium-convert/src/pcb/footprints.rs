@@ -252,10 +252,13 @@ pub(super) fn convert_pad(
         slot: None,
     });
     // Only a drilled pad has copper on more than one layer.
-    let inner = names.stack.len() > 2;
     report_block_unread(pad, report);
     let layer_sizes = if drilled {
-        pad_layer_sizes(pad, inner, report)
+        let stack: Vec<(&str, apcb::Layer)> = (names.stack.iter())
+            .zip(&names.stack_layers)
+            .map(|((token, _), layer)| (token.as_str(), *layer))
+            .collect();
+        pad_layer_sizes(pad, &stack, report)
     } else {
         None
     };
