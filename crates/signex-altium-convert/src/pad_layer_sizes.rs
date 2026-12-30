@@ -30,6 +30,9 @@ pub(crate) fn pad_layer_sizes(
 ) -> Option<LayerSizes<Point>> {
     let inner = stack.len() > 2;
     report_shapes(pad, inner, report);
+    if pad.stack_mode == PadStackMode::Full {
+        crate::pad_layer_table::report_layer_table(pad, stack, report);
+    }
     let point = |s: Pt| Point::new(mm(s.x), mm(s.y));
     let top = point(pad.size_top);
     let bottom = point(pad.size_bottom);

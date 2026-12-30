@@ -438,9 +438,42 @@ pad).
 - **Open (full stack):** what a zero slot on a present mid layer means
   (the reference falls back to the mid size, which the conversion does,
   reported); which store wins when the slots and the per-layer table
-  after the ring map disagree (the table is not read: the slots are used);
-  a mid layer past Mid 30, which only the table can name (the mid size,
-  reported); a plane, which has no slot (the mid size, reported).
+  after the ring map disagree (the slots are used, and a differing row is
+  reported, #162); a mid layer past Mid 30, which only the table can name
+  (the mid size, reported); a plane, which has no slot (the mid size,
+  reported).
+- **Full stack per-layer table** (#162): the tail of the per-layer block,
+  after the 596-byte geometry part and the 32-byte ring map. A u32 row
+  count at 628 and a u32 row stride at 632 (15 seen), then count × stride
+  bytes of rows from 636; present only when the block is 636 bytes or
+  more (a block of 629 to 635 bytes ends inside the count or stride, and
+  is reported as a short table; a count of 0 reads as no rows). A row's
+  first 15 bytes: i16 layer code (0), u16 layer family (2), u8 shape (4,
+  numbered as the main block's), i32 size x (5), i32 size y (9), u16
+  corner percent (13); bytes past 15 are not read. The row's
+  layer id is (family << 16) | (code as u16): 0x01000001 Top,
+  0x01000000 + n + 1 Mid n (n 1 to 30), 0x0100FFFF Bottom. Confidence:
+  the offsets, the row layout and the signal ids are high (seen on 18
+  full-stack pads on two boards, 37 rows each, block length 1191; simple
+  pads with the block hold 1 row, length 651). The rows are not in layer
+  order (seen: a base row, Mid 1, Top, Bottom, Mid 2 to Mid 30, then mask
+  and paste), so they are looked up by id (high). On every sample pad all
+  32 signal rows equal the main block and slots in size and shape, zero
+  rows for absent layers and a leftover size on a mid layer the board
+  lacks included (high); so the report of a differing row is not
+  exercised by a sample. Shape 9 as a rounded rectangle in a row is from
+  the reference only (medium; only round rows seen). On round pads some
+  rows hold a corner of 50 while the per-layer corners hold 0 (high), so
+  a corner is compared only on a rounded rectangle. A stride below 15 or
+  rows past the block's end are reference rules (medium): such a table is
+  reported and not compared. The family 0x0103 rows (8 top paste, 9
+  bottom paste, 10 top solder mask, 11 bottom solder mask) are reference
+  numbering (medium) and are not read here, nor is the row 0x01800004
+  (equal to the top size on simple pads; meaning unknown).
+- **Open (per-layer table):** which store the source draws when the slots
+  and the rows disagree; the meaning of the 0x01800004 row and of a round
+  row's corner; rows past Mid 30 (codes above 31); non-round shapes in
+  rows (none in the samples); the paste and solder mask rows.
 - **Simple pads** (#161): a simple pad has its top size on every copper
   layer, so the conversion does not use its stored mid and bottom sizes;
   a stored one that differs is reported (`simple_sizes_differ`), since no
