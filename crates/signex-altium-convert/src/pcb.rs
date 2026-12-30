@@ -1718,6 +1718,70 @@ pub(crate) mod tests {
         );
     }
 
+    /// #152: a board pad whose own paste expansion takes its paste away (a
+    /// value past half its 20 mil short side, or the no-paste value) opens
+    /// no paste in Signex either, by the rule the fabrication images read:
+    /// said as info, and nothing is said opened. The same pad with its
+    /// paste opens it by that rule.
+    #[test]
+    fn a_removed_paste_opening_is_none_in_signex_too() {
+        use crate::pad_openings::signex_opens;
+        use crate::report::Severity;
+        use signex_types::pcb_layer::BoardSide;
+        let faces = [
+            (Layer::TOP, BoardSide::Top),
+            (Layer::BOTTOM, BoardSide::Bottom),
+        ];
+        for (layer, side) in faces {
+            for expansion in [-15.0, -99_999.0] {
+                let mut doc = one_pad_board(layer, 0.0);
+                doc.primitives.pads[0].paste_expansion = Some(expansion);
+                let mut report = Report::default();
+                let board = convert(&doc, &mut report).expect("converts");
+                let fp = &board.footprints[0];
+                let pad = &fp.pads[0];
+                let opens = signex_opens(&board, fp, pad, MaskKind::Paste, Some(side));
+                assert!(!opens, "{side:?} {expansion}");
+                let either = signex_opens(&board, fp, pad, MaskKind::Paste, None);
+                assert!(!either, "{side:?} {expansion}");
+                let removed: Vec<_> = (report.items().iter())
+                    .filter(|i| i.code == "pcb.pad_paste_removed")
+                    .collect();
+                assert_eq!(removed.len(), 1, "{expansion}: {report}");
+                assert_eq!(removed[0].severity, Severity::Info);
+                assert!(
+                    report
+                        .items()
+                        .iter()
+                        .all(|i| i.code != "pcb.pad_paste_opened"),
+                    "{expansion}: {report}"
+                );
+            }
+        }
+        let board =
+            convert(&one_pad_board(Layer::TOP, 0.0), &mut Report::default()).expect("converts");
+        let fp = &board.footprints[0];
+        assert!(signex_opens(&board, fp, &fp.pads[0], MaskKind::Paste, None));
+    }
+
+    /// #152: the one case Signex draws differently: a surface pad that
+    /// lists no opening takes its type's mask and paste, so paste the
+    /// source does not have opens unless the pad's value closes it.
+    #[test]
+    fn a_pad_listing_no_opening_takes_paste_in_signex() {
+        use crate::pad_openings::signex_opens;
+        let paste = |board: &PcbBoard| {
+            let fp = &board.footprints[0];
+            signex_opens(board, fp, &fp.pads[0], MaskKind::Paste, None)
+        };
+        let mut board =
+            convert(&one_pad_board(Layer::TOP, 0.0), &mut Report::default()).expect("converts");
+        board.footprints[0].pads[0].layers = vec!["TopCopper".into()];
+        assert!(paste(&board));
+        board.footprints[0].pads[0].layers = vec!["TopCopper".into(), "TopSolderMask".into()];
+        assert!(!paste(&board));
+    }
+
     #[test]
     fn a_pad_with_both_openings_removed_opens_neither() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -1730,6 +1794,8 @@ pub(crate) mod tests {
         let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
         assert!(codes.contains(&"pcb.pad_paste_removed"), "{codes:?}");
         assert!(codes.contains(&"pcb.pad_mask_removed"), "{codes:?}");
+        // It takes its type's paste, but its own value closes it (#152).
+        assert!(!codes.contains(&"pcb.pad_paste_opened"), "{codes:?}");
         // Listing no opening, the pad gets both by default; its own values
         // shrink each to nothing, so it opens neither, as in the source.
         // No opening on the pad's face is `None` (signex #4298).
@@ -1738,18 +1804,8 @@ pub(crate) mod tests {
             let opening = board.pad_box_opening_on(pad, kind, top);
             assert!(opening.is_none(), "{kind:?}: {opening:?}");
         }
-        // The netlist still marks it open (signex #4298): reported once.
-        let open: Vec<_> = report
-            .items()
-            .iter()
-            .filter(|i| i.code == "pcb.pad_netlist_mask_open")
-            .collect();
-        assert_eq!(open.len(), 1, "{codes:?}");
-        assert_eq!(open[0].detail["pad"], "1");
-        assert_eq!(open[0].detail["face"], "top");
-
-        // A free pad takes the netlist's face from its holder, which is on
-        // top, even when the pad is on the bottom.
+        // A free pad on the bottom left with neither opens neither either,
+        // on either face.
         let mut doc = one_pad_board(Layer::BOTTOM, 0.0);
         let mut free = doc.primitives.pads[0].clone();
         free.common.component = None;
@@ -1757,29 +1813,22 @@ pub(crate) mod tests {
         free.paste_expansion = Some(-10.0);
         free.mask_expansion = Some(-12.0);
         doc.primitives.pads.push(free);
-        let mut report = Report::default();
-        convert(&doc, &mut report).expect("converts");
-        let faces: Vec<&serde_json::Value> = report
-            .items()
-            .iter()
-            .filter(|i| i.code == "pcb.pad_netlist_mask_open")
-            .map(|i| &i.detail)
-            .collect();
-        assert_eq!(faces.len(), 1, "{faces:?}");
-        assert_eq!(faces[0]["pad"], "F");
-        assert_eq!(faces[0]["face"], "top");
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        let (fp, free) = (board.footprints.iter())
+            .find_map(|f| Some((f, f.pads.iter().find(|p| p.number == "F")?)))
+            .expect("the free pad");
+        for kind in [MaskKind::Solder, MaskKind::Paste] {
+            let opens = crate::pad_openings::signex_opens(&board, fp, free, kind, None);
+            assert!(!opens, "{kind:?}");
+        }
+    }
 
-        // A pad that keeps its mask is not.
-        let mut doc = one_pad_board(Layer::TOP, 0.0);
-        doc.primitives.pads[0].paste_expansion = Some(-10.0);
-        let mut report = Report::default();
-        convert(&doc, &mut report).expect("converts");
-        assert!(
-            report
-                .items()
-                .iter()
-                .all(|i| i.code != "pcb.pad_netlist_mask_open")
-        );
+    /// #153: the netlist reads the openings the mask image draws (signex
+    /// #4313), so the line that said it marked them open is retired.
+    #[test]
+    fn the_netlist_mask_line_is_retired() {
+        let retired = "pcb.pad_netlist_mask_open";
+        assert!(crate::codes::CODES.iter().all(|(c, _)| *c != retired));
     }
 
     /// Gap 3 of #34: a pad's own values are carried as lengths and survive
@@ -1822,7 +1871,8 @@ pub(crate) mod tests {
 
     /// A drilled pad lists no mask layer; its own value that removes the
     /// opening is carried, so neither face opens, and each face is
-    /// reported, with the netlist that still marks it open (signex #4298).
+    /// reported; the netlist reads the same openings (signex #4313), so no
+    /// netlist line (#153).
     #[test]
     fn a_drilled_pad_with_its_mask_removed_carries_the_value() {
         let mut doc = one_pad_board(Layer::MULTI_LAYER, 0.0);
@@ -1848,7 +1898,6 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_eq!(faces("pcb.pad_mask_removed"), ["top", "bottom"]);
-        assert_eq!(faces("pcb.pad_netlist_mask_open"), ["top", "bottom"]);
     }
 
     /// Each face of a drilled pad is judged on its own copper: a value that
@@ -1880,13 +1929,7 @@ pub(crate) mod tests {
             .iter()
             .map(|i| (i.code, i.detail["face"].as_str().unwrap_or_default()))
             .collect();
-        assert_eq!(
-            got,
-            [
-                ("pcb.pad_mask_removed", "top"),
-                ("pcb.pad_netlist_mask_open", "top")
-            ]
-        );
+        assert_eq!(got, [("pcb.pad_mask_removed", "top")]);
     }
 
     /// Gap 2 of #34: the board's whole-board mask and paste rules become
