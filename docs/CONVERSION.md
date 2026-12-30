@@ -700,7 +700,12 @@ info). Its first scope must be `InDifferentialPairClass('<class>')` (the
 function name in any case, the class name in any ASCII case) and its
 second `All`: the members are the positive then negative net of each
 differential pair the class lists (`DifferentialPairs6/Data`, every pair
-for the built-in all-pairs class), in the class's order. Its `TOLERANCE`
+for the built-in all-pairs class), in the class's order. A first scope
+`InNetClass('<class>')` (#163, same case rules) gives one group of the
+net class's member nets in the class's order (every board net for the
+built-in all-nets class); a member the board does not have is left out
+(`pcb.length_rule_class_net_missing`), and the pair flags do not split
+it, as a net class has no pairs. Its `TOLERANCE`
 becomes the group's skew: the longest and shortest routed member may be
 that far apart. A rule checks no target length, so the group has none
 (target and tolerance 0): only the skew is checked. A rule with
@@ -717,7 +722,8 @@ imported, with why (`pcb.length_rule_not_carried`), when it is not
 enabled or its `ENABLED` does not read; when its scopes are another form;
 when the board's classes or its differential pairs do not read (the
 pairs' fault named); when its class is not a pair class the board has,
-names a pair the board lacks, or has no net; when its tolerance does not
+names a pair the board lacks, or has no net; when its net class is not
+one the board has, or has no net the board has; when its tolerance does not
 read or is negative; or when fewer than two distinct nets are left (a
 skew needs two): because earlier groups hold the rest, or because its
 class (or, per pair, its pair) has fewer than two distinct nets (a pair
@@ -1042,6 +1048,11 @@ requires parameters the part lacks, one `info` item lists them
   reported instead. A top-middle-bottom pad with a 0 x 0 mid size has no
   inner copper (every inner ring removed); it used to take its top size
   there, said as a size that cannot be stored.
+- **Matched-length rules on a net class are carried (#163).** A
+  matched-length rule whose first scope is a net class was not imported
+  ("not a differential pair class"); it now becomes one skew-only length
+  group of the class's nets. The refusal for any other scope now reads
+  "not a differential pair class or a net class".
 - **Designators and comments are drawn on the board (#160).** A
   component's designator and comment text records were skipped, so
   Signex drew no designator or comment on an imported board. Now each
@@ -2163,8 +2174,9 @@ rule; a free pad names none.
 | `pcb.mask_rule_unread` | dropped | The board-wide solder mask or paste rule has no value that reads or can be stored; the board's value for it is no expansion, and board pads in mode 1 take their saved values (`pcb.rule_cache_used`) (detail `rule`, `expansion`) |
 | `pcb.rules_unread` | dropped | The board's design rules do not read whole: the stream does not read, or ends in a record that does not; the rules not read are not imported, board pads in mode 1 take their saved mask and paste values (`pcb.rule_cache_used`), and the board still converts (detail `error`: the fault's text) |
 | `pcb.rule_kind_not_imported` | dropped | The board has design rules of a kind the importer does not read in full (all but the solder mask, paste, matched-length, polygon connect and board outline clearance kinds; a clearance rule is reported, as only pours keep it); once per kind, compared in any case, a rule with no kind as `(none)` (#107; detail `rule_kind`, `count`) |
-| `pcb.length_rule_not_carried` | dropped | A matched-length rule that does not become a length group: not enabled or `ENABLED` unreadable, scopes of another form than a pair class and `All`, the board's classes or differential pairs unreadable, a class the board does not have, one naming a pair it lacks or one with no net, a tolerance that does not read or is negative, or fewer than two distinct nets left, once earlier groups' nets are taken out or because its class (per pair, its pair) has fewer than two (#107; detail `rule`, `why`; `rule` is `<rule> <pair>` for a pair) |
+| `pcb.length_rule_not_carried` | dropped | A matched-length rule that does not become a length group: not enabled or `ENABLED` unreadable, scopes of another form than a pair class or a net class (#163) and `All`, a net class the board lacks or with no net on the board, the board's classes or differential pairs unreadable, a class the board does not have, one naming a pair it lacks or one with no net, a tolerance that does not read or is negative, or fewer than two distinct nets left, once earlier groups' nets are taken out or because its class (per pair, its pair) has fewer than two (#107; detail `rule`, `why`; `rule` is `<rule> <pair>` for a pair) |
 | `pcb.length_rule_pair_net_missing` | approximated | A differential pair of a matched-length rule's class whose positive or negative net name is blank or names a net the board does not have: that side is in no group (#107; detail `rule`, `pair`, `side`, `why`) |
+| `pcb.length_rule_class_net_missing` | approximated | A matched-length rule over a net class whose class names nets the board does not have: those nets are in no group (#163). Once per rule (detail `rule`, `nets`) |
 | `pcb.length_rule_flags` | approximated | A matched-length rule with `CHECK*` flags set `TRUE` that its groups do not express (all but the two pair flags of a rule that gives one group per pair): the groups check the skew over their nets, and what those flags ask for is not modelled; once per rule (#107; detail `rule`, `flags`) |
 | `pcb.length_rule_net_shared` | approximated | A net of a matched-length rule that an earlier rule's group holds, left out of this group: a net is in one group only (#107; detail `group`, `net`) |
 | `pcb.length_rule_renamed` | info | A matched-length rule whose name an earlier group has: its group takes a number (#107; detail `rule`, `group`) |
