@@ -890,6 +890,8 @@ mod tests {
         let mut doc = drilled(-12.0);
         let p = &mut doc.primitives.pads[0];
         (p.size_top, p.size_bottom) = (Pt::new(60.0, 60.0), Pt::new(20.0, 40.0));
+        // A simple pad has its top size everywhere (#161).
+        p.stack_mode = apcb::PadStackMode::TopMiddleBottom;
         with_slots(&mut doc, &[Layer::BOTTOM_SOLDER]);
         let (board, report) = converted(&doc);
         let held = of(&report, "pcb.pad_mask_shape_no_region");
