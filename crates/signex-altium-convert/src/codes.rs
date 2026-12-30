@@ -228,6 +228,10 @@ pub const CODES: &[(&str, Severity)] = &[
     // Board string faces (#145).
     ("pcb.text_font_families", A),
     ("pcb.text_knockout_box", A),
+    // Designator and comment texts (#160).
+    ("pcb.footprint_text", I),
+    ("pcb.footprint_text_approximated", A),
+    ("pcb.footprint_text_dropped", D),
     ("pcb.plane_not_poured", D),
     // Mechanical layer pairs (#84).
     ("layer.mechanical_pairs_not_carried", I),

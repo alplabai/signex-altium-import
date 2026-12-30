@@ -43,6 +43,7 @@ pub(crate) mod check_rules;
 mod clearance_rules;
 mod copper_arcs;
 mod dimensions;
+mod footprint_texts;
 mod footprints;
 mod geometry;
 mod layers;
@@ -449,20 +450,35 @@ fn convert_board(
     // string keeps its TrueType face instead (#145).
     let mut fonts = text_fonts::FontTally::default();
     let mut faces = text_faces::FaceTally::default();
+    let mut fp_texts = footprint_texts::FootprintTexts::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;
         }
         let slot = owner(t.common.component);
         let keeps_face = slot.is_none() && text_faces::carried(t);
-        if !t.text.is_empty() && !keeps_face {
+        // A hidden designator or comment is not drawn, by Signex or the
+        // source (#160).
+        let fp_field = slot.and(footprint_texts::field_of(t));
+        let drawn = match (slot, fp_field) {
+            (Some(slot), Some(field)) => footprint_texts::shown(&doc.components[slot], field).0,
+            _ => true,
+        };
+        if !t.text.is_empty() && !keeps_face && drawn {
             fonts.add(t);
         }
-        match slot {
-            // The designator and comment strings are the footprint's own
-            // reference and value.
-            Some(_) if t.is_designator || t.is_comment => {}
-            Some(slot) => {
+        match (slot, fp_field) {
+            // The designator and comment become the footprint's Reference
+            // and Value properties (#160).
+            (Some(slot), Some(field)) => fp_texts.place(
+                &mut board.footprints[slot],
+                &doc.components[slot],
+                t,
+                field,
+                &frame,
+                &names,
+            ),
+            (Some(slot), None) => {
                 let fp = &mut board.footprints[slot];
                 let pos = fp_local(fp, frame.world(t.position));
                 let rotation = text_own_turn(fp, comp_rotation(slot), t.rotation);
@@ -479,7 +495,7 @@ fn convert_board(
             }
             // Altium turns counter-clockwise with Y up; on the Y-down board
             // the same visual turn is negative, as for footprints.
-            None if !t.text.is_empty() => board.texts.push(BoardText {
+            (None, _) if !t.text.is_empty() => board.texts.push(BoardText {
                 uuid: Uuid::new_v4(),
                 text: t.text.clone(),
                 position: frame.world(t.position),
@@ -490,11 +506,12 @@ fn convert_board(
                 face: faces.face(t),
                 drawn_glyphs: None,
             }),
-            None => {}
+            (None, _) => {}
         }
     }
     fonts.report(report);
     faces.report(report);
+    fp_texts.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);
     // plane voids, once every cutout is known (#3).
