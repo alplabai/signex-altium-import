@@ -15,10 +15,11 @@ use super::rule_text::{self, flag, ident, rules_of};
 use crate::units::mm;
 
 /// Every name of the kinds read here, for the kinds not imported.
-pub(crate) const READ_KINDS: [&str; 6] = [
+pub(crate) const READ_KINDS: [&str; 7] = [
     "HoleToHoleClearance",
     "MinimumSolderMaskSliver",
     "SilkToSilkClearance",
+    "SilkToSolderMaskClearance",
     "ComponentClearance",
     "Height",
     "MaxMinHeight",
@@ -33,15 +34,17 @@ enum Kind {
     HoleSpacing,
     Sliver,
     SilkSpacing,
+    SilkMask,
     Courtyard,
     Height,
 }
 
 impl Kind {
-    const ALL: [Kind; 5] = [
+    const ALL: [Kind; 6] = [
         Kind::HoleSpacing,
         Kind::Sliver,
         Kind::SilkSpacing,
+        Kind::SilkMask,
         Kind::Courtyard,
         Kind::Height,
     ];
@@ -51,6 +54,7 @@ impl Kind {
             Kind::HoleSpacing => &["HoleToHoleClearance"],
             Kind::Sliver => &["MinimumSolderMaskSliver"],
             Kind::SilkSpacing => &["SilkToSilkClearance"],
+            Kind::SilkMask => &["SilkToSolderMaskClearance"],
             Kind::Courtyard => &["ComponentClearance"],
             Kind::Height => &["Height", "MaxMinHeight"],
         }
@@ -65,6 +69,7 @@ impl Kind {
             Kind::HoleSpacing => "hole to hole",
             Kind::Sliver => "solder mask sliver",
             Kind::SilkSpacing => "silk to silk",
+            Kind::SilkMask => "silk to solder mask",
             Kind::Courtyard => "component clearance",
             Kind::Height => "height",
         }
@@ -76,6 +81,7 @@ impl Kind {
             Kind::HoleSpacing => ("hole", "spacing", ">="),
             Kind::Sliver => ("mask", "sliver", ">="),
             Kind::SilkSpacing => ("silk", "spacing", ">="),
+            Kind::SilkMask => ("silk", "pad_clearance", ">="),
             Kind::Courtyard => ("courtyard", "spacing", ">="),
             Kind::Height => ("component", "height", "<="),
         }
@@ -88,6 +94,7 @@ impl Kind {
             Kind::HoleSpacing | Kind::Courtyard => "GAP",
             Kind::Sliver => "MINSOLDERMASKWIDTH",
             Kind::SilkSpacing => "SILKTOSILKCLEARANCE",
+            Kind::SilkMask => "MINSILKSCREENTOMASKGAP",
             Kind::Height => "MAXHEIGHT",
         }
     }
@@ -183,9 +190,9 @@ impl Plan {
             }
             return None;
         };
-        if mils <= 0.0 && kind == Kind::SilkSpacing {
-            // Signex's silk to silk limit at 0 still finds silk that
-            // overlaps; with no line it checks no silk at all.
+        if mils <= 0.0 && matches!(kind, Kind::SilkSpacing | Kind::SilkMask) {
+            // Signex's silk to silk and silk to pad limits at 0 still find
+            // silk that overlaps; with no line they check no silk at all.
             return Some(0.0);
         }
         if mils <= 0.0 {
@@ -219,6 +226,16 @@ impl Plan {
                 ),
                 json!({ "rule": rname }),
             ),
+            Kind::SilkMask => {
+                let exposed = rule.params.get("CLEARANCETOEXPOSEDCOPPER").is_some();
+                self.note(
+                    "pcb.silk_mask_as_pad",
+                    format!(
+                        "silk to solder mask rule {rname} is checked in Signex from silk to pad copper, not to the mask opening"
+                    ),
+                    json!({ "rule": rname, "exposed_copper_unheld": exposed }),
+                );
+            }
             Kind::Height => {
                 self.note(
                     "pcb.height_rule_bodies",

@@ -82,6 +82,33 @@ pub(super) fn uncertain(
     )
 }
 
+/// What is said of a `word` rule written disabled that has nowhere to go:
+/// Signex has no place for a disabled rule of its kind.
+pub(super) fn disabled(
+    word: &str,
+    rule_kind: &str,
+    rule: &Rule,
+) -> (&'static str, String, serde_json::Value) {
+    let rname = super::pour_rules::name(rule);
+    (
+        "pcb.rule_disabled",
+        format!(
+            "disabled {word} rule {rname} is not carried: Signex has no place for a disabled rule of this kind"
+        ),
+        serde_json::json!({ "rule": rname, "rule_kind": rule_kind }),
+    )
+}
+
+/// Say a rule plan's notes.
+pub(super) fn report_notes(
+    notes: Vec<(&'static str, String, serde_json::Value)>,
+    report: &mut crate::report::Report,
+) {
+    for (code, message, detail) in notes {
+        report.warn_detail(code, message, detail);
+    }
+}
+
 /// A boolean field as the rules read it: `TRUE`, `T`, `1` or `YES`, and
 /// `FALSE`, `F`, `0` or `NO`, any case; `None` when missing or another
 /// text.

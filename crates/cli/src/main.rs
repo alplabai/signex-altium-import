@@ -557,23 +557,31 @@ fn convert_project(
         net_classes: boards.first().map_or_else(Vec::new, |(_, doc)| {
             signex_altium_convert::pcb::project_net_classes(doc, report)
         }),
-        rules: boards
-            .first()
-            .and_then(|(_, doc)| signex_altium_convert::pcb::project_rule_text(doc, report))
-            .map(|dsl| ProjectRules {
+        // The checks the board's rules turn off (#157) go with them.
+        rules: boards.first().and_then(|(_, doc)| {
+            let dsl = signex_altium_convert::pcb::project_rule_text(doc, report);
+            let severity = signex_altium_convert::pcb::project_drc_severity(doc);
+            (dsl.is_some() || !severity.is_empty()).then(|| ProjectRules {
                 drc: DrcRuleSet {
-                    dsl: Some(dsl),
+                    dsl,
+                    severity,
                     ..Default::default()
                 },
                 ..Default::default()
-            }),
+            })
+        }),
         annotation: None,
         parameters: Default::default(),
         schematic_defaults: Default::default(),
         project_defaults: Default::default(),
         agent_journal: Default::default(),
+        // The board's pair routing rules as pair classes (#157), which the
+        // schematic's pair directives name.
         schematic_design: SchematicDesignSettings {
             harness_definitions,
+            diff_pair_classes: boards.first().map_or_else(Vec::new, |(_, doc)| {
+                signex_altium_convert::pcb::project_diff_pair_classes(doc)
+            }),
             ..Default::default()
         },
         fab_outputs: None,

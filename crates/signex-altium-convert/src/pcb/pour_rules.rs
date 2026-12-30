@@ -30,7 +30,7 @@ const COPPER_KINDS: [&str; 8] = [
 ];
 
 /// The relief spokes and their angle Signex draws round a pad.
-const SIGNEX_SPOKES: &str = "4";
+pub(super) const SIGNEX_SPOKES: &str = "4";
 const SIGNEX_SPOKE_ANGLE: &str = "90 Angle";
 
 /// The name the board outline clearance rule gets in the project's rules.

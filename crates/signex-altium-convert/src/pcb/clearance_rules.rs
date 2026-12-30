@@ -50,7 +50,7 @@ pub(super) fn same_mm(a: f64, b: f64) -> bool {
 }
 
 /// The class name of `InNetClass('<name>')`, when the text is exactly that.
-fn in_net_class(text: &str) -> Option<&str> {
+pub(super) fn in_net_class(text: &str) -> Option<&str> {
     let inner = text.strip_prefix("InNetClass(")?.strip_suffix(')')?.trim();
     inner.strip_prefix('\'')?.strip_suffix('\'')
 }
@@ -676,6 +676,7 @@ pub fn project_net_classes(doc: &PcbDoc, report: &mut Report) -> Vec<NetClass> {
 /// size rules.
 pub fn report_clearance_rules_without_project(doc: &PcbDoc, report: &mut Report) {
     super::routing_rules::report_without_project(doc, report);
+    super::check_rules::report_without_project(doc, report);
     let lines = plan(doc).lines.len();
     let classes = board_net_classes(doc).len();
     if lines == 0 && classes == 0 {
