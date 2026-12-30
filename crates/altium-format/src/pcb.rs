@@ -15,6 +15,7 @@ use crate::sch::Pt;
 
 mod layer_ids;
 mod mech_pairs;
+mod pad_table;
 mod records;
 mod stack;
 mod stack_extra;
@@ -26,6 +27,8 @@ pub use stack_extra::{
 pub use stack::{BoardStack, Dielectric, StackFamily, StackRow, StackRowKind, read_stack};
 
 pub use mech_pairs::{MechPairs, mechanical_pairs};
+
+pub use pad_table::{PAD_TABLE_AT, PAD_TABLE_ROW_LEN, PadLayerTable, PadTableRow};
 
 pub use layer_ids::{
     LayerKind, MECH_PLACEHOLDER, MECH_SAVED_BASE, MID_PLACEHOLDER, MechRow, PLANE_PLACEHOLDER,
@@ -298,6 +301,10 @@ pub struct Pad {
     /// How the pad's copper sizes go by layer (#161): the main block's
     /// byte at [`PAD_STACK_MODE_AT`]; simple when the block ends before it.
     pub stack_mode: PadStackMode,
+    /// The per-layer row table at the tail of the per-layer block (#162,
+    /// from [`PAD_TABLE_AT`]), read whether or not the block's geometry
+    /// reads whole; `None` where the block ends before it.
+    pub layer_table: Option<PadLayerTable>,
 }
 
 /// The main block's offset of a pad's stack mode byte (#161).

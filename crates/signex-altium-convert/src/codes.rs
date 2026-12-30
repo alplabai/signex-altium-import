@@ -243,6 +243,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pad_octagon_layer_shape", A),
     ("pcb.pad_layer_size_dropped", D),
     ("pcb.pad_layer_sizes_unproven", A),
+    ("pcb.pad_layer_table_unmatched", A),
     ("pcb.pad_no_inner_copper", I),
     ("pcb.pad_shape_arc", D),
     ("footprint.pad_shape_arc", D),

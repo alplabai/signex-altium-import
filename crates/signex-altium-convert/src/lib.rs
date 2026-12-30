@@ -39,6 +39,7 @@ mod overline;
 mod pad_arc;
 pub mod pad_joins;
 mod pad_layer_sizes;
+mod pad_layer_table;
 mod pad_lines;
 mod pad_openings;
 pub mod part_links;
