@@ -81,7 +81,7 @@ fn names_net(s1: &str, net: &str, names: &Names) -> Option<bool> {
     }
     let class = in_net_class(s1)?;
     let net = net.to_ascii_lowercase();
-    Some(names.members(class).iter().any(|m| *m == net))
+    Some(names.members(class).contains(&net))
 }
 
 /// Whether `rule` covers a plane on `net`: its first scope `All`, the
@@ -109,7 +109,6 @@ impl<'a> PlaneRules<'a> {
         };
         let connect = ranked(&CONNECT, "plane connect", CONNECT[0]);
         let clearance = ranked(&CLEARANCE, "plane clearance", CLEARANCE[0]);
-        let mut notes = notes;
         for (kinds, word) in [(&CONNECT, "plane connect"), (&CLEARANCE, "plane clearance")] {
             for rule in rule_text::rules_of(&doc.rules.rules, kinds, false) {
                 notes.push(rule_text::disabled(word, kinds[0], rule));
