@@ -116,6 +116,42 @@ fn each_board_wide_kind_becomes_its_line() {
     compiles(&plan.lines.join("\n"));
 }
 
+/// A silk to solder mask rule becomes Signex's silk to pad clearance, said
+/// as measured to pad copper; the exposed copper gap is not carried. With
+/// silk to silk it is a second limit on silk, and both compile.
+#[test]
+fn a_silk_to_mask_rule_becomes_the_silk_pad_clearance() {
+    let plan = plan(&board_with(&[
+        rule(
+            "SilkToSolderMaskClearance",
+            "Mask",
+            1,
+            "All",
+            "All",
+            "|MINSILKSCREENTOMASKGAP=4mil|CLEARANCETOEXPOSEDCOPPER=2mil",
+        ),
+        rule(
+            "SilkToSilkClearance",
+            "Silk",
+            1,
+            "All",
+            "All",
+            "|SILKTOSILKCLEARANCE=5mil",
+        ),
+    ]));
+    assert_eq!(
+        plan.lines,
+        [
+            "rule silk_silk on silk require spacing >= 0.127mm then error",
+            "rule silk_mask on silk require pad_clearance >= 0.1016mm then error",
+        ]
+    );
+    let said = note(&plan, "pcb.silk_mask_as_pad");
+    assert_eq!(said["rule"], "Mask");
+    assert_eq!(said["exposed_copper_unheld"], true);
+    compiles(&plan.lines.join("\n"));
+}
+
 /// A silk to silk gap of 0 is still written: Signex's limit at 0 still
 /// finds silk that overlaps, and with no line it would check no silk.
 #[test]

@@ -676,6 +676,7 @@ pub fn project_net_classes(doc: &PcbDoc, report: &mut Report) -> Vec<NetClass> {
 /// size rules.
 pub fn report_clearance_rules_without_project(doc: &PcbDoc, report: &mut Report) {
     super::routing_rules::report_without_project(doc, report);
+    super::check_rules::report_without_project(doc, report);
     let lines = plan(doc).lines.len();
     let classes = board_net_classes(doc).len();
     if lines == 0 && classes == 0 {

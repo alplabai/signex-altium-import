@@ -82,6 +82,16 @@ pub(super) fn uncertain(
     )
 }
 
+/// Say a rule plan's notes.
+pub(super) fn report_notes(
+    notes: Vec<(&'static str, String, serde_json::Value)>,
+    report: &mut crate::report::Report,
+) {
+    for (code, message, detail) in notes {
+        report.warn_detail(code, message, detail);
+    }
+}
+
 /// A boolean field as the rules read it: `TRUE`, `T`, `1` or `YES`, and
 /// `FALSE`, `F`, `0` or `NO`, any case; `None` when missing or another
 /// text.

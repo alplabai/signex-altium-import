@@ -301,7 +301,7 @@ struct RuleNets {
 
 /// The class name of an `InDifferentialPairClass('<name>')` scope, the
 /// function name in any case; `None` for any other scope.
-fn pair_class_scope(scope: &str) -> Option<&str> {
+pub(crate) fn pair_class_scope(scope: &str) -> Option<&str> {
     let scope = scope.trim();
     let open = scope.find('(')?;
     let (head, rest) = scope.split_at(open);
@@ -358,7 +358,10 @@ fn report_other_kinds(rules: &[Rule], report: &mut Report) {
         let mut read = READ_KINDS
             .iter()
             .chain(&crate::pcb::routing_rules::READ_KINDS)
-            .chain(&crate::pcb::spacing_rules::READ_KINDS);
+            .chain(&crate::pcb::spacing_rules::READ_KINDS)
+            .chain(&crate::pcb::check_rules::READ_KINDS)
+            .chain(&crate::pcb::pair_rules::READ_KINDS)
+            .chain(&crate::pcb::plane_rules::READ_KINDS);
         if read.any(|k| rule.is_kind(k)) {
             continue;
         }

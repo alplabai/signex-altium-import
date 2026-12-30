@@ -831,6 +831,28 @@ rule (`Height`, also `MaxMinHeight`) holds `MINHEIGHT`, `PREFHEIGHT` and
 `MAXHEIGHT`. No default is known for these fields, except the hole to
 hole gap.
 
+A silk to solder mask rule (`SilkToSolderMaskClearance`) holds
+`MINSILKSCREENTOMASKGAP` and `CLEARANCETOEXPOSEDCOPPER`, no known
+default. A short circuit rule (`ShortCircuit`) holds `ALLOWED`: copper
+of different nets on one layer within 1 nm is a short unless the
+winning rule allows it. An unrouted net rule (`UnRoutedNet`, also
+`BrokenNet`) has no fields of its own. A differential pair routing rule
+(`DiffPairsRouting`) holds `MINLIMIT`, `MAXLIMIT` (likely gap limits),
+`MOSTFREQGAP` (the preferred gap), `MAXUNCOUPLEDLENGTH`, the impedance
+profile fields, and per layer `<LAYER>_MINWIDTH`, `_PREFWIDTH`,
+`_MAXWIDTH`, `_MINGAP`, `_PREFGAP`, `_MAXGAP`; no known defaults. A
+plane connect rule (`PlaneConnect`, also `PowerPlaneConnectStyle`) holds
+`PLANECONNECTSTYLE` (relief), `RELIEFAIRGAP` (10 mil),
+`RELIEFCONDUCTORWIDTH` (10 mil), `RELIEFENTRIES` (4) and
+`RELIEFEXPANSION` (20 mil); unprefixed keys are the rule's own, and
+`PAD.` / `VIA.` copies override them for pads and vias, taking missing
+fields from the rule's own. Styles: `Direct` / `DirectConnect` /
+`(e)DirectConnectToPlane` direct, `Relief` / `ReliefConnect` /
+`(e)ReliefConnectToPlane` relief, `NoConnect` / `eNoConnect` none, any
+case. A plane clearance rule (`PlaneClearance`, also
+`PowerPlaneClearance`) holds `CLEARANCE` (20 mil), the clearance round a
+hole of another net on a plane.
+
 - **Open:** the width, routing via and hole size fields are from a
   reader's notes, not yet proven from a sample with such a rule and its
   own check results.
@@ -838,6 +860,10 @@ hole gap.
   known not to be checked. A width or via limit of 0, and a sliver, silk
   to silk, component clearance or largest height of 0, are read the same
   way (no limit) by the importer; that is not proven.
+- **Open:** the check, pair and plane fields are from a reader's notes;
+  which layer a pair rule's width applies on when its per-layer widths
+  differ, and what a plane rule's scopes cover beyond the plane's net,
+  are the importer's reading, not proven.
 - **Open:** the spacing and height fields are from a reader's notes, and
   that a height rule's `OnTop` / `OnBottom` scope means the parts on that
   side is the importer's reading, not proven.

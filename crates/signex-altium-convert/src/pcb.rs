@@ -39,6 +39,7 @@ use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
 
+pub(crate) mod check_rules;
 mod clearance_rules;
 mod copper_arcs;
 mod dimensions;
@@ -47,6 +48,8 @@ mod geometry;
 mod layers;
 mod mech_pairs;
 mod opening_pads;
+pub(crate) mod pair_rules;
+pub(crate) mod plane_rules;
 mod planes;
 pub(crate) mod pour_rules;
 mod region_openings;
@@ -60,6 +63,7 @@ mod text_fonts;
 mod vias;
 mod zones;
 
+pub use check_rules::project_drc_severity;
 pub use clearance_rules::{
     clearance_rule_lines, project_net_classes, project_rule_text,
     report_clearance_rules_without_project,
@@ -72,6 +76,7 @@ pub(crate) use footprints::{fp_graphic_defaults, fp_local};
 pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
 pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pairs};
+pub use pair_rules::project_diff_pair_classes;
 use planes::{cut_planes, plane_pours};
 use pour_rules::PourRules;
 pub use pour_rules::{
@@ -203,9 +208,10 @@ fn convert_board(
     clearance_rules::apply(doc, &mut board, report);
     // Width, via and hole size rules: the setup, and the rule text.
     routing_rules::apply(doc, &mut board, report);
-    for (code, message, detail) in spacing_rules::plan(doc).notes {
-        report.warn_detail(code, message, detail);
-    }
+    // Spacing, height, check and pair rules: the project's (#155, #157).
+    rule_text::report_notes(spacing_rules::plan(doc).notes, report);
+    rule_text::report_notes(check_rules::plan(doc).notes, report);
+    rule_text::report_notes(pair_rules::plan(doc).notes, report);
     report_modes(doc, report);
     // From here the pads carry the rule cache where narrower rules apply
     // or the rules do not read.
