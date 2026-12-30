@@ -1,14 +1,16 @@
 //! A board's matched-length rules as Signex skew-only length-matching
 //! groups (#107): per enabled rule, one group of the nets of the
 //! differential pairs in the rule's pair class, or one group per pair when
-//! the rule matches the nets within each pair only, with the rule's
-//! tolerance as the group's skew (signex #4365, `LengthGroup::skew_mm`).
+//! the rule matches the nets within each pair only, or one group of a net
+//! class's nets (#163), with the rule's tolerance as the group's skew
+//! (signex #4365, `LengthGroup::skew_mm`).
 //! Every other rule kind the importer does not read is reported once per
 //! kind. Rules: `docs/CONVERSION.md`, "Matched-length rules".
 
 use std::collections::{BTreeMap, HashSet};
 
 use altium_format::pcb::PcbDoc;
+use altium_format::pcb_classes::NET_CLASS;
 use altium_format::pcb_diff_pairs::DIFF_PAIR_CLASS;
 use altium_format::pcb_rules::{
     MATCHED_LENGTHS, PASTE_MASK_EXPANSION, Rule, SOLDER_MASK_EXPANSION,
@@ -65,13 +67,29 @@ pub(crate) fn length_groups(doc: &PcbDoc, report: &mut Report) -> Vec<LengthGrou
                 continue;
             }
         }
-        let RuleNets { pairs, blank } = match rule_nets(doc, rule) {
+        let RuleNets {
+            pairs,
+            blank,
+            net_class,
+            missing,
+        } = match rule_nets(doc, rule) {
             Ok(found) => found,
             Err(why) => {
                 not_carried(report, &base, &why);
                 continue;
             }
         };
+        // A net class member the board lacks is in no group (#163).
+        if !missing.is_empty() {
+            report.warn_detail(
+                "pcb.length_rule_class_net_missing",
+                format!(
+                    "matched-length rule {base}: its net class names nets the board does not have, so the group lacks them: {}",
+                    missing.join(", ")
+                ),
+                serde_json::json!({ "rule": base, "nets": missing }),
+            );
+        }
         // A pair side whose net is blank or not on the board is in no group.
         for (pair, side, why) in blank {
             report.warn_detail(
@@ -91,7 +109,8 @@ pub(crate) fn length_groups(doc: &PcbDoc, report: &mut Report) -> Vec<LengthGrou
                 continue;
             }
         };
-        let each_pair = per_pair(rule);
+        // A net class has no pairs: its rule is always one group.
+        let each_pair = !net_class && per_pair(rule);
         // One group per pair, named `<rule> <pair>`, or one of every net.
         let units: Vec<(String, Vec<String>)> = if each_pair {
             (pairs.into_iter())
@@ -219,15 +238,18 @@ fn group_name(base: &str, groups: &[LengthGroup], report: &mut Report) -> String
 }
 
 /// The pairs in the class `rule`'s first scope names, in the class's order,
-/// each with its nets, positive then negative; why when the rule's scope is not
-/// one the importer reads or its pairs are not known.
+/// each with its nets, positive then negative, or for a net class (#163)
+/// one unit of the class's nets; why when the rule's scope is not one the
+/// importer reads or its pairs are not known.
 fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
     let scope1 = rule.params.str("SCOPE1EXPRESSION");
-    let Some(class_name) = pair_class_scope(scope1) else {
+    let pair_class = pair_class_scope(scope1);
+    let net_class = net_class_scope(scope1);
+    if pair_class.is_none() && net_class.is_none() {
         return Err(format!(
-            "its scope {scope1:?} is not a differential pair class"
+            "its scope {scope1:?} is not a differential pair class or a net class"
         ));
-    };
+    }
     let scope2 = rule.params.str("SCOPE2EXPRESSION");
     if !scope2.trim().eq_ignore_ascii_case("All") {
         return Err(format!("its second scope {scope2:?} is not All"));
@@ -235,6 +257,9 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
     if doc.classes.unread {
         return Err("the board's classes do not read".into());
     }
+    let Some(class_name) = pair_class else {
+        return class_nets(doc, net_class.unwrap_or_default());
+    };
     if doc.diff_pairs.unread {
         let error = doc.diff_pairs.error.as_deref().unwrap_or("not known");
         return Err(format!(
@@ -288,24 +313,81 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
     if pairs.iter().all(|(_, nets)| nets.is_empty()) {
         return Err(format!("its class {class_name} has no net"));
     }
-    Ok(RuleNets { pairs, blank })
+    Ok(RuleNets {
+        pairs,
+        blank,
+        net_class: false,
+        missing: Vec::new(),
+    })
+}
+
+/// The nets of the net class named `class_name` (#163), in the class's
+/// order, as one unit named after the class; every board net for the
+/// built-in all-nets class. A member the board does not have is left out
+/// and listed in `missing`.
+fn class_nets(doc: &PcbDoc, class_name: &str) -> Result<RuleNets, String> {
+    // Class names compare in any ASCII case, as the other class scopes do.
+    let class = (doc.classes.classes.iter())
+        .find(|c| c.kind == NET_CLASS && c.name.eq_ignore_ascii_case(class_name))
+        .ok_or_else(|| format!("the board has no net class {class_name}"))?;
+    let names: Vec<&String> = if class.superclass {
+        doc.nets.iter().collect()
+    } else {
+        class.members.iter().collect()
+    };
+    let mut nets = Vec::new();
+    let mut missing = Vec::new();
+    for net in names.into_iter().filter(|n| !n.trim().is_empty()) {
+        if doc.nets.iter().any(|n| n == net) {
+            // Named as the board writes its nets, overlines in Signex's form.
+            nets.push(crate::overline::name(net));
+        } else {
+            missing.push(net.clone());
+        }
+    }
+    if nets.is_empty() {
+        return Err(format!("its class {class_name} has no net"));
+    }
+    Ok(RuleNets {
+        pairs: vec![(class.name.clone(), nets)],
+        blank: Vec::new(),
+        net_class: true,
+        missing,
+    })
 }
 
 /// The pairs a rule's pair class gives, each with its nets, and each
 /// (pair, side, why) whose net is blank or not on the board, which no
-/// group can hold. Nets are named as the board writes them.
+/// group can hold; for a net class (#163) one unit of its nets and the
+/// members the board lacks. Nets are named as the board writes them.
 struct RuleNets {
     pairs: Vec<(String, Vec<String>)>,
     blank: Vec<(String, &'static str, String)>,
+    /// The rule names a net class, not a pair class.
+    net_class: bool,
+    /// Net class members the board does not have.
+    missing: Vec<String>,
 }
 
 /// The class name of an `InDifferentialPairClass('<name>')` scope, the
 /// function name in any case; `None` for any other scope.
 pub(crate) fn pair_class_scope(scope: &str) -> Option<&str> {
+    named_scope(scope, "InDifferentialPairClass")
+}
+
+/// The class name of an `InNetClass('<name>')` scope (#163), the function
+/// name in any case; `None` for any other scope.
+fn net_class_scope(scope: &str) -> Option<&str> {
+    named_scope(scope, "InNetClass")
+}
+
+/// The one quoted name of a `<function>('<name>')` scope, the function
+/// name in any case; `None` for any other scope.
+fn named_scope<'a>(scope: &'a str, function: &str) -> Option<&'a str> {
     let scope = scope.trim();
     let open = scope.find('(')?;
     let (head, rest) = scope.split_at(open);
-    if !head.trim().eq_ignore_ascii_case("InDifferentialPairClass") {
+    if !head.trim().eq_ignore_ascii_case(function) {
         return None;
     }
     let inner = rest.strip_prefix('(')?.strip_suffix(')')?.trim();

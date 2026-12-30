@@ -287,6 +287,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.length_rule_flags", A),
     ("pcb.length_rule_net_shared", A),
     ("pcb.length_rule_pair_net_missing", A),
+    ("pcb.length_rule_class_net_missing", A),
     ("pcb.length_rule_renamed", I),
     ("pcb.region_pad_shape", A),
     ("pcb.region_pad_not_shaped", D),
