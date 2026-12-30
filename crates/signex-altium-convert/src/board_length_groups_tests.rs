@@ -397,6 +397,22 @@ fn a_net_class_rule_becomes_a_group_of_the_class_nets() {
     assert_eq!(missing[0].detail["nets"], serde_json::json!(["GHOST_NET"]));
 }
 
+/// #163 review: class members match board nets in any ASCII case, as the
+/// class scopes do, and the group keeps the board's spelling.
+#[test]
+fn net_class_members_match_board_nets_in_any_case() {
+    let mut doc = board_with(vec![class_matched("CASE", "LOWER", "")]);
+    doc.classes
+        .classes
+        .push(net_class("LOWER", &["cp_d_p", "Cp_D_n"]));
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    let groups = board.options.length_groups;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].members, ["CP_D_P", "CP_D_N"]);
+    assert!(with_code(&report, "pcb.length_rule_class_net_missing").is_empty());
+}
+
 /// #163: the built-in all-nets class takes every board net; the pair
 /// flags do not split a net class rule into pairs (it has none), and a
 /// TRUE one is said as not modelled.

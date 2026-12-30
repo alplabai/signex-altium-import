@@ -243,13 +243,15 @@ fn group_name(base: &str, groups: &[LengthGroup], report: &mut Report) -> String
 /// importer reads or its pairs are not known.
 fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
     let scope1 = rule.params.str("SCOPE1EXPRESSION");
-    let pair_class = pair_class_scope(scope1);
-    let net_class = net_class_scope(scope1);
-    if pair_class.is_none() && net_class.is_none() {
-        return Err(format!(
-            "its scope {scope1:?} is not a differential pair class or a net class"
-        ));
-    }
+    let class = match (pair_class_scope(scope1), net_class_scope(scope1)) {
+        (Some(pair), _) => ClassScope::Pair(pair),
+        (None, Some(net)) => ClassScope::Net(net),
+        (None, None) => {
+            return Err(format!(
+                "its scope {scope1:?} is not a differential pair class or a net class"
+            ));
+        }
+    };
     let scope2 = rule.params.str("SCOPE2EXPRESSION");
     if !scope2.trim().eq_ignore_ascii_case("All") {
         return Err(format!("its second scope {scope2:?} is not All"));
@@ -257,8 +259,9 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
     if doc.classes.unread {
         return Err("the board's classes do not read".into());
     }
-    let Some(class_name) = pair_class else {
-        return class_nets(doc, net_class.unwrap_or_default());
+    let class_name = match class {
+        ClassScope::Pair(name) => name,
+        ClassScope::Net(name) => return class_nets(doc, name),
     };
     if doc.diff_pairs.unread {
         let error = doc.diff_pairs.error.as_deref().unwrap_or("not known");
@@ -321,6 +324,13 @@ fn rule_nets(doc: &PcbDoc, rule: &Rule) -> Result<RuleNets, String> {
     })
 }
 
+/// The class a matched-length rule's first scope names, by its kind.
+enum ClassScope<'a> {
+    Pair(&'a str),
+    /// A net class (#163).
+    Net(&'a str),
+}
+
 /// The nets of the net class named `class_name` (#163), in the class's
 /// order, as one unit named after the class; every board net for the
 /// built-in all-nets class. A member the board does not have is left out
@@ -338,9 +348,11 @@ fn class_nets(doc: &PcbDoc, class_name: &str) -> Result<RuleNets, String> {
     let mut nets = Vec::new();
     let mut missing = Vec::new();
     for net in names.into_iter().filter(|n| !n.trim().is_empty()) {
-        if doc.nets.iter().any(|n| n == net) {
+        // Members match board nets in any ASCII case, as the class scopes
+        // do (#155); the board's spelling is kept.
+        if let Some(board_net) = doc.nets.iter().find(|n| n.eq_ignore_ascii_case(net)) {
             // Named as the board writes its nets, overlines in Signex's form.
-            nets.push(crate::overline::name(net));
+            nets.push(crate::overline::name(board_net));
         } else {
             missing.push(net.clone());
         }
