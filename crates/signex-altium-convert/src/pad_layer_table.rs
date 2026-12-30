@@ -22,6 +22,9 @@ const BOTTOM_SAVED: u32 = 0x0100_FFFF;
 /// The shape code of a rounded rectangle, in a row or a slot.
 const ROUNDED: u8 = 9;
 
+/// The shape code of a round face.
+const ROUND: u8 = 1;
+
 /// The main shape code that is a rounded rectangle when it has a corner.
 const ROUNDED_BY_CORNER: u8 = 4;
 
@@ -35,13 +38,17 @@ const BOTTOM_INDEX: usize = 31;
 /// rounded rectangle) corner differs from the main block or slot for that
 /// layer is reported once per layer. A table that does not read is
 /// reported once. The slots stay the source of the copper; a pad with no
-/// table, no slots (`pcb.pad_layer_size_dropped`'s), or no row for a layer
-/// says nothing here.
+/// table, no slots (`pcb.pad_layer_size_dropped`'s), a geometry block that
+/// does not read whole (`pcb.pad_layer_block_unread`'s), or no row for a
+/// layer says nothing here.
 pub(crate) fn report_layer_table(
     pad: &apcb::Pad,
     stack: &[(&str, apcb::Layer)],
     report: &mut Report,
 ) {
+    if pad.size_and_shape_unread {
+        return;
+    }
     let (Some(table), Some(slots)) = (&pad.layer_table, &pad.layers) else {
         return;
     };
@@ -72,10 +79,11 @@ struct Stored {
     corner: u8,
 }
 
-/// What the main block and slots store for copper layer `layer`: Top and
-/// Bottom from the main block, Mid 1 the main mid, Mid n (2 to 30) slot
-/// n - 2. `None` for a plane or a mid layer past Mid 30: no slot holds
-/// those.
+/// What the conversion takes from the main block and slots for copper
+/// layer `layer`: Top and Bottom from the main block, Mid 1 the main mid,
+/// Mid n (2 to 30) slot n - 2, or the main mid where that slot is 0 x 0
+/// (#161, reported as `zero_slot`). `None` for a plane or a mid layer past
+/// Mid 30: no slot holds those.
 fn stored(pad: &apcb::Pad, slots: &apcb::PadLayers, layer: apcb::Layer) -> Option<Stored> {
     let (id, label, index, size, code) = if layer == apcb::Layer::TOP {
         (
@@ -99,7 +107,12 @@ fn stored(pad: &apcb::Pad, slots: &apcb::PadLayers, layer: apcb::Layer) -> Optio
             (pad.size_mid, pad.shape_codes[1])
         } else {
             let k = usize::from(n) - 2;
-            (*slots.mid_sizes.get(k)?, *slots.mid_shapes.get(k)?)
+            let slot = *slots.mid_sizes.get(k)?;
+            if slot.x == 0.0 && slot.y == 0.0 {
+                (pad.size_mid, pad.shape_codes[1])
+            } else {
+                (slot, *slots.mid_shapes.get(k)?)
+            }
         };
         let id = SIGNAL_SAVED_BASE + u32::from(n) + 1;
         (id, format!("Mid {n}"), usize::from(n), size, code)
@@ -111,18 +124,29 @@ fn stored(pad: &apcb::Pad, slots: &apcb::PadLayers, layer: apcb::Layer) -> Optio
         id,
         label,
         size,
-        shape: if rounded { ROUNDED } else { code },
+        shape: shape_key(code, rounded),
         rounded,
         corner,
     })
 }
 
+/// Shape code `code` as compared: 9 for a rounded rectangle, code 4 that
+/// is not one round (1), as the face rule reads it.
+fn shape_key(code: u8, rounded: bool) -> u8 {
+    match code {
+        _ if rounded => ROUNDED,
+        ROUNDED_BY_CORNER => ROUND,
+        other => other,
+    }
+}
+
 /// Report `row` when its size, shape or, on a rounded rectangle both
 /// stores agree on, corner differs from `stored`.
 fn compare(pad: &apcb::Pad, stored: &Stored, row: &PadTableRow, report: &mut Report) {
-    let row_rounded =
-        row.shape == ROUNDED || (row.shape == ROUNDED_BY_CORNER && row.corner_pct > 0);
-    let row_shape = if row_rounded { ROUNDED } else { row.shape };
+    // A row is a rounded rectangle by its code alone: round pads' rows
+    // hold a corner (50) too.
+    let row_rounded = row.shape == ROUNDED;
+    let row_shape = shape_key(row.shape, row_rounded);
     let mut differs = Vec::new();
     if row.size != stored.size {
         differs.push("size");

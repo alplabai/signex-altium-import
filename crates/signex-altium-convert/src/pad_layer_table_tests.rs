@@ -250,3 +250,49 @@ fn only_a_full_stack_pads_table_is_compared() {
     row_mut(&mut doc, TOP).size = Pt::new(50.0, 50.0);
     assert!(unmatched(&doc).0.is_empty());
 }
+
+/// Review: code 4 with no corner is round on the stored side, and a row
+/// is a rounded rectangle by its code alone, so a round pad stored as
+/// code 4 (corner 0) against round rows, or a code 4 row holding the
+/// round rows' corner of 50, says nothing.
+#[test]
+fn code_4_reads_as_the_face_rule_on_both_sides() {
+    let mut doc = full_stack_board(2);
+    doc.primitives.pads[0].shape_codes = [4, 4, 4];
+    doc.primitives.pads[0].layers.as_mut().unwrap().mid_shapes = vec![4; 29];
+    assert!(unmatched(&doc).0.is_empty());
+
+    let mut doc = full_stack_board(2);
+    let r = row_mut(&mut doc, TOP);
+    (r.shape, r.corner_pct) = (4, 50);
+    assert!(unmatched(&doc).0.is_empty());
+}
+
+/// Review: a zero slot on a present mid layer takes the mid size (#161),
+/// so its row is compared with the mid size, not with 0 x 0.
+#[test]
+fn a_zero_slot_is_compared_with_the_mid_size_it_takes() {
+    let mut doc = full_stack_board(2);
+    doc.primitives.pads[0].layers.as_mut().unwrap().mid_sizes[0] = Pt::new(0.0, 0.0);
+    row_mut(&mut doc, mid(2)).size = Pt::new(30.0, 30.0);
+    assert!(unmatched(&doc).0.is_empty());
+
+    row_mut(&mut doc, mid(2)).size = Pt::new(0.0, 0.0);
+    let (items, _) = unmatched(&doc);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["layer"], "Mid 2");
+    assert_eq!(
+        items[0]["sizes"]["size_mm"],
+        serde_json::json!([0.762, 0.762])
+    );
+}
+
+/// Review: a pad whose geometry block does not read whole is reported by
+/// `pcb.pad_layer_block_unread`, and its table is not compared.
+#[test]
+fn an_unread_geometry_block_is_not_compared() {
+    let mut doc = full_stack_board(2);
+    doc.primitives.pads[0].size_and_shape_unread = true;
+    row_mut(&mut doc, TOP).size = Pt::new(50.0, 50.0);
+    assert!(unmatched(&doc).0.is_empty());
+}
