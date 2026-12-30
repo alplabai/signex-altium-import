@@ -18,9 +18,11 @@ const DROPPED: &str = "pcb.pad_layer_size_dropped";
 /// copper layer of the board takes the top size. `stack` is the board's
 /// copper stack top to bottom, each layer's token and source layer: with
 /// no inner copper the mid sizes and shapes make no copper and are not
-/// read. A full-stack pad (#161) takes a size per layer. A size that
-/// cannot be carried, and a layer shape other than the top one, are
-/// reported.
+/// read. By stack mode (#161): a simple pad has its top size everywhere;
+/// a top-middle-bottom pad its three sizes, with no inner copper when its
+/// mid size is 0 x 0 (the rings, [`no_inner_copper`]); a full-stack pad
+/// a size per layer. A size that cannot be carried, and a layer shape
+/// other than the top one, are reported.
 pub(crate) fn pad_layer_sizes(
     pad: &apcb::Pad,
     stack: &[(&str, apcb::Layer)],
@@ -30,23 +32,31 @@ pub(crate) fn pad_layer_sizes(
     report_shapes(pad, inner, report);
     let point = |s: Pt| Point::new(mm(s.x), mm(s.y));
     let top = point(pad.size_top);
-    if inner
-        && pad.stack_mode == PadStackMode::Full
-        && !pad.size_and_shape_unread
-        && let Some(layers) = &pad.layers
-    {
-        return full_stack_sizes(pad, layers, stack, report);
+    let bottom = point(pad.size_bottom);
+    match pad.stack_mode {
+        PadStackMode::Simple => {
+            report_simple_sizes(pad, inner, top, point(pad.size_mid), bottom, report);
+            return None;
+        }
+        PadStackMode::Full if inner && !pad.size_and_shape_unread => match &pad.layers {
+            Some(layers) => return full_stack_sizes(pad, layers, stack, report),
+            None => report_no_slots(pad, report),
+        },
+        _ => {}
     }
-    let middle = if inner {
+    let middle = if !inner || no_inner_copper(pad) {
+        // No inner copper to size: the rings are gone, or there are none.
+        top
+    } else {
         let mid = point(pad.size_mid);
         report_inner_unknown(pad, mid, &point, report);
         mid
-    } else {
-        top
     };
-    let bottom = point(pad.size_bottom);
     if middle == top && bottom == top {
         return None;
+    }
+    if pad.stack_mode == PadStackMode::TopMiddleBottom {
+        report_unproven_sizes(pad, report);
     }
     // The file stores every listed size, the top one included, as a
     // positive whole nm: a top size it cannot hold leaves one size.
@@ -67,6 +77,75 @@ pub(crate) fn pad_layer_sizes(
         middle,
         bottom,
     })
+}
+
+/// Whether drilled pad `pad` has no inner copper (#161): a
+/// top-middle-bottom pad whose mid size is 0 x 0. Its inner rings are
+/// removed (`pcb::removed_rings`), and its inner layers take no size.
+pub(crate) fn no_inner_copper(pad: &apcb::Pad) -> bool {
+    pad.stack_mode == PadStackMode::TopMiddleBottom
+        && pad.hole > 0.0
+        && pad.size_mid.x == 0.0
+        && pad.size_mid.y == 0.0
+}
+
+/// Report a simple pad whose stored bottom size, or mid size on a board
+/// with inner copper, is not its top size: a simple pad has its top size
+/// on every layer (#161), so the stored ones are not used. Whether the
+/// source draws them is not proven.
+fn report_simple_sizes(
+    pad: &apcb::Pad,
+    inner: bool,
+    top: Point,
+    mid: Point,
+    bottom: Point,
+    report: &mut Report,
+) {
+    let mut layers = Vec::new();
+    if inner && mid != top {
+        layers.push("inner");
+    }
+    if bottom != top {
+        layers.push("bottom");
+    }
+    if layers.is_empty() {
+        return;
+    }
+    report.warn_detail(
+        DROPPED,
+        format!(
+            "pad {}: its stack mode is simple, so its top size is on every layer; its stored {} size differs and is not used",
+            pad.name,
+            layers.join(" and ")
+        ),
+        serde_json::json!({ "pad": pad.name, "layers": layers, "why": "simple_sizes_differ" }),
+    );
+}
+
+/// Report a full-stack pad on inner copper with no per-layer block: no
+/// slot gives a mid layer's size, so every inner layer takes the mid size.
+fn report_no_slots(pad: &apcb::Pad, report: &mut Report) {
+    report.warn_detail(
+        DROPPED,
+        format!(
+            "pad {}: its stack mode is full but it has no per-layer sizes; every inner layer takes its mid size",
+            pad.name
+        ),
+        serde_json::json!({ "pad": pad.name, "layer": "inner", "why": "no_slots" }),
+    );
+}
+
+/// Report a top-middle-bottom pad whose sizes differ by layer: carried as
+/// stored, but no sample pad of this mode has differing sizes (#161).
+fn report_unproven_sizes(pad: &apcb::Pad, report: &mut Report) {
+    report.warn_detail(
+        "pcb.pad_layer_sizes_unproven",
+        format!(
+            "pad {}: its top, middle and bottom sizes are carried as stored; no sample pad of its stack mode (top-middle-bottom) has differing sizes",
+            pad.name
+        ),
+        serde_json::json!({ "pad": pad.name }),
+    );
 }
 
 /// A full-stack pad's sizes (#161, `docs/FORMAT_NOTES.md`, "Pad stack
@@ -137,6 +216,8 @@ fn inner_size(
         if n == 1 {
             return (label, mid);
         }
+        // TODO(#161): slot k = Mid k + 2 is the reference's order; no
+        // sample pad with differing inner sizes proves it yet.
         let slot = layers.mid_sizes.get(usize::from(n) - 2).copied();
         return match slot {
             Some(s) if s.x != 0.0 || s.y != 0.0 => (label, point(s)),
@@ -361,7 +442,8 @@ mod tests {
     use crate::units::mm;
 
     /// [`one_pad_board`] with its pad drilled through a copper stack of
-    /// `inner` mid layers, 20 x 40 mil on every layer.
+    /// `inner` mid layers, 20 x 40 mil on every layer, in the
+    /// top-middle-bottom stack mode (a simple pad uses its top size only).
     fn drilled_pad_board(inner: u8) -> PcbDoc {
         let mut doc = one_pad_board(Layer::MULTI_LAYER, 0.0);
         let mut stack = vec![Layer::TOP];
@@ -371,6 +453,7 @@ mod tests {
         let pad = &mut doc.primitives.pads[0];
         pad.hole = 10.0;
         pad.plated = true;
+        pad.stack_mode = PadStackMode::TopMiddleBottom;
         pad.size_mid = pad.size_top;
         pad.layers = Some(apcb::PadLayers {
             mid_sizes: vec![pad.size_top; 29],
@@ -614,18 +697,14 @@ mod tests {
         );
     }
 
-    /// #161: a simple or top-middle-bottom pad does not use the slots: the
-    /// main block's mid size is on every inner layer and nothing is said;
-    /// an unknown stack mode does the same, reported with the count of
-    /// slots that differ.
+    /// #161: a top-middle-bottom pad does not use the slots: the main
+    /// block's mid size is on every inner layer, its differing sizes said
+    /// as unproven; an unknown stack mode does the same, reported with the
+    /// count of slots that differ.
     #[test]
     fn only_a_full_stack_pad_reads_the_slots() {
         let slots = [(0, 50.0), (1, 60.0)];
-        for mode in [
-            PadStackMode::Simple,
-            PadStackMode::TopMiddleBottom,
-            PadStackMode::Other(5),
-        ] {
+        for mode in [PadStackMode::TopMiddleBottom, PadStackMode::Other(5)] {
             let doc = stacked_pad_board(&mids(4), mode, &slots);
             let mut report = Report::default();
             let board = convert(&doc, &mut report).expect("converts");
@@ -648,8 +727,71 @@ mod tests {
                 assert_eq!(item.detail["differing"], 2);
             } else {
                 assert!(drops.is_empty(), "{mode:?}");
+                let unproven = (report.items().iter())
+                    .filter(|i| i.code == "pcb.pad_layer_sizes_unproven")
+                    .count();
+                assert_eq!(unproven, 1);
             }
         }
+    }
+
+    /// #161 review: a simple pad has its top size on every layer; a stored
+    /// mid size (on inner copper) or bottom size that differs is not used,
+    /// and said once.
+    #[test]
+    fn a_simple_pad_takes_its_top_size_everywhere() {
+        let mut doc = stacked_pad_board(&mids(2), PadStackMode::Simple, &[(0, 50.0)]);
+        doc.primitives.pads[0].size_bottom = Pt::new(40.0, 60.0);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.footprints[0].pads[0].layer_sizes, None);
+        assert_eq!(layer_size_drops(&report), ["simple_sizes_differ"]);
+        let item = (report.items().iter())
+            .find(|i| i.code == "pcb.pad_layer_size_dropped")
+            .expect("reported");
+        assert_eq!(
+            item.detail["layers"],
+            serde_json::json!(["inner", "bottom"])
+        );
+    }
+
+    /// #161 review: a top-middle-bottom pad whose mid size is 0 x 0 has no
+    /// inner copper: its inner layers take no size, every inner ring is
+    /// removed, and the board says so once; nothing is said unstorable.
+    #[test]
+    fn a_zero_mid_size_means_no_inner_copper() {
+        let mut doc = stacked_pad_board(&mids(2), PadStackMode::TopMiddleBottom, &[]);
+        doc.primitives.pads[0].size_mid = Pt::new(0.0, 0.0);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let pad = &board.footprints[0].pads[0];
+        assert_eq!(pad.layer_sizes, None);
+        assert_eq!(pad.removed_rings, ["Inner1Copper", "Inner2Copper"]);
+        assert!(layer_size_drops(&report).is_empty());
+        let lines: Vec<_> = (report.items().iter())
+            .filter(|i| i.code == "pcb.pad_no_inner_copper")
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].detail["pads"], 1);
+    }
+
+    /// #161 review: a full-stack pad on inner copper with no per-layer
+    /// sizes takes its mid size on every inner layer, reported.
+    #[test]
+    fn a_full_stack_pad_with_no_slots_says_so() {
+        let mut doc = stacked_pad_board(&mids(2), PadStackMode::Full, &[]);
+        doc.primitives.pads[0].layers = None;
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(
+            board.footprints[0].pads[0].layer_sizes,
+            Some(LayerSizes::TopMiddleBottom {
+                top: mm_pt(20.0, 40.0),
+                middle: mm_pt(30.0, 30.0),
+                bottom: mm_pt(20.0, 40.0),
+            })
+        );
+        assert_eq!(layer_size_drops(&report), ["no_slots"]);
     }
 
     /// A bottom size the file cannot store takes the top size, reported.

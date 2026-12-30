@@ -464,6 +464,7 @@ mod tests {
         (pad.shape_top, pad.shape_bottom) = (APadShape::Octagonal, APadShape::Octagonal);
         pad.size_mid = pad.size_top;
         pad.size_bottom = Pt::new(40.0, 60.0);
+        pad.stack_mode = apcb::PadStackMode::TopMiddleBottom;
         pad.layers = Some(apcb::PadLayers {
             mid_sizes: vec![pad.size_top; 29],
             ..Default::default()
