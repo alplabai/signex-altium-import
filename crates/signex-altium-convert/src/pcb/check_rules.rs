@@ -73,9 +73,9 @@ fn allows(rule: &Rule) -> bool {
 /// The plan of `doc`'s short circuit and unrouted net rules. Per kind,
 /// the first enabled rule for the whole board decides: checked (Signex's
 /// default, said as info), or for a short circuit rule that allows
-/// shorts, off. With no enabled rule but a disabled one, the check is
-/// off. A rule for some objects only is said: Signex checks them as the
-/// board-wide rule does.
+/// shorts, off. With no enabled rule but a disabled one, the check stays
+/// on (said as info). A rule for some objects only is said: Signex checks
+/// them as the board-wide rule does.
 pub(crate) fn plan(doc: &PcbDoc) -> Plan {
     let mut plan = Plan::default();
     for kind in Kind::ALL {
@@ -137,17 +137,18 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
             }
         }
         let disabled = rules_of(&doc.rules.rules, kind.names(), false);
+        // Only disabled rules are as no rule: Signex keeps its own check on
+        // (stricter, never looser), and says so.
         if rules.is_empty() && !disabled.is_empty() {
             let rname = name(disabled[0]);
-            plan.severity.insert(kind.rule_id().into(), "off".into());
             plan.note(
-                "pcb.check_rule_off",
+                "pcb.check_rule_default",
                 format!(
-                    "{} rule {rname} is disabled and no other is enabled; Signex's {} check is turned off",
+                    "{} rule {rname} is disabled and no other is enabled; the {} check stays on, as Signex's default",
                     kind.word(),
                     kind.word()
                 ),
-                json!({ "rule": rname, "rule_kind": kind.rule_kind(), "rule_id": kind.rule_id() }),
+                json!({ "rule": rname, "rule_kind": kind.rule_kind(), "rule_id": kind.rule_id(), "disabled": true }),
             );
         }
     }

@@ -190,9 +190,9 @@ impl Plan {
             }
             return None;
         };
-        if mils <= 0.0 && kind == Kind::SilkSpacing {
-            // Signex's silk to silk limit at 0 still finds silk that
-            // overlaps; with no line it checks no silk at all.
+        if mils <= 0.0 && matches!(kind, Kind::SilkSpacing | Kind::SilkMask) {
+            // Signex's silk to silk and silk to pad limits at 0 still find
+            // silk that overlaps; with no line they check no silk at all.
             return Some(0.0);
         }
         if mils <= 0.0 {

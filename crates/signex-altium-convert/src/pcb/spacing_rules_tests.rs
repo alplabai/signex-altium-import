@@ -172,6 +172,26 @@ fn a_silk_to_silk_gap_of_0_is_still_written() {
     compiles(&plan.lines.join("\n"));
 }
 
+/// A silk to solder mask gap of 0 is still written, as for silk to silk:
+/// Signex's silk to pad limit at 0 still finds silk on pad copper.
+#[test]
+fn a_silk_to_mask_gap_of_0_is_still_written() {
+    let plan = plan(&board_with(&[rule(
+        "SilkToSolderMaskClearance",
+        "Touch",
+        1,
+        "All",
+        "All",
+        "|MINSILKSCREENTOMASKGAP=0mil",
+    )]));
+    assert_eq!(
+        plan.lines,
+        ["rule silk_touch on silk require pad_clearance >= 0mm then error"]
+    );
+    assert_eq!(codes(&plan), ["pcb.silk_mask_as_pad"]);
+    compiles(&plan.lines.join("\n"));
+}
+
 /// A side height rule that writes no line still holds its side in the
 /// source; Signex applies the board-wide line there, and that is said.
 #[test]

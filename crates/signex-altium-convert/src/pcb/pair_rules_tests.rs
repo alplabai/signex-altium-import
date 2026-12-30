@@ -114,3 +114,67 @@ fn the_gap_falls_back_to_the_layers_and_an_unread_one_is_said() {
         .unwrap();
     assert_eq!(unread.2["field"], "MOSTFREQGAP");
 }
+
+/// A higher rule that gives its class no value still decides the class:
+/// a lower rule for it never applies.
+#[test]
+fn a_rule_with_no_value_still_decides_its_class() {
+    let plan = plan(&board_with(&[
+        rule(
+            "Empty",
+            1,
+            "InDifferentialPairClass('USB')",
+            "|TOPLAYER_PREFWIDTH=8mil|BOTTOMLAYER_PREFWIDTH=9mil",
+        ),
+        rule(
+            "Lower",
+            2,
+            "InDifferentialPairClass('USB')",
+            "|MOSTFREQGAP=7mil|TOPLAYER_PREFWIDTH=8mil",
+        ),
+    ]));
+    assert!(plan.classes.is_empty());
+    let shadowed = (plan.notes.iter())
+        .find(|n| n.0 == "pcb.rule_shadowed")
+        .unwrap();
+    assert_eq!(shadowed.2["rule"], "Lower");
+}
+
+/// A layer value that does not read is told apart from layers that
+/// differ.
+#[test]
+fn an_unread_layer_value_is_not_said_as_differing_layers() {
+    let plan = plan(&board_with(&[rule(
+        "Bad",
+        1,
+        "InDifferentialPairClass('USB')",
+        "|MOSTFREQGAP=6mil|TOPLAYER_PREFWIDTH=wide",
+    )]));
+    assert_eq!(
+        codes(&plan),
+        ["pcb.rule_value_unread", "pcb.pair_rule_class"]
+    );
+    assert_eq!(plan.notes[0].2["field"], "PREFWIDTH");
+    assert!(plan.classes[0].width_mm.is_none());
+
+    let plan = super::plan(&board_with(&[rule(
+        "Gaps",
+        1,
+        "InDifferentialPairClass('USB')",
+        "|TOPLAYER_PREFGAP=5mil|BOTTOMLAYER_PREFGAP=6mil",
+    )]));
+    let unread = (plan.notes.iter())
+        .find(|n| n.0 == "pcb.rule_value_unread")
+        .unwrap();
+    assert!(unread.1.contains("different values"), "{}", unread.1);
+}
+
+/// A disabled pair rule is said, not dropped.
+#[test]
+fn a_disabled_pair_rule_is_said() {
+    let off = "|RULEKIND=DiffPairsRouting|ENABLED=FALSE|NAME=Off|PRIORITY=1|SCOPE1EXPRESSION=InDifferentialPairClass('USB')|SCOPE2EXPRESSION=All|MOSTFREQGAP=6mil|";
+    let plan = plan(&board_with(&[off.to_string()]));
+    assert!(plan.classes.is_empty());
+    assert_eq!(codes(&plan), ["pcb.rule_disabled"]);
+    assert_eq!(plan.notes[0].2["rule"], "Off");
+}

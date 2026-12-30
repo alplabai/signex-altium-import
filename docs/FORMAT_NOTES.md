@@ -867,9 +867,9 @@ hole of another net on a plane.
 - **Open:** the spacing and height fields are from a reader's notes, and
   that a height rule's `OnTop` / `OnBottom` scope means the parts on that
   side is the importer's reading, not proven.
-- **Open:** a silk to silk gap of 0 is written as a 0 limit, which Signex
-  checks as overlap; whether the source checks overlap at 0 is not
-  proven.
+- **Open:** a silk to silk gap of 0, and a silk to solder mask gap of 0,
+  is written as a 0 limit, which Signex checks as overlap; whether the
+  source checks overlap at 0 is not proven.
 
 - Proven by the object-list export of `simple.PcbDoc`: its rules
   `SolderMaskExpansion` (`EXPANSION=4mil`, both scopes `All`, priority 1)

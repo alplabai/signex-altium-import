@@ -50,7 +50,7 @@ pub(super) fn same_mm(a: f64, b: f64) -> bool {
 }
 
 /// The class name of `InNetClass('<name>')`, when the text is exactly that.
-fn in_net_class(text: &str) -> Option<&str> {
+pub(super) fn in_net_class(text: &str) -> Option<&str> {
     let inner = text.strip_prefix("InNetClass(")?.strip_suffix(')')?.trim();
     inner.strip_prefix('\'')?.strip_suffix('\'')
 }

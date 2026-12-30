@@ -149,6 +149,44 @@ fn a_project_import_writes_the_width_and_via_rules() {
     );
 }
 
+/// A short circuit rule that allows shorts and a differential pair rule
+/// (#157): the project's DRC severities turn the short check off, and the
+/// project holds the pair class with its width and gap.
+#[test]
+fn a_project_import_writes_the_check_severities_and_the_pair_classes() {
+    let shorts = "|RULEKIND=ShortCircuit|ENABLED=TRUE|NAME=Shorts|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|ALLOWED=TRUE|";
+    let pair = "|RULEKIND=DiffPairsRouting|ENABLED=TRUE|NAME=Usb|PRIORITY=1|SCOPE1EXPRESSION=InDifferentialPairClass('USB')|SCOPE2EXPRESSION=All|MOSTFREQGAP=6mil|TOPLAYER_PREFWIDTH=8mil|BOTTOMLAYER_PREFWIDTH=8mil|";
+    let dir = Tmp::new();
+    let src = dir.0.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    board_file_with(&src.join("Board.PcbDoc"), &[BOARD_RULE, shorts, pair]);
+    let prj = "[Document1]\r\nDocumentPath=Board.PcbDoc\r\n";
+    std::fs::write(src.join("P.PrjPcb"), prj).unwrap();
+    let out = dir.0.join("out");
+    let o = run(&[
+        src.join("P.PrjPcb").as_os_str(),
+        OsStr::new("-o"),
+        out.as_os_str(),
+        OsStr::new("--json"),
+    ]);
+    let stdout = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{stdout}");
+
+    let project = signex_types::project::parse_project(&out.join("P.snxprj")).unwrap();
+    let rules = (project.rules.as_ref()).unwrap_or_else(|| panic!("no rules: {stdout}"));
+    assert_eq!(
+        rules.drc.severity.get("builtin::short").map(String::as_str),
+        Some("off"),
+        "{stdout}"
+    );
+    assert!(!rules.drc.severity.contains_key("builtin::unconnected"));
+    let classes = &project.schematic_design.diff_pair_classes;
+    assert_eq!(classes.len(), 1, "{stdout}");
+    assert_eq!(classes[0].name, "USB");
+    assert!((classes[0].width_mm.unwrap() - 0.2032).abs() < 1e-9);
+    assert!((classes[0].gap_mm.unwrap() - 0.1524).abs() < 1e-9);
+}
+
 #[test]
 fn a_board_imported_alone_keeps_the_board_wide_value_and_says_the_rest() {
     let dir = Tmp::new();

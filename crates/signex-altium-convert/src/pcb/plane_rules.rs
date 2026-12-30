@@ -9,6 +9,7 @@ use altium_format::pcb_rules::Rule;
 use serde_json::{Value, json};
 use signex_types::pcb::Zone;
 
+use super::clearance_rules::{Names, in_net_class};
 use super::pour_rules::{SIGNEX_SPOKES, in_net, is_all, name, scope};
 use super::rule_text;
 use crate::report::Report;
@@ -68,25 +69,34 @@ pub(crate) struct PlaneRules<'a> {
     clearance: Vec<&'a Rule>,
     notes: Vec<(&'static str, String, Value)>,
     planes: usize,
+    names: Names,
 }
 
-/// Whether `rule` covers a plane on `net`: its first scope `All` or the
-/// plane's net, its second (when written) `All`. `None` when it covers
-/// some objects only.
-fn covers(rule: &Rule, net: &str) -> bool {
+/// Whether the first scope names the plane's net: `InNet` of it, or
+/// `InNetClass` of a class that holds it. `None` for any other form.
+fn names_net(s1: &str, net: &str, names: &Names) -> Option<bool> {
+    let s1 = s1.trim();
+    if let Some(n) = in_net(s1) {
+        return Some(n.eq_ignore_ascii_case(net));
+    }
+    let class = in_net_class(s1)?;
+    let net = net.to_ascii_lowercase();
+    Some(names.members(class).iter().any(|m| *m == net))
+}
+
+/// Whether `rule` covers a plane on `net`: its first scope `All`, the
+/// plane's net or a class holding it, its second (when written) `All`.
+fn covers(rule: &Rule, net: &str, names: &Names) -> bool {
     let (s1, s2) = (scope(rule, 1), scope(rule, 2));
-    let first = is_all(&s1) || in_net(s1.trim()).is_some_and(|n| n.eq_ignore_ascii_case(net));
+    let first = is_all(&s1) || names_net(&s1, net, names) == Some(true);
     first && (s2.trim().is_empty() || is_all(&s2))
 }
 
 /// Whether `rule` could cover objects on the plane without covering the
-/// whole plane: a scope that is neither `All` nor another net.
-fn partly(rule: &Rule, net: &str) -> bool {
+/// whole plane: a scope that is neither `All` nor another net or class.
+fn partly(rule: &Rule, net: &str, names: &Names) -> bool {
     let s1 = scope(rule, 1);
-    match in_net(s1.trim()) {
-        Some(n) => n.eq_ignore_ascii_case(net),
-        None => !is_all(&s1),
-    }
+    names_net(&s1, net, names).unwrap_or(!is_all(&s1))
 }
 
 impl<'a> PlaneRules<'a> {
@@ -99,11 +109,18 @@ impl<'a> PlaneRules<'a> {
         };
         let connect = ranked(&CONNECT, "plane connect", CONNECT[0]);
         let clearance = ranked(&CLEARANCE, "plane clearance", CLEARANCE[0]);
+        let mut notes = notes;
+        for (kinds, word) in [(&CONNECT, "plane connect"), (&CLEARANCE, "plane clearance")] {
+            for rule in rule_text::rules_of(&doc.rules.rules, kinds, false) {
+                notes.push(rule_text::disabled(word, kinds[0], rule));
+            }
+        }
         Self {
             connect,
             clearance,
             notes,
             planes: 0,
+            names: Names::of(doc),
         }
     }
 
@@ -125,7 +142,17 @@ impl<'a> PlaneRules<'a> {
         let clearance = self.first(&self.clearance.clone(), &net, CLEARANCE[0]);
         if let Some(rule) = clearance {
             match length(rule, "CLEARANCE", PLANE_CLEARANCE_MILS) {
-                Some(v) if v > 0.0 => zone.clearance = mm(v),
+                Some(v) if v > 0.0 => {
+                    zone.clearance = mm(v);
+                    let rname = name(rule);
+                    self.note(
+                        "pcb.plane_clearance_from_land",
+                        format!(
+                            "plane clearance rule {rname} is kept from the other net's copper in Signex, not from its hole, so the plane clears more where that copper is wider than the hole"
+                        ),
+                        json!({ "rule": rname }),
+                    );
+                }
                 Some(_) => {}
                 None => self.unread(rule, CLEARANCE[0], "CLEARANCE"),
             }
@@ -136,10 +163,10 @@ impl<'a> PlaneRules<'a> {
     /// covers only some of its objects is said.
     fn first(&mut self, rules: &[&'a Rule], net: &str, rule_kind: &str) -> Option<&'a Rule> {
         for &rule in rules {
-            if covers(rule, net) {
+            if covers(rule, net, &self.names) {
                 return Some(rule);
             }
-            if partly(rule, net) {
+            if partly(rule, net, &self.names) {
                 let rname = name(rule);
                 self.note(
                     "pcb.plane_rule_scoped",

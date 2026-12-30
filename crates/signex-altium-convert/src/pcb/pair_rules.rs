@@ -43,10 +43,31 @@ impl Plan {
     }
 }
 
+/// Why a per-layer value gives the pair class none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LayerValue {
+    /// A layer's value does not read, or is 0 or less.
+    Unread,
+    /// The board's copper layers hold different values.
+    Differ,
+}
+
+impl LayerValue {
+    fn why(self) -> &'static str {
+        match self {
+            LayerValue::Unread => "a copper layer's value does not read or is not above 0",
+            LayerValue::Differ => "the copper layers hold different values",
+        }
+    }
+}
+
 /// The one value of `field` (`PREFWIDTH`, `PREFGAP`) over the board's
-/// copper layers, mil: `Ok(None)` when no layer has one, `Err` when they
-/// differ or one does not read.
-fn per_layer(rule: &Rule, field: &str, layers: Option<&LayerNames>) -> Result<Option<f64>, ()> {
+/// copper layers, mil: `Ok(None)` when no layer has one.
+fn per_layer(
+    rule: &Rule,
+    field: &str,
+    layers: Option<&LayerNames>,
+) -> Result<Option<f64>, LayerValue> {
     let mut found: Option<f64> = None;
     for (key, text) in rule.params.iter() {
         let upper = key.to_ascii_uppercase();
@@ -64,9 +85,9 @@ fn per_layer(rule: &Rule, field: &str, layers: Option<&LayerNames>) -> Result<Op
         }
         let v = altium_format::params::parse_length_mils(text)
             .filter(|v| v.is_finite() && *v > 0.0)
-            .ok_or(())?;
+            .ok_or(LayerValue::Unread)?;
         match found {
-            Some(f) if !same_mm(mm(f), mm(v)) => return Err(()),
+            Some(f) if !same_mm(mm(f), mm(v)) => return Err(LayerValue::Differ),
             _ => found = Some(v),
         }
     }
@@ -81,6 +102,8 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
     let rules = rule_text::ranked(&doc.rules.rules, &READ_KINDS, |rule| {
         (plan.notes).push(rule_text::uncertain(word, READ_KINDS[0], rule));
     });
+    // Classes a rule decided, whether or not it gave them a value.
+    let mut decided: Vec<String> = Vec::new();
     for rule in rules {
         let rname = name(rule);
         let (s1, s2) = (scope(rule, 1), scope(rule, 2));
@@ -95,8 +118,8 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
             );
             continue;
         };
-        if let Some(by) = (plan.classes.iter()).find(|c| c.name.eq_ignore_ascii_case(class)) {
-            let by = by.name.clone();
+        if let Some(by) = (decided.iter()).find(|c| c.eq_ignore_ascii_case(class)) {
+            let by = by.clone();
             plan.note(
                 "pcb.rule_shadowed",
                 format!(
@@ -106,6 +129,7 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
             );
             continue;
         }
+        decided.push(class.to_string());
         let mut entry = DiffPairClass {
             name: class.to_string(),
             impedance_ohm: None,
@@ -117,28 +141,35 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
         };
         match per_layer(rule, "PREFWIDTH", layers.as_ref()) {
             Ok(v) => entry.width_mm = v.map(mm),
-            Err(()) => plan.note(
+            Err(LayerValue::Differ) => plan.note(
                 "pcb.pair_rule_layers_differ",
                 format!(
                     "differential pair rule {rname}: its preferred width is not one value on every copper layer; the pair class keeps no width"
                 ),
                 json!({ "rule": rname, "field": "PREFWIDTH" }),
             ),
+            Err(LayerValue::Unread) => plan.note(
+                "pcb.rule_value_unread",
+                format!(
+                    "differential pair rule {rname}: a copper layer's preferred width does not read or is not above 0; the pair class keeps no width"
+                ),
+                json!({ "rule": rname, "rule_kind": READ_KINDS[0], "field": "PREFWIDTH" }),
+            ),
         }
         // The preferred gap; with none, the one per-layer preferred gap.
-        let gap: Result<Option<f64>, &str> = match rule.params.get("MOSTFREQGAP") {
+        let gap: Result<Option<f64>, (&str, &str)> = match rule.params.get("MOSTFREQGAP") {
             Some(text) => altium_format::params::parse_length_mils(text)
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .map(Some)
-                .ok_or("MOSTFREQGAP"),
-            None => per_layer(rule, "PREFGAP", layers.as_ref()).map_err(|()| "PREFGAP"),
+                .ok_or(("MOSTFREQGAP", "it does not read or is not above 0")),
+            None => per_layer(rule, "PREFGAP", layers.as_ref()).map_err(|e| ("PREFGAP", e.why())),
         };
         match gap {
             Ok(v) => entry.gap_mm = v.map(mm),
-            Err(field) => plan.note(
+            Err((field, why)) => plan.note(
                 "pcb.rule_value_unread",
                 format!(
-                    "differential pair rule {rname}: its gap does not read, or is not one value on every copper layer; the pair class keeps no gap"
+                    "differential pair rule {rname}: its gap ({field}) is not carried, as {why}; the pair class keeps no gap"
                 ),
                 json!({ "rule": rname, "rule_kind": READ_KINDS[0], "field": field }),
             ),
@@ -156,6 +187,9 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
         if entry.width_mm.is_some() || entry.gap_mm.is_some() {
             plan.classes.push(entry);
         }
+    }
+    for rule in rule_text::rules_of(&doc.rules.rules, &READ_KINDS, false) {
+        (plan.notes).push(rule_text::disabled(word, READ_KINDS[0], rule));
     }
     plan
 }

@@ -49,17 +49,32 @@ fn default_checks_write_nothing_and_say_so() {
     assert_eq!(plan.notes[1].2["rule_id"], "builtin::unconnected");
 }
 
-/// A board-wide rule that allows shorts, or only disabled rules, turn the
-/// check off.
+/// A board-wide rule that allows shorts turns the short check off; only
+/// disabled rules leave the check on, as Signex's default, said as info.
 #[test]
-fn allowed_shorts_and_disabled_rules_turn_the_check_off() {
+fn allowed_shorts_turn_the_check_off_and_disabled_rules_leave_it_on() {
     let plan = plan(&board_with(&[
         rule("ShortCircuit", "Any", "TRUE", 1, "All", "|ALLOWED=TRUE"),
         rule("BrokenNet", "Off", "FALSE", 1, "All", ""),
     ]));
     assert_eq!(plan.severity["builtin::short"], "off");
-    assert_eq!(plan.severity["builtin::unconnected"], "off");
-    assert_eq!(codes(&plan), ["pcb.check_rule_off", "pcb.check_rule_off"]);
+    assert!(!plan.severity.contains_key("builtin::unconnected"));
+    assert_eq!(
+        codes(&plan),
+        ["pcb.check_rule_off", "pcb.check_rule_default"]
+    );
+    assert_eq!(plan.notes[1].2["disabled"], true);
+
+    let plan = super::plan(&board_with(&[rule(
+        "ShortCircuit",
+        "Off",
+        "FALSE",
+        1,
+        "All",
+        "|ALLOWED=TRUE",
+    )]));
+    assert!(plan.severity.is_empty());
+    assert_eq!(codes(&plan), ["pcb.check_rule_default"]);
     let doc = board_with(&[rule(
         "ShortCircuit",
         "Any",

@@ -172,6 +172,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.check_rule_no_project", D),
     ("pcb.pair_rule_class", A),
     ("pcb.pair_rule_layers_differ", D),
+    ("pcb.plane_clearance_from_land", A),
     ("pcb.plane_rule_scoped", A),
     ("pcb.plane_no_connect", A),
     ("pcb.plane_relief_unheld", A),

@@ -2,6 +2,7 @@
 
 use altium_format::Params;
 use altium_format::pcb::{Layer, PcbDoc, Vertex};
+use altium_format::pcb_classes::{Class, Classes, NET_CLASS};
 use altium_format::pcb_rules::{Rule, Rules};
 use altium_format::sch::Pt;
 
@@ -70,7 +71,61 @@ fn relief_and_clearance_rules_set_the_plane_pour() {
     assert!((z.thermal_gap - 0.3048).abs() < 1e-9);
     assert!((z.thermal_width - 0.381).abs() < 1e-9);
     assert!((z.clearance - 0.635).abs() < 1e-9);
+    // Signex keeps the clearance from the other net's copper, not its hole.
+    assert_eq!(codes(&report), ["pcb.plane_clearance_from_land"]);
+    assert_eq!(report.items()[0].detail["rule"], "Clear");
+}
+
+/// A rule for a net class holding the plane's net covers the plane; one
+/// for a class without it does not.
+#[test]
+fn a_class_rule_holding_the_planes_net_covers_it() {
+    let class = |name: &str, members: &[&str]| Class {
+        name: name.into(),
+        kind: NET_CLASS,
+        members: members.iter().map(|m| m.to_string()).collect(),
+        superclass: false,
+    };
+    let mut doc = board_with(&[
+        rule(
+            "PlaneConnect",
+            "Other",
+            1,
+            "InNetClass('SIGNALS')",
+            "|PLANECONNECTSTYLE=Relief",
+        ),
+        rule(
+            "PlaneConnect",
+            "Power",
+            2,
+            "InNetClass('power')",
+            "|PLANECONNECTSTYLE=Direct",
+        ),
+    ]);
+    doc.classes = Classes {
+        classes: vec![class("POWER", &["GND"]), class("SIGNALS", &["SIG"])],
+        unread: false,
+        error: None,
+    };
+    let (z, report) = applied(&doc);
+    assert!(!z.thermal_relief);
     assert!(codes(&report).is_empty(), "{:?}", codes(&report));
+}
+
+/// A disabled plane rule is said, not dropped.
+#[test]
+fn a_disabled_plane_rule_is_said() {
+    let off = |kind: &str, name: &str| {
+        format!(
+            "|RULEKIND={kind}|ENABLED=FALSE|NAME={name}|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|"
+        )
+    };
+    let doc = board_with(&[off("PlaneConnect", "Off1"), off("PlaneClearance", "Off2")]);
+    let (z, report) = applied(&doc);
+    assert!((z.clearance - 0.0).abs() < 1e-9);
+    assert_eq!(codes(&report), ["pcb.rule_disabled", "pcb.rule_disabled"]);
+    assert_eq!(report.items()[0].detail["rule"], "Off1");
+    assert_eq!(report.items()[1].detail["rule_kind"], "PlaneClearance");
 }
 
 /// Missing fields take their defaults; a direct rule joins directly.
