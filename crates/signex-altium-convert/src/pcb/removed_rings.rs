@@ -86,7 +86,7 @@ impl Rings {
         // A pad with no inner copper (#161) has every inner ring removed,
         // on either side, whatever its own map says of inner layers.
         let last = names.stack.len().saturating_sub(1);
-        if pad.plated && last > 1 && crate::pad_layer_sizes::no_inner_copper(pad) {
+        if last > 1 && crate::pad_layer_sizes::no_inner_copper(pad) {
             self.no_inner_pads += 1;
             if removed.iter().any(|i| *i == 0 || *i == 31) {
                 self.outer_pads += 1;

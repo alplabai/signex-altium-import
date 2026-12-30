@@ -44,8 +44,9 @@ pub(crate) fn pad_layer_sizes(
         },
         _ => {}
     }
-    let middle = if !inner || no_inner_copper(pad) {
-        // No inner copper to size: the rings are gone, or there are none.
+    let middle = if !inner || no_inner_copper(pad) || zero_mid_unplated(pad, report) {
+        // No inner copper to size: the rings are gone, there are none, or
+        // an unplated pad's are kept at the top size (reported).
         top
     } else {
         let mid = point(pad.size_mid);
@@ -79,14 +80,39 @@ pub(crate) fn pad_layer_sizes(
     })
 }
 
-/// Whether drilled pad `pad` has no inner copper (#161): a
-/// top-middle-bottom pad whose mid size is 0 x 0. Its inner rings are
-/// removed (`pcb::removed_rings`), and its inner layers take no size.
+/// Whether drilled pad `pad` has no inner copper and Signex can say so
+/// (#161): a plated top-middle-bottom pad whose mid size is 0 x 0. Its
+/// inner rings are removed (`pcb::removed_rings`), and its inner layers
+/// take no size. An unplated one is [`zero_mid_unplated`].
 pub(crate) fn no_inner_copper(pad: &apcb::Pad) -> bool {
+    pad.plated && zero_mid(pad)
+}
+
+/// A drilled top-middle-bottom pad whose mid size is 0 x 0: no inner
+/// copper in the source.
+fn zero_mid(pad: &apcb::Pad) -> bool {
     pad.stack_mode == PadStackMode::TopMiddleBottom
         && pad.hole > 0.0
         && pad.size_mid.x == 0.0
         && pad.size_mid.y == 0.0
+}
+
+/// An unplated pad with no inner copper (a 0 x 0 mid size): Signex removes
+/// rings on plated pads only, so its inner layers take the top size,
+/// reported.
+fn zero_mid_unplated(pad: &apcb::Pad, report: &mut Report) -> bool {
+    if pad.plated || !zero_mid(pad) {
+        return false;
+    }
+    report.warn_detail(
+        DROPPED,
+        format!(
+            "pad {}: its mid size is 0 x 0, so it has no inner copper, but an unplated pad keeps its inner rings; every inner layer takes its top size",
+            pad.name
+        ),
+        serde_json::json!({ "pad": pad.name, "layer": "inner", "why": "no_inner_unplated" }),
+    );
+    true
 }
 
 /// Report a simple pad whose stored bottom size, or mid size on a board
@@ -773,6 +799,27 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].detail["pads"], 1);
+    }
+
+    /// #161 re-review: an unplated pad with a 0 x 0 mid size has no inner
+    /// copper, but Signex removes rings on plated pads only: its inner
+    /// layers take the top size, no ring is removed, and it is reported.
+    #[test]
+    fn an_unplated_zero_mid_pad_keeps_its_rings_and_says_so() {
+        let mut doc = stacked_pad_board(&mids(2), PadStackMode::TopMiddleBottom, &[]);
+        let pad = &mut doc.primitives.pads[0];
+        pad.size_mid = Pt::new(0.0, 0.0);
+        pad.plated = false;
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let out = &board.footprints[0].pads[0];
+        assert_eq!(out.layer_sizes, None);
+        assert!(out.removed_rings.is_empty());
+        assert_eq!(layer_size_drops(&report), ["no_inner_unplated"]);
+        let no_inner = (report.items().iter())
+            .filter(|i| i.code == "pcb.pad_no_inner_copper")
+            .count();
+        assert_eq!(no_inner, 0);
     }
 
     /// #161 review: a full-stack pad on inner copper with no per-layer
