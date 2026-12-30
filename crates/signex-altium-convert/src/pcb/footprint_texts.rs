@@ -56,7 +56,7 @@ pub(super) struct FootprintTexts {
     pub(super) designators: usize,
     pub(super) comments: usize,
     pub(super) hidden: usize,
-    /// Components with no shown switch for a carried text.
+    /// Carried texts whose component has no shown switch for them.
     pub(super) switch_absent: usize,
     /// Shown texts mirrored other than their footprint's side.
     pub(super) mirror_differs: usize,
@@ -163,26 +163,29 @@ impl FootprintTexts {
             }
             (None, None) => return (turned(t, t.position, 0.0, t.height / 2.0), HAlign::Left),
         };
-        // From the named point on the box to the middle of the cap height:
-        // the box is the cap height grown by half the stroke, and by the
-        // margin unless the text is inverted.
+        // From the named point on the box to Signex's anchor: the box is the
+        // ink grown on every side by half the stroke (strokes are
+        // centrelines), and by the margin unless the text is inverted.
+        // Across the line, to the middle of the cap height; along it, to
+        // the start or end of the line for a left or right column.
         let margin = if t.inverted {
             0.0
         } else {
             t.inverted_margin.unwrap_or(0.0)
         };
-        let half = t.height / 2.0 + t.stroke_width / 2.0 + margin;
+        let grow = t.stroke_width / 2.0 + margin;
+        let half = t.height / 2.0 + grow;
         let up = match row {
             0 => -half,
             1 => 0.0,
             _ => half,
         };
-        let justify = match col {
-            0 => HAlign::Left,
-            1 => HAlign::Center,
-            _ => HAlign::Right,
+        let (along, justify) = match col {
+            0 => (grow, HAlign::Left),
+            1 => (0.0, HAlign::Center),
+            _ => (-grow, HAlign::Right),
         };
-        (turned(t, point, 0.0, up), justify)
+        (turned(t, point, along, up), justify)
     }
 
     /// The board's lines; none for a board with no such text.
@@ -196,8 +199,8 @@ impl FootprintTexts {
             );
             if self.switch_absent > 0 {
                 message.push_str(&format!(
-                    "; {} with no shown switch on the component, taken as designator \
-                     shown and comment hidden",
+                    "; {} text(s) whose component has no shown switch, taken as \
+                     designator shown and comment hidden",
                     self.switch_absent
                 ));
             }

@@ -101,6 +101,10 @@ fn a_shown_designator_is_the_footprints_reference_at_the_sources_place() {
     assert!(details(&report, "pcb.footprint_text_approximated").is_empty());
 }
 
+/// The component's switches, then whether the designator and the comment
+/// are hidden and how many texts had no switch.
+type SwitchCase = (&'static [(&'static str, &'static str)], bool, bool, usize);
+
 /// #160: `NAMEON` / `COMMENTON` decide shown or hidden, read
 /// case-insensitively; with no switch the designator is shown and the
 /// comment hidden, and the line says how many had none. A hidden text is
@@ -118,7 +122,7 @@ fn the_components_switches_show_or_hide_each_text() {
         let fp = &board.footprints[0];
         fp.properties[property_index(fp, field).expect("carried")].hidden
     };
-    let cases: [(&[(&str, &str)], bool, bool, usize); 3] = [
+    let cases: [SwitchCase; 3] = [
         (
             &[("NAMEON", "false"), ("COMMENTON", "True")],
             true,
@@ -185,6 +189,59 @@ fn a_valid_justification_anchors_on_the_snap_point() {
         anchor_mm(&board, BoardTextField::Designator),
         (5.08, -0.53975)
     ));
+}
+
+/// #160 review: the box reaches half the stroke (3.75 mil) past the ink
+/// along the line too, so a left column (2) starts the line that far past
+/// the snap point and a right column (8) ends it that far before; a
+/// mirrored text runs the other way. Snap (1200, 2100): Signex y -1.27.
+#[test]
+fn a_left_or_right_column_moves_along_the_line_by_the_boxs_growth() {
+    let snapped = |j, layer, mirrored| {
+        let mut t = fp_text(BoardTextField::Designator, Pt::new(0.0, 0.0), layer);
+        t.mirrored = mirrored;
+        t.anchor = TextAnchor {
+            frame: None,
+            justification: j,
+            snap: Some(Pt::new(1200.0, 2100.0)),
+        };
+        t
+    };
+    let cases = [
+        (
+            2,
+            Layer::TOP,
+            Layer::TOP_OVERLAY,
+            false,
+            5.17525,
+            HAlign::Left,
+        ),
+        (
+            8,
+            Layer::TOP,
+            Layer::TOP_OVERLAY,
+            false,
+            4.98475,
+            HAlign::Right,
+        ),
+        (
+            2,
+            Layer::BOTTOM,
+            Layer::BOTTOM_OVERLAY,
+            true,
+            4.98475,
+            HAlign::Left,
+        ),
+    ];
+    for (j, side, layer, mirrored, x, justify) in cases {
+        let doc = board_with(side, &[], vec![snapped(j, layer, mirrored)]);
+        let (board, _) = converted(&doc);
+        let fp = &board.footprints[0];
+        let property = &fp.properties[property_index(fp, BoardTextField::Designator).unwrap()];
+        assert_eq!(property.justify, justify, "{j}");
+        let got = anchor_mm(&board, BoardTextField::Designator);
+        assert!(near(got, (x, -1.27)), "{j} mirrored {mirrored}: {got:?}");
+    }
 }
 
 /// #160: a framed text with no snap point is placed by the point its
