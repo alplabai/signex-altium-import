@@ -5,9 +5,22 @@
 
 use altium_format::pcb as apcb;
 use altium_format::sch::Pt;
+use signex_types::pcb::{Footprint, Pad, PcbBoard};
+use signex_types::pcb_layer::BoardSide;
+use signex_types::pcb_pad_mask::MaskKind;
 
 use crate::report::Report;
 use crate::units::mm;
+
+/// Said for a pad that has no paste opening in the source but that Signex
+/// still opens paste on (#152); the reason goes in the detail
+/// (`PASTE_OPENED_WHY`).
+pub(crate) const PASTE_OPENED: &str =
+    "has no paste opening in the source, but Signex opens paste on it";
+
+/// Why Signex opens it: the detail `why` of `PASTE_OPENED`.
+pub(crate) const PASTE_OPENED_WHY: &str = "the pad lists no paste layer of its own, \
+     so it takes its type's openings, and its paste value leaves an opening there";
 
 /// The report codes one caller writes: library footprints or boards.
 pub(crate) struct OpeningCodes {
@@ -138,6 +151,21 @@ pub(crate) fn report_removed(
             );
         }
     }
+}
+
+/// Whether Signex opens `kind` on board pad `pad` of `fp`, on `side` or,
+/// with `None`, on either face (#152, #153): an opening
+/// `signex_drc::grown_openings` gives, the one sweep the fabrication
+/// images, the netlist and the board check read.
+pub(crate) fn signex_opens(
+    board: &PcbBoard,
+    fp: &Footprint,
+    pad: &Pad,
+    kind: MaskKind,
+    side: Option<BoardSide>,
+) -> bool {
+    (signex_drc::grown_openings(board, fp, pad).iter())
+        .any(|o| o.kind == kind && side.is_none_or(|s| o.side == s))
 }
 
 /// The start of the line a library footprint writes for a pad left with
