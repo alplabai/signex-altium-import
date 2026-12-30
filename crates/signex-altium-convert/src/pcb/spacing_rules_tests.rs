@@ -105,8 +105,76 @@ fn each_board_wide_kind_becomes_its_line() {
             "rule component_tall on component require height <= 25.4mm then error",
         ]
     );
-    assert_eq!(codes(&plan), ["pcb.component_clearance_courtyard"]);
+    assert_eq!(
+        codes(&plan),
+        [
+            "pcb.component_clearance_courtyard",
+            "pcb.height_rule_bodies"
+        ]
+    );
+    assert_eq!(note(&plan, "pcb.height_rule_bodies")["rule"], "Tall");
     compiles(&plan.lines.join("\n"));
+}
+
+/// A silk to silk gap of 0 is still written: Signex's limit at 0 still
+/// finds silk that overlaps, and with no line it would check no silk.
+#[test]
+fn a_silk_to_silk_gap_of_0_is_still_written() {
+    let plan = plan(&board_with(&[rule(
+        "SilkToSilkClearance",
+        "Touch",
+        1,
+        "All",
+        "All",
+        "|SILKTOSILKCLEARANCE=0mil",
+    )]));
+    assert_eq!(
+        plan.lines,
+        ["rule silk_touch on silk require spacing >= 0mm then error"]
+    );
+    assert!(codes(&plan).is_empty(), "{:?}", codes(&plan));
+    compiles(&plan.lines.join("\n"));
+}
+
+/// A side height rule that writes no line still holds its side in the
+/// source; Signex applies the board-wide line there, and that is said.
+#[test]
+fn a_side_rule_with_no_line_says_the_board_rule_applies() {
+    let plan = plan(&board_with(&[
+        rule("Height", "Top", 1, "OnTop", "All", "|MAXHEIGHT=0mil"),
+        rule("Height", "Bottom", 2, "OnBottom", "All", "|MAXHEIGHT=tall"),
+        rule("Height", "Board", 3, "All", "All", "|MAXHEIGHT=1000mil"),
+    ]));
+    assert_eq!(
+        plan.lines,
+        ["rule component_board on component require height <= 25.4mm then error"]
+    );
+    let replaced: Vec<(&str, &str, &str)> = (plan.notes.iter())
+        .filter(|n| n.0 == "pcb.rule_side_replaced")
+        .map(|n| {
+            let s = |k: &str| n.2[k].as_str().unwrap();
+            (s("rule"), s("side"), s("signex_rule"))
+        })
+        .collect();
+    assert_eq!(
+        replaced,
+        [
+            ("Top", "TopCopper", "Board"),
+            ("Bottom", "BottomCopper", "Board")
+        ]
+    );
+    compiles(&plan.lines.join("\n"));
+
+    // With no board-wide line, nothing replaces the side.
+    let plan = super::plan(&board_with(&[rule(
+        "Height",
+        "Top",
+        1,
+        "OnTop",
+        "All",
+        "|MAXHEIGHT=0mil",
+    )]));
+    assert!(plan.notes.iter().all(|n| n.0 != "pcb.rule_side_replaced"));
 }
 
 /// A hole to hole rule with no gap takes 10 mil; stacked microvias are

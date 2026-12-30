@@ -159,7 +159,8 @@ impl Plan {
     }
 
     /// The rule's value in mm, or `None`: a value that does not read or
-    /// is missing with no known default (said), or 0 (not checked).
+    /// is missing with no known default (said), or 0 or less (not
+    /// checked; silk to silk keeps 0, which still finds overlapping silk).
     fn value(&mut self, kind: Kind, rule: &Rule, quiet: bool) -> Option<f64> {
         let rname = name(rule);
         let key = kind.key();
@@ -182,6 +183,11 @@ impl Plan {
             }
             return None;
         };
+        if mils <= 0.0 && kind == Kind::SilkSpacing {
+            // Signex's silk to silk limit at 0 still finds silk that
+            // overlaps; with no line it checks no silk at all.
+            return Some(0.0);
+        }
         if mils <= 0.0 {
             if !quiet {
                 self.note(
@@ -214,6 +220,13 @@ impl Plan {
                 json!({ "rule": rname }),
             ),
             Kind::Height => {
+                self.note(
+                    "pcb.height_rule_bodies",
+                    format!(
+                        "height rule {rname} is checked in Signex against each part's 3D body from its library; a part with no 3D model is not measured"
+                    ),
+                    json!({ "rule": rname }),
+                );
                 let set: Vec<&str> = (["MINHEIGHT", "PREFHEIGHT"].into_iter())
                     .filter(|k| {
                         (rule.params.get(k)).and_then(parse_length_mils).is_some_and(|v| v > 0.0)
@@ -247,6 +260,31 @@ impl Plan {
         ));
     }
 
+    /// A rule for one side that writes no line (a value of 0 or one that
+    /// does not read) still applies to that side in the source, above the
+    /// rules below it; Signex applies the board-wide line there instead.
+    fn side_replaced(&mut self, kind: Kind, kept: &[(Cover, String)], written: &[bool]) {
+        let board = (kept.iter().zip(written))
+            .find(|((c, _), w)| *c == Cover::Board && **w)
+            .map(|((_, r), _)| r.clone());
+        let Some(board) = board else {
+            return;
+        };
+        for ((cover, rule), _) in kept.iter().zip(written).filter(|(_, w)| !**w) {
+            let Cover::Side(side) = *cover else {
+                continue;
+            };
+            self.note(
+                "pcb.rule_side_replaced",
+                format!(
+                    "{} rule {rule} writes no line, so on {side} Signex applies rule {board} instead",
+                    kind.word()
+                ),
+                json!({ "rule": rule, "rule_kind": kind.rule_kind(), "side": side, "signex_rule": board }),
+            );
+        }
+    }
+
     /// A rule written disabled: kept as written disabled where it is
     /// carried, a board-wide one too (no board setup field holds these).
     fn disabled(&mut self, kind: Kind, rule: &Rule) {
@@ -276,6 +314,7 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
     let mut plan = Plan::default();
     for kind in Kind::ALL {
         let mut kept: Vec<(Cover, String)> = Vec::new();
+        let mut written: Vec<bool> = Vec::new();
         let rules = rule_text::ranked(&doc.rules.rules, kind.names(), |rule| {
             (plan.notes).push(rule_text::uncertain(kind.word(), kind.rule_kind(), rule));
         });
@@ -298,12 +337,15 @@ pub(crate) fn plan(doc: &PcbDoc) -> Plan {
                 );
                 continue;
             }
-            if let Some(value) = plan.value(kind, rule, false) {
+            let value = plan.value(kind, rule, false);
+            if let Some(value) = value {
                 plan.line(kind, "", &rname, cover, value);
             }
             plan.unheld(kind, rule);
             kept.push((cover, rname));
+            written.push(value.is_some());
         }
+        plan.side_replaced(kind, &kept, &written);
         for rule in rules_of(&doc.rules.rules, kind.names(), false) {
             plan.disabled(kind, rule);
         }

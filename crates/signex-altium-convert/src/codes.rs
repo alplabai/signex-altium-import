@@ -163,6 +163,8 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.hole_spacing_stacked", A),
     ("pcb.component_clearance_courtyard", A),
     ("pcb.height_rule_min", D),
+    ("pcb.height_rule_bodies", A),
+    ("pcb.rule_side_replaced", A),
     ("pcb.net_class_repeated", D),
     ("pcb.region_too_few_points", D),
     ("pcb.footprint_region_split", I),

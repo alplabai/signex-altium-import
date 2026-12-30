@@ -494,7 +494,12 @@ pub fn outline_rule_text(doc: &PcbDoc, report: &mut Report) -> Option<String> {
 /// trailing zeros cut.
 pub(super) fn length(mm: f64) -> String {
     let s = format!("{mm:.5}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() || s == "-" {
+        "0".to_string()
+    } else {
+        s.to_string()
+    }
 }
 
 /// The gap of the project's edge rule [`outline_rule_text`] writes for
