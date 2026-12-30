@@ -944,6 +944,8 @@ mod tests {
         let p = &mut doc.primitives.pads[0];
         (p.common.layer, p.hole, p.plated) = (Layer::MULTI_LAYER, 10.0, true);
         p.size_mid = Pt::new(60.0, 60.0);
+        // A simple pad has its top size everywhere (#161).
+        p.stack_mode = apcb::PadStackMode::TopMiddleBottom;
         // 15 mil right of the top copper's edge, inside the mid size.
         let mut r = region(
             Layer(2),
@@ -1078,6 +1080,7 @@ mod tests {
         (pad.shape_top, pad.shape_bottom) = (apcb::PadShape::Octagonal, apcb::PadShape::Octagonal);
         (pad.size_top, pad.size_bottom) = (Pt::new(80.0, 80.0), Pt::new(80.0, 80.0));
         pad.size_mid = Pt::new(40.0, 40.0);
+        pad.stack_mode = apcb::PadStackMode::TopMiddleBottom;
         let at = pad.position;
         doc.primitives.fills.push(apcb::Fill {
             common: apcb::Common {
