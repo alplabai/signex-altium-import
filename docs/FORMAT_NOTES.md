@@ -643,6 +643,19 @@ In the main block of a text record (`Texts6/Data`, type 5), offsets are from the
 - **Use inverted rectangle**, a u8 at 123 (#145): when set, the knockout box is the saved text box (an i32 width at 124 and height at 128) instead of the glyphs plus the margin. On the samples it is set on every inverted text.
 - **Seen on samples:** every sample record has a 252-byte block and none is a barcode. Barcodes and the shorter blocks come from the reference material only.
 
+### Board text anchor
+
+What a text record's position (13, 17) is the anchor of, and which designator or comment a component shows (#160). Offsets are in the main block, as above; each field is read only when the block reaches its end.
+
+- **Shown switches** (component record, `Components6/Data`): `NAMEON` for the designator, `COMMENTON` for the comment, `TRUE` or `FALSE` on the samples. Trimmed and read case-insensitively, `FALSE`, `0`, `NO` and `OFF` are off, anything else on (reference material). Absent, the designator is shown and the comment hidden (reference material; no sample omits them). The text record holds no shown flag, and a hidden designator or comment is still a whole text record: every sample component has one of each.
+- **Which text:** the byte at 41 (is designator) or 40 (is comment), of the component at the record's component index; a text with neither, or of no component, is always shown.
+- **Auto-position keys** `NAMEAUTOPOSITION` and `COMMENTAUTOPOSITION` (0 manual, 1..9 as the justification below): they do not move the saved text, and are not read.
+- **Unframed text** (u8 at 230 is 0): the position is the start of the text's baseline, before the turn. For several lines it is the baseline start of the last line. The justification has no effect unless the snap point applies.
+- **Framed text** (u8 at 230 not 0): the position is the frame's lower-left corner; the frame is 0..width (i32 at 124) by 0..height (i32 at 128), internal units, before the turn, and the lines sit in it by the justification.
+- **Mirror and turn:** mirror first (negate the text's own x about the position), then turn counter-clockwise by the rotation, about the position.
+- **Justification**, a u8 at 132: 1..9, column `(j-1)/3` (left, centre, right), row `(j-1)%3` (top, middle, bottom); 0 or absent is left-bottom. Values past 9 are not described.
+- **Snap point:** when the u8 at 240 (justification valid) is not 0 and neither i32 at 244 (x) nor 248 (y) is `i32::MIN`, the point the justification names on the text's box is put on the snap point. The box is the frame for a framed text; for one line, the ink box from the position (a stroke text grown by its stroke width; the importer reads that as half the width on every side, since strokes are centrelines whose ink reaches half the width past them), grown on every side by the inverted margin unless the text is inverted. On the samples the saved position already matches the snap point for stroke texts; the justification is valid on almost every designator and comment, all centred.
+
 ### Board dimensions
 
 From the clean-side spec of #97 (`crates/altium-format/src/pcb_dimensions.rs`).

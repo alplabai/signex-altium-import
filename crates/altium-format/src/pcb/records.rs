@@ -452,6 +452,7 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
         italic: face.italic,
         inverted_margin: face.inverted_margin,
         inverted_box: face.inverted_box,
+        anchor: text_anchor_fields(main),
         common,
         position,
         height,

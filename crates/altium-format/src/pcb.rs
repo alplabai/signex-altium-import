@@ -396,6 +396,67 @@ pub struct Text {
     /// The "use inverted rectangle" byte: the knockout box is the saved
     /// text box, not the glyphs plus the margin.
     pub inverted_box: bool,
+    /// What the position is the anchor of (#160): the frame, the
+    /// justification and the snap point.
+    pub anchor: TextAnchor,
+}
+
+/// Where a text's position sits on the text (`docs/FORMAT_NOTES.md`,
+/// "Board text anchor"): unframed, the start of the baseline; framed, the
+/// frame's lower-left corner. When the snap point is set, the point the
+/// justification names on the text's box is put on it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TextAnchor {
+    /// The frame's width and height, mils, when the text is framed.
+    pub frame: Option<(f64, f64)>,
+    /// The justification as stored: 1..9 (column `(j-1)/3` left, centre,
+    /// right; row `(j-1)%3` top, middle, bottom); 0 when the block ends
+    /// before it.
+    pub justification: u8,
+    /// The snap point, mils: the justification is marked valid and the
+    /// point is set.
+    pub snap: Option<Pt>,
+}
+
+pub const TEXT_FRAME_WIDTH_AT: usize = 124;
+pub const TEXT_FRAME_HEIGHT_AT: usize = 128;
+pub const TEXT_JUSTIFICATION_AT: usize = 132;
+pub const TEXT_FRAMED_AT: usize = 230;
+pub const TEXT_JUSTIFICATION_VALID_AT: usize = 240;
+/// The snap point's x then y, i32 internal units each; `i32::MIN` = unset.
+pub const TEXT_SNAP_AT: usize = 244;
+
+/// The frame, justification and snap point of a text's `main` block: each
+/// absent when the block ends before its field.
+pub fn text_anchor_fields(main: &[u8]) -> TextAnchor {
+    let i32_at = |at: usize| {
+        main.get(at..at + 4)
+            .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let mils = |v: i32| f64::from(v) / 10_000.0;
+    let framed = main.get(TEXT_FRAMED_AT).is_some_and(|b| *b != 0);
+    let frame = framed
+        .then(|| {
+            Some((
+                mils(i32_at(TEXT_FRAME_WIDTH_AT)?),
+                mils(i32_at(TEXT_FRAME_HEIGHT_AT)?),
+            ))
+        })
+        .flatten();
+    let valid = main
+        .get(TEXT_JUSTIFICATION_VALID_AT)
+        .is_some_and(|b| *b != 0);
+    let snap = match (i32_at(TEXT_SNAP_AT), i32_at(TEXT_SNAP_AT + 4)) {
+        (Some(x), Some(y)) if valid && x != i32::MIN && y != i32::MIN => {
+            Some(Pt::new(mils(x), mils(y)))
+        }
+        _ => None,
+    };
+    TextAnchor {
+        frame,
+        justification: main.get(TEXT_JUSTIFICATION_AT).copied().unwrap_or(0),
+        snap,
+    }
 }
 
 /// How a board text is drawn, from its font kind byte.
@@ -1144,6 +1205,35 @@ mod tests {
         let plain = parsed_text(text_main(252, 1, "Calibri", "", 0));
         assert!(!plain.bold && !plain.italic && !plain.inverted_box);
         assert_eq!(plain.inverted_margin, Some(0.0));
+    }
+
+    /// #160: the frame (flag at 230, width 124, height 128), the
+    /// justification (132) and the snap point (244, 248), set only when the
+    /// justification is valid (240) and neither coordinate is `i32::MIN`.
+    #[test]
+    fn a_texts_frame_justification_and_snap_point_are_read() {
+        let mut main = text_main(252, 0, "", "", 0);
+        let put = |main: &mut Vec<u8>, at: usize, v: i32| {
+            main[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        put(&mut main, TEXT_FRAME_WIDTH_AT, 1_000_000);
+        put(&mut main, TEXT_FRAME_HEIGHT_AT, 500_000);
+        main[TEXT_JUSTIFICATION_AT] = 5;
+        put(&mut main, TEXT_SNAP_AT, 20_000);
+        put(&mut main, TEXT_SNAP_AT + 4, -30_000);
+        let plain = parsed_text(main.clone()).anchor;
+        assert_eq!(plain.frame, None, "not framed");
+        assert_eq!(plain.justification, 5);
+        assert_eq!(plain.snap, None, "justification not marked valid");
+        main[TEXT_FRAMED_AT] = 1;
+        main[TEXT_JUSTIFICATION_VALID_AT] = 1;
+        let set = parsed_text(main.clone()).anchor;
+        assert_eq!(set.frame, Some((100.0, 50.0)));
+        assert_eq!(set.snap, Some(Pt::new(2.0, -3.0)));
+        put(&mut main, TEXT_SNAP_AT, i32::MIN);
+        assert_eq!(parsed_text(main.clone()).anchor.snap, None, "unset point");
+        let short = text_anchor_fields(&main[..TEXT_JUSTIFICATION_AT]);
+        assert_eq!(short, TextAnchor::default());
     }
 
     /// #145 review: a font name is trimmed, so trailing spaces name the same
