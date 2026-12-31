@@ -344,3 +344,82 @@ fn the_carried_families_are_those_listed_trimmed_and_lower_case() {
     let carried: Vec<String> = fonts.carried_families().into_iter().collect();
     assert_eq!(carried, ["arial", "oldman"]);
 }
+
+/// Past the project's file count the next record is refused without
+/// being inflated, and its line says copying it would pass the limit.
+#[test]
+fn a_record_past_the_projects_font_files_is_refused() {
+    let records = (0..=MAX_PROJECT_FONT_FILES)
+        .map(|i| font(i, &format!("F{i}"), "Regular", stored(&ttf(i as u8))))
+        .collect();
+    let mut fonts = ProjectFonts::default();
+    let mut report = Report::default();
+    fonts.add_board(&board(records), "Board.PcbDoc", &mut report);
+    assert_eq!(fonts.files().len(), MAX_PROJECT_FONT_FILES);
+    assert_eq!(whys(&report), ["project_limit"]);
+    let message = &report.items()[0].message;
+    assert!(message.contains("would pass the 64 font files or 64 MiB"), "{message}");
+}
+
+/// A file the project's font list refuses (here the list already there
+/// does not read) is reported, and is neither written, named nor carried.
+#[test]
+fn a_file_the_font_list_refuses_is_dropped() {
+    let mut fonts = ProjectFonts::default();
+    let mut report = Report::default();
+    let doc = board(vec![font(0, "Fire", "Regular", stored(&ttf(1)))]);
+    fonts.add_board(&doc, "Board.PcbDoc", &mut report);
+    let text = r#"{"name": "p", "dir": "", "schematic_root": null, "pcb_file": null, "fonts": 5}"#;
+    let mut data =
+        parse_project_bytes(Path::new("/p/p.snxprj"), text.as_bytes(), |_| false).unwrap();
+    fonts.list_in(&mut data, &mut report);
+    assert_eq!(whys(&report), ["not_listed"]);
+    assert!(fonts.files().is_empty());
+    assert!(fonts.carried_families().is_empty());
+    fonts.report(&mut report);
+    assert!(details(&report, "pcb.embedded_fonts").is_empty());
+}
+
+/// An `OS/2` table that does not read, or flags no version defines, is
+/// skipped as unreadable, worded apart from a font that forbids embedding.
+#[test]
+fn an_unreadable_embedding_permission_is_skipped_with_its_own_wording() {
+    let mixed = sfnt(&[0, 1, 0, 0], &[(b"OS/2", os2(6)), (b"head", vec![1; 54])]);
+    let short = sfnt(&[0, 1, 0, 0], &[(b"OS/2", vec![0; 10]), (b"head", vec![2; 54])]);
+    let doc = board(vec![
+        font(0, "Mixed", "", stored(&mixed)),
+        font(1, "Short", "", stored(&short)),
+    ]);
+    let mut fonts = ProjectFonts::default();
+    let mut report = Report::default();
+    fonts.add_board(&doc, "Board.PcbDoc", &mut report);
+    assert!(fonts.files().is_empty());
+    assert_eq!(whys(&report), ["permission_unread", "permission_unread"]);
+    let message = &report.items()[0].message;
+    assert!(message.contains("family Mixed "), "{message}");
+    assert!(message.contains("does not read"), "{message}");
+    assert!(!message.contains("forbids embedding"), "{message}");
+}
+
+/// A file with no sfnt magic is refused from its first bytes.
+#[test]
+fn a_payload_with_no_sfnt_magic_is_not_a_font() {
+    let doc = board(vec![font(0, "Zeros", "", stored(&vec![0u8; 1 << 20]))]);
+    let mut fonts = ProjectFonts::default();
+    let mut report = Report::default();
+    fonts.add_board(&doc, "Board.PcbDoc", &mut report);
+    assert_eq!(whys(&report), ["not_a_font"]);
+}
+
+/// A header that counts more records than the data holds, with no record
+/// cut short, is named in the storage line.
+#[test]
+fn a_header_counting_more_records_than_the_data_holds_says_so() {
+    let mut doc = board(vec![font(0, "Fire", "Regular", stored(&ttf(1)))]);
+    doc.embedded_fonts.header_count = Some(3);
+    let mut report = Report::default();
+    ProjectFonts::default().add_board(&doc, "Board.PcbDoc", &mut report);
+    let item = (report.items().iter()).find(|i| i.code == "pcb.embedded_fonts_unread");
+    let message = &item.expect("the line").message;
+    assert!(message.contains("the header counts 3 records, the data holds 1"), "{message}");
+}

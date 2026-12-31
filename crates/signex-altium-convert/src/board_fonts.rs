@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use altium_format::pcb::PcbDoc;
 use altium_format::pcb_embedded_fonts::{
     EmbeddedFont, FontInflateProblem, FontPayload, MAX_FONT_PAYLOAD_BYTES, inflate_font,
+    inflate_font_prefix,
 };
 use serde_json::{Value, json};
 use signex_types::image_asset::content_hash;
@@ -80,13 +81,22 @@ impl ProjectFonts {
         let FontPayload::Stored(payload) = &font.payload else {
             return Err("payload_over_cap");
         };
-        let cap = usize::try_from(MAX_PROJECT_FONT_BYTES).unwrap_or(MAX_FONT_PAYLOAD_BYTES);
-        let bytes = inflate_font(payload, cap).map_err(|problem| match problem {
-            FontInflateProblem::NotZlib(_) => "not_zlib",
-            FontInflateProblem::CutShort => "payload_cut_short",
-            FontInflateProblem::TooLarge => "file_over_cap",
-        })?;
+        // Refused before anything is inflated: a full project, then a file
+        // whose first bytes are no sfnt magic (a board may hold 256 records).
+        let left = MAX_PROJECT_FONT_TOTAL_BYTES.saturating_sub(self.total_bytes);
+        if self.files.len() >= MAX_PROJECT_FONT_FILES || left == 0 {
+            return Err("project_limit");
+        }
+        let head = inflate_font_prefix(payload, 4).map_err(inflate_why)?;
+        sfnt_extension(&head).ok_or("not_a_font")?;
+        let cap = MAX_PROJECT_FONT_BYTES.min(left);
+        let bytes = inflate_font(payload, usize::try_from(cap).unwrap_or(usize::MAX))
+            .map_err(|problem| match problem {
+                FontInflateProblem::TooLarge if cap < MAX_PROJECT_FONT_BYTES => "project_limit",
+                problem => inflate_why(problem),
+            })?;
         let (extension, embedding) = sfnt_facts(&bytes).ok_or("not_a_font")?;
+        let embedding = embedding.ok_or("permission_unread")?;
         if !embedding.allows_project_copy() {
             return Err("restricted");
         }
@@ -126,9 +136,12 @@ impl ProjectFonts {
         Ok(())
     }
 
-    /// List every file in the project's font list. A file the list
-    /// refuses is reported; the file itself is written all the same.
-    pub fn list_in(&self, data: &mut ProjectData, report: &mut Report) {
+    /// List every file in the project's font list. A file the list refuses
+    /// is reported and dropped: it is not written, not named as copied and
+    /// its families are not carried. Call it before [`Self::files`] and
+    /// [`Self::carried_families`] are read.
+    pub fn list_in(&mut self, data: &mut ProjectData, report: &mut Report) {
+        let mut refused = Vec::new();
         for file in &self.files {
             if let Err(problem) =
                 data.add_project_font_file(&file.path, &file.faces, file.embedding)
@@ -136,13 +149,21 @@ impl ProjectFonts {
                 report.warn_detail(
                     "pcb.embedded_font_skipped",
                     format!(
-                        "embedded font file {} not listed in the project: {problem}",
+                        "embedded font file {} not copied: the project's font list refuses \
+                         it ({problem})",
                         file.path
                     ),
                     json!({ "file": file.path, "why": "not_listed" }),
                 );
+                refused.push(file.path.clone());
             }
         }
+        if refused.is_empty() {
+            return;
+        }
+        self.files.retain(|file| !refused.contains(&file.path));
+        self.copied.retain(|c| !refused.iter().any(|path| c["file"] == path.as_str()));
+        self.total_bytes = self.files.iter().map(|file| file.bytes.len() as u64).sum();
     }
 
     /// The one line naming each font copied: family, style and file.
@@ -201,50 +222,82 @@ pub fn report_without_project(doc: &PcbDoc, document: &str, report: &mut Report)
 /// permission, when `bytes` reads as one TrueType or OpenType font: an sfnt
 /// magic, a whole table directory and a `head` table inside the file. A
 /// collection is not one font. A font with no `OS/2` table states no
-/// restriction; one whose `OS/2` does not read, or whose flags no version
-/// defines, is taken as restricted.
-pub fn sfnt_facts(bytes: &[u8]) -> Option<(&'static str, FontEmbedding)> {
-    let extension = match bytes.get(..4)? {
-        [0, 1, 0, 0] | b"true" => "ttf",
-        b"OTTO" => "otf",
-        _ => return None,
-    };
+/// restriction; the permission is `None` when its `OS/2` does not read or
+/// its flags are a set no version defines.
+pub fn sfnt_facts(bytes: &[u8]) -> Option<(&'static str, Option<FontEmbedding>)> {
+    let extension = sfnt_extension(bytes)?;
     let face = ttf_parser::RawFace::parse(bytes, 0).ok()?;
     face.table(ttf_parser::Tag::from_bytes(b"head"))?;
     let embedding = match face.table(ttf_parser::Tag::from_bytes(b"OS/2")) {
-        None => FontEmbedding::Installable,
-        Some(table) => match ttf_parser::os2::Table::parse(table).and_then(|t| t.permissions()) {
-            Some(ttf_parser::Permissions::Installable) => FontEmbedding::Installable,
-            Some(ttf_parser::Permissions::Editable) => FontEmbedding::Editable,
-            Some(ttf_parser::Permissions::PreviewAndPrint) => FontEmbedding::PreviewAndPrint,
-            Some(ttf_parser::Permissions::Restricted) | None => FontEmbedding::Restricted,
-        },
+        None => Some(FontEmbedding::Installable),
+        Some(table) => (ttf_parser::os2::Table::parse(table))
+            .and_then(|t| t.permissions())
+            .map(|permission| match permission {
+                ttf_parser::Permissions::Installable => FontEmbedding::Installable,
+                ttf_parser::Permissions::Editable => FontEmbedding::Editable,
+                ttf_parser::Permissions::PreviewAndPrint => FontEmbedding::PreviewAndPrint,
+                ttf_parser::Permissions::Restricted => FontEmbedding::Restricted,
+            }),
     };
     Some((extension, embedding))
 }
 
+/// The extension of a single TrueType or OpenType file by its sfnt magic,
+/// the first four bytes; a collection or anything else gives none.
+fn sfnt_extension(bytes: &[u8]) -> Option<&'static str> {
+    match bytes.get(..4)? {
+        [0, 1, 0, 0] | b"true" => Some("ttf"),
+        b"OTTO" => Some("otf"),
+        _ => None,
+    }
+}
+
+fn inflate_why(problem: FontInflateProblem) -> &'static str {
+    match problem {
+        FontInflateProblem::NotZlib(_) => "not_zlib",
+        FontInflateProblem::CutShort => "payload_cut_short",
+        FontInflateProblem::TooLarge => "file_over_cap",
+    }
+}
+
+const MIB: u64 = 1024 * 1024;
+
 fn report_skipped(font: &EmbeddedFont, document: &str, why: &'static str, report: &mut Report) {
     let reason = match why {
-        "no_family" => "it names no family",
-        "payload_over_cap" => "its payload is over 64 MiB",
-        "not_zlib" => "its payload is not a whole zlib stream",
-        "payload_cut_short" => "its payload ends before the zlib end of stream",
-        "file_over_cap" => "the file is over the 32 MiB a project font may be",
-        "not_a_font" => "the file does not read as a TrueType or OpenType font",
-        "restricted" => {
+        "no_family" => "it names no family".to_string(),
+        "payload_over_cap" => format!(
+            "its payload is over {} MiB",
+            MAX_FONT_PAYLOAD_BYTES as u64 / MIB
+        ),
+        "not_zlib" => "its payload is not a whole zlib stream".to_string(),
+        "payload_cut_short" => "its payload ends before the zlib end of stream".to_string(),
+        "file_over_cap" => format!(
+            "the file is over the {} MiB a project font may be",
+            MAX_PROJECT_FONT_BYTES / MIB
+        ),
+        "not_a_font" => "the file does not read as a TrueType or OpenType font".to_string(),
+        "restricted" | "permission_unread" => {
+            let what = if why == "restricted" {
+                "forbids embedding"
+            } else {
+                "has an embedding permission that does not read, taken as forbidding it"
+            };
             return report.warn_detail(
                 "pcb.embedded_font_skipped",
                 format!(
-                    "embedded font family {} (record {} of {document}) forbids embedding, so \
-                     it is not copied into the project; install the font yourself to draw \
-                     its strings",
+                    "embedded font family {} (record {} of {document}) {what}, so it is not \
+                     copied into the project; install the font yourself to draw its strings",
                     display_family(font),
                     font.index
                 ),
                 skipped_detail(font, document, why),
             );
         }
-        _ => "the project holds 64 font files or 64 MiB of fonts already",
+        _ => format!(
+            "copying it would pass the {MAX_PROJECT_FONT_FILES} font files or {} MiB of \
+             fonts a project may hold",
+            MAX_PROJECT_FONT_TOTAL_BYTES / MIB
+        ),
     };
     report.warn_detail(
         "pcb.embedded_font_skipped",

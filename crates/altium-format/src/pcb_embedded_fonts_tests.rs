@@ -190,3 +190,41 @@ fn a_large_file_inflates_whole_across_buffer_growth() {
     let file: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
     assert_eq!(inflate_font(&zlib(&file), 1 << 20).unwrap(), file);
 }
+
+#[test]
+fn records_past_the_cap_are_not_read() {
+    let one = record_with(["", "", ""], 0, b"");
+    let data = one.repeat(MAX_EMBEDDED_FONTS + 1);
+    let read = embedded_fonts_read(Ok(None), Ok(Some(data)));
+    assert_eq!(read.fonts.len(), MAX_EMBEDDED_FONTS);
+    let stop = read.cut_short.expect("cut at the cap");
+    assert_eq!(stop.index, MAX_EMBEDDED_FONTS);
+    assert_eq!(stop.offset, one.len() * MAX_EMBEDDED_FONTS);
+    assert!(stop.what.contains("more than"), "{}", stop.what);
+}
+
+#[test]
+fn a_header_that_does_not_read_is_an_error_and_every_record_is_read() {
+    let data = [record("A", "A", "", b"true a"), record("B", "B", "", b"true b")].concat();
+    let header = Err(crate::error::Error::Malformed("bad sector".into()));
+    let read = embedded_fonts_read(header, Ok(Some(data)));
+    assert_eq!(read.header_count, None);
+    assert!(read.error.unwrap().contains("bad sector"));
+    assert_eq!(read.fonts.len(), 2);
+}
+
+#[test]
+fn a_prefix_inflates_only_the_first_bytes() {
+    let file: Vec<u8> = (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let payload = zlib(&file);
+    assert_eq!(inflate_font_prefix(&payload, 4).unwrap(), file[..4]);
+    assert_eq!(inflate_font_prefix(&zlib(b"ab"), 4).unwrap(), b"ab");
+    assert!(matches!(
+        inflate_font_prefix(b"not zlib", 4),
+        Err(FontInflateProblem::NotZlib(_))
+    ));
+    assert_eq!(
+        inflate_font_prefix(&payload[..2], 4),
+        Err(FontInflateProblem::CutShort)
+    );
+}

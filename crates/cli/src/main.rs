@@ -546,41 +546,6 @@ fn convert_project(
             .collect::<Vec<_>>(),
         prj.new_indexing_of_sheet_symbols,
     );
-    // The font files every board embeds go into the project's fonts (#168),
-    // so the boards' families lines leave out the families they carry.
-    let mut fonts = ProjectFonts::default();
-    for (path, doc) in &boards {
-        fonts.add_board(doc, &project_path(project_dir, &prj, path), report);
-    }
-    let carried = fonts.carried_families();
-    for ((path, doc), name) in boards.iter().zip(&board_names) {
-        let document = project_path(project_dir, &prj, path);
-        let mut board =
-            signex_altium_convert::pcb::convert_document_carrying(doc, &document, &carried, report)
-                .with_context(|| format!("converting {}", path.display()))?;
-        link_parts(doc, &mut board, &parts, report);
-        // The project's edge rule comes from its first board (#128).
-        if let Some((_, first)) = boards.first() {
-            signex_altium_convert::pcb::follow_project_edge_rule(&mut board, first);
-        }
-        texts.push((name, SnxPcb::new(board).write_string()?));
-    }
-    out.check_assets(&assets)?;
-    out.check_assets(fonts.files())?;
-    out.write_assets(&assets)?;
-    out.write_assets(fonts.files())?;
-    for (name, text) in &texts {
-        out.write(name, text)?;
-    }
-
-    // Libraries come along as Signex primitive files beside the design.
-    for ((p, lib), name) in sym_libs.iter().zip(&sym_names) {
-        write_symbols(lib, &stem(p), name, out, report)?;
-    }
-    for ((p, lib), name) in fp_libs.iter().zip(&fp_names) {
-        write_footprints(lib, &stem(p), name, out, report)?;
-    }
-
     let mut data = ProjectData {
         name: stem(input),
         dir: out.dir.to_string_lossy().into_owned(),
@@ -636,7 +601,44 @@ fn convert_project(
         layout: None,
         lib_symbols: Default::default(),
     };
+    // The font files every board embeds go into the project's fonts (#168).
+    // They are listed before the boards are converted, so a file the list
+    // refuses is neither written nor carried, and the boards' families
+    // lines leave out only the families the list holds.
+    let mut fonts = ProjectFonts::default();
+    for (path, doc) in &boards {
+        fonts.add_board(doc, &project_path(project_dir, &prj, path), report);
+    }
     fonts.list_in(&mut data, report);
+    let carried = fonts.carried_families();
+    for ((path, doc), name) in boards.iter().zip(&board_names) {
+        let document = project_path(project_dir, &prj, path);
+        let mut board =
+            signex_altium_convert::pcb::convert_document_carrying(doc, &document, &carried, report)
+                .with_context(|| format!("converting {}", path.display()))?;
+        link_parts(doc, &mut board, &parts, report);
+        // The project's edge rule comes from its first board (#128).
+        if let Some((_, first)) = boards.first() {
+            signex_altium_convert::pcb::follow_project_edge_rule(&mut board, first);
+        }
+        texts.push((name, SnxPcb::new(board).write_string()?));
+    }
+    out.check_assets(&assets)?;
+    out.check_assets(fonts.files())?;
+    out.write_assets(&assets)?;
+    out.write_assets(fonts.files())?;
+    for (name, text) in &texts {
+        out.write(name, text)?;
+    }
+
+    // Libraries come along as Signex primitive files beside the design.
+    for ((p, lib), name) in sym_libs.iter().zip(&sym_names) {
+        write_symbols(lib, &stem(p), name, out, report)?;
+    }
+    for ((p, lib), name) in fp_libs.iter().zip(&fp_names) {
+        write_footprints(lib, &stem(p), name, out, report)?;
+    }
+
     fonts.report(report);
     let path = out.dir.join(&project_name);
     signex_types::project::write_project(&path, &data)

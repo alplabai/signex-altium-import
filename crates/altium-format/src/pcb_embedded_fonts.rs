@@ -226,6 +226,33 @@ pub fn inflate_font(
     }
 }
 
+/// The first `n` bytes `payload` inflates to (fewer when the file is
+/// shorter), without inflating the rest: a cheap look at the file's magic
+/// before the whole file is inflated.
+pub fn inflate_font_prefix(
+    payload: &[u8],
+    n: usize,
+) -> std::result::Result<Vec<u8>, FontInflateProblem> {
+    let mut d = Decompress::new(true);
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    while out.len() < n {
+        let (in_before, out_before) = (d.total_in(), d.total_out());
+        let consumed = usize::try_from(in_before).unwrap_or(payload.len());
+        let rest = payload.get(consumed..).unwrap_or_default();
+        let status = d
+            .decompress_vec(rest, &mut out, FlushDecompress::None)
+            .map_err(|e| FontInflateProblem::NotZlib(e.to_string()))?;
+        if status == Status::StreamEnd {
+            break;
+        }
+        if d.total_in() == in_before && d.total_out() == out_before {
+            return Err(FontInflateProblem::CutShort);
+        }
+    }
+    out.truncate(n);
+    Ok(out)
+}
+
 #[cfg(test)]
 #[path = "pcb_embedded_fonts_tests.rs"]
 mod tests;
