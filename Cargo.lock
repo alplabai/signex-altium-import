@@ -1016,6 +1016,7 @@ dependencies = [
 name = "pcb-geom"
 version = "0.15.0"
 dependencies = [
+ "encoding_rs",
  "i_overlay",
  "rstar",
  "serde",
