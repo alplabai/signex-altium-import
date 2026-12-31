@@ -125,7 +125,9 @@ fn record(r: &mut Reader, index: usize) -> std::result::Result<EmbeddedFont, Str
     let full_name = name(r)?;
     let family = name(r)?;
     let style = name(r)?;
-    let flags = r.take(3, "bold, italic, charset").map_err(|e| e.to_string())?;
+    let flags = r
+        .take(3, "bold, italic, charset")
+        .map_err(|e| e.to_string())?;
     let length = r.u32("compressed length").map_err(|e| e.to_string())?;
     let len = usize::try_from(length).unwrap_or(usize::MAX);
     if len > r.remaining() {
@@ -161,7 +163,9 @@ fn name(r: &mut Reader) -> std::result::Result<String, String> {
     }
     let len = usize::try_from(length).unwrap_or(usize::MAX);
     if len > MAX_FONT_NAME_BYTES {
-        return Err(format!("a name of {length} bytes is past {MAX_FONT_NAME_BYTES}"));
+        return Err(format!(
+            "a name of {length} bytes is past {MAX_FONT_NAME_BYTES}"
+        ));
     }
     let bytes = r.take(len, "name").map_err(|e| e.to_string())?;
     let units = bytes
@@ -186,7 +190,10 @@ pub enum FontInflateProblem {
 
 /// The file `payload` inflates to, whole: the zlib end of stream reached and
 /// its checksum checked, at most `cap` bytes.
-pub fn inflate_font(payload: &[u8], cap: usize) -> std::result::Result<Vec<u8>, FontInflateProblem> {
+pub fn inflate_font(
+    payload: &[u8],
+    cap: usize,
+) -> std::result::Result<Vec<u8>, FontInflateProblem> {
     let mut d = Decompress::new(true);
     let limit = cap.saturating_add(1);
     let mut out: Vec<u8> = Vec::with_capacity(payload.len().saturating_mul(2).min(limit));

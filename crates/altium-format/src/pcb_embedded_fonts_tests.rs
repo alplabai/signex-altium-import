@@ -33,7 +33,11 @@ fn record_with(names: [&str; 3], bold: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 fn record(full: &str, family: &str, style: &str, file: &[u8]) -> Vec<u8> {
-    record_with([full, family, style], u8::from(style == "Bold"), &zlib(file))
+    record_with(
+        [full, family, style],
+        u8::from(style == "Bold"),
+        &zlib(file),
+    )
 }
 
 fn header(n: u32) -> Option<Vec<u8>> {
@@ -54,7 +58,14 @@ fn records_follow_each_other_and_carry_their_names_flags_and_payload() {
     assert!(read.cut_short.is_none() && read.error.is_none());
     assert_eq!(read.past_count, 0);
     let names: Vec<_> = (read.fonts.iter())
-        .map(|f| (f.full_name.as_str(), f.family.as_str(), f.style.as_str(), f.bold))
+        .map(|f| {
+            (
+                f.full_name.as_str(),
+                f.family.as_str(),
+                f.style.as_str(),
+                f.bold,
+            )
+        })
         .collect();
     assert_eq!(
         names,
@@ -77,7 +88,11 @@ fn no_data_stream_is_no_fonts_and_no_header_reads_every_record() {
         embedded_fonts_read(Ok(header(2)), Ok(None)).fonts,
         Vec::new()
     );
-    let data = [record("A", "A", "", b"true a"), record("B", "B", "", b"true b")].concat();
+    let data = [
+        record("A", "A", "", b"true a"),
+        record("B", "B", "", b"true b"),
+    ]
+    .concat();
     let read = embedded_fonts_read(Ok(None), Ok(Some(data)));
     assert_eq!(read.header_count, None);
     assert_eq!(read.fonts.len(), 2);
@@ -114,7 +129,12 @@ fn a_payload_length_past_the_stream_is_cut_short_not_read() {
     data.extend([0x78, 0x9c]);
     let read = embedded_fonts_read(Ok(header(1)), Ok(Some(data)));
     assert!(read.fonts.is_empty());
-    assert!(read.cut_short.unwrap().what.contains("past the stream's end"));
+    assert!(
+        read.cut_short
+            .unwrap()
+            .what
+            .contains("past the stream's end")
+    );
 }
 
 #[test]
@@ -128,7 +148,11 @@ fn a_name_over_the_cap_stops_the_read() {
 
 #[test]
 fn a_payload_over_the_cap_is_refused_unread_and_the_next_record_read() {
-    let mut data = record_with(["Big", "Big", ""], 0, &vec![0u8; MAX_FONT_PAYLOAD_BYTES + 1]);
+    let mut data = record_with(
+        ["Big", "Big", ""],
+        0,
+        &vec![0u8; MAX_FONT_PAYLOAD_BYTES + 1],
+    );
     data.extend(record("A", "A", "", b"true a"));
     let read = embedded_fonts_read(Ok(header(2)), Ok(Some(data)));
     assert_eq!(read.fonts.len(), 2);

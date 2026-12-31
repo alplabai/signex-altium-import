@@ -1342,6 +1342,7 @@ dependencies = [
  "altium-format",
  "chrono",
  "csv",
+ "flate2",
  "pcb-geom",
  "serde",
  "serde_json",
@@ -1354,6 +1355,7 @@ dependencies = [
  "signex-types",
  "thiserror",
  "toml",
+ "ttf-parser",
  "uuid",
 ]
 
@@ -1367,6 +1369,7 @@ dependencies = [
  "chrono",
  "clap",
  "encoding_rs",
+ "flate2",
  "jsonschema",
  "serde_json",
  "sha2",

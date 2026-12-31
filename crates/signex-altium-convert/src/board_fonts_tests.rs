@@ -111,8 +111,14 @@ fn every_font_is_copied_byte_exact_listed_and_named_in_one_line() {
     assert_eq!(files.len(), 2);
     assert_eq!(files[0].bytes, regular, "byte-exact");
     assert_eq!(files[1].bytes, bold, "byte-exact");
-    assert_eq!(files[0].path, format!("assets/fonts/{}.ttf", content_hash(&regular)));
-    assert_eq!(files[1].path, format!("assets/fonts/{}.otf", content_hash(&bold)));
+    assert_eq!(
+        files[0].path,
+        format!("assets/fonts/{}.ttf", content_hash(&regular))
+    );
+    assert_eq!(
+        files[1].path,
+        format!("assets/fonts/{}.otf", content_hash(&bold))
+    );
     assert!(files.iter().all(|f| is_project_font_asset_path(&f.path)));
     assert_eq!(
         (files[0].embedding, files[1].embedding),
@@ -173,7 +179,13 @@ fn duplicate_names_get_distinct_files_and_the_same_file_is_written_once() {
     assert_eq!(paths.len(), 2, "{paths:?}");
     assert_ne!(paths[0], paths[1]);
     fonts.report(&mut report);
-    assert_eq!(details(&report, "pcb.embedded_fonts")[0]["fonts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        details(&report, "pcb.embedded_fonts")[0]["fonts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     assert!(whys(&report).is_empty());
 }
 
@@ -187,7 +199,12 @@ fn a_bad_record_is_reported_and_skipped_and_the_import_goes_on() {
     full_name_only.full_name = "Seven".into();
     let doc = board(vec![
         font(0, "Bad", "", FontPayload::Stored(b"not zlib".to_vec())),
-        font(1, "Cut", "", FontPayload::Stored(cut[..cut.len() / 2].to_vec())),
+        font(
+            1,
+            "Cut",
+            "",
+            FontPayload::Stored(cut[..cut.len() / 2].to_vec()),
+        ),
         font(2, "Big", "", FontPayload::OverCap(65 * 1024 * 1024)),
         font(3, "Text", "", stored(b"plain text, not a font")),
         font(4, "Short", "", stored(&ttf(5)[..20])),
@@ -256,7 +273,10 @@ fn a_storage_cut_short_or_past_its_count_says_so_once() {
     doc.embedded_fonts.past_count = 40;
     let mut report = Report::default();
     ProjectFonts::default().add_board(&doc, "Board.PcbDoc", &mut report);
-    assert_eq!(details(&report, "pcb.embedded_fonts_unread")[0]["past_count_bytes"], 40);
+    assert_eq!(
+        details(&report, "pcb.embedded_fonts_unread")[0]["past_count_bytes"],
+        40
+    );
 }
 
 #[test]

@@ -118,11 +118,15 @@ impl ProjectFonts {
     /// refuses is reported; the file itself is written all the same.
     pub fn list_in(&self, data: &mut ProjectData, report: &mut Report) {
         for file in &self.files {
-            if let Err(problem) = data.add_project_font_file(&file.path, &file.faces, file.embedding)
+            if let Err(problem) =
+                data.add_project_font_file(&file.path, &file.faces, file.embedding)
             {
                 report.warn_detail(
                     "pcb.embedded_font_skipped",
-                    format!("embedded font file {} not listed in the project: {problem}", file.path),
+                    format!(
+                        "embedded font file {} not listed in the project: {problem}",
+                        file.path
+                    ),
                     json!({ "file": file.path, "why": "not_listed" }),
                 );
             }
@@ -136,7 +140,10 @@ impl ProjectFonts {
         }
         let names: Vec<String> = (self.copied.iter())
             .map(|c| {
-                let style = c["style"].as_str().filter(|s| !s.is_empty()).unwrap_or("no style");
+                let style = c["style"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("no style");
                 format!(
                     "{} {style} ({})",
                     c["family"].as_str().unwrap_or_default(),

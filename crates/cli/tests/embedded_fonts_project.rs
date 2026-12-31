@@ -54,7 +54,9 @@ fn board_file(path: &Path, records: &[Vec<u8>]) {
     file.create_storage_all("/EmbeddedFonts6").unwrap();
     let count = (records.len() as u32).to_le_bytes().to_vec();
     for (name, data) in [("Header", count), ("Data", records.concat())] {
-        let mut stream = file.create_stream(format!("/EmbeddedFonts6/{name}")).unwrap();
+        let mut stream = file
+            .create_stream(format!("/EmbeddedFonts6/{name}"))
+            .unwrap();
         stream.write_all(&data).unwrap();
     }
     file.flush().unwrap();
@@ -73,7 +75,11 @@ fn a_project_import_carries_the_boards_fonts_into_the_project() {
             record("OldMan", "Regular", &zlib(&font)),
         ],
     );
-    std::fs::write(src.join("P.PrjPcb"), "[Document1]\r\nDocumentPath=Board.PcbDoc\r\n").unwrap();
+    std::fs::write(
+        src.join("P.PrjPcb"),
+        "[Document1]\r\nDocumentPath=Board.PcbDoc\r\n",
+    )
+    .unwrap();
     let out = dir.0.join("out");
     let o = run(&[
         src.join("P.PrjPcb").as_os_str(),
@@ -86,25 +92,47 @@ fn a_project_import_carries_the_boards_fonts_into_the_project() {
 
     let rel = format!("assets/fonts/{}.ttf", content_hash(&font));
     assert_eq!(std::fs::read(out.join(&rel)).unwrap(), font, "byte-exact");
-    let fonts_dir: Vec<_> = std::fs::read_dir(out.join("assets/fonts")).unwrap().collect();
+    let fonts_dir: Vec<_> = std::fs::read_dir(out.join("assets/fonts"))
+        .unwrap()
+        .collect();
     assert_eq!(fonts_dir.len(), 1, "only the good record is written");
 
     let project = signex_types::project::parse_project(&out.join("P.snxprj")).unwrap();
     let family = project.project_font_family("OldMan").expect("listed");
     assert_eq!(family.files.len(), 1);
-    assert_eq!((family.files[0].path.as_str(), family.files[0].style.as_str()), (rel.as_str(), "Regular"));
+    assert_eq!(
+        (
+            family.files[0].path.as_str(),
+            family.files[0].style.as_str()
+        ),
+        (rel.as_str(), "Regular")
+    );
 
     let summary: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     let messages: Vec<&str> = (summary["warnings"].as_array().unwrap().iter())
         .filter_map(|w| w["message"].as_str())
         .collect();
-    let copied: Vec<&&str> = messages.iter().filter(|m| m.contains("copied into the project's fonts")).collect();
+    let copied: Vec<&&str> = messages
+        .iter()
+        .filter(|m| m.contains("copied into the project's fonts"))
+        .collect();
     assert_eq!(copied.len(), 1, "{messages:?}");
-    assert!(copied[0].contains("OldMan Regular") && copied[0].contains(&rel), "{}", copied[0]);
     assert!(
-        messages.iter().any(|m| m.contains("Broken Regular") && m.contains("not copied")),
+        copied[0].contains("OldMan Regular") && copied[0].contains(&rel),
+        "{}",
+        copied[0]
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("Broken Regular") && m.contains("not copied")),
         "{messages:?}"
     );
     let files = summary["files"].as_array().unwrap();
-    assert!(files.iter().any(|f| f.as_str().is_some_and(|f| f.ends_with(".ttf"))), "{stdout}");
+    assert!(
+        files
+            .iter()
+            .any(|f| f.as_str().is_some_and(|f| f.ends_with(".ttf"))),
+        "{stdout}"
+    );
 }
