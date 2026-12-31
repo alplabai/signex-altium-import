@@ -685,7 +685,8 @@ draw it, but the source's outputs do not.
 ### Via mask and tenting
 
 A via's solder mask settings (#169). Offsets count from the first byte
-of the via's block; a block that ends before a field reads it as 0.
+of the via's block; a block that ends before a field reads it as 0,
+except the top expansion: a block shorter than 58 bytes saves none.
 
 | Offset | Size | Field |
 |---|---|---|

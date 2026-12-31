@@ -78,7 +78,7 @@ impl ViaMasks {
         let reaches = |side: Layer| start == side || end == side;
         decided.tented[0] |= !reaches(Layer::TOP);
         decided.tented[1] |= !reaches(Layer::BOTTOM);
-        report_via(doc, i, v, cover, decided.unknown, report);
+        report_via(doc, i, v, cover, &decided.unknown, report);
         let side = |k: usize| ViaMaskSide {
             expansion: expansion(decided.mils[k], decided.own, self.board),
             tented: decided.tented[k],
@@ -90,10 +90,30 @@ impl ViaMasks {
             ..ViaAttributes::default()
         }
     }
+
+    /// Report once the vias that follow the rules on a board whose rules
+    /// do not read whole: each keeps its own bits and saved values. Said
+    /// with a count, as the pads' `pcb.rule_tenting_unused` is, since the
+    /// rules cut off are not seen.
+    pub(super) fn report(&self, report: &mut Report) {
+        let count = (self.covers.iter())
+            .filter(|c| **c == Cover::Unknown("unread"))
+            .count();
+        if count == 0 {
+            return;
+        }
+        report.warn_detail(
+            "pcb.via_mask_rule_unknown",
+            format!(
+                "{count} via(s) follow the solder mask rules, but the rules do not read whole; each keeps its own tenting and saved expansions, which may not be its rule's"
+            ),
+            serde_json::json!({ "why": "unread", "count": count }),
+        );
+    }
 }
 
 /// A via's mask as the source has it, top side then bottom.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Decided {
     tented: [bool; 2],
     /// Each side's expansion in mils; `None` is the board's value.
@@ -101,8 +121,9 @@ struct Decided {
     from_hole_edge: bool,
     /// The values are the via's own settings, not the rules'.
     own: bool,
-    /// Why the rule's value is not known, where it is not.
-    unknown: Option<&'static str>,
+    /// What of the via's rule is not known, each said apart:
+    /// `undecided`, `value_unread`, `bottom_unread`, `tenting_unread`.
+    unknown: Vec<&'static str>,
 }
 
 /// The mask via `v` has under `cover`, with `rules` the board's rules.
@@ -111,9 +132,9 @@ struct Decided {
 fn decide(v: &apcb::Via, cover: Cover, rules: &[Rule]) -> Decided {
     let m = v.mask;
     let bits = [v.common.tent_top, v.common.tent_bottom];
-    let stored = [Some(m.top), Some(m.bottom_mils())];
+    let stored = [m.top, m.bottom_mils()];
     let saved = if m.mode <= 1 { stored } else { [None, None] };
-    let kept = |unknown| Decided {
+    let kept = |unknown: Vec<&'static str>| Decided {
         tented: bits,
         mils: saved,
         from_hole_edge: false,
@@ -125,28 +146,41 @@ fn decide(v: &apcb::Via, cover: Cover, rules: &[Rule]) -> Decided {
             mils: stored,
             from_hole_edge: m.from_hole_edge,
             own: true,
-            ..kept(None)
+            ..kept(Vec::new())
         },
         Cover::Rule(r) => {
             let rule = &rules[r];
             let tenting = rule.tenting();
             let top = rule.expansion_mils();
-            let bottom = rule.bottom_expansion_mils().or(top);
+            // A separate bottom value that does not read keeps the saved
+            // one, as an unreadable value does.
+            let bottom_unread = rule.bottom_expansion_unread();
+            let bottom = if bottom_unread {
+                saved[1].or(top)
+            } else {
+                rule.bottom_expansion_mils().or(top).or(saved[1])
+            };
+            let unknown = [
+                (top.is_none(), "value_unread"),
+                (bottom_unread, "bottom_unread"),
+                (!rule.tenting_unread().is_empty(), "tenting_unread"),
+            ];
             Decided {
                 tented: [0, 1].map(|k| tenting[k].unwrap_or(bits[k])),
-                mils: [top.or(saved[0]), bottom.or(saved[1])],
-                unknown: top.is_none().then_some("value_unread"),
-                ..kept(None)
+                mils: [top.or(saved[0]), bottom],
+                ..kept(unknown.into_iter().filter(|u| u.0).map(|u| u.1).collect())
             }
         }
         // The "tenting follows rule" byte opens a via no rule covers.
         Cover::Default if m.follows_rule => Decided {
             tented: [false, false],
             mils: [Some(default_mils(MaskKind::Solder)); 2],
-            ..kept(None)
+            ..kept(Vec::new())
         },
-        Cover::Default => kept(None),
-        Cover::Unknown(why) => kept(Some(why)),
+        Cover::Default => kept(Vec::new()),
+        // Rules that do not read whole are said once for all vias.
+        Cover::Unknown("unread") => kept(Vec::new()),
+        Cover::Unknown(why) => kept(vec![why]),
     }
 }
 
@@ -166,13 +200,14 @@ fn expansion(mils: Option<f64>, own: bool, board: MaskValue) -> MaskExpansion {
 }
 
 /// Report what via `i` (`v`) of `doc` cannot take: a mask mode byte no
-/// file shows, and a rule whose value or choice is not known (`unknown`).
+/// file shows, a hole-edge flag dropped because the via follows the
+/// rules, and each part of its rule that is not known (`unknown`).
 fn report_via(
     doc: &PcbDoc,
     i: usize,
     v: &apcb::Via,
     cover: Cover,
-    unknown: Option<&'static str>,
+    unknown: &[&'static str],
     report: &mut Report,
 ) {
     let at = [v.position.x, v.position.y];
@@ -187,24 +222,43 @@ fn report_via(
             serde_json::json!({ "via": i + 1, "at_mil": at, "byte": v.mask.mode }),
         );
     }
-    let Some(why) = unknown else { return };
-    let message = match (why, cover) {
-        ("value_unread", Cover::Rule(r)) => format!(
-            "{which} is covered by the solder mask rule {:?}, whose expansion does not read; it takes the rule's tenting and keeps its saved expansions",
-            doc.rules.rules[r].params.string("NAME")
-        ),
-        ("unread", _) => format!(
-            "{which} follows the solder mask rules, but the rules do not read whole; it keeps its own tenting and saved expansions, which may not be its rule's"
-        ),
-        _ => format!(
-            "{which} follows the solder mask rules, but which rule covers it is not known (a rule tried before is skipped); it keeps its own tenting and saved expansions, which may not be its rule's"
-        ),
+    if v.mask.from_hole_edge && cover != Cover::Own {
+        report.warn_detail(
+            "pcb.via_mask_from_hole_dropped",
+            format!(
+                "{which} measures its solder mask from its hole edge, but follows the rules; the flag is not carried, so its openings grow from its copper"
+            ),
+            serde_json::json!({ "via": i + 1, "at_mil": at }),
+        );
+    }
+    let rule = match cover {
+        Cover::Rule(r) => Some(&doc.rules.rules[r]),
+        _ => None,
     };
-    report.warn_detail(
-        "pcb.via_mask_rule_unknown",
-        message,
-        serde_json::json!({ "via": i + 1, "at_mil": at, "why": why }),
-    );
+    let name = rule.map(|r| r.params.string("NAME")).unwrap_or_default();
+    for &why in unknown {
+        let message = match why {
+            "value_unread" => format!(
+                "{which} is covered by the solder mask rule {name:?}, whose expansion does not read; it takes the rule's tenting and keeps its saved expansions"
+            ),
+            "bottom_unread" => format!(
+                "{which} is covered by the solder mask rule {name:?}, whose separate bottom expansion does not read; its bottom keeps its saved expansion"
+            ),
+            "tenting_unread" => format!(
+                "{which} is covered by the solder mask rule {name:?}, whose tenting field {} does not read as true or false; it keeps its own tenting on the sides that field would set",
+                rule.map(|r| r.tenting_unread().join(", "))
+                    .unwrap_or_default()
+            ),
+            _ => format!(
+                "{which} follows the solder mask rules, but which rule covers it is not known (a rule tried before is skipped); it keeps its own tenting and saved expansions, which may not be its rule's"
+            ),
+        };
+        report.warn_detail(
+            "pcb.via_mask_rule_unknown",
+            message,
+            serde_json::json!({ "via": i + 1, "at_mil": at, "why": why, "rule": name }),
+        );
+    }
 }
 
 #[cfg(test)]

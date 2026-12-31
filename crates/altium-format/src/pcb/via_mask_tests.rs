@@ -52,8 +52,8 @@ fn corpus_tent_bytes_read_per_side() {
     assert!(both.common.tent_top && both.common.tent_bottom);
     for via in [open_bottom, both] {
         assert!(via.mask.is_own());
-        assert_eq!(via.mask.top, 4.0);
-        assert_eq!(via.mask.bottom_mils(), 4.0);
+        assert_eq!(via.mask.top, Some(4.0));
+        assert_eq!(via.mask.bottom_mils(), Some(4.0));
         assert!(!via.mask.from_hole_edge, "the shifted byte at 267 is 0");
         assert!(via.mask.follows_rule);
     }
@@ -80,12 +80,12 @@ fn the_bottom_expansion_is_separate_only_with_its_flag() {
     let mut b = content(321, 0, 2, 40_000);
     b[BOTTOM_EXPANSION_AT..BOTTOM_EXPANSION_AT + 4].copy_from_slice(&(-20_000i32).to_le_bytes());
     let copied = read(&b);
-    assert_eq!((copied.bottom, copied.bottom_mils()), (None, 4.0));
+    assert_eq!((copied.bottom, copied.bottom_mils()), (None, Some(4.0)));
     b[SEPARATE_AT] = 1;
     let separate = read(&b);
     assert_eq!(
         (separate.bottom, separate.bottom_mils()),
-        (Some(-2.0), -2.0)
+        (Some(-2.0), Some(-2.0))
     );
 }
 
@@ -134,15 +134,22 @@ fn a_thermal_table_moves_the_follows_rule_byte() {
     assert!(read(&past).follows_rule, "a table past the end is none");
 }
 
-/// Spec case 9 and short records: every field past the end reads 0, and
-/// a record under 246 bytes has no hole-edge byte.
+/// Spec case 9 and short records: every field past the end reads 0, but a
+/// record that ends before byte 58 saves no top expansion (none, not 0).
 #[test]
 fn a_short_record_reads_zero_past_its_end() {
     let short = read(&content(320, 0, 1, 0));
     assert!(!short.follows_rule);
     let mut tiny = vec![0u8; 60];
     tiny[1] = 0x20;
-    assert_eq!(read(&tiny), ViaMask::default());
+    let zero = ViaMask {
+        top: Some(0.0),
+        ..ViaMask::default()
+    };
+    assert_eq!(read(&tiny), zero);
+    let unsaved = read(&[0u8; 57]);
+    assert_eq!((unsaved.top, unsaved.bottom_mils()), (None, None));
+    assert_eq!(unsaved, ViaMask::default());
     // A record that ends before the mode byte is still a via with its
     // tent bits.
     let mut header = vec![0u8; 31];

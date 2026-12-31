@@ -40,7 +40,7 @@ fn via(flags: u8, mask: ViaMask) -> apcb::Via {
 fn manual(top: f64, bottom: Option<f64>) -> ViaMask {
     ViaMask {
         mode: 2,
-        top,
+        top: Some(top),
         bottom,
         ..Default::default()
     }
@@ -51,7 +51,7 @@ fn manual(top: f64, bottom: Option<f64>) -> ViaMask {
 fn on_rule(mode: u8, top: f64, follows: bool) -> ViaMask {
     ViaMask {
         mode,
-        top,
+        top: Some(top),
         follows_rule: follows,
         ..Default::default()
     }
@@ -251,13 +251,99 @@ fn a_via_whose_rule_is_not_known_is_reported() {
     assert_eq!(item.detail["why"], "undecided");
     assert_eq!(item.detail["via"], 1);
 
-    let mut doc = self::board(vec![via(0, on_rule(1, 3.0, true))], &[ALL_4MIL]);
+    // Rules that do not read: said once with a count, not via by via; a
+    // via on its own settings is not counted.
+    let vias = vec![
+        via(0, on_rule(1, 3.0, true)),
+        via(0, on_rule(0, 3.0, false)),
+        via(0, manual(3.0, None)),
+    ];
+    let mut doc = self::board(vias, &[ALL_4MIL]);
     doc.rules.unread = true;
+    let (_, report) = converted(&doc);
+    let items: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "pcb.via_mask_rule_unknown")
+        .collect();
+    assert_eq!(items.len(), 1, "{:?}", codes(&report));
+    assert_eq!(items[0].detail["why"], "unread");
+    assert_eq!(items[0].detail["count"], 2);
+}
+
+/// The `why` of each `pcb.via_mask_rule_unknown` line of `doc`.
+fn unknown_whys(doc: &PcbDoc) -> Vec<String> {
+    let (_, report) = converted(doc);
+    (report.items().iter())
+        .filter(|i| i.code == "pcb.via_mask_rule_unknown")
+        .map(|i| i.detail["why"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// A covering rule whose tenting field does not read leaves the via its
+/// own bit there, said via by via with the rule's name.
+#[test]
+fn a_rule_whose_tenting_does_not_read_is_reported_per_via() {
+    let rule = format!("{ALL_4MIL}|NAME=Odd|ISTENTINGTOP=maybe");
+    let doc = board(vec![via(BOTTOM_BIT, on_rule(1, 4.0, true))], &[&rule]);
+    let want = [
+        side(false, MaskExpansion::Rule),
+        side(true, MaskExpansion::Rule),
+    ];
+    assert_eq!(sides(&doc), want);
+    assert_eq!(unknown_whys(&doc), ["tenting_unread"]);
     let (_, report) = converted(&doc);
     let item = (report.items().iter())
         .find(|i| i.code == "pcb.via_mask_rule_unknown")
         .expect("said");
-    assert_eq!(item.detail["why"], "unread");
+    assert_eq!(item.detail["rule"], "Odd");
+}
+
+/// A covering rule's separate bottom value that does not read: the bottom
+/// keeps the via's saved value, not the rule's top one, and it is said.
+#[test]
+fn a_rule_whose_bottom_does_not_read_keeps_the_saved_bottom() {
+    let rule = format!("{ALL_4MIL}|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=wide");
+    let mask = ViaMask {
+        bottom: Some(2.0),
+        ..on_rule(1, 4.0, true)
+    };
+    let doc = board(vec![via(0, mask)], &[&rule]);
+    let want = [side(false, MaskExpansion::Rule), side(false, mils(2.0))];
+    assert_eq!(sides(&doc), want);
+    assert_eq!(unknown_whys(&doc), ["bottom_unread"]);
+    // A rule whose bottom reads says nothing.
+    let good = format!("{ALL_4MIL}|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=1mil");
+    assert!(unknown_whys(&board(vec![via(0, mask)], &[&good])).is_empty());
+}
+
+/// A rule-mode via measured from its hole drops the flag, said via by via;
+/// a Manual via keeps it and says nothing.
+#[test]
+fn a_rule_mode_via_from_its_hole_is_reported() {
+    let rule_mode = ViaMask {
+        from_hole_edge: true,
+        ..on_rule(1, 4.0, true)
+    };
+    let (board, report) = converted(&board(vec![via(0, rule_mode)], &[ALL_4MIL]));
+    assert!(!board.vias[0].attributes.from_hole_edge);
+    let dropped: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "pcb.via_mask_from_hole_dropped")
+        .collect();
+    assert_eq!(dropped.len(), 1, "{:?}", codes(&report));
+    assert_eq!(dropped[0].detail["via"], 1);
+}
+
+/// A rule-mode via whose record saves no top value (it ends before byte
+/// 58) takes no invented 0 mm: with no rule matched and byte 0, both
+/// sides stay on the board's rule.
+#[test]
+fn a_via_with_no_saved_value_stays_on_the_rule() {
+    let unsaved = ViaMask {
+        top: None,
+        ..on_rule(0, 0.0, false)
+    };
+    let pads_only = "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil";
+    let doc = board(vec![via(0, unsaved)], &[pads_only]);
+    assert_eq!(sides(&doc), [side(false, MaskExpansion::Rule); 2]);
 }
 
 /// Case 15: a blind via from the top has no bottom opening, its bottom bit

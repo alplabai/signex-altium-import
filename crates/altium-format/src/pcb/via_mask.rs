@@ -10,15 +10,17 @@
 pub const VIA_MODE_OWN: u8 = 2;
 
 /// A via's solder mask settings as its record saves them. Every field
-/// reads 0 (or false) where the record ends before it.
+/// but the top expansion reads 0 (or false) where the record ends before
+/// it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ViaMask {
     /// Byte 66: 2 is the via's own settings, 0 and 1 follow the rule; any
     /// other value is not known.
     pub mode: u8,
     /// Bytes 54..57: the top expansion in mils; in rule mode the value
-    /// the rules gave it at the last save.
-    pub top: f64,
+    /// the rules gave it at the last save. `None` where the record ends
+    /// before byte 58: no value is saved.
+    pub top: Option<f64>,
     /// Bytes 242..245 when byte 241 is not 0: a separate bottom expansion
     /// in mils; the bottom copies [`ViaMask::top`] otherwise.
     pub bottom: Option<f64>,
@@ -37,8 +39,8 @@ impl ViaMask {
     }
 
     /// The bottom expansion in mils: the separate one, else the top one.
-    pub fn bottom_mils(&self) -> f64 {
-        self.bottom.unwrap_or(self.top)
+    pub fn bottom_mils(&self) -> Option<f64> {
+        self.bottom.or(self.top)
     }
 }
 
@@ -115,7 +117,7 @@ pub(crate) fn read(b: &[u8]) -> ViaMask {
         (tail.saturating_add(FOLLOWS_RULE_PAST_TAIL)).saturating_add(thermal_len(b, tail, shift));
     ViaMask {
         mode: byte(b, MODE_AT),
-        top: mils(b, TOP_EXPANSION_AT),
+        top: (b.len() >= TOP_EXPANSION_AT + 4).then(|| mils(b, TOP_EXPANSION_AT)),
         bottom: (byte(b, SEPARATE_AT) != 0).then(|| mils(b, BOTTOM_EXPANSION_AT)),
         from_hole_edge: b.len() >= HOLE_EDGE_FROM_LEN && byte(b, hole_edge) & 0x01 != 0,
         follows_rule: byte(b, follows_at) != 0,

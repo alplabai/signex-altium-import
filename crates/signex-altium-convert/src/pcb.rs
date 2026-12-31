@@ -445,6 +445,7 @@ fn convert_board(
         });
     }
     via_spans.report(report);
+    via_masks.report(report);
     rings.report(report);
 
     // TrueType, inverted and barcode texts drawn in the stroke font (#126):
