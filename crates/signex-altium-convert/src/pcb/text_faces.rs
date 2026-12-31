@@ -1,9 +1,10 @@
 //! Board string faces (#145): a free board text the source draws in a
 //! TrueType font keeps its family, bold, italic and knockout on the Signex
-//! board string (`BoardText::face`). Font files are never copied: Signex
-//! reads them from the project's own fonts folder, so one line per board
-//! names the families to add there. Mapping: `docs/CONVERSION.md`, "Board
-//! text fonts".
+//! board string (`BoardText::face`). Signex reads font files from the
+//! project's own fonts folder, so one line per board names the families to
+//! add there: those a project import did not copy from the board's
+//! embedded fonts (#168). Mapping: `docs/CONVERSION.md`, "Board text
+//! fonts".
 
 use std::collections::BTreeSet;
 
@@ -73,11 +74,23 @@ impl FaceTally {
 
     /// The board's lines: the families to add to the project's fonts, and
     /// any knockout drawn differently. None for a board with no such string.
-    pub(super) fn report(&self, report: &mut Report) {
+    /// A family in `carried` (trimmed, lower case), which the project's
+    /// fonts hold (#168), is not named; with none left there is no
+    /// families line.
+    pub(super) fn report(&self, carried: &BTreeSet<String>, report: &mut Report) {
         if self.strings == 0 {
             return;
         }
-        let families: Vec<&str> = self.families.iter().map(String::as_str).collect();
+        let (held, families): (Vec<&str>, Vec<&str>) = (self.families.iter())
+            .map(String::as_str)
+            .partition(|f| carried.contains(&f.trim().to_lowercase()));
+        if !families.is_empty() {
+            self.report_families(&families, &held, report);
+        }
+        self.report_knockouts(report);
+    }
+
+    fn report_families(&self, families: &[&str], held: &[&str], report: &mut Report) {
         let mut message = format!(
             "{} board string(s) keep their TrueType face ({}); Signex reads font files \
              only from the project's fonts folder, so add these families there or the \
@@ -91,15 +104,22 @@ impl FaceTally {
                 self.unknown_kinds
             ));
         }
-        report.warn_detail(
-            "pcb.text_font_families",
-            message,
-            serde_json::json!({
-                "strings": self.strings,
-                "families": families,
-                "unknown_kinds": self.unknown_kinds,
-            }),
-        );
+        let mut detail = serde_json::json!({
+            "strings": self.strings,
+            "families": families,
+            "unknown_kinds": self.unknown_kinds,
+        });
+        if !held.is_empty() {
+            message.push_str(&format!(
+                "; the project's fonts already hold {}",
+                held.join(", ")
+            ));
+            detail["carried"] = serde_json::json!(held);
+        }
+        report.warn_detail("pcb.text_font_families", message, detail);
+    }
+
+    fn report_knockouts(&self, report: &mut Report) {
         let mut parts = Vec::new();
         if self.saved_box > 0 {
             parts.push(format!(

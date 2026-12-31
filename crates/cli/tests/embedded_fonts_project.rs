@@ -136,3 +136,33 @@ fn a_project_import_carries_the_boards_fonts_into_the_project() {
         "{stdout}"
     );
 }
+
+#[test]
+fn a_board_imported_alone_says_its_fonts_are_not_copied() {
+    let dir = Tmp::new();
+    let board = dir.0.join("Board.PcbDoc");
+    board_file(
+        &board,
+        &[
+            record("OldMan", "Regular", &zlib(&stub_font(1))),
+            record("Fire", "Regular", &zlib(&stub_font(2))),
+        ],
+    );
+    let out = dir.0.join("out");
+    let o = run(&[
+        board.as_os_str(),
+        OsStr::new("-o"),
+        out.as_os_str(),
+        OsStr::new("--json"),
+    ]);
+    let stdout = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{stdout}");
+    assert!(!out.join("assets").exists(), "no font file is written");
+    let summary: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    let lines: Vec<&str> = (summary["warnings"].as_array().unwrap().iter())
+        .filter_map(|w| w["message"].as_str())
+        .filter(|m| m.contains("embeds 2 font(s)"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{stdout}");
+    assert!(lines[0].contains("Fire, OldMan"), "{}", lines[0]);
+}

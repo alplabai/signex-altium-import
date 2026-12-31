@@ -289,4 +289,58 @@ fn a_board_with_no_embedded_fonts_says_nothing() {
     fonts.list_in(&mut data, &mut report);
     assert!(report.is_empty());
     assert!(data.project_fonts_raw().is_none());
+    report_without_project(&PcbDoc::default(), "Board.PcbDoc", &mut report);
+    assert!(report.is_empty());
+}
+
+/// A font that forbids embedding: its line names the family and says the
+/// user can install it themselves.
+#[test]
+fn a_restricted_font_is_named_with_its_family_for_the_user_to_install() {
+    let locked = sfnt(&[0, 1, 0, 0], &[(b"OS/2", os2(2)), (b"head", vec![4; 54])]);
+    let mut record = font(0, "Helvetica", "Bold", stored(&locked));
+    record.full_name = "Helvetica-Bold".into();
+    let mut fonts = ProjectFonts::default();
+    let mut report = Report::default();
+    fonts.add_board(&board(vec![record]), "Board.PcbDoc", &mut report);
+    assert!(fonts.files().is_empty());
+    assert_eq!(whys(&report), ["restricted"]);
+    let message = &report.items()[0].message;
+    assert!(message.contains("family Helvetica "), "{message}");
+    assert!(message.contains("forbids embedding"), "{message}");
+    assert!(message.contains("install the font yourself"), "{message}");
+}
+
+/// A board imported alone: one line counts its embedded fonts, with their
+/// families each once, as not copied for want of a project.
+#[test]
+fn a_board_imported_alone_says_its_fonts_are_not_copied() {
+    let doc = board(vec![
+        font(0, "Arial", "Regular", stored(&ttf(1))),
+        font(1, "Arial", "Bold", stored(&ttf(2))),
+        font(2, "OldMan", "Regular", stored(&ttf(3))),
+    ]);
+    let mut report = Report::default();
+    report_without_project(&doc, "Board.PcbDoc", &mut report);
+    let line = details(&report, "pcb.embedded_fonts_no_project");
+    assert_eq!(
+        line,
+        [json!({ "document": "Board.PcbDoc", "fonts": 3, "families": ["Arial", "OldMan"] })]
+    );
+    let message = &report.items()[0].message;
+    assert!(message.contains("embeds 3 font(s)"), "{message}");
+    assert!(message.contains("no project"), "{message}");
+}
+
+#[test]
+fn the_carried_families_are_those_listed_trimmed_and_lower_case() {
+    let doc = board(vec![
+        font(0, " OldMan ", "Regular", stored(&ttf(1))),
+        font(1, "Arial", "Bold", stored(&ttf(2))),
+        font(2, "Broken", "", FontPayload::Stored(b"no".to_vec())),
+    ]);
+    let mut fonts = ProjectFonts::default();
+    fonts.add_board(&doc, "Board.PcbDoc", &mut Report::default());
+    let carried: Vec<String> = fonts.carried_families().into_iter().collect();
+    assert_eq!(carried, ["arial", "oldman"]);
 }

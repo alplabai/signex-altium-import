@@ -1,10 +1,13 @@
 //! The font files a board embeds, carried into the project's fonts folder
 //! (#168) so board strings find their face there. Every record that gives
 //! a whole TrueType or OpenType file is copied, commercial faces included
-//! (maintainer decision of 2026-12-31); each file is named by the hash of
+//! (maintainer decision of 2026-12-31), except a font that forbids
+//! embedding, which is reported by family; each file is named by the hash of
 //! its bytes as the project font list requires, so two different files
 //! never share a name and the same file is written once. Mapping:
 //! `docs/CONVERSION.md`, "Embedded fonts".
+
+use std::collections::BTreeSet;
 
 use altium_format::pcb::PcbDoc;
 use altium_format::pcb_embedded_fonts::{
@@ -43,6 +46,15 @@ impl ProjectFonts {
     /// The files to write, in the order first met.
     pub fn files(&self) -> &[FontAsset] {
         &self.files
+    }
+
+    /// The families the files are listed under, trimmed and lower case,
+    /// as board strings match them.
+    pub fn carried_families(&self) -> BTreeSet<String> {
+        (self.files.iter())
+            .flat_map(|file| &file.faces)
+            .map(|face| face.family.trim().to_lowercase())
+            .collect()
     }
 
     /// Take the fonts board `doc` (written as `document`) embeds; a record
@@ -163,6 +175,28 @@ impl ProjectFonts {
     }
 }
 
+/// For board `doc` imported alone, `document`: one line saying its
+/// embedded fonts are not copied, as there is no project to put them in.
+/// None for a board that embeds none.
+pub fn report_without_project(doc: &PcbDoc, document: &str, report: &mut Report) {
+    let fonts = &doc.embedded_fonts.fonts;
+    if fonts.is_empty() {
+        return;
+    }
+    let families: BTreeSet<&str> = fonts.iter().map(display_family).collect();
+    let families: Vec<&str> = families.into_iter().collect();
+    report.warn_detail(
+        "pcb.embedded_fonts_no_project",
+        format!(
+            "{document} embeds {} font(s) ({}), not copied: a board imported alone has no \
+             project to put them in; import its project to carry them",
+            fonts.len(),
+            families.join(", ")
+        ),
+        json!({ "document": document, "fonts": fonts.len(), "families": families }),
+    );
+}
+
 /// The extension a project stores the file under and its embedding
 /// permission, when `bytes` reads as one TrueType or OpenType font: an sfnt
 /// magic, a whole table directory and a `head` table inside the file. A
@@ -197,7 +231,19 @@ fn report_skipped(font: &EmbeddedFont, document: &str, why: &'static str, report
         "payload_cut_short" => "its payload ends before the zlib end of stream",
         "file_over_cap" => "the file is over the 32 MiB a project font may be",
         "not_a_font" => "the file does not read as a TrueType or OpenType font",
-        "restricted" => "the font does not allow embedding",
+        "restricted" => {
+            return report.warn_detail(
+                "pcb.embedded_font_skipped",
+                format!(
+                    "embedded font family {} (record {} of {document}) forbids embedding, so \
+                     it is not copied into the project; install the font yourself to draw \
+                     its strings",
+                    display_family(font),
+                    font.index
+                ),
+                skipped_detail(font, document, why),
+            );
+        }
         _ => "the project holds 64 font files or 64 MiB of fonts already",
     };
     report.warn_detail(
@@ -207,15 +253,28 @@ fn report_skipped(font: &EmbeddedFont, document: &str, why: &'static str, report
             display_name(font),
             font.index
         ),
-        json!({
-            "document": document,
-            "record": font.index,
-            "full_name": font.full_name,
-            "family": font.family,
-            "style": font.style,
-            "why": why,
-        }),
+        skipped_detail(font, document, why),
     );
+}
+
+fn skipped_detail(font: &EmbeddedFont, document: &str, why: &str) -> Value {
+    json!({
+        "document": document,
+        "record": font.index,
+        "full_name": font.full_name,
+        "family": font.family,
+        "style": font.style,
+        "why": why,
+    })
+}
+
+/// The family a record names, else its full name.
+fn display_family(font: &EmbeddedFont) -> &str {
+    [&font.family, &font.full_name]
+        .into_iter()
+        .map(|n| n.trim())
+        .find(|n| !n.is_empty())
+        .unwrap_or("with no name")
 }
 
 fn display_name(font: &EmbeddedFont) -> &str {

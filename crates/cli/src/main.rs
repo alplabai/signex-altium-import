@@ -193,6 +193,11 @@ fn run(cli: &Cli) -> Result<Summary> {
                 &doc,
                 &mut summary.report,
             );
+            signex_altium_convert::board_fonts::report_without_project(
+                &doc,
+                &file_name(&input),
+                &mut summary.report,
+            );
             summary.track_ends = Some(track_ends(&board));
             out.write(&name, &SnxPcb::new(board).write_string()?)?;
         }
@@ -541,21 +546,25 @@ fn convert_project(
             .collect::<Vec<_>>(),
         prj.new_indexing_of_sheet_symbols,
     );
+    // The font files every board embeds go into the project's fonts (#168),
+    // so the boards' families lines leave out the families they carry.
+    let mut fonts = ProjectFonts::default();
+    for (path, doc) in &boards {
+        fonts.add_board(doc, &project_path(project_dir, &prj, path), report);
+    }
+    let carried = fonts.carried_families();
     for ((path, doc), name) in boards.iter().zip(&board_names) {
         let document = project_path(project_dir, &prj, path);
-        let mut board = signex_altium_convert::pcb::convert_document(doc, &document, report)
-            .with_context(|| format!("converting {}", path.display()))?;
+        let mut board = signex_altium_convert::pcb::convert_document_carrying(
+            doc, &document, &carried, report,
+        )
+        .with_context(|| format!("converting {}", path.display()))?;
         link_parts(doc, &mut board, &parts, report);
         // The project's edge rule comes from its first board (#128).
         if let Some((_, first)) = boards.first() {
             signex_altium_convert::pcb::follow_project_edge_rule(&mut board, first);
         }
         texts.push((name, SnxPcb::new(board).write_string()?));
-    }
-    // The font files every board embeds go into the project's fonts (#168).
-    let mut fonts = ProjectFonts::default();
-    for (path, doc) in &boards {
-        fonts.add_board(doc, &project_path(project_dir, &prj, path), report);
     }
     out.check_assets(&assets)?;
     out.check_assets(fonts.files())?;

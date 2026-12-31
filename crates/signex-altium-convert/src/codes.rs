@@ -232,6 +232,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.embedded_fonts", I),
     ("pcb.embedded_font_skipped", D),
     ("pcb.embedded_fonts_unread", D),
+    ("pcb.embedded_fonts_no_project", I),
     // Designator and comment texts (#160).
     ("pcb.footprint_text", I),
     ("pcb.footprint_text_approximated", A),
