@@ -5,7 +5,7 @@
 //! part. Rules and limits: `docs/CONVERSION.md`, "Text on a sheet".
 
 use altium_format::sch::{Justification, SheetSetup, Text};
-use signex_types::schematic::{HAlign, TextProp, TextStyle, VAlign};
+use signex_types::schematic::{HAlign, SheetTextFont, TextProp, TextStyle, VAlign};
 
 use crate::sch::Frame;
 use crate::units::{MM_PER_PT, deg};
@@ -143,46 +143,45 @@ pub(crate) fn family(setup: &SheetSetup, font_id: i64) -> Option<String> {
     setup.font_family(font_id).map(str::to_owned)
 }
 
+/// The font of a sheet symbol's name, its file name or a sheet entry, in
+/// font `font_id` (#135): the family (as [`family`]), size, bold and italic.
+/// Unset when the sheet's font table has no such font, so the text keeps
+/// the size it always had.
+pub(crate) fn sheet_font(setup: &SheetSetup, font_id: i64) -> SheetTextFont {
+    if setup.font(font_id).is_none() {
+        return SheetTextFont::default();
+    }
+    SheetTextFont {
+        family: family(setup, font_id),
+        size: Some(setup.font_size(font_id) * MM_PER_PT),
+        style: style(setup, font_id),
+    }
+}
+
 /// What a Signex text can hold of its source font besides the size.
 #[derive(Clone, Copy)]
 pub(crate) enum Holds {
     /// A label, a port, an off-sheet connector, a power port's net name, a
-    /// text frame or a note: the family, bold and italic (#129). A font
-    /// rotation is not carried: a flag turns by quarters with its body, and a
-    /// box would turn with its text.
+    /// text frame or a note (#129), a sheet symbol's name, file name or
+    /// entry (#135), or a symbol body's text (#135): the family, bold and
+    /// italic. A font rotation is not carried: a flag turns by quarters with
+    /// its body, and a box would turn with its text.
     Style,
     /// A part's designator, value or parameter text, or free text: the
     /// family, bold and italic, and a font rotation of whole quarter turns
     /// added to its orientation (#129).
     StyleAndTurn,
-    /// A symbol body's text: bold and italic, not the family.
+    /// A symbol body's text frame: bold and italic, not the family.
     BoldItalic,
-    /// A sheet symbol's name, file name or entry: no style at all.
-    Nothing,
 }
 
 /// Report, for one text, the style of its font that Signex cannot hold:
-/// bold, italic or the family (per `holds`), underline, and a font
-/// rotation. `kind` names the text (`designator`, `net label`), `words` is
-/// what it says.
+/// the family (per `holds`), underline, and a font rotation. `kind` names
+/// the text (`designator`, `net label`), `words` is what it says.
 pub(crate) fn report_style(
     setup: &SheetSetup,
     font_id: i64,
     holds: Holds,
-    what: (&str, &str),
-    report: &mut crate::report::Report,
-) {
-    report_style_fixed(setup, font_id, holds, None, what, report);
-}
-
-/// [`report_style`] for a text Signex draws at the fixed size `fixed_mm`
-/// (a sheet symbol's texts, which hold no size): the source size is lost
-/// too where it differs.
-pub(crate) fn report_style_fixed(
-    setup: &SheetSetup,
-    font_id: i64,
-    holds: Holds,
-    fixed_mm: Option<f64>,
     (kind, words): (&str, &str),
     report: &mut crate::report::Report,
 ) {
@@ -190,22 +189,8 @@ pub(crate) fn report_style_fixed(
         return;
     };
     let mut lost = Vec::new();
-    let size_mm = font.size * MM_PER_PT;
-    lost.extend(
-        fixed_mm
-            .is_some_and(|f| (size_mm - f).abs() > 1e-6)
-            .then_some("size"),
-    );
-    match holds {
-        Holds::Style | Holds::StyleAndTurn => {}
-        Holds::BoldItalic => {
-            lost.extend(setup.font_family(font_id).map(|_| "family"));
-        }
-        Holds::Nothing => {
-            lost.extend(setup.font_family(font_id).map(|_| "family"));
-            lost.extend(font.bold.then_some("bold"));
-            lost.extend(font.italic.then_some("italic"));
-        }
+    if matches!(holds, Holds::BoldItalic) {
+        lost.extend(setup.font_family(font_id).map(|_| "family"));
     }
     lost.extend(font.underline.then_some("underline"));
     let turn_kept = matches!(holds, Holds::StyleAndTurn) && font_quarters(setup, font_id).is_some();

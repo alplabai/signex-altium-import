@@ -95,10 +95,6 @@ pub fn convert_with_images(
     convert_sheet(doc, opts, names, true, report)
 }
 
-/// The size Signex draws a sheet symbol's texts at, which hold no size of
-/// their own: a source font of another size is reported as lost (#106).
-const FIXED: Option<f64> = Some(signex_types::schematic::SCHEMATIC_TEXT_MM);
-
 /// The sheet of `doc`; images placed (and their files returned) when
 /// `place_images`.
 fn convert_sheet(
@@ -276,13 +272,14 @@ fn convert_sheet(
     // Child sheet ids too, so the instance paths through them are kept.
     let (child_uuids, sheet_ids) = child_sheet_ids(doc, &opts.document);
     for (s, uuid) in doc.sheet_symbols.iter().zip(child_uuids) {
-        let mut child = child_sheet(s, &frame, opts);
+        let mut child = child_sheet(s, &frame, opts, &doc.setup);
         child.uuid = uuid;
         sheet.child_sheets.push(child);
-        // A sheet symbol's texts hold no font in Signex (#106).
+        // A sheet symbol's texts keep their fonts (#135), not a rotation or
+        // an underline.
         let style = |font_id: i64, what: (&str, &str), report: &mut Report| {
-            let nothing = sheet_text::Holds::Nothing;
-            sheet_text::report_style_fixed(&doc.setup, font_id, nothing, FIXED, what, report);
+            let holds = sheet_text::Holds::Style;
+            sheet_text::report_style(&doc.setup, font_id, holds, what, report);
         };
         style(s.name_font_id, ("sheet name", s.name.as_str()), report);
         style(
@@ -688,15 +685,15 @@ fn component(
 }
 
 /// What the texts of a new library body lose of their fonts: a body text
-/// holds bold and italic, not the family (#106). Said once per body, not
-/// per unit or placement.
+/// holds its family, bold and italic (#135), a body text frame bold and
+/// italic, not the family (#106). Said once per body, not per unit or
+/// placement.
 fn report_body_styles(
     comp: &Component,
     params: &Params,
     setup: &altium_format::sch::SheetSetup,
     report: &mut Report,
 ) {
-    let holds = sheet_text::Holds::BoldItalic;
     for (_, mode, shape) in &comp.shapes {
         if *mode != comp.display_mode {
             continue;
@@ -706,12 +703,18 @@ fn report_body_styles(
         let shape = resolve_shape(shape, |t| {
             params.find(t, Some(comp)).unwrap_or(t).to_string()
         });
-        let (font_id, what) = match &*shape {
+        let (font_id, holds, what) = match &*shape {
             Shape::Label(t) if t.hidden => continue,
-            Shape::Label(t) => (t.font_id, ("symbol text", t.text.as_str())),
-            Shape::TextFrame { font_id, text, .. } => {
-                (*font_id, ("symbol text frame", text.as_str()))
-            }
+            Shape::Label(t) => (
+                t.font_id,
+                sheet_text::Holds::Style,
+                ("symbol text", t.text.as_str()),
+            ),
+            Shape::TextFrame { font_id, text, .. } => (
+                *font_id,
+                sheet_text::Holds::BoldItalic,
+                ("symbol text frame", text.as_str()),
+            ),
             _ => continue,
         };
         sheet_text::report_style(setup, font_id, holds, what, report);

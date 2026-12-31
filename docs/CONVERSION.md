@@ -138,8 +138,7 @@ once per library or sheet naming the symbols or parts
     so a sheet whose texts all use the default family keeps its bytes.
   - Size: from the font for every text above, a port, an off-sheet
     connector and a power port's net name included (#129). A text frame on
-    the sheet and in a symbol body takes its font's size. A sheet symbol's
-    texts hold no size and are drawn at Signex's text size (1.27 mm).
+    the sheet and in a symbol body takes its font's size.
   - Bold and italic (#129): carried as the text's style on every text
     above (a designator, value, shown parameter text, net label, off-sheet
     connector, port, power port's net name, free text, text frame and
@@ -155,16 +154,19 @@ once per library or sheet naming the symbols or parts
     quarter turns is not folded and is reported. A flag (net label, port,
     off-sheet connector, power port's net name), a text frame and a note
     keep their own turn: their body or box would turn with the text.
-  - A symbol body's text and text frame keep bold and italic; they hold no
-    family.
+  - A symbol body's text keeps its family (as above), bold and italic
+    (#135); a body text frame keeps bold and italic and holds no family.
   - A sheet symbol's name, file name (`FontID`) and entries
-    (`TextFontID`) hold no font in Signex.
+    (`TextFontID`) keep their font (#135): the family (as above), the
+    size, bold and italic. A font the sheet's table lacks gives none, and
+    the text keeps the size Signex draws it at. A sheet with such a font
+    saves under the newer schematic token, which older builds open
+    read-only.
   - Reported per text (`sch.text_style_not_carried`, detail `kind`,
-    `text`, `font`, `lost`): the family on a body text (once per library
-    body, not per unit or placement); a non-default family, bold or italic
-    on a sheet symbol's texts; the size where a sheet symbol's text has a
-    font of another size than 1.27 mm; underline on any of them; and a font
-    rotation that is not folded (above). A body text is reported
+    `text`, `font`, `lost`): the family on a body text frame (once per
+    library body, not per unit or placement); underline on any text; and
+    a font rotation that is not folded (above), a sheet symbol's texts
+    included. A body text is reported
     with the words it shows (a reference resolved). A hidden designator,
     value, parameter or body text and a power port with its net name
     hidden are not reported; a sheet symbol's name and file name are
@@ -1062,6 +1064,17 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Sheet symbol fonts and body text families (#135).** A sheet symbol's
+  name, file name and sheet entries were drawn at Signex's text size with
+  no font, and their font's family, size, bold and italic were reported as
+  lost; a symbol body's text dropped its family and reported it. Signex
+  now stores them (signex #4400, #4401), so they are carried, and only an
+  underline and a font rotation on a sheet symbol's text, and the family
+  of a body text frame, are still reported ("Fonts" under "Schematic").
+  A sheet with a sheet symbol font set saves under the newer schematic
+  token, which older builds open read-only. Legacy golden:
+  `simple.SchDoc.json` loses its one warning (the size of its sheet
+  symbol's texts).
 - **Schematic text bold, italic and font rotation (#129).** Bold and
   italic on a sheet text and every font rotation were dropped and
   reported. Every sheet text now keeps bold and italic as its style (a
@@ -2065,7 +2078,7 @@ rule; a free pad names none.
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
 | `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is not drawn: its reference resolves to nothing, the part keeps no field of that name, Signex shows other words for that name, the field of that name holds other words, or a text of that name is drawn already; the message says which (detail `owner`, `parameter`) |
 | `sch.parameter_mirror_not_carried` | approximated | A visible parameter marked mirrored is drawn unmirrored (#105; detail `owner`, `parameter`) |
-| `sch.text_style_not_carried` | approximated | A text's font style Signex cannot hold: the family on a symbol body's text (once per library body), a non-default family, bold or italic on a sheet symbol's name, file name or entry, a font size other than the fixed 1.27 mm on a sheet symbol text, underline, a font rotation not folded into the text's orientation (#106, #129; detail `kind`, `text`, `font`, `lost`) |
+| `sch.text_style_not_carried` | approximated | A text's font style Signex cannot hold: the family on a symbol body's text frame (once per library body), underline, a font rotation not folded into the text's orientation (#106, #129, #135; detail `kind`, `text`, `font`, `lost`) |
 | `sch.default_font_assumed` | info | The sheet names no default font (`SystemFont` missing, or naming no font of the table): font 1 is taken as the default when families are compared, or, with no font 1, no family is carried; once per sheet (#106; detail `system_font`, `font`) |
 | `sch.additional_unreadable` | dropped | The stream that holds the sheet's harnesses is damaged; no harness imported |
 | `sch.harness_type_missing` | approximated | A harness object without a type imported as `HARNESS` |

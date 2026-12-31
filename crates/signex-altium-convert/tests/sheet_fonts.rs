@@ -1,10 +1,11 @@
 //! #106: a sheet text carries its font's family when it is not the sheet's
 //! default; what Signex cannot hold of the font (the family on a symbol
-//! body's text, any style on a sheet symbol's texts, underline, a font
-//! rotation where it is not folded) is reported per text; a body text keeps
-//! bold and italic. #129: every sheet text keeps bold and italic too, and a
-//! part's texts and free text take a quarter-turn font rotation into their
-//! orientation.
+//! body's text frame, underline, a font rotation where it is not folded) is
+//! reported per text; a body text keeps bold and italic. #129: every sheet
+//! text keeps bold and italic too, and a part's texts and free text take a
+//! quarter-turn font rotation into their orientation. #135: a sheet
+//! symbol's name, file name and entries keep their font's family, size,
+//! bold and italic, and a body text its family.
 
 use std::collections::HashMap;
 
@@ -16,10 +17,10 @@ use altium_format::sch_directives::Note;
 use signex_altium_convert::Report;
 use signex_altium_convert::sch::{SchOptions, convert};
 use signex_types::format::SnxSchematic;
-use signex_types::schematic::{Graphic, SchematicSheet, TextStyle};
+use signex_types::schematic::{Graphic, SchematicSheet, SheetTextFont, TextStyle};
 
-/// The point size Signex draws a sheet symbol's texts at: a font of this
-/// size loses no size there.
+/// The point size of Signex's schematic text (1.27 mm), the size every
+/// font of `setup` has.
 fn fixed_pt() -> f64 {
     signex_types::schematic::SCHEMATIC_TEXT_MM / signex_types::schematic::SCHEMATIC_PT_TO_MM
 }
@@ -369,37 +370,121 @@ fn a_font_turned_between_quarters_is_reported() {
     );
 }
 
-/// A sheet symbol's texts hold no size, so a font of another size than the
-/// fixed one reports its size as lost; a port, a power port's net name and
-/// an off-sheet connector take their font's size, as a net label does, and
-/// report nothing (#129).
-#[test]
-fn only_a_sheet_symbols_texts_report_another_font_size() {
-    let mut doc = every_text(2);
-    // 8 pt, not the fixed 10 pt (`fixed_pt`).
-    doc.setup.fonts.get_mut(&2).unwrap().size = 8.0;
-    doc.sheet_symbols = vec![SheetSymbol {
+/// The sheet as Signex reads it back after a save.
+fn saved_and_read(sheet: SchematicSheet) -> SchematicSheet {
+    let text = SnxSchematic::new(sheet).write_string().unwrap();
+    SnxSchematic::parse(&text).unwrap().sheet
+}
+
+/// A sheet symbol named `Power` with its name in `name_font`, its file name
+/// in `file_font` and one entry `VIN` in `entry_font`.
+fn sheet_symbol(name_font: i64, file_font: i64, entry_font: i64) -> SheetSymbol {
+    SheetSymbol {
+        location: Pt::new(100.0, 500.0),
+        size: Pt::new(200.0, 100.0),
         name: "Power".into(),
         file_name: "Power.SchDoc".into(),
-        name_font_id: 2,
-        file_name_font_id: 2,
+        name_font_id: name_font,
+        file_name_font_id: file_font,
         entries: vec![SheetEntry {
             name: "VIN".into(),
-            font_id: 2,
+            font_id: entry_font,
             ..Default::default()
         }],
-        ..Default::default()
-    }];
+        unique_id: "S1".into(),
+    }
+}
+
+/// No text reports a font of another size than Signex's: a sheet symbol's
+/// texts (#135), a port, a power port's net name and an off-sheet connector
+/// (#129) take their font's size, as a net label does.
+#[test]
+fn no_sheet_text_reports_another_font_size() {
+    let mut doc = every_text(2);
+    // 8 pt, not Signex's 10 pt (`fixed_pt`).
+    doc.setup.fonts.get_mut(&2).unwrap().size = 8.0;
+    doc.sheet_symbols = vec![sheet_symbol(2, 2, 2)];
     let (_, report) = run(&doc);
-    let mut kinds = lost(&report);
-    kinds.sort();
-    let mut want = vec![
-        line("sheet name", &["size"]),
-        line("sheet file name", &["size"]),
-        line("sheet entry", &["size"]),
+    assert!(lost(&report).is_empty(), "{:?}", lost(&report));
+}
+
+/// A sheet symbol's name, file name and entry are written in their font's
+/// size, and a save and read keeps it (#135).
+#[test]
+fn a_sheet_symbols_texts_take_their_fonts_size() {
+    let mut doc = every_text(2);
+    doc.setup.fonts.get_mut(&2).unwrap().size = 8.0;
+    doc.sheet_symbols = vec![sheet_symbol(2, 2, 2)];
+    let (sheet, _) = run(&doc);
+    let read = saved_and_read(sheet);
+    let child = &read.child_sheets[0];
+    let eight_pt = 8.0 * signex_types::schematic::SCHEMATIC_PT_TO_MM;
+    let sizes = [
+        child.name_font.size,
+        child.filename_font.size,
+        child.pins[0].font.size,
     ];
-    want.sort();
-    assert_eq!(kinds, want);
+    for size in sizes {
+        let size = size.expect("a size of its own");
+        assert!((size - eight_pt).abs() < 1e-6, "{size}");
+    }
+}
+
+/// A sheet symbol's name, file name and entry keep their font's family,
+/// bold and italic through a save and read (#135); the sheet's default
+/// family is no family of its own.
+#[test]
+fn a_sheet_symbols_fonts_survive_a_save() {
+    let doc = SchDoc {
+        setup: setup(),
+        sheet_symbols: vec![sheet_symbol(1, 3, 4)],
+        ..Default::default()
+    };
+    let (sheet, _) = run(&doc);
+    let read = saved_and_read(sheet);
+    let child = &read.child_sheets[0];
+    let fixed = Some(signex_types::schematic::SCHEMATIC_TEXT_MM);
+    let font = |family: Option<&str>, bold, italic| SheetTextFont {
+        family: family.map(str::to_owned),
+        size: fixed,
+        style: TextStyle { bold, italic },
+    };
+    let close = |a: &SheetTextFont, b: &SheetTextFont| {
+        a.family == b.family
+            && a.style == b.style
+            && (a.size.unwrap() - b.size.unwrap()).abs() < 1e-6
+    };
+    let want_name = font(Some("Times New Roman"), true, false);
+    assert!(close(&child.name_font, &want_name), "{:?}", child.name_font);
+    let want_file = font(Some("Arial"), false, true);
+    assert!(
+        close(&child.filename_font, &want_file),
+        "{:?}",
+        child.filename_font
+    );
+    let want_entry = font(None, true, true);
+    let entry = &child.pins[0].font;
+    assert!(close(entry, &want_entry), "{entry:?}");
+}
+
+/// A sheet symbol text in a font the sheet's table lacks keeps no font of
+/// its own, and the sheet writes no sheet symbol font.
+#[test]
+fn a_sheet_symbol_text_in_an_unknown_font_keeps_none() {
+    let doc = SchDoc {
+        setup: setup(),
+        sheet_symbols: vec![sheet_symbol(9, 9, 9)],
+        ..Default::default()
+    };
+    let (sheet, report) = run(&doc);
+    let text = SnxSchematic::new(sheet).write_string().unwrap();
+    assert!(!text.contains("sheet_name_fonts"), "{text}");
+    let read = SnxSchematic::parse(&text).unwrap().sheet;
+    let child = &read.child_sheets[0];
+    assert!(child.name_font.is_default());
+    assert!(child.filename_font.is_default());
+    assert!(child.pins[0].font.is_default());
+    assert!(lost(&report).is_empty(), "{:?}", lost(&report));
 }
 
 /// A port, an off-sheet connector and a power port's net name are written
@@ -484,15 +569,27 @@ fn a_sheet_of_default_family_texts_writes_the_same_bytes() {
     assert!(lost(&report).is_empty(), "{:?}", lost(&report));
 }
 
-/// A symbol body's text holds bold and italic but no family: the default
-/// family loses nothing, another family is reported, once per library body
-/// however many parts use it.
+/// A symbol body's text keeps its family (#135), bold and italic through a
+/// save and read; the default family is no family of its own. A body text
+/// frame holds no family: another family is reported, once per library
+/// body however many parts use it.
 #[test]
-fn a_body_text_keeps_bold_and_italic_and_reports_another_family_once() {
+fn a_body_text_keeps_its_family_and_a_text_frame_reports_it_once() {
     let shapes = || {
         vec![
             (-1, 0, Shape::Label(text("body", 4))),
             (-1, 0, Shape::Label(text("other", 1))),
+            (
+                -1,
+                0,
+                Shape::TextFrame {
+                    a: Pt::new(0.0, 0.0),
+                    b: Pt::new(100.0, -50.0),
+                    text: "framed".into(),
+                    filled: false,
+                    font_id: 1,
+                },
+            ),
         ]
     };
     let mut second = part(2, 2, false, shapes());
@@ -504,49 +601,40 @@ fn a_body_text_keeps_bold_and_italic_and_reports_another_family_once() {
         ..Default::default()
     };
     let (sheet, report) = run(&doc);
-    let body = sheet.body_of(&sheet.symbols[0]).unwrap();
-    let styles: Vec<(bool, bool)> = (body.graphics.iter())
+    let read = saved_and_read(sheet);
+    let body = read.body_of(&read.symbols[0]).unwrap();
+    let styles: Vec<(bool, bool, Option<&str>)> = (body.graphics.iter())
         .filter_map(|g| match &g.graphic {
-            Graphic::Text { bold, italic, .. } => Some((*bold, *italic)),
+            Graphic::Text {
+                bold,
+                italic,
+                font_family,
+                ..
+            } => Some((*bold, *italic, font_family.as_deref())),
             _ => None,
         })
         .collect();
-    assert_eq!(styles, [(true, true), (true, false)]);
-    assert_eq!(lost(&report), [line("symbol text", &["family"])]);
+    assert_eq!(
+        styles,
+        [(true, true, None), (true, false, Some("Times New Roman"))]
+    );
+    assert_eq!(lost(&report), [line("symbol text frame", &["family"])]);
 }
 
-/// A sheet symbol's name, file name and entries hold no font: a non-default
-/// family or any style is reported.
+/// A sheet symbol's name, file name and entries keep their fonts' family,
+/// bold and italic (#135); an underline and a font rotation are still
+/// reported.
 #[test]
-fn a_sheet_symbols_texts_report_their_font() {
+fn a_sheet_symbols_texts_report_only_underline_and_rotation() {
     let doc = SchDoc {
         setup: setup(),
-        sheet_symbols: vec![SheetSymbol {
-            location: Pt::new(100.0, 500.0),
-            size: Pt::new(200.0, 100.0),
-            name: "Power".into(),
-            file_name: "Power.SchDoc".into(),
-            name_font_id: 1,
-            file_name_font_id: 2,
-            entries: vec![SheetEntry {
-                name: "VIN".into(),
-                font_id: 3,
-                ..Default::default()
-            }],
-            unique_id: "S1".into(),
-        }],
+        sheet_symbols: vec![sheet_symbol(1, 2, 3)],
         ..Default::default()
     };
     let (_, report) = run(&doc);
     assert_eq!(
         lost(&report),
-        [
-            line("sheet name", &["family", "bold"]),
-            line(
-                "sheet entry",
-                &["family", "italic", "underline", "rotation"]
-            ),
-        ]
+        [line("sheet entry", &["underline", "rotation"])]
     );
 }
 
