@@ -204,6 +204,7 @@ fn via(b: &[u8], s: &str) -> Result<Via> {
         start_layer,
         end_layer,
         removed_rings: ring_map(b, VIA_RING_MAP_AT),
+        mask: super::via_mask::read(b),
     })
 }
 
@@ -217,7 +218,18 @@ pub(super) fn fill(b: &[u8], s: &str) -> Result<Fill> {
         a: pt(&mut r, "fill a")?,
         b: pt(&mut r, "fill b")?,
         rotation: r.f64_finite("fill rotation")?,
+        expansion_bytes_set: fill_expansion_bytes_set(b),
     })
+}
+
+/// Whether a fill record's i32 at 37..41 or its u8 at 41 (newer files) is
+/// not zero. They look like solder and paste expansions but do not decide
+/// the fill's openings; their meaning is not settled (`docs/FORMAT_NOTES.md`,
+/// "Primitive mask and paste openings").
+fn fill_expansion_bytes_set(b: &[u8]) -> bool {
+    let word = b.get(37..41).is_some_and(|w| w.iter().any(|&x| x != 0));
+    let byte = b.get(41).is_some_and(|&x| x != 0);
+    word || byte
 }
 
 fn pad(r: &mut Reader) -> Result<Pad> {
@@ -272,6 +284,8 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         // Read whether or not the block's geometry reads whole: the map
         // has its own place, and a shorter block removes nothing.
         removed_rings: ring_map(shape_block, PAD_RING_MAP_AT),
+        stack_mode: PadStackMode::from_code(main.get(PAD_STACK_MODE_AT).copied()),
+        layer_table: super::pad_table::layer_table(shape_block),
         ..Default::default()
     };
     // A short or odd block leaves the pad as the main block has it, and
@@ -432,10 +446,16 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
         .pascal_str("text")
         .unwrap_or_default();
     let (font, font_name, inverted) = text_font_fields(main);
+    let face = text_face_fields(main);
     Ok(Text {
         font,
         font_name,
         inverted,
+        bold: face.bold,
+        italic: face.italic,
+        inverted_margin: face.inverted_margin,
+        inverted_box: face.inverted_box,
+        anchor: text_anchor_fields(main),
         common,
         position,
         height,

@@ -27,6 +27,9 @@ pub(crate) struct LayerNames {
     copper: HashMap<u32, String>,
     /// The copper stack top to bottom: token and whether it is a plane.
     pub(crate) stack: Vec<(String, bool)>,
+    /// The source layer of each [`LayerNames::stack`] entry, in the same
+    /// order (#161: a pad's per-layer size goes by its mid layer number).
+    pub(crate) stack_layers: Vec<Layer>,
     /// The internal planes in the stack: plane number and token.
     pub(crate) planes: Vec<(u16, String)>,
     /// Source layers with no Signex layer that items used, for the report.
@@ -75,6 +78,7 @@ impl LayerNames {
                 names.planes.push((n, token.clone()));
             }
             names.stack.push((token, layer.is_plane()));
+            names.stack_layers.push(*layer);
         }
         Ok(names)
     }
@@ -113,6 +117,7 @@ impl LayerNames {
             kind_conflicts,
             copper: HashMap::new(),
             stack: Vec::new(),
+            stack_layers: Vec::new(),
             planes: Vec::new(),
             unmapped: RefCell::new(BTreeSet::new()),
             beyond: RefCell::new(BTreeSet::new()),
@@ -314,7 +319,7 @@ impl LayerNames {
     }
 
     /// A mechanical layer's role: the kind table first, else its name.
-    fn mechanical(&self, n: u16) -> String {
+    pub(crate) fn mechanical(&self, n: u16) -> String {
         match self.kinds.get(&Layer::mechanical_n(n)) {
             Some(LayerKind::CourtyardTop) => return "TopCourtyard".into(),
             Some(LayerKind::CourtyardBottom) => return "BottomCourtyard".into(),
@@ -384,11 +389,12 @@ pub(crate) fn report_layer_ids(primitives: &Primitives, report: &mut Report) {
     }
 }
 
-/// Report the header's mechanical layer pairs (#84): Signex has none yet
-/// (signex #4331), so once per board or library that it defines N pairs
-/// that are not carried, and each pair that could not be read. `what`
-/// names it: "the board", "the library", or "library <name>" in a library
-/// set. No pairs: no report.
+/// Report a library header's mechanical layer pairs (#84): a Signex board
+/// holds layer pairs (signex #4331), a footprint library does not, so once
+/// per library that it defines N pairs that are not carried, and each pair
+/// that could not be read. `what` names it: "the library", or
+/// "library <name>" in a library set. No pairs: no report. A board's pairs
+/// are carried ([`super::mech_pairs::board_pairs`]).
 pub(crate) fn report_pairs(pairs: &MechPairs, what: &str, report: &mut Report) {
     if !pairs.pairs.is_empty() {
         let n = pairs.pairs.len();
@@ -398,12 +404,17 @@ pub(crate) fn report_pairs(pairs: &MechPairs, what: &str, report: &mut Report) {
         report.warn_detail(
             "layer.mechanical_pairs_not_carried",
             format!(
-                "{what} defines {n} mechanical layer pair(s) ({}); Signex has no layer pairs yet, so they are not carried",
+                "{what} defines {n} mechanical layer pair(s) ({}); a Signex footprint library holds no layer pairs (a board does), so they are not carried",
                 list.join(", ")
             ),
             serde_json::json!({ "pairs": pairs.pairs, "count": n, "of": what }),
         );
     }
+    report_unread_pairs(pairs, what, report);
+}
+
+/// Each mechanical layer pair of `what` that could not be read.
+pub(crate) fn report_unread_pairs(pairs: &MechPairs, what: &str, report: &mut Report) {
     for (k, why) in &pairs.unread {
         report.warn_detail(
             "layer.mechanical_pair_unread",
@@ -420,7 +431,3 @@ mod layer_rows_tests;
 #[cfg(test)]
 #[path = "mech_layer_tests.rs"]
 mod mech_layer_tests;
-
-#[cfg(test)]
-#[path = "mech_pair_report_tests.rs"]
-mod mech_pair_report_tests;

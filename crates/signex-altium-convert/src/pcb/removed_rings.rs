@@ -29,6 +29,9 @@ pub(super) struct Rings {
     outer_pads: usize,
     /// Bottom-side pads with any ring removed, not carried.
     flipped_pads: usize,
+    /// Plated top-middle-bottom pads with a 0 x 0 mid size: no inner
+    /// copper, so every inner ring is removed (#161).
+    no_inner_pads: usize,
 }
 
 impl Rings {
@@ -80,6 +83,18 @@ impl Rings {
         names: &LayerNames,
     ) -> Vec<String> {
         let removed: Vec<usize> = (0..32).filter(|i| pad.removed_rings[*i]).collect();
+        // A pad with no inner copper (#161) has every inner ring removed,
+        // on either side, whatever its own map says of inner layers.
+        let last = names.stack.len().saturating_sub(1);
+        if last > 1 && crate::pad_layer_sizes::no_inner_copper(pad) {
+            self.no_inner_pads += 1;
+            if removed.iter().any(|i| *i == 0 || *i == 31) {
+                self.outer_pads += 1;
+            }
+            return (names.stack[1..last].iter())
+                .map(|(t, _)| t.clone())
+                .collect();
+        }
         if removed.is_empty() {
             return Vec::new();
         }
@@ -145,6 +160,16 @@ impl Rings {
                     self.outer_pads
                 ),
                 serde_json::json!({ "pads": self.outer_pads }),
+            );
+        }
+        if self.no_inner_pads > 0 {
+            report.warn_detail(
+                "pcb.pad_no_inner_copper",
+                format!(
+                    "{} pad(s) with a 0 x 0 mid size in the top-middle-bottom stack mode have no inner copper: every inner ring is removed",
+                    self.no_inner_pads
+                ),
+                serde_json::json!({ "pads": self.no_inner_pads }),
             );
         }
         if self.flipped_pads > 0 {

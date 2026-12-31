@@ -100,12 +100,17 @@ crates/
   signex-types/           vendored from alplabai/signex
   signex-expr/            (scripts/sync-signex-crates.sh; all but
   signex-sketch/           signex-types trimmed to what the file formats
-  signex-library/          need; the last five are signex-library's own
+  signex-library/          need; the last six are signex-library's own
   pcb-geom/                dependencies)
   signex-drc/
   signex-bom/
   signex-i18n-ids/
   signex-3d-model-importer/
+  signex-io/
+  signex-net/              (the converter's tests: Signex's netlist)
+  signex-drc-dsl/          (the converter's tests: the DRC rule language,
+  signex-erc/               with its own dependencies)
+  signex-wavedrom/
 tests/samples/            Altium sample files (see tests/samples/NOTICE.md)
 docs/                     format notes, conversion rules, app contract
 ```
@@ -123,7 +128,7 @@ for c in &doc.components {
 
 ```bash
 cargo fmt --all -- --check
-VENDORED="--exclude signex-library --exclude signex-sketch --exclude signex-expr --exclude pcb-geom --exclude signex-drc --exclude signex-bom --exclude signex-i18n-ids --exclude signex-3d-model-importer"
+VENDORED="--exclude signex-library --exclude signex-sketch --exclude signex-expr --exclude pcb-geom --exclude signex-drc --exclude signex-bom --exclude signex-i18n-ids --exclude signex-3d-model-importer --exclude signex-io --exclude signex-net --exclude signex-drc-dsl --exclude signex-erc --exclude signex-wavedrom"
 cargo clippy --workspace $VENDORED --all-targets -- -D warnings
 cargo test --workspace $VENDORED
 cargo run -p altium-format --example dump -- file.SchDoc [stream] [sch|pcbbin|pcbtext|hex]

@@ -185,6 +185,29 @@ impl Report {
         self.grouped(|_| true).into_iter()
     }
 
+    /// As [`Report::entries`], with each message's count split by the
+    /// object kind its items name (detail `kind`, a string, such as
+    /// `net label` or `sheet entry`; #136). The split is empty for a message
+    /// none of whose items names a kind; items that name none are counted
+    /// under `""` when others of the message do.
+    pub fn entries_by_kind(&self) -> Vec<(&str, usize, BTreeMap<&str, usize>)> {
+        let mut grouped: BTreeMap<&str, (usize, BTreeMap<&str, usize>)> = BTreeMap::new();
+        for i in &self.items {
+            let (total, kinds) = grouped.entry(i.message.as_str()).or_default();
+            *total += i.stands_for();
+            let kind = (i.detail.get("kind")).and_then(Value::as_str);
+            *kinds.entry(kind.unwrap_or("")).or_default() += i.stands_for();
+        }
+        (grouped.into_iter())
+            .map(|(message, (total, mut kinds))| {
+                if kinds.keys().all(|k| k.is_empty()) {
+                    kinds.clear();
+                }
+                (message, total, kinds)
+            })
+            .collect()
+    }
+
     /// As [`Report::entries`], for the non-`info` items only.
     pub fn warnings(&self) -> Vec<(&str, usize)> {
         self.grouped(|i| i.severity > Severity::Info)
@@ -316,6 +339,32 @@ mod tests {
             vec![("arc", 2), ("hatch", 1)]
         );
         assert_eq!(format!("{r}"), "  - arc (x2)\n  - hatch\n");
+    }
+
+    /// #136: a message's count is split by the detail `kind` of its items,
+    /// a merged line counting the items it stands for; items naming no kind
+    /// go under "" beside named ones, and a message none of whose items
+    /// names a kind (or names one that is not a string) has no split.
+    #[test]
+    fn a_message_is_split_by_the_kind_its_items_name() {
+        let mut r = Report::default();
+        let lost = "sch.text_style_not_carried";
+        r.warn_detail(lost, "rotation", json!({ "kind": "net label" }));
+        r.warn_detail(lost, "rotation", json!({ "kind": "net label" }));
+        r.warn_detail(lost, "rotation", json!({ "kind": "port", "items": 3 }));
+        r.warn(lost, "rotation");
+        r.warn("pcb.pour_hatch_solid", "hatch");
+        r.warn_detail("pcb.pour_hatch_solid", "numbered", json!({ "kind": 4 }));
+        let split = r.entries_by_kind();
+        let by_kind: BTreeMap<&str, usize> = [("", 1), ("net label", 2), ("port", 3)].into();
+        let want: Vec<(&str, usize, BTreeMap<&str, usize>)> = vec![
+            ("hatch", 1, BTreeMap::new()),
+            ("numbered", 1, BTreeMap::new()),
+            ("rotation", 6, by_kind),
+        ];
+        assert_eq!(split, want);
+        let totals: Vec<_> = split.iter().map(|(m, n, _)| (*m, *n)).collect();
+        assert_eq!(totals, r.entries().collect::<Vec<_>>());
     }
 
     /// #91: three pads merged into one line still count three in the

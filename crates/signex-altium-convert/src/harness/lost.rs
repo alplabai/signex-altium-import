@@ -103,7 +103,8 @@ pub(super) fn bundles(doc: &SchDoc, opts: &SchOptions, bundles: &Bundles<'_>, re
         let entries: Vec<&str> = entries
             .map(|e| doc.sheet_symbols[e.symbol].entries[e.entry].name.trim())
             .collect();
-        // Where ports join by name, a port is reported on its own.
+        // Where ports join by name, Signex's own design check reports a port
+        // that joins nothing (`harness_port_unjoined`, signex #4374).
         let told = opts.port_scope == PortScope::Global && !ports.is_empty();
         let nested = nested.contains(&class);
         let passes = !nested && !ports.is_empty() && !entries.is_empty();

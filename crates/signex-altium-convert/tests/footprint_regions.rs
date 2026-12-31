@@ -15,6 +15,7 @@ use signex_library::primitive::footprint::{
 };
 use signex_library::primitive::{Footprint, PrimitiveRef};
 use signex_types::object_id::UuidV7Ids;
+use signex_types::pcb_pad_mask::MaskValue;
 
 fn sample(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -155,6 +156,14 @@ fn layers(pad: &Pad) -> Vec<&str> {
 
 fn codes(report: &Report) -> Vec<&str> {
     report.items().iter().map(|i| i.code).collect()
+}
+
+/// No line of `report` speaks of a pad's own expansion.
+fn no_expansion_line(report: &Report) -> bool {
+    !report
+        .items()
+        .iter()
+        .any(|i| i.message.contains("expansion"))
 }
 
 /// Where the board puts a pad's outline corners: turned by the pad's
@@ -406,6 +415,7 @@ fn a_silk_fill_is_a_filled_silk_polygon_turned_about_its_middle() {
         a: Pt::new(100.0, 100.0),
         b: Pt::new(120.0, 110.0),
         rotation: 90.0,
+        expansion_bytes_set: false,
     };
     let (fp, _) = written(convert_with("Four pads", |f| f.primitives.fills.push(fill)));
     let want = ats(&[(115.0, 95.0), (115.0, 115.0), (105.0, 115.0), (105.0, 95.0)]);
@@ -442,24 +452,117 @@ fn a_pad_with_no_paste_of_its_own_lists_no_paste_and_places() {
     assert!(board.pads[1].layers.iter().any(|l| l.contains("Paste")));
 }
 
+/// #152: a library pad whose own paste expansion removes its paste (the
+/// no-paste value, or one past half any pad's size) lists no paste layer,
+/// so placed on a board it opens no paste either, by the rule the
+/// fabrication images read: no paste among its opening layers. As in the
+/// source, so it is said as info. Its neighbour still takes paste.
 #[test]
-fn a_pad_paste_expansion_of_its_own_is_kept_and_reported() {
+fn a_removed_library_paste_opening_is_none_on_the_placed_pad() {
+    use signex_types::pcb_layer::{BoardSide, TechnicalLayer};
+    let is_paste =
+        |l: &TechnicalLayer| matches!(l, TechnicalLayer::PasteTop | TechnicalLayer::PasteBottom);
+    for expansion in [-99_999.0, -1_000.0] {
+        let (fp, report) = written(convert_with("Four pads", |f| {
+            f.primitives.pads[0].paste_expansion = Some(expansion);
+        }));
+        let item = (report.items().iter())
+            .find(|i| i.code == "footprint.pad_paste_removed")
+            .unwrap_or_else(|| panic!("{expansion}: {:?}", codes(&report)));
+        assert_eq!(item.severity, Severity::Info, "{expansion}");
+        let board = places(&fp).unwrap();
+        let faces = board.pads[0].opening_layers(BoardSide::Top);
+        assert!(!faces.iter().any(is_paste), "{expansion}: {faces:?}");
+        let faces = board.pads[1].opening_layers(BoardSide::Top);
+        assert!(faces.iter().any(is_paste), "{expansion}: {faces:?}");
+    }
+}
+
+/// #130: a pad's own paste expansion is kept on the library pad and a
+/// placed footprint carries it as the board pad's own value (Signex #4295),
+/// so nothing is reported.
+#[test]
+fn a_pad_paste_expansion_of_its_own_reaches_the_placed_pad() {
     let (fp, report) = written(convert_with("Four pads", |f| {
         f.primitives.pads[1].paste_expansion = Some(-2.0);
     }));
     assert_eq!(fp.pads[1].paste_margin, Some(-0.0508));
     assert_eq!(layers(&fp.pads[1]), WITH_PASTE);
-    assert!(codes(&report).contains(&"footprint.pad_paste_margin_board_rule"));
-    places(&fp).unwrap();
+    assert!(no_expansion_line(&report), "{:?}", codes(&report));
+    let board = places(&fp).unwrap();
+    assert_eq!(
+        board.pads[1].mask.paste,
+        Some(MaskValue::Length { mm: -0.0508 })
+    );
+    assert!(fp.pads[0].paste_margin.is_none() && fp.pads[0].solder_mask_margin.is_none());
+    assert!(
+        board.pads[0].mask.is_rule(),
+        "a pad with none keeps the rule"
+    );
 }
 
+/// #130: a drilled pad's own solder mask margin, the same on both faces,
+/// reaches the placed pad.
 #[test]
-fn a_pad_mask_expansion_of_its_own_is_kept_and_reported() {
+fn a_drilled_pad_mask_expansion_of_its_own_reaches_the_placed_pad() {
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[3];
+        (pad.mask_expansion, pad.mask_expansion_bottom) = (Some(2.0), Some(2.0));
+    }));
+    assert_eq!(fp.pads[3].number, "Pin5");
+    assert!(fp.pads[3].drill.is_some(), "Pin5 is drilled");
+    assert_eq!(fp.pads[3].solder_mask_margin, Some(0.0508));
+    assert!(no_expansion_line(&report), "{:?}", codes(&report));
+    let board = places(&fp).unwrap();
+    assert_eq!(board.pads[3].number, "Pin5");
+    assert_eq!(
+        board.pads[3].mask.solder,
+        Some(MaskValue::Length { mm: 0.0508 })
+    );
+}
+
+/// #130: a bottom surface pad's own mask and paste margins reach the
+/// placed pad, on its bottom openings.
+#[test]
+fn a_bottom_surface_pad_margins_of_its_own_reach_the_placed_pad() {
+    let (fp, report) = written(convert_with("Four pads", |f| {
+        let pad = &mut f.primitives.pads[1];
+        (pad.common.layer, pad.hole) = (Layer::BOTTOM, 0.0);
+        pad.mask_expansion_bottom = Some(2.0);
+        pad.paste_expansion = Some(-2.0);
+    }));
+    assert_eq!(fp.pads[1].solder_mask_margin, Some(0.0508));
+    assert_eq!(fp.pads[1].paste_margin, Some(-0.0508));
+    assert!(no_expansion_line(&report), "{:?}", codes(&report));
+    let board = places(&fp).unwrap();
+    assert!(
+        board.pads[1].layers.iter().any(|l| l.starts_with("Bottom")),
+        "{:?}",
+        board.pads[1].layers
+    );
+    assert_eq!(
+        board.pads[1].mask.solder,
+        Some(MaskValue::Length { mm: 0.0508 })
+    );
+    assert_eq!(
+        board.pads[1].mask.paste,
+        Some(MaskValue::Length { mm: -0.0508 })
+    );
+}
+
+/// #130: the same for a pad's own solder mask expansion.
+#[test]
+fn a_pad_mask_expansion_of_its_own_reaches_the_placed_pad() {
     let (fp, report) = written(convert_with("Four pads", |f| {
         f.primitives.pads[1].mask_expansion = Some(2.0);
     }));
     assert_eq!(fp.pads[1].solder_mask_margin, Some(0.0508));
-    assert!(codes(&report).contains(&"footprint.pad_mask_margin_board_rule"));
+    assert!(no_expansion_line(&report), "{:?}", codes(&report));
+    let board = places(&fp).unwrap();
+    assert_eq!(
+        board.pads[1].mask.solder,
+        Some(MaskValue::Length { mm: 0.0508 })
+    );
 }
 
 /// #44: a plated library pad whose bottom copper differs from its top is
@@ -1204,17 +1307,20 @@ fn a_paste_only_pad_names_no_copper_on_the_board() {
     assert_eq!(paste_only.pad_type, signex_types::pcb::PadType::Smd);
 }
 
-/// Option 2 of the paste ruling (one opening shrunk by a paste margin) is
-/// not used: the board pad has no field for a library pad's paste margin.
+/// A placed pad keeps its library pad's paste margin as its own value
+/// (Signex #4295; the earlier "no field on the board pad" rule was reversed
+/// by the maintainer on 2026-12-28).
 #[test]
-fn a_board_pad_carries_no_paste_margin() {
+fn a_board_pad_keeps_its_library_paste_margin() {
     let (fp, _) = written(convert_with("Four pads", |f| {
         f.primitives.pads[0].paste_expansion = Some(-5.0);
     }));
     assert_eq!(fp.pads[0].paste_margin, Some(-0.127));
     let board = places(&fp).unwrap();
-    let text = serde_json::to_value(&board.pads[0]).unwrap().to_string();
-    assert!(!text.contains("-0.127"), "{text}");
+    assert_eq!(
+        board.pads[0].mask.paste,
+        Some(MaskValue::Length { mm: -0.127 })
+    );
 }
 
 // ---- slots, vias, unread data, courtyard ---------------------------------
@@ -1268,22 +1374,22 @@ fn data_after_the_end_of_the_primitive_list_is_not_written() {
 }
 
 #[test]
-fn courtyard_lines_outside_the_outline_are_drawn_and_reported() {
+fn courtyard_lines_inside_the_outline_are_drawn_and_not_reported() {
     // The sample's chip footprint draws six courtyard lines; the outline
     // is the rectangle of four, and the other two are drawn on their
-    // courtyard layer (#114).
+    // courtyard layer (#114). Both lie inside the outline's box, so the
+    // board's courtyard box is the same with them and nothing is said (#137).
     let (fp, report) = written(convert_with("CAPC1608X09L", |_| {}));
     assert_eq!(fp.courtyard.points.len(), 4);
     let drawn = (fp.layer_graphics.iter())
         .filter(|g| g.layer.as_str().contains("Courtyard"))
         .count();
     assert_eq!(drawn, 2);
-    let item = report
-        .items()
-        .iter()
-        .find(|i| i.code == "footprint.courtyard_lines_drawn")
-        .unwrap();
-    assert_eq!(item.detail["segments"], 2);
+    assert!(
+        codes(&report)
+            .iter()
+            .all(|c| *c != "footprint.courtyard_lines_drawn")
+    );
     assert!(
         codes(&report)
             .iter()
@@ -1373,9 +1479,10 @@ fn a_second_courtyard_outline_and_a_cross_are_drawn_on_their_own_layers() {
     assert_eq!(second[0].detail["footprint"], "Four pads");
     assert_eq!(second[0].detail["outline"], 2);
     assert_eq!(second[0].detail["corners"], 4);
+    // The cross lies inside the outline's box, so the board's courtyard
+    // box is unchanged and it is not reported (#137); it is still drawn.
     let loose = items_of(&report, "footprint.courtyard_lines_drawn");
-    assert_eq!(loose.len(), 1, "{:?}", codes(&report));
-    assert_eq!(loose[0].detail["segments"], 2);
+    assert!(loose.is_empty(), "{loose:?}");
     // The second rectangle stays on the top layer at its own width (6 mil).
     let top = drawn_on(&fp, "TopCourtyard");
     assert_eq!(top.len(), 4);
@@ -1389,6 +1496,124 @@ fn a_second_courtyard_outline_and_a_cross_are_drawn_on_their_own_layers() {
     for g in &bottom {
         assert!((g.stroke_width - 0.1016).abs() < 1e-6, "{g:?}");
     }
+}
+
+/// #137: only loose courtyard lines that reach outside the outline's box
+/// are reported, as only they grow the board's courtyard box: a line
+/// ending on the outline's edge does not, one passing it by a mil does.
+#[test]
+fn only_courtyard_lines_reaching_outside_the_outline_are_reported() {
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives
+            .tracks
+            .push(track(top, (0.0, 0.0), (1000.0, 500.0), 5.0));
+        f.primitives
+            .tracks
+            .push(track(top, (0.0, 0.0), (500.0, 1001.0), 5.0));
+    });
+    assert_eq!(fp.courtyard.points.len(), 4);
+    assert_eq!(drawn_on(&fp, "TopCourtyard").len(), 2);
+    let loose = items_of(&report, "footprint.courtyard_lines_drawn");
+    assert_eq!(loose.len(), 1, "{:?}", codes(&report));
+    assert_eq!(loose[0].detail["segments"], 1);
+    let outside = loose[0].detail["outside_mm"].as_f64().unwrap();
+    assert!((outside - 0.0254).abs() < 1e-9, "{outside}");
+    assert!(
+        loose[0].message.contains("0.0254 mm past its box"),
+        "{}",
+        loose[0].message
+    );
+}
+
+/// #137 review: the line width is left out, as Signex boxes a courtyard
+/// line by its centreline: a wide line whose centreline ends on the
+/// outline's edge is not said, though its stroke passes it.
+#[test]
+fn a_courtyard_line_is_boxed_by_its_centreline() {
+    let (_, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives
+            .tracks
+            .push(track(top, (0.0, 0.0), (1000.0, 0.0), 50.0));
+    });
+    assert!(items_of(&report, "footprint.courtyard_lines_drawn").is_empty());
+}
+
+/// #137 review: a circle whose whole circle stays inside the outline's
+/// box is drawn and not said.
+#[test]
+fn a_courtyard_circle_inside_the_outline_is_not_said() {
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives.arcs.push(apcb::Arc {
+            common: Common {
+                layer: top,
+                ..Default::default()
+            },
+            center: Pt::new(500.0, 500.0),
+            radius: 100.0,
+            start: 0.0,
+            end: 360.0,
+            width: 5.0,
+        });
+    });
+    assert_eq!(drawn_on(&fp, "TopCourtyard").len(), 1);
+    assert!(items_of(&report, "footprint.courtyard_lines_drawn").is_empty());
+}
+
+/// #137 review: a further closed outline (here a region) is said only when
+/// it reaches outside the outline's box, with how far: a body rectangle
+/// inside is not; one passing the edge by 300 mil is, 7.62 mm.
+#[test]
+fn a_further_outline_is_said_only_outside_the_outline() {
+    let (fp, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives
+            .regions
+            .push(region(top, "|KIND=0|", &square(0.0, 0.0, 200.0)));
+        f.primitives
+            .regions
+            .push(region(top, "|KIND=0|", &square(1100.0, 0.0, 200.0)));
+    });
+    assert_eq!(drawn_on(&fp, "TopCourtyard").len(), 2);
+    let second = items_of(&report, "footprint.courtyard_second_outline");
+    assert_eq!(second.len(), 1, "{:?}", codes(&report));
+    let outside = second[0].detail["outside_mm"].as_f64().unwrap();
+    assert!((outside - 7.62).abs() < 1e-9, "{outside}");
+}
+
+/// #137: an arc counts as its whole circle, as Signex boxes a courtyard
+/// arc by its centre and radius: a quarter arc inside the outline whose
+/// circle passes it is reported.
+#[test]
+fn a_courtyard_arc_counts_as_its_whole_circle() {
+    let (_, report) = with_courtyards(|f, top, _| {
+        f.primitives
+            .tracks
+            .extend(outline_tracks(top, &square(0.0, 0.0, 1000.0), 5.0));
+        f.primitives.arcs.push(apcb::Arc {
+            common: Common {
+                layer: top,
+                ..Default::default()
+            },
+            center: Pt::new(900.0, 0.0),
+            radius: 200.0,
+            start: 90.0,
+            end: 180.0,
+            width: 5.0,
+        });
+    });
+    let loose = items_of(&report, "footprint.courtyard_lines_drawn");
+    assert_eq!(loose.len(), 1, "{:?}", codes(&report));
 }
 
 #[test]
@@ -1616,6 +1841,7 @@ fn other_known_layers_keep_their_graphics() {
         a: Pt::new(70.0, -10.0),
         b: Pt::new(90.0, 10.0),
         rotation: 0.0,
+        expansion_bytes_set: false,
     });
     for layer in [
         Layer::TOP_SOLDER,
@@ -1812,6 +2038,7 @@ fn keepouts_paste_and_mask_regions_are_not_written() {
         a: Pt::new(150.0, 0.0),
         b: Pt::new(160.0, 10.0),
         rotation: 0.0,
+        expansion_bytes_set: false,
     };
     let why = refused(
         convert_with("Four pads", |f| f.primitives.fills.push(fill)),

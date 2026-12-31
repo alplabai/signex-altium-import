@@ -181,6 +181,7 @@ fn copper_past_the_byte_lands_on_no_other_copper_layer() {
         a: Pt::new(0.0, 500.0),
         b: Pt::new(100.0, 600.0),
         rotation: 0.0,
+        expansion_bytes_set: false,
     });
     let mut report = Report::default();
     let board = convert(&doc, &mut report).expect("converts");

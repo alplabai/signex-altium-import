@@ -10,6 +10,7 @@ use signex_types::pcb::{Footprint, PcbBoard, Point, Zone};
 use uuid::Uuid;
 
 use super::LayerNames;
+use super::plane_rules::PlaneRules;
 use super::zones::{POUR_FILL, zone};
 use crate::keepouts::plane_void;
 use crate::report::Report;
@@ -36,6 +37,7 @@ pub(super) fn plane_pours(
     report: &mut Report,
 ) -> Vec<Zone> {
     let mut pours = Vec::new();
+    let mut rules = PlaneRules::read(doc);
     for (n, token) in &names.planes {
         if outline.len() < 3 {
             report.warn(
@@ -64,8 +66,11 @@ pub(super) fn plane_pours(
         let mut z = zone(doc, net, token.clone(), area);
         z.fill_type = POUR_FILL.into();
         z.clearance = 0.0;
+        // Plane connect and plane clearance rules (#157).
+        rules.apply(&mut z);
         pours.push(z);
     }
+    rules.report(report);
     pours
 }
 
@@ -311,6 +316,7 @@ mod tests {
             a: Pt::new(a.0, a.1),
             b: Pt::new(b.0, b.1),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
     }
 
@@ -575,6 +581,7 @@ mod tests {
             a: Pt::new(100.0, 100.0),
             b: Pt::new(200.0, 200.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let (board, report) = converted(&unmapped);
         let off_stack = |z: &&Zone| z.layer.starts_with("Unmapped") && z.fill_type == "keepout";

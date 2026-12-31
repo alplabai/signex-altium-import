@@ -1,8 +1,10 @@
-//! Board text fonts (#126): a Signex board text has no font family,
-//! TrueType face or knockout, so a text the source draws in a TrueType
-//! font, inverted, or as a barcode is drawn with the stroke font. One line
-//! per board says how many and which fonts. Mapping: `docs/CONVERSION.md`,
-//! "Board text fonts".
+//! Board text fonts (#126): a footprint's designator, comment or other
+//! text has no font family, TrueType face or knockout in Signex, and no
+//! text has a barcode, so such a text the source draws in a TrueType font,
+//! inverted, or as a barcode is drawn with the stroke font. One line per
+//! board says how many and which fonts. A free board string keeps its
+//! TrueType face instead (#145, `text_faces`). Mapping:
+//! `docs/CONVERSION.md`, "Board text fonts".
 
 use std::collections::BTreeSet;
 
@@ -10,8 +12,8 @@ use altium_format::pcb::{Text, TextFont};
 
 use crate::report::Report;
 
-/// The end of the board's line: Signex board text has no TrueType face,
-/// knockout or barcode.
+/// The end of the board's line: a Signex footprint text has no TrueType
+/// face or knockout, and no text has a barcode.
 const STROKE_FONT_DRAWN: &str = "are drawn with Signex's stroke font";
 
 /// What a board's imported texts hold that Signex draws with the stroke
@@ -40,7 +42,8 @@ impl FontTally {
         tally
     }
 
-    /// Count text `t`, one the board imports.
+    /// Count text `t`, one the board imports that does not keep its face:
+    /// a footprint text, or a barcode anywhere.
     pub(super) fn add(&mut self, t: &Text) {
         match t.font {
             TextFont::Stroke => {}
@@ -77,7 +80,7 @@ impl FontTally {
                 ));
             }
             parts.push(format!(
-                "{} board text(s) in a TrueType font ({what})",
+                "{} footprint text(s) in a TrueType font ({what})",
                 self.truetype
             ));
         }

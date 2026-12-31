@@ -12,6 +12,9 @@ pub const SOLDER_MASK_EXPANSION: &str = "SolderMaskExpansion";
 /// `RULEKIND` of the paste expansion rule.
 pub const PASTE_MASK_EXPANSION: &str = "PasteMaskExpansion";
 
+/// `RULEKIND` of the matched-length rule (#107).
+pub const MATCHED_LENGTHS: &str = "MatchedLengths";
+
 /// One design rule as stored.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rule {
@@ -135,6 +138,13 @@ impl Rule {
             .then(|| self.params.pcb_mils("EXPANSIONBOTTOM"))
             .flatten()
             .filter(|v| v.is_finite())
+    }
+
+    /// Whether the rule keeps a separate bottom value that does not read
+    /// (#169): [`Rule::bottom_expansion_mils`] is then `None` though the
+    /// bottom does not copy the top.
+    pub fn bottom_expansion_unread(&self) -> bool {
+        self.separate_bottom() && self.bottom_expansion_mils().is_none()
     }
 
     /// Whether the rule keeps a separate bottom value: the bottom face

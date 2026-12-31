@@ -9,6 +9,10 @@ repository.workspace = true
 
 [dependencies]
 altium-format = { workspace = true }
+pcb-geom = { workspace = true }
+# The openings the fabrication images flash (`grown_openings`), so the
+# opening reports judge a pad as Signex draws it (#152, #153).
+signex-drc = { workspace = true }
 signex-types = { workspace = true }
 signex-library = { workspace = true }
 signex-sketch = { workspace = true }
@@ -22,6 +26,9 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
+signex-net = { workspace = true }
+# Every DRC rule line the converter writes must compile (#155).
+signex-drc-dsl = { workspace = true }
 
 [lints]
 workspace = true

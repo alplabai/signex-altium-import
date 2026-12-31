@@ -25,9 +25,11 @@ use signex_library::templates::TemplateRegistry;
 use signex_library::{FootprintFile, LifecycleState};
 use uuid::Uuid;
 
-use crate::library::{footprints_scoped, symbols_scoped};
+use crate::library::{footprints_scoped, symbols_scoped_with};
 use crate::pad_joins::{PadJoins, PinEnd};
 use crate::report::{Item, ItemKind, Report, Severity};
+use crate::sch::images::Pictures;
+use crate::sch::{ImageAsset, ImageNames};
 use bind::FootprintIndex;
 use snxlib::{epoch, library_text};
 
@@ -292,6 +294,9 @@ pub struct Built {
     /// an update must not take an earlier run's file of one for a footprint
     /// that merely left the source.
     pub refused_footprint_ids: Vec<Uuid>,
+    /// The symbols' picture files (#141), each once, by path: written at
+    /// `path` under the library root, beside `files`.
+    pub pictures: Vec<ImageAsset>,
     pub source: Counts,
     pub written: Counts,
 }
@@ -464,6 +469,9 @@ pub fn build_library(
         .library_id
         .unwrap_or_else(|| ids::library_id(&file_names));
     let mut files: Vec<(String, String)> = Vec::new();
+    // The symbols' pictures, one file per content for the whole library.
+    let mut picture_names = ImageNames::default();
+    let mut pictures = Pictures::new(&mut picture_names, true);
     let mut source = Counts::default();
     let mut written = Counts::default();
     let mut symbol_ids: Vec<Uuid> = Vec::new();
@@ -649,7 +657,7 @@ pub fn build_library(
                 }
             }
         }
-        let mut symbols = symbols_scoped(lib, &s.name, &sym_ids, report);
+        let mut symbols = symbols_scoped_with(lib, &s.name, &sym_ids, &mut pictures, report);
         for sym in &mut symbols {
             let (version, created, updated) = stamp_primitive(
                 opts.previous_symbols.get(&sym.uuid),
@@ -825,6 +833,8 @@ pub fn build_library(
         }
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut pictures = pictures.into_assets();
+    pictures.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Built {
         library_id: lib_id,
         files,
@@ -832,6 +842,7 @@ pub fn build_library(
         symbol_ids,
         footprint_ids,
         refused_footprint_ids,
+        pictures,
         source,
         written,
     })

@@ -197,13 +197,7 @@ impl RuleChoice {
 /// What each pad of `doc` is, as a scope asks it, by pad index; each
 /// component's designator and footprint name are read once.
 pub(crate) fn board_facts(doc: &PcbDoc) -> Vec<PadFacts> {
-    fn named(s: &str) -> Option<String> {
-        (!s.trim().is_empty()).then(|| s.to_string())
-    }
-    let designators = crate::component_names::designators(doc);
-    let owners: Vec<Owner> = (doc.components.iter().zip(&designators))
-        .map(|(c, d)| Owner::Placed(named(d), named(&c.pattern)))
-        .collect();
+    let owners = owners(doc);
     let maps = class::ClassMaps::of(&doc.classes);
     (doc.primitives.pads.iter())
         .map(|p| {
@@ -222,21 +216,56 @@ pub(crate) fn report_classes(doc: &PcbDoc, report: &mut Report) {
     class::report_classes(&doc.classes, report);
 }
 
+/// What each via of `doc` is, as a scope asks it, by via index (#169):
+/// as a pad is, with `via` set and no pad name (a via is in no pad class).
+pub(crate) fn via_facts(doc: &PcbDoc) -> Vec<PadFacts> {
+    let owners = owners(doc);
+    let maps = class::ClassMaps::of(&doc.classes);
+    (doc.primitives.vias.iter())
+        .map(|v| {
+            let mut f = PadFacts {
+                via: true,
+                ..object_facts(doc, &v.common, &owners)
+            };
+            if let Some(m) = &maps {
+                f.classes = m.object_facts(doc, v.common.net, "", &f);
+            }
+            f
+        })
+        .collect()
+}
+
+/// Each component's facts: its designator and footprint name, read once.
+fn owners(doc: &PcbDoc) -> Vec<Owner> {
+    fn named(s: &str) -> Option<String> {
+        (!s.trim().is_empty()).then(|| s.to_string())
+    }
+    let designators = crate::component_names::designators(doc);
+    (doc.components.iter().zip(&designators))
+        .map(|(c, d)| Owner::Placed(named(d), named(&c.pattern)))
+        .collect()
+}
+
 /// What pad `p` of `doc` is, with `owners` the components' facts: a net
 /// or a component the board does not list is not known.
 fn pad_facts(doc: &PcbDoc, p: &apcb::Pad, owners: &[Owner]) -> PadFacts {
-    let net = (p.common.net).map(|n| {
+    object_facts(doc, &p.common, owners)
+}
+
+/// What an object of header `common` is, as a pad ([`pad_facts`]).
+fn object_facts(doc: &PcbDoc, common: &apcb::Common, owners: &[Owner]) -> PadFacts {
+    let net = (common.net).map(|n| {
         let name = doc.nets.get(usize::from(n));
         name.filter(|s| !s.trim().is_empty()).cloned()
     });
-    let owner = match p.common.component {
+    let owner = match common.component {
         None => Owner::Free,
         Some(c) => {
             let known = owners.get(usize::from(c)).cloned();
             known.unwrap_or(Owner::Unknown)
         }
     };
-    let (class, position) = layer_facts(p.common.layer);
+    let (class, position) = layer_facts(common.layer);
     PadFacts {
         via: false,
         net,

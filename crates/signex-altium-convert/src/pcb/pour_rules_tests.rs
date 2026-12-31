@@ -169,7 +169,7 @@ fn connect_rules_the_pour_cannot_hold_are_said() {
 
 /// #123 point 3: a board-wide outline clearance becomes the project's
 /// edge rule; a gap for pours alone (here 12 mil over 0 for all copper)
-/// is said and not written, as the edge rule covers all copper; a board
+/// writes no rule and is not said, as each pour keeps it (#128); a board
 /// imported alone says its rule has no project.
 #[test]
 fn the_outline_clearance_becomes_the_projects_edge_rule() {
@@ -180,7 +180,7 @@ fn the_outline_clearance_becomes_the_projects_edge_rule() {
     let text = outline_rule_text(&board_with(&[&all]), &mut report);
     assert_eq!(
         text.as_deref(),
-        Some("rule board_outline_clearance on edge require clearance >= 0.381mm")
+        Some("rule board_outline_clearance on edge require clearance >= 0.381mm then error")
     );
     assert!(report.items().is_empty(), "{:?}", codes(&report));
 
@@ -189,19 +189,14 @@ fn the_outline_clearance_becomes_the_projects_edge_rule() {
     );
     let mut report = Report::default();
     assert_eq!(outline_rule_text(&board_with(&[&pours]), &mut report), None);
-    let lost = detail(&report, "pcb.edge_clearance_pours");
-    assert_eq!(
-        (lost["pours_mm"].as_f64(), lost["all_mm"].as_f64()),
-        (Some(0.3048), Some(0.0))
-    );
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
 
     let mut report = Report::default();
     report_outline_rule_without_project(&board_with(&[&all]), &mut report);
     let alone = detail(&report, "pcb.edge_clearance_no_project");
-    assert!(
-        alone["rule"]
-            .as_str()
-            .is_some_and(|r| r.ends_with(">= 0.381mm"))
+    assert_eq!(
+        alone["rule"],
+        "rule board_outline_clearance on edge require clearance >= 0.381mm then error"
     );
 
     let scoped = format!(
@@ -216,4 +211,107 @@ fn the_outline_clearance_becomes_the_projects_edge_rule() {
         detail(&report, "pcb.edge_clearance_scoped")["rules"],
         serde_json::json!(["Edge_GND"])
     );
+}
+
+/// #128: each pour keeps the board-wide outline clearance as its own: the
+/// value for pours when the rule has one (also above or below the value
+/// for all copper), else the rule's gap. No rule, a rule for some objects
+/// only, or a gap of 0 for both: the pour follows the board's edge rule.
+#[test]
+fn a_pour_keeps_the_outline_clearance_as_its_own() {
+    let rule = |extra: &str| {
+        format!(
+            "{OUTLINE}|NAME=BoardOutlineClearance|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|{extra}|"
+        )
+    };
+    let edge = |rules: &[&str]| applied(&board_with(rules), "GND").0.edge_clearance;
+    assert_eq!(edge(&[&rule("GAP=15mil")]), Some(0.381));
+    let pours = "OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:120000";
+    assert_eq!(edge(&[&rule(&format!("GAP=0mil|{pours}"))]), Some(0.3048));
+    assert_eq!(edge(&[&rule(&format!("GAP=20mil|{pours}"))]), Some(0.3048));
+    let none = "OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:0";
+    assert_eq!(edge(&[&rule(&format!("GAP=20mil|{none}"))]), Some(0.0));
+    assert_eq!(edge(&[&rule("GAP=0mil")]), None);
+    assert_eq!(edge(&[]), None);
+    // The first rule by priority whose one side fits the pour decides.
+    let low = format!(
+        "{OUTLINE}|NAME=Low|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=40mil|"
+    );
+    assert_eq!(edge(&[&low, &rule("GAP=15mil")]), Some(0.381));
+}
+
+/// #128 review: a rule for pours (`InPolygon`) or for one net's objects
+/// (`InNet`) sets the gap of the pours it covers, above a lower-priority
+/// rule for the whole board; a pour of another net, or a rule for objects
+/// that are no pour, leaves it to the next rule.
+#[test]
+fn a_pour_takes_the_first_outline_rule_that_covers_it() {
+    let rule = |name: &str, prio: u8, s1: &str, gap: &str| {
+        format!(
+            "{OUTLINE}|NAME={name}|PRIORITY={prio}|SCOPE1EXPRESSION={s1}|SCOPE2EXPRESSION=All|GAP={gap}|"
+        )
+    };
+    let board = rule("Board", 2, "All", "15mil");
+    let pours = rule("Pours", 1, "InPolygon", "40mil");
+    let gnd = rule("Edge_GND", 1, "InNet('GND')", "20mil");
+    let tracks = rule("Tracks", 1, "IsTrack", "30mil");
+    let class = rule("Class", 1, "InNetClass('PWR')", "40mil");
+    let edge = |rules: &[&str], net: &str| applied(&board_with(rules), net).0.edge_clearance;
+    assert_eq!(edge(&[&pours, &board], "GND"), Some(1.016));
+    assert_eq!(edge(&[&gnd, &board], "GND"), Some(0.508));
+    assert_eq!(edge(&[&gnd, &board], "VCC"), Some(0.381));
+    assert_eq!(edge(&[&gnd], "VCC"), None);
+    assert_eq!(edge(&[&tracks, &board], "GND"), Some(0.381));
+    // A scope not read for a pour: the next rule decides, and the board
+    // says the pours did not take that rule.
+    let (zone, report) = applied(&board_with(&[&class, &board]), "GND");
+    assert_eq!(zone.edge_clearance, Some(0.381));
+    assert_eq!(
+        detail(&report, "pcb.pour_edge_scoped")["rules"],
+        serde_json::json!(["Class"])
+    );
+    let (_, quiet) = applied(&board_with(&[&gnd, &board]), "VCC");
+    assert!(
+        quiet
+            .items()
+            .iter()
+            .all(|i| i.code != "pcb.pour_edge_scoped")
+    );
+    // A rule for pours alone loses nothing: it is not reported as scoped;
+    // one for a net's objects or for tracks is (their other copper).
+    let mut report = Report::default();
+    outline_rule_text(&board_with(&[&pours, &gnd, &tracks, &board]), &mut report);
+    assert_eq!(
+        detail(&report, "pcb.edge_clearance_scoped")["rules"],
+        serde_json::json!(["Edge_GND", "Tracks"])
+    );
+}
+
+/// #128 review: a pour value present but not a length is said, and the
+/// pour keeps the rule's GAP; a readable pour value is kept when the GAP of
+/// a rule for pours does not read.
+#[test]
+fn an_unreadable_outline_value_for_pours_is_said() {
+    let rule = |s1: &str, gap: &str, pours: &str| {
+        format!(
+            "{OUTLINE}|NAME=Edge|PRIORITY=1|SCOPE1EXPRESSION={s1}|SCOPE2EXPRESSION=All|GAP={gap}|OBJECTCLEARANCES=ClearanceObj_Poly-ClearanceObj_OutlineEdge:{pours}|"
+        )
+    };
+    for bad in ["-5000", "abc"] {
+        let (zone, report) = applied(&board_with(&[&rule("All", "15mil", bad)]), "GND");
+        assert_eq!(zone.edge_clearance, Some(0.381), "{bad}");
+        let d = detail(&report, "pcb.pour_rule_unread");
+        assert_eq!(d["field"], "ClearanceObj_Poly-ClearanceObj_OutlineEdge");
+        assert_eq!(d["falls_back_to"], "the rule's GAP");
+    }
+    let (zone, report) = applied(&board_with(&[&rule("InPolygon", "x", "120000")]), "GND");
+    assert_eq!(zone.edge_clearance, Some(0.3048));
+    assert_eq!(detail(&report, "pcb.pour_rule_unread")["field"], "GAP");
+    let (zone, report) = applied(&board_with(&[&rule("InPolygon", "x", "abc")]), "GND");
+    assert_eq!(zone.edge_clearance, None);
+    let items = report
+        .items()
+        .iter()
+        .filter(|i| i.code == "pcb.pour_rule_unread");
+    assert_eq!(items.count(), 2);
 }

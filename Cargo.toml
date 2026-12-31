@@ -13,6 +13,11 @@ members = [
     "crates/signex-bom",
     "crates/signex-i18n-ids",
     "crates/signex-3d-model-importer",
+    "crates/signex-io",
+    "crates/signex-net",
+    "crates/signex-drc-dsl",
+    "crates/signex-erc",
+    "crates/signex-wavedrom",
 ]
 
 [workspace.package]
@@ -42,8 +47,15 @@ cfb = "0.10"
 flate2 = "1"
 base64 = "0.22"
 encoding_rs = "0.8"
+# TrueType glyph outlines for board string faces (vendored pcb-geom,
+# signex #4383). MIT OR Apache-2.0.
+ttf-parser = "0.25"
 # JSON schemas of signex-types' agent-facing types (vendored). MIT.
 schemars = { version = "1.2", default-features = false, features = ["derive", "std"] }
+# Point hash maps of signex-net (vendored). Zlib.
+foldhash = "0.2"
+# The DRC rule language's parser (vendored signex-drc-dsl). MIT.
+chumsky = "0.12"
 
 signex-expr = { path = "crates/signex-expr" }
 signex-types = { path = "crates/signex-types" }
@@ -55,6 +67,14 @@ signex-drc = { path = "crates/signex-drc" }
 signex-bom = { path = "crates/signex-bom" }
 signex-i18n-ids = { path = "crates/signex-i18n-ids" }
 signex-3d-model-importer = { path = "crates/signex-3d-model-importer" }
+signex-io = { path = "crates/signex-io" }
+# The netlist Signex makes of a design, for the converter's tests.
+signex-net = { path = "crates/signex-net" }
+# The DRC rule language, for the converter's tests (#155), with its own
+# dependencies.
+signex-drc-dsl = { path = "crates/signex-drc-dsl" }
+signex-erc = { path = "crates/signex-erc" }
+signex-wavedrom = { path = "crates/signex-wavedrom" }
 altium-format = { path = "crates/altium-format" }
 signex-altium-convert = { path = "crates/signex-altium-convert" }
 

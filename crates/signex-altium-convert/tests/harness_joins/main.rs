@@ -6,13 +6,13 @@ mod contact_keys;
 mod crossing;
 mod depth;
 mod entry_names;
-mod flag_stubs;
 mod junction;
 mod keys;
 mod line_over;
 mod lost;
 mod many;
-mod names;
+#[path = "../shared/netlist.rs"]
+mod netlist;
 mod overline_names;
 mod port_middle;
 mod sides;

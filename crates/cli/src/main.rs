@@ -188,6 +188,10 @@ fn run(cli: &Cli) -> Result<Summary> {
                 &doc,
                 &mut summary.report,
             );
+            signex_altium_convert::pcb::report_clearance_rules_without_project(
+                &doc,
+                &mut summary.report,
+            );
             summary.track_ends = Some(track_ends(&board));
             out.write(&name, &SnxPcb::new(board).write_string()?)?;
         }
@@ -220,8 +224,17 @@ fn write_symbols(
     out: &mut Output,
     report: &mut Report,
 ) -> Result<()> {
-    let file = signex_altium_convert::library::symbol_file(lib, display, report);
-    out.write(name, &file.to_toml_string()?)
+    // The symbols' pictures go under the library's folder, by content (#108).
+    let (file, assets) =
+        signex_altium_convert::library::symbol_file_with_images(lib, display, report);
+    let text = file.to_toml_string()?;
+    out.check_assets(&assets)?;
+    let before = out.written.len();
+    out.write_assets(&assets)?;
+    out.write(name, &text)?;
+    // The library stays listed before its pictures, as a sheet does.
+    out.written[before..].rotate_right(1);
+    Ok(())
 }
 
 fn write_footprints(
@@ -424,11 +437,6 @@ fn convert_project(
     signex_altium_convert::report_project_joins(named, scope == PortScope::Global, report);
     let mut opts = SchOptions {
         port_scope: scope,
-        harness_net_names: if scope == PortScope::Global {
-            harness::port_signal_names(sheets.iter().map(|(_, d)| d))
-        } else {
-            HashMap::new()
-        },
         sheet_files: sheets
             .iter()
             .zip(&sheet_names)
@@ -510,6 +518,10 @@ fn convert_project(
         let mut board = signex_altium_convert::pcb::convert_document(doc, &document, report)
             .with_context(|| format!("converting {}", path.display()))?;
         link_parts(doc, &mut board, &parts, report);
+        // The project's edge rule comes from its first board (#128).
+        if let Some((_, first)) = boards.first() {
+            signex_altium_convert::pcb::follow_project_edge_rule(&mut board, first);
+        }
         texts.push((name, SnxPcb::new(board).write_string()?));
     }
     out.check_assets(&assets)?;
@@ -540,25 +552,36 @@ fn convert_project(
         document_id: None,
         description: None,
         variant_settings: Default::default(),
-        net_classes: Vec::new(),
-        // The project's board's outline clearance, as its DRC rule (#123).
-        rules: boards
-            .first()
-            .and_then(|(_, doc)| signex_altium_convert::pcb::outline_rule_text(doc, report))
-            .map(|dsl| ProjectRules {
+        // The first board's net classes and its scoped clearance rules
+        // (#155) join the outline clearance (#123) as the project's.
+        net_classes: boards.first().map_or_else(Vec::new, |(_, doc)| {
+            signex_altium_convert::pcb::project_net_classes(doc, report)
+        }),
+        // The checks the board's rules turn off (#157) go with them.
+        rules: boards.first().and_then(|(_, doc)| {
+            let dsl = signex_altium_convert::pcb::project_rule_text(doc, report);
+            let severity = signex_altium_convert::pcb::project_drc_severity(doc);
+            (dsl.is_some() || !severity.is_empty()).then(|| ProjectRules {
                 drc: DrcRuleSet {
-                    dsl: Some(dsl),
+                    dsl,
+                    severity,
                     ..Default::default()
                 },
                 ..Default::default()
-            }),
+            })
+        }),
         annotation: None,
         parameters: Default::default(),
         schematic_defaults: Default::default(),
         project_defaults: Default::default(),
         agent_journal: Default::default(),
+        // The board's pair routing rules as pair classes (#157), which the
+        // schematic's pair directives name.
         schematic_design: SchematicDesignSettings {
             harness_definitions,
+            diff_pair_classes: boards.first().map_or_else(Vec::new, |(_, doc)| {
+                signex_altium_convert::pcb::project_diff_pair_classes(doc)
+            }),
             ..Default::default()
         },
         fab_outputs: None,
@@ -621,10 +644,16 @@ fn print_summary(s: &Summary) {
 }
 
 fn summary_json(s: &Summary, error: Option<&str>) -> String {
-    let warnings: Vec<serde_json::Value> = s
-        .report
-        .entries()
-        .map(|(m, n)| serde_json::json!({ "message": m, "count": n }))
+    // A message whose items name their object kind also says how many of
+    // each (#136), so a corpus run can split a loss by kind.
+    let warnings: Vec<serde_json::Value> = (s.report.entries_by_kind().into_iter())
+        .map(|(m, n, kinds)| {
+            let mut line = serde_json::json!({ "message": m, "count": n });
+            if !kinds.is_empty() {
+                line["kinds"] = serde_json::json!(kinds);
+            }
+            line
+        })
         .collect();
     let track_ends = s.track_ends.map(|t| {
         serde_json::json!({

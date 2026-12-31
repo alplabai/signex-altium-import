@@ -73,7 +73,7 @@ fn a_sheet_with_many_harness_lines() {
 
 #[test]
 fn many_ports_on_a_harness_with_many_entries() {
-    // Eight times the ports and the entries: 64 times the labels.
+    // Eight times the ports and the entries: 64 times the port-entry pairs.
     in_proportion(25, 200, 64, |count| {
         let entry = |i: u32| HarnessEntry {
             name: format!("E{i}"),
@@ -105,9 +105,8 @@ fn many_ports_on_a_harness_with_many_entries() {
         let start = Instant::now();
         let out = convert(&d, &flat(), &mut Report::default());
         let time = start.elapsed();
-        // One label for each port, and one for each of its signals.
-        let count = count as usize;
-        assert_eq!(out.labels.len(), count + count * count);
+        // One label for each port; its signals get none (#119).
+        assert_eq!(out.labels.len(), count as usize);
         time
     });
 }

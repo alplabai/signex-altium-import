@@ -32,4 +32,9 @@ exceptions = [
     { crate = "signex-bom", allow = ["FSL-1.1-ALv2"] },
     { crate = "signex-i18n-ids", allow = ["FSL-1.1-ALv2"] },
     { crate = "signex-3d-model-importer", allow = ["FSL-1.1-ALv2"] },
+    { crate = "signex-io", allow = ["FSL-1.1-ALv2"] },
+    { crate = "signex-net", allow = ["FSL-1.1-ALv2"] },
+    { crate = "signex-drc-dsl", allow = ["FSL-1.1-ALv2"] },
+    { crate = "signex-erc", allow = ["FSL-1.1-ALv2"] },
+    { crate = "signex-wavedrom", allow = ["FSL-1.1-ALv2"] },
 ]

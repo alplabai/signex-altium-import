@@ -134,6 +134,10 @@ are BGR integers (`255` is red), black when absent.
 - `WordWrap`, `ClipToRect`, `Collapsed`: `T`/`F`, absent false.
 - `IsSolid`, `ShowBorder`, `LineWidth` are ignored: a note is always
   filled, bordered and drawn at the smallest width (M).
+- `Color` (border), `AreaColor` (fill) and `TextColor` (text) default to
+  black, also when absent (M; the corpus notes store no `Color` or
+  `TextColor`). A note made new in the source editor has the fill
+  9895935, `#FFFF96` (pale yellow), with black border and text (H).
 - `UniqueID` may be missing (H). `OwnerPartId=-1`, no `OwnerIndex`.
 
 **Parameter set (43).** A directive flag whose foot is `Location`. It owns
@@ -180,6 +184,15 @@ The sample sheet's logo is owned by its template link, record 1.
 - `FileName`: the original path; the image's name in reports.
 - `Orientation`: quarter turns, 0 to 3; `RotationAngle`: free degrees.
 - `EmbedImage=F` is a linked image: the file the path names is not read.
+- `OwnerPartId` (absent -1, every part) and `OwnerPartDisplayMode`
+  (absent 0): the unit and display mode of an image inside a part or a
+  library symbol, as for any shape (#108).
+
+In a library, an image record sits in its symbol's `Data` stream, read
+with the symbol's shapes; its picture is a row of the library's root
+`Storage` stream, shared by every symbol, keyed by `FileName` as on a
+sheet (#108). **Open:** whether an image in a placed part is stored
+turned or mirrored with the part.
 
 **`Storage` stream.** A length word (low 24 bits) and a parameter block
 whose `Weight` is the row count (capped at 4096), then the rows. Each row
@@ -320,7 +333,7 @@ The common header of every main block:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | layer |
-| 1 | 1 | flags (bit 2 = *unlocked*; on a pad, bits 5 and 6 = tented top, bottom) |
+| 1 | 1 | flags (bit 2 = *unlocked*; on a pad or a via, bits 5 and 6 = tented top, bottom) |
 | 2 | 1 | flags: on a track, arc, fill or region the value exactly 2 = keepout; on a via bit 1 (0x02) = keepout, bit 0 another flag |
 | 3 | 2 | net index into `Nets6`, `0xFFFF` = none |
 | 5 | 2 | polygon index, `0xFFFF` = none |
@@ -336,7 +349,7 @@ block, an arc at 56, a fill at 46, in the full-length block (49, 60 and
 `KEEPOUTRESTRICTIONS` property (some writers use `KEEPOUTRESTRIC`, read
 only when the full key is absent). With no field or property a keepout
 blocks everything and anything else nothing. On a keepout the meaning of
-0 is not known. Vias and pads carry no mask.
+0 is not known. Vias and pads carry no keepout mask.
 
 **Pad flags.** On a pad, `0x20` of the first flag byte (offset 1) is its
 top face tented (covered by solder mask), `0x40` its bottom face (#41).
@@ -344,7 +357,8 @@ A pad on its own mask settings (mask mode 2, "Pad mask and paste
 expansion") is tented by these bits; a pad that follows the rule takes
 the tenting of the board-wide solder mask rule where that rule saved one
 ("Design rules"). The two flag bytes also hold test-point flags, which
-are not read.
+are not read. A via's tent bits are the same two ("Via mask and
+tenting").
 
 - **Open:** the two bits are taken from the issue's description of the
   record, not yet proven from a sample: no pad read so far is tented, and
@@ -407,21 +421,71 @@ pad).
   mode and a size on the top layer, mid layers 1 to 30 and the bottom
   layer; its pads, all surface pads in the Simple mode, list their top
   size on every layer. That is the size in use, not the bytes stored.
-  Which byte stores the stack mode is not known; the conversion compares
-  the stored sizes instead.
-- **Open:** the conversion assumes a Simple-mode pad's stored mid and
-  bottom fields (main block and per-layer block) equal its top: its
-  sizes, and also its shape codes (`mid_shapes`) and per-layer shapes and
-  corner radii, which the shape report compares with the top's. No
-  drilled pad has been read. If its size fields hold something else, the
-  pad gets those sizes on its bottom and inner layers, so the copper
-  there can be wrong. If only its shape fields do, the result is a false
-  `shape_differs` report. A board with drilled pads in the Simple and
-  the Top-Middle-Bottom mode, with its object list, would settle it.
-- **Open:** which mid layer each of the 29 per-layer sizes is for, beside
-  the main block's mid size (30 mid layers in all). No pad read so far
-  has inner sizes that differ by layer, so a board pad's per-layer mid
-  sizes are not placed one by one (`pcb.pad_layer_size_dropped`).
+- **Pad stack mode** (#161): the u8 at 62 of the main block: 0 simple
+  (one size on every copper layer), 1 top-middle-bottom (the mid size on
+  every inner layer), 2 full stack (a size per layer); a main block that
+  ends before 62 reads simple. Read as `Pad::stack_mode`; another value
+  is kept as stored.
+- **Full stack slots** (#161): the main block's mid size (and mid shape)
+  is Mid 1; per-layer slot k (0 to 28) is Mid k + 2, so Mid 2 to Mid 30.
+  Top and bottom come from the main block only. Confidence in the slot
+  order is medium-high: the count matches the samples (a board with Mid 1
+  to Mid 4 has the main mid and slots 0 to 2 set) and the reference
+  states it, but no sample pad has inner sizes that differ by layer.
+  A slot for a mid layer the board does not have can hold 0 or a leftover
+  size, so only the slots of the board's own mid layers are read, each by
+  its mid number (the stack row's layer id), never by its place in the
+  stack. A simple or top-middle-bottom pad does not use the slots.
+- **Open (full stack):** what a zero slot on a present mid layer means
+  (the reference falls back to the mid size, which the conversion does,
+  reported); which store wins when the slots and the per-layer table
+  after the ring map disagree (the slots are used, and a differing row is
+  reported, #162); a mid layer past Mid 30, which only the table can name
+  (the mid size, reported); a plane, which has no slot (the mid size,
+  reported).
+- **Full stack per-layer table** (#162): the tail of the per-layer block,
+  after the 596-byte geometry part and the 32-byte ring map. A u32 row
+  count at 628 and a u32 row stride at 632 (15 seen), then count × stride
+  bytes of rows from 636; present only when the block is 636 bytes or
+  more (a block of 629 to 635 bytes ends inside the count or stride, and
+  is reported as a short table; a count of 0 reads as no rows). A row's
+  first 15 bytes: i16 layer code (0), u16 layer family (2), u8 shape (4,
+  numbered as the main block's), i32 size x (5), i32 size y (9), u16
+  corner percent (13); bytes past 15 are not read. The row's
+  layer id is (family << 16) | (code as u16): 0x01000001 Top,
+  0x01000000 + n + 1 Mid n (n 1 to 30), 0x0100FFFF Bottom. Confidence:
+  the offsets, the row layout and the signal ids are high (seen on 18
+  full-stack pads on two boards, 37 rows each, block length 1191; simple
+  pads with the block hold 1 row, length 651). The rows are not in layer
+  order (seen: a base row, Mid 1, Top, Bottom, Mid 2 to Mid 30, then mask
+  and paste), so they are looked up by id (high). On every sample pad all
+  32 signal rows equal the main block and slots in size and shape, zero
+  rows for absent layers and a leftover size on a mid layer the board
+  lacks included (high); so the report of a differing row is not
+  exercised by a sample. Shape 9 as a rounded rectangle in a row is from
+  the reference only (medium; only round rows seen). On round pads some
+  rows hold a corner of 50 while the per-layer corners hold 0 (high), so
+  a corner is compared only on a rounded rectangle. A stride below 15 or
+  rows past the block's end are reference rules (medium): such a table is
+  reported and not compared. The family 0x0103 rows (8 top paste, 9
+  bottom paste, 10 top solder mask, 11 bottom solder mask) are reference
+  numbering (medium) and are not read here, nor is the row 0x01800004
+  (equal to the top size on simple pads; meaning unknown).
+- **Open (per-layer table):** which store the source draws when the slots
+  and the rows disagree; the meaning of the 0x01800004 row and of a round
+  row's corner; rows past Mid 30 (codes above 31); non-round shapes in
+  rows (none in the samples); the paste and solder mask rows.
+- **Simple pads** (#161): a simple pad has its top size on every copper
+  layer, so the conversion does not use its stored mid and bottom sizes;
+  a stored one that differs is reported (`simple_sizes_differ`), since no
+  sample shows what the source draws then (all 1741 simple pads in the
+  samples store equal sizes). Its shape codes and per-layer shapes are
+  still compared with the top's by the shape report.
+- **Top-middle-bottom pads** (#161): the top size on Top, the mid size on
+  every inner layer, the bottom size on Bottom; a mid size of 0 x 0 means
+  no inner copper (reference only), carried as every inner ring removed.
+  No sample pad of this mode has differing sizes or a per-layer block, so
+  a pad whose sizes differ is carried as stored and reported as unproven.
 
 **Pad shapes and corners.** Each face keeps its own corner (#54): the top
 face is a rounded rectangle when its main shape code or its per-layer
@@ -618,14 +682,79 @@ draw it, but the source's outputs do not.
   - what the templates' `REMOVEUNUSED` key does.
   No corpus pad has a ring removed.
 
+### Via mask and tenting
+
+A via's solder mask settings (#169). Offsets count from the first byte
+of the via's block; a block that ends before a field reads it as 0,
+except the top expansion: a block shorter than 58 bytes saves none.
+
+| Offset | Size | Field |
+|---|---|---|
+| 1 | 1 | bit 0x20 top side tented, 0x40 bottom side tented; 0x80 test point top, 0x04 unlocked, 0x02 polygon outline, 0x01 selected, 0x08 unknown (set on every corpus via) |
+| 2 | 1 | 0x01 test point bottom, 0x02 keepout |
+| 29, 30 | 1, 1 | start and end copper layer (1 top, 32 bottom) |
+| 54 | 4 | i32 solder mask expansion, top (1/10000 mil); in rule mode the value the rules gave at the last save |
+| 66 | 1 | mask mode: 2 own (Manual), 0 or 1 rule; any other value is read as rule, with no saved value |
+| 209 | 32 | removed-ring map ("Removed pad and via rings") |
+| 241 | 1 | not 0: the bottom has its own expansion |
+| 242 | 4 | i32 bottom expansion, used only when byte 241 is not 0 (else the bottom copies the top) |
+| 246, 250 | 4, 4 | u32 stack table count C and row length S, read only from a block longer than 254 bytes |
+| 258 + K | 1 | bit 0x01: the expansion is measured from the hole edge |
+| T + 21 + H | 1 | "tenting follows rule": not 0 opens a rule-mode via that no rule covers |
+
+- **Shifts.** K is C × S when the block is longer than 254 bytes and
+  both are positive, else 0; every later fixed field moves by K: the
+  hole-edge byte is at 258 + K, the tail starts at T = 299 + K. H is the
+  thermal table's length: a u32 count and a u32 row length at T + 1;
+  when both are positive and 312 + K + count × row length is less than
+  the block's length, H is their product, else 0. On loz-old-man most
+  vias have C = 1, S = 9: byte 258 holds a stack row byte (0x40 or
+  0x30) and the hole-edge byte is at 267.
+- **Sides.** Each side is decided on its own. A tented side opens no
+  mask whatever its expansion; an open side opens the via's diameter
+  plus twice that side's expansion (from the hole with the flag). Bit
+  0x20 is the side of layer 1; the bottom is not mirrored.
+- **Confirmed** on loz-old-man: 687 vias, all Manual with 4 mil and a
+  follows-rule byte of 1. Six have byte 1 = 0x2C (top tented, bottom
+  open), the rest 0x6C (both tented); the source's bottom mask output
+  flashes a 0.7112 mm opening (20 mil + 2 × 4 mil) at exactly those six
+  and nothing at any via on the top mask.
+- **Not confirmed:**
+  - mode byte 0 read as rule (no corpus via has it);
+  - the rule-mode reading: a rule's saved tenting decides a side, the
+    via's bit where it saved none; with no rule matched, the
+    follows-rule byte opens both sides at the 4 mil default;
+  - the follows-rule byte's place after a thermal table;
+  - a fallback shift of 9 for a 330-byte or longer via in the external
+    stack mode when the table gives none, which no corpus via needs and
+    which is not read;
+  - whether the hole-edge flag applies to a via that follows the rules;
+    it is carried only for a via on its own settings, as for pads.
+
 ### Board text fonts
 
 In the main block of a text record (`Texts6/Data`, type 5), offsets are from the layer byte (#126):
 
 - **Font kind**, a u8 at 43: 0 stroke, 1 TrueType, 2 barcode. A block of 230 bytes or more has a copy at 160, and the copy decides. A barcode keeps 0 at 43 and has 2 only at 160. A block too short for the byte reads stroke. The reader keeps any other value as stored, and the importer counts it as TrueType.
-- **TrueType font name**, 64 bytes (32 UTF-16LE units) at 46..110. The name ends at the first NUL unit, and the bytes after it are leftovers that are not decoded. It is read only for a TrueType text: a stroke text holds a stale name there. An empty name, or a block too short for the whole field, reads Arial.
+- **TrueType font name**, 64 bytes (32 UTF-16LE units) at 46..110. The name ends at the first NUL unit, and the bytes after it are leftovers that are not decoded. It is read only for a TrueType text: a stroke text holds a stale name there. The reader trims spaces from the name (#145). An empty or blank name, or a block too short for the whole field, reads Arial.
 - **Inverted**, a u8 at 110: any value but 0 is inverted, and a block too short for it reads off. The flag decides a TrueType text's knockout. A stroke text is drawn plainly with it, and a barcode has its own flag.
+- **Bold**, a u8 at 44, and **italic**, a u8 at 45 (#145): any value but 0 is set, and a block that ends before the byte reads off. Both apply to TrueType text only; bold is 0 on every stroke sample. Italic is never set on a sample, so its place comes from the reference material only.
+- **Inverted margin**, a u32 at 111..115 in internal units (1/10000 mil, #145): how far the knockout box reaches past the glyphs on every side. It is stale on a text that is not inverted, and a block that ends before its last byte has none.
+- **Use inverted rectangle**, a u8 at 123 (#145): when set, the knockout box is the saved text box (an i32 width at 124 and height at 128) instead of the glyphs plus the margin. On the samples it is set on every inverted text.
 - **Seen on samples:** every sample record has a 252-byte block and none is a barcode. Barcodes and the shorter blocks come from the reference material only.
+
+### Board text anchor
+
+What a text record's position (13, 17) is the anchor of, and which designator or comment a component shows (#160). Offsets are in the main block, as above; each field is read only when the block reaches its end.
+
+- **Shown switches** (component record, `Components6/Data`): `NAMEON` for the designator, `COMMENTON` for the comment, `TRUE` or `FALSE` on the samples. Trimmed and read case-insensitively, `FALSE`, `0`, `NO` and `OFF` are off, anything else on (reference material). Absent, the designator is shown and the comment hidden (reference material; no sample omits them). The text record holds no shown flag, and a hidden designator or comment is still a whole text record: every sample component has one of each.
+- **Which text:** the byte at 41 (is designator) or 40 (is comment), of the component at the record's component index; a text with neither, or of no component, is always shown.
+- **Auto-position keys** `NAMEAUTOPOSITION` and `COMMENTAUTOPOSITION` (0 manual, 1..9 as the justification below): they do not move the saved text, and are not read.
+- **Unframed text** (u8 at 230 is 0): the position is the start of the text's baseline, before the turn. For several lines it is the baseline start of the last line. The justification has no effect unless the snap point applies.
+- **Framed text** (u8 at 230 not 0): the position is the frame's lower-left corner; the frame is 0..width (i32 at 124) by 0..height (i32 at 128), internal units, before the turn, and the lines sit in it by the justification.
+- **Mirror and turn:** mirror first (negate the text's own x about the position), then turn counter-clockwise by the rotation, about the position.
+- **Justification**, a u8 at 132: 1..9, column `(j-1)/3` (left, centre, right), row `(j-1)%3` (top, middle, bottom); 0 or absent is left-bottom. Values past 9 are not described.
+- **Snap point:** when the u8 at 240 (justification valid) is not 0 and neither i32 at 244 (x) nor 248 (y) is `i32::MIN`, the point the justification names on the text's box is put on the snap point. The box is the frame for a framed text; for one line, the ink box from the position (a stroke text grown by its stroke width; the importer reads that as half the width on every side, since strokes are centrelines whose ink reaches half the width past them), grown on every side by the inverted margin unless the text is inverted. On the samples the saved position already matches the snap point for stroke texts; the justification is valid on almost every designator and comment, all centred.
 
 ### Board dimensions
 
@@ -698,6 +827,45 @@ in a placed footprint before searching by place.
 - **Open:** the units of a `CUSTOM` slot's sizes; the slot is not drawn,
   so only whether a region is drawn there is read.
 
+### Primitive mask and paste openings
+
+A copper region's, fill's, track's or arc's own solder mask and paste
+setting is not in its record. It is in `ExtendedPrimitiveInformation/Data`
+(#132): records of a `u32` little-endian length, then that many bytes of
+`|KEY=VALUE` text ending in a NUL. A zero-length record has no fields; a
+length past the stream's end stops the walk, as does a 100 001st record
+(the reader's own limit, not the format's). Keys are read in any case.
+
+- A mask record has `TYPE=Mask`; records of another type are not read.
+  `PRIMITIVEOBJECTID` names the kind (`Track`, `Arc`, `Fill`, `Region`,
+  `Polygon`; compared in any case) and `PRIMITIVEINDEX` the primitive's
+  place in its own stream from 0 (`Regions6` for a region, free and
+  footprint regions alike; `Fills6` for a fill).
+- `SOLDERMASKEXPANSIONMODE` and `PASTEMASKEXPANSIONMODE`: `Rule` or
+  `Manual`, matched exactly; anything else (`None`, empty, missing) is no
+  opening on that side. A manual side's length is
+  `SOLDERMASKEXPANSION_MANUAL` / `PASTEMASKEXPANSION_MANUAL`, a signed
+  number of mils with an optional `mil` suffix.
+- A primitive with no record opens nothing: the file stores one only where
+  a mode is not `None`.
+- Rule: the board's solder mask rule (its bottom value on the bottom), 4
+  mil without one; the paste rule, 0 without one, no paste where it uses
+  no paste. A percent paste rule has no size to take a share of.
+- Openings come only from primitives on the top and bottom copper layers;
+  a region that is a pad's custom shape is opened by its pad; a polygon or
+  board cutout opens no paste. Expansion 0 opens the exact outline; a
+  region grows with round corners, a fill's rectangle with sharp ones.
+- Measured on our boards: one board holds one record
+  (`PRIMITIVEINDEX=3|PRIMITIVEOBJECTID=Region|TYPE=Mask|SOLDERMASKEXPANSIONMODE=Rule|PASTEMASKEXPANSIONMODE=Rule`),
+  naming its only top-layer footprint copper region (8 corners), whose
+  reference Gerbers open paste on its outline and mask 4 mil wider; two
+  boards with a 36-corner footprint copper region on each outer layer have
+  an empty stream, and their reference opens nothing over those regions.
+- A fill record's i32 at bytes 37..41 and its u8 at 41 (newer files) look
+  like solder and paste expansions but do not decide its openings.
+- **Open:** the meaning of those fill bytes; manual fills, tracks and arcs
+  are not confirmed against the source's output.
+
 **Design rules.** `Rules6/Data` holds one record per rule: a `u16`, a
 `u32` length, then that many bytes of `|KEY=VALUE` text ending in a NUL.
 `RULEKIND` names the kind (`SolderMaskExpansion`, `PasteMaskExpansion`,
@@ -716,6 +884,105 @@ tenting of each face is read (`ISTENTINGTOP`, and `ISTENTINGBOTTOM` for
 a separate bottom); a face whose field is absent has no saved tenting
 (#41). Only `EXPANSION` is read as the value: a separate bottom value
 and `SOLDERMASKFROMHOLE` are not.
+
+A clearance rule (`Clearance`, and `BoardOutlineClearance` with the same
+fields) holds `GAP`, `GENERICCLEARANCE`,
+`IGNOREPADTOPADCLEARANCEINFOOTPRINT` and `OBJECTCLEARANCES` (#155). Its
+generic value is `GENERICCLEARANCE`, else `GAP`, else 10 mil.
+`OBJECTCLEARANCES` is a `;`-separated list of
+`ClearanceObj_<A>-ClearanceObj_<B>:<value>`, the value a plain
+non-negative integer in 0.0001 mil (not a length with a unit); a pair is
+unordered, a pair not listed takes the generic value, and a malformed or
+repeated pair does not read. The object kinds are `Arc`, `Track`,
+`SMDPad`, `THPad`, `Via`, `Fill`, `Poly`, `Region`, `Text` and `Hole`.
+A pair's value is settled in this order: with neither `GAP` nor
+`GENERICCLEARANCE`, every pair with `Hole` is 0; an `OBJECTCLEARANCES`
+key, even an empty one, replaces those zeros with its table; with no
+`IGNOREPADTOPADCLEARANCEINFOOTPRINT` key, every pair with `Hole` is 0
+again, whatever the table says. So a key that is present and one that is
+absent differ. `NETSCOPE` `AnyNet` or `SameNetOnly` turns the check on
+for copper of one net; `LAYERKIND` `AdjacentLayer` turns it on for
+copper on adjacent layers.
+
+- **Open:** the clearance rule's fields, the 0.0001 mil unit and the
+  order of the implied zeros are from a reader's notes, not yet proven
+  from a sample with such a rule and its own check results.
+- **Open:** what `IGNOREPADTOPADCLEARANCEINFOOTPRINT=TRUE` changes beyond
+  the key's presence (above) is not known; the importer says such a rule
+  and does not carry the setting.
+
+A width rule (`Width`, also spelled `MaxMinWidth`) holds `MINLIMIT`,
+`PREFEREDWIDTH` (one R) and `MAXLIMIT`; the minimum and the maximum, 10 mil
+when absent, are what is checked. A key `<LAYER>_MINWIDTH`,
+`<LAYER>_PREFWIDTH` or `<LAYER>_MAXWIDTH` holds the value on one copper
+layer and wins there; the layer is written in upper case letters and
+digits (`TOPLAYER`, `BOTTOMLAYER`, `MIDLAYER<n>`). `IMPEDANCEPROFILEDRIVEN`,
+`IMPEDANCEPROFILEID`, `IMPEDANCEPROFILEVALUE`, `FAVIMP`, `MINIMP` and
+`MAXIMP` may be present. A routing via rule (`RoutingVias`, also
+`RoutingViaStyle`) holds `VIASTYLE`, the via diameter as `MINWIDTH`,
+`WIDTH` and `MAXWIDTH` (smallest, preferred, largest) and the drill as
+`MINHOLEWIDTH`, `HOLEWIDTH` and `MAXHOLEWIDTH`; no default is known for an
+absent one. A hole size rule (`HoleSize`, also `MaxMinHoleSize`) holds
+`ABSOLUTEVALUES`, `MINLIMIT`, `MAXLIMIT`, `MINPERCENT` and `MAXPERCENT`. It
+is absolute unless `ABSOLUTEVALUES` is false (absent is absolute):
+absolute, its limits default to 1 mil and 100 mil; in percent, the hole is
+measured against the smallest land, 20 % and 80 % by default. A bound of 0
+is not checked. Lengths are written in mil (`8mil`); other units and a
+bare number (mil) are read too.
+
+A hole to hole rule (`HoleToHoleClearance`) holds `GAP` (10 mil when
+absent; 0 or less checks nothing) and `ALLOWSTACKEDMICROVIAS`; holes of
+one object, and holes whose layer spans do not overlap, are not checked
+against each other, and with `ALLOWSTACKEDMICROVIAS` spans that touch end
+to end at 0 are allowed. A solder mask sliver rule
+(`MinimumSolderMaskSliver`) holds `MINSOLDERMASKWIDTH`, a silk to silk
+rule (`SilkToSilkClearance`) `SILKTOSILKCLEARANCE`. A component clearance
+rule (`ComponentClearance`) holds `GAP` (the horizontal gap),
+`VERTICALGAP`, `COLLISIONCHECKMODE`, `SHOWDISTANCES`,
+`DONOTCHECKWITHOUT3DBODY`, `CHECKBYBOUNDARY` and `VERTICALMODE`. A height
+rule (`Height`, also `MaxMinHeight`) holds `MINHEIGHT`, `PREFHEIGHT` and
+`MAXHEIGHT`. No default is known for these fields, except the hole to
+hole gap.
+
+A silk to solder mask rule (`SilkToSolderMaskClearance`) holds
+`MINSILKSCREENTOMASKGAP` and `CLEARANCETOEXPOSEDCOPPER`, no known
+default. A short circuit rule (`ShortCircuit`) holds `ALLOWED`: copper
+of different nets on one layer within 1 nm is a short unless the
+winning rule allows it. An unrouted net rule (`UnRoutedNet`, also
+`BrokenNet`) has no fields of its own. A differential pair routing rule
+(`DiffPairsRouting`) holds `MINLIMIT`, `MAXLIMIT` (likely gap limits),
+`MOSTFREQGAP` (the preferred gap), `MAXUNCOUPLEDLENGTH`, the impedance
+profile fields, and per layer `<LAYER>_MINWIDTH`, `_PREFWIDTH`,
+`_MAXWIDTH`, `_MINGAP`, `_PREFGAP`, `_MAXGAP`; no known defaults. A
+plane connect rule (`PlaneConnect`, also `PowerPlaneConnectStyle`) holds
+`PLANECONNECTSTYLE` (relief), `RELIEFAIRGAP` (10 mil),
+`RELIEFCONDUCTORWIDTH` (10 mil), `RELIEFENTRIES` (4) and
+`RELIEFEXPANSION` (20 mil); unprefixed keys are the rule's own, and
+`PAD.` / `VIA.` copies override them for pads and vias, taking missing
+fields from the rule's own. Styles: `Direct` / `DirectConnect` /
+`(e)DirectConnectToPlane` direct, `Relief` / `ReliefConnect` /
+`(e)ReliefConnectToPlane` relief, `NoConnect` / `eNoConnect` none, any
+case. A plane clearance rule (`PlaneClearance`, also
+`PowerPlaneClearance`) holds `CLEARANCE` (20 mil), the clearance round a
+hole of another net on a plane.
+
+- **Open:** the width, routing via and hole size fields are from a
+  reader's notes, not yet proven from a sample with such a rule and its
+  own check results.
+- **Open:** only a hole size bound of 0 and a hole to hole gap of 0 are
+  known not to be checked. A width or via limit of 0, and a sliver, silk
+  to silk, component clearance or largest height of 0, are read the same
+  way (no limit) by the importer; that is not proven.
+- **Open:** the check, pair and plane fields are from a reader's notes;
+  which layer a pair rule's width applies on when its per-layer widths
+  differ, and what a plane rule's scopes cover beyond the plane's net,
+  are the importer's reading, not proven.
+- **Open:** the spacing and height fields are from a reader's notes, and
+  that a height rule's `OnTop` / `OnBottom` scope means the parts on that
+  side is the importer's reading, not proven.
+- **Open:** a silk to silk gap of 0, and a silk to solder mask gap of 0,
+  is written as a 0 limit, which Signex checks as overlap; whether the
+  source checks overlap at 0 is not proven.
 
 - Proven by the object-list export of `simple.PcbDoc`: its rules
   `SolderMaskExpansion` (`EXPANSION=4mil`, both scopes `All`, priority 1)
@@ -804,6 +1071,24 @@ or pad class with a blank name is left out (`pcb.class_unnamed`); a
 stream that does not read
 leaves every class fact unknown (`pcb.classes_unread`). The signal and
 net-group class families live in other streams and are not read.
+`KIND=6` is a differential pair class (#107): its members are pair
+names; the built-in one (`SUPERCLASS=TRUE`, All Differential Pairs)
+holds every pair.
+
+**Differential pairs** (#107). `DifferentialPairs6/Data` holds the
+board's differential pairs, framed as `Classes6/Data` (`[u32 len][params]`
+records, a NUL at each record's end; its `Header` is 4 bytes): `NAME` is
+the pair's name, `POSITIVENETNAME` and `NEGATIVENETNAME` its two nets.
+Measured on a private board of ours: 51 records consume the stream
+exactly. Our sample has the storage but no pair. A stream that does not
+read leaves every pair unknown.
+
+**Matched-length rules** (#107). `RULEKIND=MatchedLengths`. On the board
+measured, every rule is enabled, `SCOPE1EXPRESSION` is
+`InDifferentialPairClass('<class>')` and `SCOPE2EXPRESSION` is `All`;
+`TOLERANCE` is a length (`<n>mil`); `CHECKDIFFPAIRVSDIFFPAIR`,
+`CHECKNETSINDIFFPAIR`, `CHECKOTHERS` and `CHECKXSIGNALS` are `TRUE` or
+`FALSE`, their meaning not known from our files.
 
 `InNetClass(x)`, `InComponentClass(x)` and `InPadClass(x)` take one
 quoted name, compared ASCII-folded and exact (no wildcards); a class

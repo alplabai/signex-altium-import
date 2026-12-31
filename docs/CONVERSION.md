@@ -37,7 +37,7 @@ Each approximation is also counted in the run's report.
 | Component | `Symbol` and an embedded `LibSymbol`. Designator → reference, `Value` (else resolved `Comment`) → value, current PCB footprint model → footprint, the other parameters → fields. |
 | Part *n* of a multi-part component | `unit` *n*. Graphics with `OwnerPartId` -1 are shared (unit 0). |
 | Pin | Pin at its electrical end, rotated to point at the body. Electrical type → `PinDirection`; clock and dot → `PinShapeStyle`. |
-| Overlined names (`E\N\`) | The source bars the character before each backslash and shows none of them: a leading backslash bars nothing, a doubled one bars the same character again. Such a name is written in Signex's overbar markup, each run of barred characters as one `_~…~_` (`E\N\` → `_~EN~_`, `PE_14/E\M\C\_\D\Y\C\S\3\/GPIO7[14]` → `PE_14/_~EMC_DYCS3~_/GPIO7[14]`), with a markup character escaped (`\X`) only where Signex would otherwise read it as markup, so the markup shows exactly the source's characters (#30). One conversion for pin names (sheet and library), net labels, ports, power ports and off-sheet connectors, sheet entries and harness entries and signal names (each part of `PORT.ENTRY` converted before the parts are joined; names are compared as written), so the ends of a net keep one name; the source keeps `EN` and `E\N\` apart, and so does Signex. A name with no backslash is unchanged; one that would be only spaces is kept as written (`sch.overline_kept`). A name is converted trimmed, its outer spaces kept plain, so ` \E\` and `\E\` are one name; a harness signal's `PORT.ENTRY` is checked to read back as a whole. Board net names are written the same way, so the board and the schematic agree; a rule's `InNet` scope still matches the source name. Two source names written as one on a sheet (`N\`, `N\\`, also two harness entries) join nets the source keeps apart (`sch.overline_names_joined`). Sheets converted together as a project are also checked across sheets (#65), on the names that join sheets: power ports and off-sheet connectors, and ports when they are global; a group one sheet holds whole is that sheet's report. Harness signal names are not in this check: a clash among them is numbered and reported (`sch.harness_name_changed`), so they cannot join silently. Pin numbers, designators, parameters and free text are not touched. **Open:** the source tool's "single backslash" preference (not in the file) is taken as off. |
+| Overlined names (`E\N\`) | The source bars the character before each backslash and shows none of them: a leading backslash bars nothing, a doubled one bars the same character again. Such a name is written in Signex's overbar markup, each run of barred characters as one `_~…~_` (`E\N\` → `_~EN~_`, `PE_14/E\M\C\_\D\Y\C\S\3\/GPIO7[14]` → `PE_14/_~EMC_DYCS3~_/GPIO7[14]`), with a markup character escaped (`\X`) only where Signex would otherwise read it as markup, so the markup shows exactly the source's characters (#30). One conversion for pin names (sheet and library), net labels, ports, power ports and off-sheet connectors, sheet entries and harness entries, so the ends of a net keep one name; the source keeps `EN` and `E\N\` apart, and so does Signex. A name with no backslash is unchanged; one that would be only spaces is kept as written (`sch.overline_kept`). A name is converted trimmed, its outer spaces kept plain, so ` \E\` and `\E\` are one name. Board net names are written the same way, so the board and the schematic agree; a rule's `InNet` scope still matches the source name. Two source names written as one on a sheet (`N\`, `N\\`, also two harness entries) join nets the source keeps apart (`sch.overline_names_joined`). Sheets converted together as a project are also checked across sheets (#65), on the names that join sheets: power ports and off-sheet connectors, and ports when they are global; a group one sheet holds whole is that sheet's report. With global ports the check also takes each harness port's signals, the port's name and the entry path written (`P` and `A\` against `P` and `A\\`, both `P._~A~_`): Signex joins such signals across sheets by the written path (signex #4374), the source keeps them apart (`sch.overline_names_joined`, detail `harness`: the written port name). Pin numbers, designators, parameters and free text are not touched. **Open:** the source tool's "single backslash" preference (not in the file) is taken as off. |
 | Grouped pin numbers (a designator listing pads, `1,10`) | The board gives the pin's net to each pad it lists, and a Signex pin has one number, so the pin is written once per pad, stacked at one point (#30): split at every comma, each part trimmed, empty parts and repeats left out (`A4B9`, with no comma, is one pad). The first pin is drawn as the source shows it, the others are hidden, so the drawn number shows the first pad. Same on a sheet and in a library symbol (`sch.pin_numbers_split`, `symbol.pin_numbers_split`); a pad number another pin of the same unit and mode also has is reported (`sch.pin_number_duplicate`, `symbol.pin_number_duplicate`). The pads-joined-by-copper check takes one pin per pad, as written. A designator of nothing but commas is kept as it is. **Open:** a footprint pad really named with the whole text (`1,10`) is not kept: the writers do not see the footprint's pads. |
 | Wire, bus, bus entry, junction | the same object. The source joins a wire's end or bend point, the electrical end of a pin the symbol shows, and a power port's point (power symbol or off-sheet connector) to the middle of any wire it lies on, with or without a junction; Signex joins wires only end to end or at a junction. So each such point with no junction of the source gets one, once (#28; reported as info, `sch.junction_added`). A plain crossing, where neither wire has a point, gets none. A wire end on a crossing gets one, joining all three wires as the source does (detail `crossing`). **Open:** a port (a short wire between its ends in the source) on a crossing is left out: its label anchors to one wire only. |
 | Net label | `Label` (net) |
@@ -169,9 +169,6 @@ once per library or sheet naming the symbols or parts
     value, parameter or body text and a power port with its net name
     hidden are not reported; a sheet symbol's name and file name are
     reported as they are, since our records carry no hidden flag for them.
-  - A harness signal's global label is the converter's own text (its
-    harness records carry no font) and takes Signex's text size and the
-    default family.
 - *Angle.* The source turns text counter-clockwise on the sheet, whatever the
   turn of its part. Signex turns and mirrors a part's text with the part, so
   the angle and justification written for a field or a text in a symbol's
@@ -199,12 +196,18 @@ once per library or sheet naming the symbols or parts
   each after the first of a run, a non-breaking space) so it reads as
   written. That escaping is the importer's choice. A tab is a space; a note
   with tabs is reported (`sch.note_tabs`), as tab stops are not kept. The
-  frame is filled in the paper's tone, or a border alone when the note's
-  fill is the paper's colour (the sheet's `AreaColor`, white when none is
-  stored: the importer's call). Every note is reported
-  (`sch.note_not_carried`): its author, its collapsed state, its own fill,
-  border and text colours, its folded corner and shadow, and its word-wrap
-  and clip switches have no place.
+  frame is a filled box, or a border alone when the note's fill is the
+  paper's colour (the sheet's `AreaColor`, white when none is stored: the
+  importer's call). A colour that is not the source's default is the
+  note's own (#109): a border or text colour other than black (also what
+  an absent colour reads as), and on a filled note a fill other than the
+  new-note pale yellow (`#FFFF96`). A filled note on the default fill is
+  filled with the theme's note fill, and a colour on its default follows
+  the theme, so a note on the default colours keeps the sheet's format
+  version. A non-blank author is the note's author. Every note is reported
+  (`sch.note_not_carried`) for what it still loses: its folded corner and
+  shadow always, its collapsed state when collapsed, and its word-wrap
+  switch when off, as Signex wraps a note's text in its box.
 - *Parameter set.* One directive per set at its foot: a set with
   `ClassName` becomes a Net Parameters directive with that net class, and a
   `DifferentialPairClassName` without a pair becomes its diff-pair class. A
@@ -222,23 +225,33 @@ once per library or sheet naming the symbols or parts
   Net Parameters directive. A flag's look is judged once the set's kind
   is known (#102), and each look the source sets away from its default
   that Signex has no home for is reported on a line of its own
-  (`sch.directive_look_not_carried`): a direction other than the one
-  Signex draws (a Net Parameters flag points up, the source's 1; a pair's
-  glyph sits as the source's 0; a set folded into a blanket has no flag,
-  so any turn is said), a tiny style on a set that is no pair (Signex
+  (`sch.directive_look_not_carried`): a direction Signex cannot draw (a
+  pair's glyph sits as the source's 0; a set folded into a blanket has no
+  flag, so any turn is said), a tiny style on a set that is no pair (Signex
   here has no small flag), a colour other than the source's default red
-  (an absent colour is black, and said; Signex draws every directive in
-  one colour), and the label of a large flag that is no pair when it is
+  only where it has no directive to keep it (a set folded into a blanket's
+  class, and the negative half's own colour when a merged pair's two sets
+  differ: the one directive keeps the positive half's), and the label of a
+  large flag that is no pair when it is
   not the class Signex draws in its place (a `=Name` label reads the
   sheet parameter). A pair set's style and label show nothing in the
-  source and are never said. The source's default direction on a Net
-  Parameters flag (0, pointing right) is not reported: Signex always
-  draws that flag pointing up, its own drawing rule. A visible
+  source and are never said. A Net Parameters flag points the set's way
+  (#149): the orientation's low two bits, 0 right (the source's default),
+  1 up, 2 left, 3 down; up is Signex's default and is not written, any
+  other way makes the sheet at least `snxsch/1.15`. A pair set's own
+  class flag keeps pointing up, as its glyph is the set's look. A visible
   `DifferentialPairClassName` child of a Net Parameters flag is shown on
   the flag (`show_on_flag`). A `Rule` child (`sch.directive_rule_dropped`),
   a `CompClassName` or a child no directive reads
   (`sch.directive_child_dropped`), and any other visible child's text
-  (`sch.directive_text_dropped`) are reported too.
+  (`sch.directive_text_dropped`) are reported too. A Net Parameters
+  directive and a Differential Pair keep the set's own flag colour (#147):
+  any colour other than the source's default red (an absent colour reads
+  black, a colour too) is the directive's colour; the default red keeps the
+  theme's directive colour, so such a sheet is written as before. A sheet
+  with a directive in a colour of its own is written as at least
+  `snxsch/1.15` (note colours or an author, or symbol pictures, raise it
+  further).
 - *Parameters of other records.* A parameter whose owner keeps none (a
   pin, the sheet record) is reported by the owner's record type
   (`sch.record_dropped`, "parameter of a record of type N"), no longer
@@ -287,13 +300,39 @@ not read), a turned one, placed unturned
 (`sch.image_rotation_dropped`), and a bordered one whose border sets a
 width or a colour (`sch.image_border_style`, #108): Signex's border is
 one line of its own, so the switch is kept and the width and colour are
-not; a border at the smallest width in black says nothing. An image inside a placed part is not
-placed (`sch.image_dropped`, "inside part U7's symbol"), and one in a
-library symbol is reported (`symbol.record_dropped`): a Signex symbol
-holds no images. The template's images are its artwork, not imported
-with the rest of it (below). `sch::convert`, for a caller that writes no
-image files, leaves the images out and reports each (`sch.image_dropped`);
-`sch::convert_with_images` returns the files.
+not; a border at the smallest width in black says nothing.
+
+**Images in parts and library symbols (#108).** An image inside a placed
+part becomes a picture of the part's symbol (signex #4367), in library
+space: its box turned back about the part's origin, in its unit
+(`OwnerPartId`) and drawn when it is in the part's display mode; the
+picture turns and flips with the part as Signex draws it. A library
+symbol's image becomes a picture of the symbol the same way, in its unit
+and body (`OwnerPartDisplayMode` 0 normal, 1 alternate, others not
+imported, `symbol.display_mode_dropped`). Their files are named by their
+content (`assets/images/<sha256>.<ext>`, as a Signex library and project
+store a symbol's picture): under the project root for a part, and under
+the library's folder for a library, which the CLI writes beside the
+`.snxsym` (listed after it). The same checks and reports apply as for a
+sheet image, with detail `part` or `symbol`; a turn of the picture's own
+(its orientation other than the part's, or a free angle) is not kept and
+is said (`sch.image_rotation_dropped`). **Open:** whether a part's image
+is stored turned with the part, and whether a mirrored part draws its
+picture flipped in the source; Signex flips it. A sheet with a part
+picture is written as `snxsch/1.16` and a symbol file with a picture as
+`snxsym/v6`, so builds before those open them read-only or refuse them.
+The template's images are its artwork, not imported with the rest of it
+(below). `sch::convert`, `library::symbol_file` and
+`library::symbols_scoped`, for a caller that writes no image files, leave
+the images out and report each (`sch.image_dropped`);
+`sch::convert_with_images`, `library::symbol_file_with_images` and a
+library build (`libset`, #141) keep them and return the files. A library
+build writes each picture once for the whole library, at
+`assets/images/<sha256>.<ext>` under the library root beside `symbols/`,
+and records it in its report as it does its text files: `--update`
+removes a picture it wrote that no symbol file names any more (one a kept
+or a user's symbol file still names stays), keeps one edited since, and
+refuses to write over a file at that path it did not write.
 
 **Not imported:** the sheet template's artwork (Signex draws its own title
 block), rounded-rectangle corner radii (imported square), and alternate
@@ -351,41 +390,21 @@ display modes other than the one in use.
   and whether the source does is not known. None is written, the entry is
   joined to neither wire, and it is reported with its place
   (`sch.harness_entry_crossing`); a third wire that ends there gets a junction
-  (#28), which joins the entry to all of them. On a flat design such an entry
-  gets no global label, so it is not joined to the other sheets.
+  (#28), which joins the entry to all of them.
 - **Buses.** An entry is one net in Signex, so a bus that ends on an entry
   joins nothing there (`sch.harness_bus_dropped`).
-- **Between sheets, flat.** Signex does not join harnesses by port name, so
-  each signal of a harness port gets a global label
-  (`sch.harness_port_labels`). When a net label on the entry's wire already
-  has the text, that label becomes the global one. A label where two wires meet
-  without a junction is on one of them in Signex: the one that ends there, else
-  the one whose ends come first. Where wires cross at such a label and the other
-  one gets a global label of that name, the name makes them one net, and that is
-  reported (`sch.harness_label_crossing`). Otherwise the global label goes to
-  the nearest loose end of the wire, pointing away from it. With none, it
-  goes at the end of a 100 mil stub wire added from a point of the net (a
-  wire end or bend point, the nearest to the entry first), in the first
-  direction where the stub touches nothing (away from the connector, then
-  across, then toward it): no wire, bus or harness line, pin end, junction,
-  label, sheet entry, no-connect or no-ERC mark, pin line, sheet symbol,
-  connector body or symbol body, an edge or a stub placed before it; a
-  junction is added, unless one is there,
-  where the stub's start then has three wire ends (#31,
-  `sch.harness_label_stub`, info). Only when no stub is clear does it go on
-  the entry, pointing away from the connector, over its wire
-  (`sch.harness_label_on_wire`). **Open:** the stub's length and direction
-  order are the conversion's choice; symbol bodies are their drawn boxes,
-  without field or pin texts. Its text is
-  the net label the sheets already put on that net, so the nets keep matching
-  the board, when all sheets agree on one and no other net could claim it;
-  otherwise it is `PORT.ENTRY` (`PORT.ENTRY.ENTRY` for a harness in a
-  harness). When another net has that name, through a net label, a port, a
-  power port or another harness signal, it gets a number: `PORT.ENTRY_2`
-  (`sch.harness_name_changed`). A harness port on a sheet without a connector
-  cannot be joined this way (`sch.harness_port_unjoined`). The name choice
-  needs the whole project: a `.SchDoc` converted alone with `--ports global`
-  uses `PORT.ENTRY`, numbered only against the names on that sheet.
+- **Between sheets, flat.** A harness port of a flat design stays a global
+  label on its harness wire, and Signex joins every global harness port of the
+  same name across the project itself, signal by signal on the entry path
+  (`UART.TX` with `UART.TX`; signex #4374), as the source joins ports by name.
+  Nothing is added for it: no label on a signal wire, no stub wire, and no net
+  label becomes a global one. Each signal keeps the name its net labels give
+  it; one with none is named by Signex (`<Type>.<path>`). The board's nets
+  keep the names the source board gives them, which the importer does not
+  change, so for such a signal the board's net name and the schematic's can
+  differ. A port with no
+  connector and no typed sheet entry on its harness joins nothing, which
+  Signex's own design check reports (`harness_port_unjoined`).
 - **Definitions.** The source defines a harness type in a `.Harness` file per
   sheet, Signex once per project. The files the project lists and the one
   beside each sheet are read, then the connectors on the sheets add what the
@@ -555,7 +574,8 @@ Reported and written:
 - each pad whose own expansion takes its paste or mask opening away
   (`footprint.pad_paste_removed`, `footprint.pad_mask_removed`, with the
   pad and the value), since the reading of the mode bytes is only partly
-  proven (`docs/FORMAT_NOTES.md`);
+  proven (`docs/FORMAT_NOTES.md`); the paste line is info (#152), as the
+  pad then lists no paste and opens none placed;
 - an unplated hole whose copper has corners reaching outside the hole,
   once per footprint (`footprint.unplated_corners_dropped`): the
   corners past the hole are not written;
@@ -563,9 +583,14 @@ Reported and written:
   largest closed loop is the outline), kept as drawings on their courtyard
   layer, not part of the courtyard outline (on a board the courtyard box
   includes them) (`footprint.courtyard_lines_drawn`; a circle drawn alone
-  counts here, not as a loop); each further closed
-  loop among them is said apart, one item each
-  (`footprint.courtyard_second_outline`).
+  counts here, not as a loop). Only lines that reach outside the outline's
+  box are said, as only they grow the board's courtyard box: a centre
+  cross inside it is drawn and not said, and an arc counts as its whole
+  circle, as Signex boxes a courtyard arc by its centre and radius; the
+  line width is left out. The line says how far the furthest one reaches
+  past the box (#137). Each further closed loop among them is said apart,
+  one item each (`footprint.courtyard_second_outline`), on the same rule:
+  only when it reaches outside the outline's box, with how far.
 
 A part that names a footprint that was not written is skipped with
 `part.footprint_not_written`; it never binds another library's footprint
@@ -606,10 +631,9 @@ expansion shrinks its mask opening to nothing lists no mask layer; one left
 with neither mask nor paste is not written. The layers, not the per-side
 paste flags, say where paste goes: the flags stay on, since a board refuses
 a pad with one off. Any other paste or mask expansion of the pad's own is
-written as its paste or solder mask margin and reported
-(`footprint.pad_paste_margin_board_rule`,
-`footprint.pad_mask_margin_board_rule`): a board does not take a library
-pad's margins and uses its own rules. A footprint pad has one solder mask
+written as its paste or solder mask margin, and a footprint placed on a
+board carries it as the pad's own value (Signex #4295), so it is not
+reported (#130). A footprint pad has one solder mask
 margin. A surface pad on the bottom takes its separate bottom value (#44)
 as its margin; a drilled pad keeps its top value, and its bottom value is
 classified as on a board, the source's bottom on its own bottom copper and
@@ -636,13 +660,13 @@ They have no form a board places today:
 | Link to the schematic part | In a project import, a footprint's `schematic_link` (the part's sheet occurrence and the symbols of all its units) comes from the component's saved part path, `SOURCEUNIQUEID`: the sheet-symbol ids from the top sheet down, then the part's own id (#94). It is matched in three passes over the board: the whole path (case ignored); else the part's own id alone; else the saved designator, `SOURCEDESIGNATOR` only (the board's own designator text is no key), never one with `?`. In each pass a key that names several parts binds none, a part two footprints claim binds neither, and a part bound or contested in an earlier pass refuses later claimants: all are `pcb.part_link_ambiguous`. A path that names no part is said (`pcb.part_link_path_broken`), even when a later pass binds the footprint. A repeated sheet (a sheet symbol whose sheet name the source reads as `Repeat(name, from, to)`: keyword case ignored, `0 <= from <= to`) is indexed once per Signex channel when Signex reads the same name as a repeat (`Repeat` case-sensitive, the name an identifier, at most 64 channels) and no other sheet symbol places that sheet under the same repeat name (case ignored): the saved segment is the channel value written right before the sheet symbol's id (`\1KQPLMZRA`), and the link names Signex's channel occurrence, the channel's uuid (as Signex's project walk makes it from the child-sheet id and the channel number) in place of the sheet symbol's step, one step per repeat level. The channel value is the 1-based position in the repeat, or the repeat number itself when the project's `[Design] NewIndexingOfSheetSymbols` is true (missing or not a boolean reads false); for `Repeat(CH, 1, N)` the two agree. A path through a repeat whose channels Signex cannot tell apart (a form only one side reads as a repeat, or two repeats of one name placing one sheet, which share one channel counter) is not bound (`pcb.part_link_channel`); its parts count toward own ids and designators but none is bound. A path with channel-looking segments that names nothing is broken (stale, or saved under the other indexing setting). The board does not record which setting it was synced under, so a path saved under the other setting on a repeat that starts above 1 can name another channel of the same repeat and link there; keep the project's setting as it was when the board was last synced. `CHANNELOFFSET` is not read: what it holds is not established, so it never binds, refuses or orders a link. A component with neither key was never synced (`pcb.part_link_missing`). The units of a multi-unit part (one designator and library part, part count above 1, on one sheet occurrence) are one part. Sheets are walked from each sheet no sheet symbol names (by lower-case file name). An occurrence with no whole path (below a sheet symbol with no id, or a repeat Signex cannot tell apart) still counts toward the own ids and designators, so they stay ambiguous, but none of its parts is bound. Past 100 000 occurrences, 1 000 000 indexed parts, 32 levels, or a sheet that places itself, the index is incomplete: only whole paths bind, and the rest is `pcb.part_link_missing`. The links name the same symbol and child-sheet ids the sheets are written with. A single-file board import sets no links and reports nothing about them. |
 | Ids from source ids | A footprint's, a placed symbol's, a power port's and a child sheet's id is a v5 uuid of the document's key and the item's own source id (`UniqueID`, and a symbol's unit), so a re-import of the same document gives the same ids, and so do the sheet instance paths through its child sheets. The key is the document's path relative to the project (`/`-separated, lower case, `.` and `..` resolved), or its file name when it is converted alone: a single-file import of a document at the project's root and a project import agree, but a document in a sub-folder of the project gets other ids when it is converted alone than in its project (`sheets/main.schdoc` against `main.schdoc`). Renaming or moving a document gives new ids. An item with no source id, or one already used in the document, takes an id from its place in the file instead, and the document reports how many did once (`pcb.source_id_fallback`, `sch.source_id_fallback`); a free pad, which has no source id, takes its place in the file. Other items keep fresh ids. |
 | Pad | `Pad`. Plated and drilled → thru, unplated → np-thru, otherwise SMD. A pad's turn against its footprint is its own (`rotation`, #3), counted as a footprint text's is: the other way on the board's Y-down frame, and the other way again on a bottom-side part; its sizes by layer stay in the pad's own frame. Rounded-rectangle radius → `roundrect_ratio` = percent / 200, the percent of the face the pad keeps (#54): a surface pad's own face (the bottom one on the bottom), a drilled pad's top; a drilled pad whose bottom corner differs is reported (`pcb.pad_layer_size_dropped`, `shape_differs`). Shape code 4 is a rounded rectangle with its face's percent, else round; code 5, an arc, is reported, naming the shape the pad keeps: that of the face it keeps, a circle or an oval for its size where that face is the arc (`pcb.pad_shape_arc`; a library pad `footprint.pad_shape_arc`). **Open:** the corner indices and the meanings of codes 4 and 5 (`docs/FORMAT_NOTES.md`, "Pad shapes and corners"). A surface pad lists its paste and mask layers unless its own expansion removes that opening, decided as for a library pad ("Pad paste and paste windows"), against its custom outline once a region gives it one (judged against its outline's box, so an opening can be kept where the source has none), and reported. One left with neither lists its copper alone. A drilled pad lists no mask layer, so fabrication opens solder mask on both faces, each grown by its own value (next row); each face on which that value removes the opening is reported (`pcb.pad_mask_removed`, detail `face`). Each face is judged on the imported pad's copper on that face (its per-layer size there, next row). |
-| Pad copper sizes by layer | A drilled pad whose bottom size, or whose mid size on a board with inner copper, differs from its top size gets `layer_sizes` in top/middle/bottom form: the top size, the main block's mid size on every inner layer, and the bottom size, turned as the pad's size is. A pad whose layers all take the top size gets none; a 2-layer board has no inner copper, so its mid sizes are not read. A surface pad has copper on one layer and gets none. The conversion assumes a Simple-mode pad stores its top size in its mid and bottom fields, which no drilled pad read so far proves (`docs/FORMAT_NOTES.md`). The per-layer block's mid sizes are not placed one by one, because which inner layer each is for is not proven: a pad whose per-layer mid sizes differ from its mid size, or whose per-layer block does not read, keeps the mid size on every inner layer. Every listed size, the top one included, must be a positive whole nm: a middle or bottom size the file cannot store takes the top size, and a top size it cannot store leaves the pad one size. A Signex pad has one shape on every layer, the top one: a drilled pad whose bottom copper, or inner copper on a board that has it, has another shape or corner loses it. Each of these is reported pad by pad (`pcb.pad_layer_size_dropped`). |
-| Pad mask and paste expansion | A value of the pad's own (mode Manual) becomes the pad's own `mask_expansion` value, a length in mm, also when it removes an opening. Fabrication grows each opening by it (a custom pad's openings, such as an octagon's, are its outline: see "Pad octagon"), so a pad that lists no mask or paste layer (a drilled pad, or a surface pad its own values left with neither) opens nothing where the source opens nothing. A pad that follows the rule (mode 1, or 0, which is read as following the rule) sets none and takes the board's rule. **Open:** that mode 0 follows the rule is assumed, not yet proven from a sample; a board saved with mode-0 pads and its own fab outputs would settle it (`docs/FORMAT_NOTES.md`). Where narrower rules of a kind cover some objects (`pcb.mask_rule_scoped`), or the rules of a kind do not read (`pcb.rules_unread`, or `pcb.mask_rule_unread` for that kind; the saved value is then the only evidence of the rule), a pad in mode 1 instead takes, as its own value, the one the board's rules gave it at the last save (the rule cache, `docs/FORMAT_NOTES.md`), reported once per kind with a count (`pcb.rule_cache_used`); a pad whose saved value is the board's value stays on the rule and is not counted. A pad in mode 0, or in mode 1 with no saved value that reads, has nothing to take and keeps the board's value, which may not be its own; such pads are counted once per kind (`pcb.rule_cache_missing`), also when no pad of the kind took a saved value. A drilled pad has no paste opening, so its paste is left out of both counts. An opening such a saved value takes away is reported as the saved value's (`pcb.pad_paste_removed`, `pcb.pad_mask_removed`, detail `from_rules`). Otherwise the board's value stands, and pads whose saved value differs from it are reported once per kind (`pcb.rule_cache_differs`). A mode byte above 2, which no file read so far shows, is read as following the rule and reported pad by pad (`pcb.pad_mode_unknown`). Known gap: Signex's IPC-356 netlist still marks a pad that lists no mask layer as open where the mask Gerber covers it (signex #4298); each such pad and face (a surface pad with both openings removed, a drilled pad's face whose mask is removed) is reported (`pcb.pad_netlist_mask_open`). A free pad holds no own mask or paste value (nor thermal values) in Signex's `[free]` section, so a free pad with a value of its own stays in its own footprint instead of becoming a free pad (`pcb.free_pad_kept_in_holder`, #112). |
-| Pad separate bottom mask expansion | A pad on its own mask settings (mode 2) with a separate bottom value (#44, `docs/FORMAT_NOTES.md`, "Pad mask and paste expansion") uses it on its bottom face; under the rule the flag is ignored. A Signex pad has one solder mask value. A surface pad on the bottom has copper there alone and takes the bottom value as its own; a surface pad on top keeps its top value. A drilled pad keeps its top value, and every report of what the board opens (`pcb.pad_mask_removed`, the netlist and tenting reports, the octagon faces) is judged on that value. The bottom value only classifies what is lost on the bottom face, the source's bottom judged on its own bottom copper and the board pad on the bottom copper it keeps (the top size where the bottom one cannot be stored, "Pad copper sizes by layer"): the source closes it and the board opens it, or the source opens it and the board closes it (`pcb.pad_mask_bottom_lost`, detail `outcome` `opened` or `closed`); both open but grown by different values (`pcb.pad_mask_bottom_unheld`, `outcome` `grown`; for an octagon, whose opening is its outline, the value is said not carried). Equal values, or both closed, say nothing. A tented bottom opens nothing in the source whatever its value, so it gets no bottom report; a board opening kept there is `pcb.pad_tenting_lost`'s. A library footprint pad is treated the same way: a surface pad on the bottom takes its bottom value as its margin, and a drilled pad's bottom value is classified (`footprint.pad_mask_bottom_lost`, `footprint.pad_mask_bottom_unheld`). A board-wide solder mask rule's own separate bottom value that differs from its top one is not applied and is reported once, counting the pads that follow the rule and have bottom copper (drilled pads and surface pads on the bottom), also under narrower rules or rules that do not read, with why (`pcb.mask_rule_bottom_unheld`). **Open:** the offsets and the rule's own bottom value (`docs/FORMAT_NOTES.md`). |
+| Pad copper sizes by layer | A drilled pad whose bottom size, or whose mid size on a board with inner copper, differs from its top size gets `layer_sizes` in top/middle/bottom form: the top size, the main block's mid size on every inner layer, and the bottom size, turned as the pad's size is. A pad whose layers all take the top size gets none; a 2-layer board has no inner copper, so its mid sizes are not read. A surface pad has copper on one layer and gets none. By the pad's stack mode (#161, `docs/FORMAT_NOTES.md`): a simple pad has its top size on every layer, so it gets none, and a stored mid or bottom size that differs is reported; a top-middle-bottom pad gets its three sizes, said as unproven when they differ (no sample pad of that mode has differing sizes), and with a 0 x 0 mid size has no inner copper: its inner layers take no size and every inner ring is removed (`pcb.pad_no_inner_copper`); Signex removes rings on plated pads only, so an unplated one keeps its inner layers at the top size, reported. A full-stack pad (stack mode 2, #161) on a board with inner copper gets a full list instead: a size on every copper layer of the board, the top and bottom sizes from the main block, Mid 1 the main block's mid size and Mid 2 to Mid 30 the per-layer block's slots, each inner layer by its own mid number, so a stack in another order still gets the right sizes; slots for mid layers the board does not have are not read. On a full-stack pad a zero slot, a plane and a mid layer past Mid 30 have no known size and take the mid size, reported. The slot order is medium-high confidence (`docs/FORMAT_NOTES.md`, "Full stack slots"). A simple or top-middle-bottom pad does not use the slots. A pad whose stack mode is another value, a full-stack pad with no per-layer block, or one whose per-layer block does not read, keeps the mid size on every inner layer, reported. Every listed size, the top one included, must be a positive whole nm: a middle or bottom size the file cannot store takes the top size, and a top size it cannot store leaves the pad one size. A Signex pad has one shape on every layer, the top one: a drilled pad whose bottom copper, or inner copper on a board that has it, has another shape or corner loses it. Each of these is reported pad by pad (`pcb.pad_layer_size_dropped`). |
+| Pad mask and paste expansion | A value of the pad's own (mode Manual) becomes the pad's own `mask_expansion` value, a length in mm, also when it removes an opening. Fabrication grows each opening by it (a custom pad's openings, such as an octagon's, are its outline: see "Pad octagon"), so a pad that lists no mask or paste layer (a drilled pad, or a surface pad its own values left with neither) opens nothing where the source opens nothing. A pad that follows the rule (mode 1, or 0, which is read as following the rule) sets none and takes the board's rule. **Open:** that mode 0 follows the rule is assumed, not yet proven from a sample; a board saved with mode-0 pads and its own fab outputs would settle it (`docs/FORMAT_NOTES.md`). Where narrower rules of a kind cover some objects (`pcb.mask_rule_scoped`), or the rules of a kind do not read (`pcb.rules_unread`, or `pcb.mask_rule_unread` for that kind; the saved value is then the only evidence of the rule), a pad in mode 1 instead takes, as its own value, the one the board's rules gave it at the last save (the rule cache, `docs/FORMAT_NOTES.md`), reported once per kind with a count (`pcb.rule_cache_used`); a pad whose saved value is the board's value stays on the rule and is not counted. A pad in mode 0, or in mode 1 with no saved value that reads, has nothing to take and keeps the board's value, which may not be its own; such pads are counted once per kind (`pcb.rule_cache_missing`), also when no pad of the kind took a saved value. A drilled pad has no paste opening, so its paste is left out of both counts. An opening such a saved value takes away is reported as the saved value's (`pcb.pad_paste_removed`, `pcb.pad_mask_removed`, detail `from_rules`). Otherwise the board's value stands, and pads whose saved value differs from it are reported once per kind (`pcb.rule_cache_differs`). A mode byte above 2, which no file read so far shows, is read as following the rule and reported pad by pad (`pcb.pad_mode_unknown`). A free pad holds no own mask or paste value (nor thermal values) in Signex's `[free]` section, so a free pad with a value of its own stays in its own footprint instead of becoming a free pad (`pcb.free_pad_kept_in_holder`, #112). |
+| Pad separate bottom mask expansion | A pad on its own mask settings (mode 2) with a separate bottom value (#44, `docs/FORMAT_NOTES.md`, "Pad mask and paste expansion") uses it on its bottom face; under the rule the flag is ignored. A Signex pad has one solder mask value. A surface pad on the bottom has copper there alone and takes the bottom value as its own; a surface pad on top keeps its top value. A drilled pad keeps its top value, and every report of what the board opens (`pcb.pad_mask_removed`, the tenting reports, the octagon faces) is judged on that value. The bottom value only classifies what is lost on the bottom face, the source's bottom judged on its own bottom copper and the board pad on the bottom copper it keeps (the top size where the bottom one cannot be stored, "Pad copper sizes by layer"): the source closes it and the board opens it, or the source opens it and the board closes it (`pcb.pad_mask_bottom_lost`, detail `outcome` `opened` or `closed`); both open but grown by different values (`pcb.pad_mask_bottom_unheld`, `outcome` `grown`; for an octagon, whose opening is its outline, the value is said not carried). Equal values, or both closed, say nothing. A tented bottom opens nothing in the source whatever its value, so it gets no bottom report; a board opening kept there is `pcb.pad_tenting_lost`'s. A library footprint pad is treated the same way: a surface pad on the bottom takes its bottom value as its margin, and a drilled pad's bottom value is classified (`footprint.pad_mask_bottom_lost`, `footprint.pad_mask_bottom_unheld`). A board-wide solder mask rule's own separate bottom value that differs from its top one is not applied and is reported once, counting the pads that follow the rule and have bottom copper (drilled pads and surface pads on the bottom), also under narrower rules or rules that do not read, with why (`pcb.mask_rule_bottom_unheld`). **Open:** the offsets and the rule's own bottom value (`docs/FORMAT_NOTES.md`). |
 | Pad mask from the hole | A pad on its own mask settings (mode 2) may measure its solder mask from its hole edge (#47, `docs/FORMAT_NOTES.md`, "Pad mask and paste expansion"): its opening is then a disk of the hole's diameter plus twice its expansion, whatever its copper; under the rule the flag is ignored. A drilled pad with a round hole whose copper is a circle on both faces is held: its one own value becomes `(hole + 2e - d) / 2` for its top copper diameter `d`, so its top copper grows to the top disk. Its bottom face takes the same value: where its disk differs (a separate bottom value, #44, or bottom copper of another size), the bottom opens to another size (`pcb.pad_mask_from_hole`, detail `opened_mm`, `why`) or is open where the source closes it, or the other way round (`pcb.pad_mask_from_hole_lost`); no separate-bottom report is said for it. A face whose disk is of no size closes, reported with the file's value (`pcb.pad_mask_removed`, detail `from_hole`). Every report of a held pad quotes the file's values, not the one value written. Any other pad (no hole, a slot or square hole, or copper that is not round) keeps the opening grown from its copper, reported pad by pad with why and, for a pad with a hole, its top disk's diameter (`pcb.pad_mask_from_hole`). Each face is judged as the source has it on its own copper and as the converted pad has it on the copper it keeps there (a library pad keeps its top size; a board pad its size on that face, the top one where the bottom cannot be stored). A tented face opens nothing in the source, so only its removed mask is said, as for any drilled pad; a face a custom mask shape owns (#45) says nothing here. A library pad says a disk of no size once, with no face, as any drilled library pad does. A library footprint pad takes the same value as its margin (`footprint.pad_mask_from_hole` where it cannot). **Open:** the flag is from one read (`docs/FORMAT_NOTES.md`). |
-| Pad drawn openings | A paste or solder mask region with a `PADINDEX` names its pad by record, as a copper region does: the pad's place in the board's pad stream, from 1; 0 is no link (#45). Only a region the board draws (a confirmed kind-0 region of 3 or more corners in a placed footprint, not a keepout or a cutout, whose pad link reads) can be linked, and only when that pad lies under it (its copper and the region meet); one whose pad is not under it stays a drawing, reported once per region (`pcb.opening_region_link_mismatch`). One whose `PADINDEX` names a record no pad of the board has is drawn nowhere by the source and is not imported (`pcb.opening_region_no_pad`); a negative or unreadable one is dropped as any unreadable pad link is. A region without `PADINDEX`, or with 0, stays free. A linked paste region replaces the pad's paste opening on its face: the pad lists no paste layer there and takes -99999 mil as its own paste value, so no rule or expansion applies, and the region stays the footprint's paste drawing; on a tented face the pad lists no mask either, as the source covers it; reported pad by pad (`pcb.pad_paste_drawn`, detail `face`, `had_paste`, `on_copper`: false for a region on the face a surface pad has no copper on, which is kept and reported, and for every drilled pad, which lists no paste). A linked solder mask region with no custom mask shape on its face leaves the mask as computed, reported (`pcb.pad_mask_drawn_unread`). A custom mask shape (`CustomMaskShapes/Data`) replaces a pad's opening on its layer: with a linked region there, the region is the opening (`pcb.pad_paste_drawn`, or `pcb.pad_mask_drawn` for the mask, which then drops the mask layer and closes it); with none, the source opens nothing there, so the pad drops that layer and closes it with its own value (`pcb.pad_mask_shape_no_region`). A drilled pad lists no mask layer: a shape on both faces is held by a value that closes both; one face only is held where the pad's own value closes it anyway, else the board opens it where the source does not (`pcb.pad_mask_shape_open`, `pcb.pad_mask_drawn_open`). A surface pad left listing its copper alone closes both values. The slot's own shape is not drawn. Records that do not read, or name a pad the board does not have, are reported once with a count and leave their pads as they are (`pcb.mask_shapes_unread`). A face drawn here takes no paste removal, no-paste or percent rule, octagon or bottom-value report; tenting and the netlist follow the openings the pad lists in the end, so a pad left listing its copper alone, or a drilled pad's slotted face held closed (both faces slotted, or its own value already closing that face), still gets `pcb.pad_netlist_mask_open`. **Open:** the stream's layout, the opening region's `PADINDEX` (measured on copper regions, assumed here) and what a solder region does (`docs/FORMAT_NOTES.md`, "Custom mask shapes"). |
-| Solder mask and paste expansion rules | The board's value rule (`[board_options.mask_expansion]`): of the enabled rules of each kind whose first scope is `All` (these are one-object rules, so the second scope is ignored), the one with the highest priority (1 is highest); none is no expansion, reported when the board has rules of that kind (`pcb.mask_rule_none`). Where enabled rules of a narrower scope rank above that one (every one, when there is none), reported with a count per kind (`pcb.mask_rule_narrower`), each pad that follows the rules (mode 0 or 1; a drilled pad has no paste) takes the rule that covers it (#50): the rules of the kind (compared trimmed, case-folded) whose `ENABLED` reads true (`TRUE`, `T`, `1`, `YES`, any case; `FALSE`, `F`, `0`, `NO` drop the rule; the priority is the number's integer part, 1 first; the board-wide rule above is chosen by the same reading) are tried by ascending priority, ties in saved order (a rule whose `ENABLED` does not read, or whose `PRIORITY` is missing, not a number or below 1, may apply: it is a skip at its priority, or first when its priority is not known, `pcb.rule_scope_skipped`, reason `field`), and the first whose first scope holds for the pad wins (`docs/FORMAT_NOTES.md`, "Scope expressions"; the second scope is not used). A pad then takes that rule's expansion as its own where it differs from the board's value (`pcb.rule_scope_chosen`, a count per kind), with its tenting (next rows) and paste sizing ("Paste rule: no paste and percent"); a pad no rule covers takes the default, 4 mil for the solder mask and 0 for paste (**Open:** the paste default is not confirmed). The class predicates read the board's classes (#55, `docs/FORMAT_NOTES.md`, "Classes"). A scope that does not parse, uses a name or form outside the supported subset, or reaches a fact the pad cannot answer is skipped, reported once per rule with why (`pcb.rule_scope_skipped`); a skip before the match, or no match after a skip, leaves the pad's rule not known: it takes its saved value (see "Pad mask and paste expansion"), counted per kind (`pcb.mask_rule_scoped`). A pad whose saved value differs from its rule's is counted too (`pcb.rule_cache_differs`). Other objects take the board's value; a narrower rule below the board-wide one never applies. Tenting in the board-wide mask rule is reported (`pcb.mask_rule_tenting`): pads that follow the rule take it where it is the rule that covers them (next row), other objects do not; a value that does not read (`pcb.mask_rule_unread`) and a rules stream that does not read whole (`pcb.rules_unread`: the stream does not read, or ends in a record that does not; the board still converts) are reported, and pads in mode 1 then take their saved values (for the kind whose value does not read, or for both kinds when the stream does not read whole). Layout: `docs/FORMAT_NOTES.md`, "Design rules". |
-| Paste rule: no paste and percent | The board-wide paste rule (previous row) can also give no paste or size by percent (#43). It gives no paste when `USEPASTE` is false, when its `EXPANSION` is at or below -1000 mm (both no-paste values, -99999 mil and -1000 mm), or when its `PERCENT` is -100 or less: each surface pad that follows it (paste mode other than 2) takes -99999 mil as its own value, lists no paste layer, and is reported as the rule's (`pcb.pad_paste_removed`, `from_paste_rule`); the board's paste value is then no expansion, never the no-paste value. A `PERCENT` that reads sizes each such pad's opening to `1 + p / 100` times its copper's area: the growth on each axis is the root of the shape's equation (rectangle, oval or circle, octagon cut as "Pad octagon", rectangle with rounded corners), halved and rounded to the file's unit (1/10000 mil, ties to even) on each side from copper sizes already at 10 nm, and becomes the pad's own paste value, a length in mm at 10 nm. A shrink whose written value (rounded) takes half the shorter side closes the opening as no paste does: it is decided on the source shape before the openings are reported, so the tenting and netlist reports see it, and the pad takes -99999 mil as its own value. A pad of its own outline (a region shaped it) keeps its outline as its opening in Signex, so it takes no value and the whole percent is lost, reported (`pcb.paste_percent_not_carried`); a board octagon takes the value, which `pcb.pad_octagon_opening` reports as not carried. Signex's percent value grows each axis by a share, not the area, so it is not used. A percent rule without an `EXPANSION` has the board value 0. A pad's saved paste value (mode 1) that differs from what the rule gives it now is reported once (`pcb.paste_rule_cache_differs`). A `USEPASTE` or `PERCENT` that does not read is reported and read as not set (`pcb.paste_rule_field_unread`). The board-wide rule applies where it is the one that covers the pads; with narrower paste rules, each pad's no-paste or percent comes from the rule that covers it (#50, previous row). With rules that do not read, or for a pad whose rule is not known, the pads keep their saved or the board's value (previous row), reported once where it can matter, counting those pads (`pcb.paste_rule_unused`). A rule with none of these fields converts as before. **Open:** the field names, the -1000 mm threshold, the rounding and the pads of their own outline (`docs/FORMAT_NOTES.md`, "Design rules"). |
+| Pad drawn openings | A paste or solder mask region with a `PADINDEX` names its pad by record, as a copper region does: the pad's place in the board's pad stream, from 1; 0 is no link (#45). Only a region the board draws (a confirmed kind-0 region of 3 or more corners in a placed footprint, not a keepout or a cutout, whose pad link reads) can be linked, and only when that pad lies under it (its copper and the region meet); one whose pad is not under it stays a drawing, reported once per region (`pcb.opening_region_link_mismatch`). One whose `PADINDEX` names a record no pad of the board has is drawn nowhere by the source and is not imported (`pcb.opening_region_no_pad`); a negative or unreadable one is dropped as any unreadable pad link is. A region without `PADINDEX`, or with 0, stays free. A linked paste region replaces the pad's paste opening on its face: the pad lists no paste layer there and takes -99999 mil as its own paste value, so no rule or expansion applies, and the region stays the footprint's paste drawing; on a tented face the pad lists no mask either, as the source covers it; reported pad by pad (`pcb.pad_paste_drawn`, detail `face`, `had_paste`, `on_copper`: false for a region on the face a surface pad has no copper on, which is kept and reported, and for every drilled pad, which lists no paste). A linked solder mask region with no custom mask shape on its face leaves the mask as computed, reported (`pcb.pad_mask_drawn_unread`). A custom mask shape (`CustomMaskShapes/Data`) replaces a pad's opening on its layer: with a linked region there, the region is the opening (`pcb.pad_paste_drawn`, or `pcb.pad_mask_drawn` for the mask, which then drops the mask layer and closes it); with none, the source opens nothing there, so the pad drops that layer and closes it with its own value (`pcb.pad_mask_shape_no_region`). A drilled pad lists no mask layer: a shape on both faces is held by a value that closes both; one face only is held where the pad's own value closes it anyway, else the board opens it where the source does not (`pcb.pad_mask_shape_open`, `pcb.pad_mask_drawn_open`). A surface pad left listing its copper alone closes both values. The slot's own shape is not drawn. Records that do not read, or name a pad the board does not have, are reported once with a count and leave their pads as they are (`pcb.mask_shapes_unread`). A face drawn here takes no paste removal, no-paste or percent rule, octagon or bottom-value report; tenting follows the openings the pad lists in the end. A face a slot closes with no region drawn opens nothing in Signex either, as each such face is checked on the final pad by the rule the fabrication images read (`pcb.pad_mask_shape_no_region`, info); one Signex would still open is said (`pcb.pad_mask_shape_opened`, #153). **Open:** the stream's layout, the opening region's `PADINDEX` (measured on copper regions, assumed here) and what a solder region does (`docs/FORMAT_NOTES.md`, "Custom mask shapes"). |
+| Solder mask and paste expansion rules | The board's value rule (`[board_options.mask_expansion]`): of the enabled rules of each kind whose first scope is `All` (these are one-object rules, so the second scope is ignored), the one with the highest priority (1 is highest); none is no expansion, reported when the board has rules of that kind (`pcb.mask_rule_none`). Where enabled rules of a narrower scope rank above that one (every one, when there is none), reported with a count per kind (`pcb.mask_rule_narrower`), each pad that follows the rules (mode 0 or 1; a drilled pad has no paste) takes the rule that covers it (#50): the rules of the kind (compared trimmed, case-folded) whose `ENABLED` reads true (`TRUE`, `T`, `1`, `YES`, any case; `FALSE`, `F`, `0`, `NO` drop the rule; the priority is the number's integer part, 1 first; the board-wide rule above is chosen by the same reading) are tried by ascending priority, ties in saved order (a rule whose `ENABLED` does not read, or whose `PRIORITY` is missing, not a number or below 1, may apply: it is a skip at its priority, or first when its priority is not known, `pcb.rule_scope_skipped`, reason `field`), and the first whose first scope holds for the pad wins (`docs/FORMAT_NOTES.md`, "Scope expressions"; the second scope is not used). A pad then takes that rule's expansion as its own where it differs from the board's value (`pcb.rule_scope_chosen`, a count per kind), with its tenting (next rows) and paste sizing ("Paste rule: no paste and percent"); a pad no rule covers takes the default, 4 mil for the solder mask and 0 for paste (**Open:** the paste default is not confirmed). The class predicates read the board's classes (#55, `docs/FORMAT_NOTES.md`, "Classes"). A scope that does not parse, uses a name or form outside the supported subset, or reaches a fact the pad cannot answer is skipped, reported once per rule with why (`pcb.rule_scope_skipped`); a skip before the match, or no match after a skip, leaves the pad's rule not known: it takes its saved value (see "Pad mask and paste expansion"), counted per kind (`pcb.mask_rule_scoped`). A pad whose saved value differs from its rule's is counted too (`pcb.rule_cache_differs`). Other objects take the board's value, except vias, which take the solder mask rule that covers them ("Via solder mask tenting"); a narrower rule below the board-wide one never applies. Tenting in the board-wide mask rule is reported (`pcb.mask_rule_tenting`): pads that follow the rule take it where it is the rule that covers them (next row), vias that follow the rules take their covering rule's ("Via solder mask tenting"), other objects do not; a value that does not read (`pcb.mask_rule_unread`) and a rules stream that does not read whole (`pcb.rules_unread`: the stream does not read, or ends in a record that does not; the board still converts) are reported, and pads in mode 1 then take their saved values (for the kind whose value does not read, or for both kinds when the stream does not read whole). Layout: `docs/FORMAT_NOTES.md`, "Design rules". |
+| Paste rule: no paste and percent | The board-wide paste rule (previous row) can also give no paste or size by percent (#43). It gives no paste when `USEPASTE` is false, when its `EXPANSION` is at or below -1000 mm (both no-paste values, -99999 mil and -1000 mm), or when its `PERCENT` is -100 or less: each surface pad that follows it (paste mode other than 2) takes -99999 mil as its own value, lists no paste layer, and is reported as the rule's (`pcb.pad_paste_removed`, `from_paste_rule`); the board's paste value is then no expansion, never the no-paste value. A `PERCENT` that reads sizes each such pad's opening to `1 + p / 100` times its copper's area: the growth on each axis is the root of the shape's equation (rectangle, oval or circle, octagon cut as "Pad octagon", rectangle with rounded corners), halved and rounded to the file's unit (1/10000 mil, ties to even) on each side from copper sizes already at 10 nm, and becomes the pad's own paste value, a length in mm at 10 nm. A shrink whose written value (rounded) takes half the shorter side closes the opening as no paste does: it is decided on the source shape before the openings are reported, so the tenting reports see it, and the pad takes -99999 mil as its own value. A pad of its own outline (a region shaped it) keeps its outline as its opening in Signex, so it takes no value and the whole percent is lost, reported (`pcb.paste_percent_not_carried`); a board octagon takes the value, which `pcb.pad_octagon_opening` reports as not carried. Signex's percent value grows each axis by a share, not the area, so it is not used. A percent rule without an `EXPANSION` has the board value 0. A pad's saved paste value (mode 1) that differs from what the rule gives it now is reported once (`pcb.paste_rule_cache_differs`). A `USEPASTE` or `PERCENT` that does not read is reported and read as not set (`pcb.paste_rule_field_unread`). The board-wide rule applies where it is the one that covers the pads; with narrower paste rules, each pad's no-paste or percent comes from the rule that covers it (#50, previous row). With rules that do not read, or for a pad whose rule is not known, the pads keep their saved or the board's value (previous row), reported once where it can matter, counting those pads (`pcb.paste_rule_unused`). A rule with none of these fields converts as before. **Open:** the field names, the -1000 mm threshold, the rounding and the pads of their own outline (`docs/FORMAT_NOTES.md`, "Design rules"). |
 | Pad solder mask tenting | A tented pad face (covered by solder mask) opens no mask (#41). A pad on its own mask settings (mask mode 2) is tented by its own bits (`docs/FORMAT_NOTES.md`, "Pad flags"). A pad that follows the rule (mask mode 0 or 1, or any other) takes, for each face, the tenting the board-wide solder mask rule (previous row) saved for it, and its own bit for a face the rule saved none for; the rule's bottom face copies its top unless the rule keeps a separate bottom value (`docs/FORMAT_NOTES.md`, "Design rules"). Where narrower mask rules apply, a following pad takes the tenting of the rule that covers it (#50, previous rows; the default leaves its own bits), and a tenting field of that rule that does not read is reported once per rule (`pcb.mask_rule_tenting_unread`, detail `scoped_rule`). Where the rule that covers a pad is not known (its narrower rule is not known, `pcb.mask_rule_scoped`, or the rules stream does not read whole, `pcb.rules_unread`), a following pad keeps its own bits instead, reported once with a count of those pads where tenting can matter (`pcb.rule_tenting_unused`: with rules that do not read, whenever a pad follows the rule; with narrower rules, when an enabled mask rule saved tenting on either face or has a tenting field that does not read, the board-wide rule's tenting would change such a pad, or such a pad has a tent bit set). When only the board-wide rule's value does not read (`pcb.mask_rule_unread`), that rule is still the one that covers the pads, so its tenting is given to them. A tenting field that is empty saves none; one that is not a boolean saves none and is reported (`pcb.mask_rule_tenting_unread`). A tented surface pad lists no mask layer on its copper's face, beside its paste layer, also when a linked region shapes it. A Signex pad has no other way to close one face: a drilled pad lists no mask layer, so fabrication opens both faces, and a surface pad whose paste opening is removed would list its copper alone, which opens both; each such tented face keeps its opening and is reported (`pcb.pad_tenting_lost`). An untented pad converts as before. |
 | Pad octagon | An octagonal pad (#42) becomes a custom outline in the pad's frame: its box with each corner cut at 45 degrees, both legs a quarter of its shorter side (`min(w, h) / 4`), the same cut as a library pad's; reported (`pcb.pad_octagon_custom`). Signex has no chamfered pad shape the board accepts. A custom pad's solder mask and paste openings are its copper outline: the source's opening, the box grown by the expansion `e` and cut again from its own sides (`min(w + 2e, h + 2e) / 4`), is not carried, so a nonzero resolved expansion that keeps an opening is reported once per pad, opening and face (`pcb.pad_octagon_opening`): a surface pad's face when it lists that layer; each face of a drilled pad whose solder mask its own value does not close on that face's copper. A tented face (a drilled pad's, or a surface pad's whose paste is removed) keeps its solder mask opening only because the board cannot close it, so it is reported only as `pcb.pad_tenting_lost` ("Pad solder mask tenting"). One that closes the opening (`w + 2e <= 0` or `h + 2e <= 0`) removes it as for any pad (`pcb.pad_mask_removed`, `pcb.pad_paste_removed`) and says nothing more. A custom pad has one outline on every layer: a drilled octagon with per-layer sizes keeps them (`layer_sizes`, "Pad copper sizes by layer"), but its copper is the top size's octagon on every layer, reported (`pcb.pad_octagon_layer_shape`). A size that gives no outline the board can hold (a side of zero) keeps the pad a rectangle, reported (`pcb.pad_octagon_rect`), so the board still saves. A region linked to the pad replaces the octagon as for any pad, and the octagon codes are then not said. **Open:** the cut and the outline of a pad with per-layer sizes (`docs/FORMAT_NOTES.md`, "Pad shapes"). |
 | Region in a placed footprint | Its kind decides (#58): `KIND=0` is a plain region (rows below), `ISBOARDCUTOUT` on kind 0 or 1 a board cutout, kind 1 a polygon cutout, kind 2 a named outline, kind 4 a cavity. One that imports anything must have its outline read whole (no holes, no data after the corners), and a plain one's pad link, if any, must be a record number. Kind 3, any other or none stated, and any other refusal is reported, not imported, with the reason (`pcb.footprint_region_dropped`). A component index past the board's list is no owner: the region is a free one. `ISBOARDCUTOUT` on kind 2, 3 or 4 (or no kind) may be a board cutout the file states oddly, so it is reported, not imported, rather than read by its kind. A free region off copper has its kind read the same way (a missing `KIND` is no kind); free copper keeps a missing `KIND` as 0. |
@@ -661,7 +685,8 @@ They have no form a board places today:
 | Track on copper | `Segment`. Tracks on other layers (not the multi-layer, row above) become board or footprint graphics. |
 | Arc on copper, free or of a placed footprint | A board arc (`TrackArc` in `free.arcs`) of its net and width, through the source arc's start, middle and end in the Y-down frame (#76); a full circle is two half arcs. A bottom-side part's copper arc is placed where the source has it, as its tracks are. Points are rounded to the importer's 10 nm. A nearly full arc whose ends are one point after that rounding, while its middle is not, is two halves of its sweep, as a full circle is. An arc with no radius, one with two of its points one after the rounding or all three on a line (`zero_sweep`), or one on a layer Signex does not have is cut into straight segments, 10° per chord, instead, and reported with the reason (`pcb.copper_arc_flattened`). The board's track-end check counts an arc's two ends as track ends. A library footprint's copper arc is still refused, as its copper tracks are. Other arcs become graphics. |
 | Via | `Via`. Blind or buried when it does not span top to bottom. A via with an end on the placeholder byte of Mid 30 or Plane 16 is resolved through the board's drill pairs (#86): when exactly one pair fits, and the stack does not also hold the layer the byte names (Mid 30, Plane 16), it takes that pair's span (`pcb.via_span_provisional`); when two or more readings fit (pairs, or a pair and the byte's own layer) it keeps its bytes and is reported (`pcb.via_span_ambiguous`), so it is never moved off a layer it may really be on. Removed rings: see "Removed pad and via rings" below. |
-| Polygon pour (not on the multi-layer, row above) | A pour (`fill_type = "pour"`) with the polygon's outline and net; Signex refills it. Altium pours the lowest `POURINDEX` first, Signex fills the highest priority first, so priority = the board's last pour index − `POURINDEX`. Clearance and relief come from the board's rules (#123, see "Pour rules" below); with no rule the clearance defers to the board's. Island removal (#3): `remove_dead_islands` from `REMOVEDEAD` (on unless set off; off for a pour with no net), `min_island_area` from `AREATHRESHOLD` (internal units squared, ×6.4516e-12 for mm²; 2500 mil² when absent) when `REMOVEISLANDSBYAREA` is on, as it is unless set off, else 0. An `AREATHRESHOLD` that is no number takes the default, reported (`pcb.pour_island_area_unread`). **Open:** the source's narrow-neck removal (`REMOVENECKS`, `NECKWIDTHTHRESHOLD`) has no Signex setting and is not carried; the source runs it first, and a neck it cuts can leave an island dead there, so Signex can keep copper the source removes; the board says so once, with the point-touch difference below (`pcb.pour_neck_removal_lost`). **Known gaps:** Signex measures an island's area with its holes subtracted, the source by its outer contour, so an island with holes can be removed that the source keeps; the limit is kept as set and the board says so once (`pcb.pour_island_area_measure`, signex #4322). Signex keeps an island that only touches copper of its net at a point, where the source needs more than 1 nm² of overlap. |
+| Via solder mask tenting | Each via side's tenting and expansion become the Signex via's own (`attributes.top`, `attributes.bottom`), side by side (#169, `docs/FORMAT_NOTES.md`, "Via mask and tenting"). A tented side opens no mask whatever its expansion. A via on its own mask settings (mode 2) is tented by its own bits (0x20 top, 0x40 bottom) and keeps its own expansion on each side as a manual value: the top one, and on the bottom the separate bottom value where the record keeps one, else the top one; its hole-edge flag becomes `from_hole_edge`. A via that follows the rules (mode 0 or 1; any other mode byte too, reported via by via, `pcb.via_mask_mode_unknown`, with no saved value) takes the solder mask rule that covers it, chosen as for a pad ("Solder mask and paste expansion rules", with `IsVia` true and no pad class): for each side the tenting the rule saved, its own bit where it saved none (the rule's bottom copies its top unless the rule keeps a separate bottom value), and the rule's expansion, its separate bottom value on the bottom; a value equal to the board's stays on the rule, another becomes the via's own. Where no rule covers the via, a nonzero "tenting follows rule" byte opens both sides at the 4 mil default; byte 0 leaves the via its own bits and saved values. Where the rule that covers it is not known because a rule before the match is skipped, the via keeps its own bits and saved values, reported via by via (`pcb.via_mask_rule_unknown`, `why` `undecided`); where the rules stream does not read whole, the same, said once with a count of those vias (`why` `unread`). Where the covering rule's expansion does not read, the via takes the rule's tenting and keeps its saved values (`value_unread`); where its separate bottom value does not read, the bottom keeps the saved bottom value (`bottom_unread`); where its tenting field does not read, the via keeps its own bit on the sides that field would set (`tenting_unread`); each via by via, naming the rule. A record that ends before the top expansion saves no value: such a side stays on the board's rule. The hole-edge flag is carried only for a via on its own settings; a via that follows the rules with the flag set drops it, reported via by via (`pcb.via_mask_from_hole_dropped`). A blind or buried via opens no mask on a side whose outer layer it does not reach: that side is written tented. Signex reads a via side with no tenting cell as covered (signex #4469), so each open side is written open (`false` in the via's `tented_top` or `tented_bottom` cell) and a tented side writes nothing; a via the source leaves open is never read back covered. A via with no tent bit, mode 0 or 1, a saved value equal to the board's and no rule that tents converts open on both sides, as before. **Open:** the rule-mode reading and mode byte 0 (`docs/FORMAT_NOTES.md`). |
+| Polygon pour (not on the multi-layer, row above) | A pour (`fill_type = "pour"`) with the polygon's outline and net; Signex refills it. Altium pours the lowest `POURINDEX` first, Signex fills the highest priority first, so priority = the board's last pour index − `POURINDEX`. Clearance and relief come from the board's rules (#123, see "Pour rules" below); with no rule the clearance defers to the board's. Island removal (#3): `remove_dead_islands` from `REMOVEDEAD` (on unless set off; off for a pour with no net), `min_island_area` from `AREATHRESHOLD` (internal units squared, ×6.4516e-12 for mm²; 2500 mil² when absent) when `REMOVEISLANDSBYAREA` is on, as it is unless set off, else 0. An `AREATHRESHOLD` that is no number takes the default, reported (`pcb.pour_island_area_unread`). Both measure an island inside its outer contour, holes not subtracted (signex #4322), so the limit is carried as set. Narrow-neck removal (#110): `neck_width` from `NECKWIDTHTHRESHOLD` (a length such as `5mil`; 5 mil when absent) when `REMOVENECKS` is on, as it is unless set off, else 0; Signex, like the source, cuts necks before it removes islands (signex #4371). A board with a pour whose neck width is above 0 is written as `snxpcb/1.25`; since neck removal is on by default, that is nearly every board with a pour. A neck width that is no length, or below 0, takes the default, reported (`pcb.pour_neck_width_unread`). **Known gap:** Signex keeps an island that only touches copper of its net at a point, where the source needs more than 1 nm² of overlap; a board with a pour that removes dead copper says so once (`pcb.pour_dead_copper_touch`). |
 | Fill on copper, free copper region | Solid copper (`fill_type = "solid"`) |
 | Fill on another layer, outside a footprint | A filled `poly` board drawing (`filled`, signex #4324, #113): a mask or paste opening, a silkscreen block; the board is written as `snxpcb/1.23`. On a layer Signex draws as lines only (the board outline, its margin) an outline, reported (`pcb.board_fill_outline`) |
 | Keepout fill or region (flagged keepout, or on the keep-out layer, also inside a footprint) | Keepout zones (`fill_type = "keepout"`): one per copper layer for the keep-out layer and for the multi-layer, which the source keeps clear on all copper (#73), else on the item's own copper layer; on any other layer not imported (`pcb.keepout_non_copper`). Per-object restrictions (tracks, vias, pads) become a keepout of all copper, reported only when the item's restriction mask (#3: a track's, arc's or fill's binary field, a region's `KEEPOUTRESTRICTIONS` property; all five when the record has none) is not all of them, and a footprint's keepout becomes a board keepout that does not move with the footprint; both are reported. |
@@ -670,7 +695,7 @@ They have no form a board places today:
 | Region with fewer than 3 points, a free board cutout (the import writes no board sketch yet), a footprint region on a plane or the multi-layer, any other region not imported | Reported, not imported, with the reason (`reason`). **Open** (the conversion's choice, #58): a plain region on the multi-layer, free or owned, stays dropped. |
 | Arc on another layer, outside a footprint | A board arc from start to end with the angle rising in the Y-down board frame, so start and end swap for the Y flip |
 | Mechanical layer | Courtyard, assembly (`*Fab`) or outline by its name, else `MechanicalN`. A board lists each `MechanicalN` in its layer table (signex #3133), after the copper rows, which keep their ids and order: every one an item is on (a board drawing, text, arc or dimension, or a footprint's drawing), and every one the source names in words of its own (not its default `Mechanical N`) though nothing is on it. The source's own name is the row's display name; the row has no layer type, as a native board's non-copper rows. So Signex counts the layer as the board's and names none as missing when a footprint is placed. The technical layers (silkscreen, mask, paste, courtyard, fab, outline) need no row: every board has them. Mechanical 17 to 32 (#80) are read from the side id or property token the format gives them (`docs/FORMAT_NOTES.md`, "Mechanical layers past 16") and named and typed from their header rows and the layer-kind table, as 1 to 16 are; the table's kind wins over a header kind text that differs (`layer.kind_conflict`). Items on a layer past 16 that the header does not define or enable keep their layer and are reported (`layer.mechanical_undefined`); a side id outside the format's families is reported and the layer byte used (`layer.id_unknown`). |
-| Mechanical layer pairs (`MECHPAIR<k>L1` / `L2`, #84) | Read from the board or library header for any mechanical number and kept on the reader's board and library. Signex has no layer pairs yet (signex #4331), so they are not carried: one report per board or library naming them (`layer.mechanical_pairs_not_carried`), and one per pair that could not be read (`layer.mechanical_pair_unread`). A footprint flipped to the bottom in Signex does not swap its mechanical layers. |
+| Mechanical layer pairs (`MECHPAIR<k>L1` / `L2`, #84) | Read from the board or library header for any mechanical number. A board's pairs become its Signex mechanical layer pairs (signex #4331, `[[extras.board.mechanical_pairs]]`, no new format token), in source order: a footprint changed to the other side in Signex then swaps its drawings on them. No drawing is moved on import, since the source has a bottom part's drawings on the right layer already. A pair whose two layers are the top and bottom of one sided layer by their role (assembly or courtyard, #80) needs no pair, since Signex swaps those by itself. A pair Signex cannot hold is reported with why and left out (`layer.mechanical_pair_not_held`): a layer past Mechanical 32, a role layer paired with a plain mechanical layer or with a role layer that is not its other side, or a pair Signex refuses. A footprint library holds no pairs in Signex, so a library's are reported once (`layer.mechanical_pairs_not_carried`). Each pair that could not be read is reported (`layer.mechanical_pair_unread`). |
 | Mechanical 33 and up | Role first: one the layer-kind table or its name makes a courtyard, assembly or outline layer is that technical layer, as Mechanical 1 to 32 are. Otherwise, Signex holds Mechanical 1 to 32 only: a board item keeps a layer of its own, `UnmappedMechanical<n>`, never another mechanical layer (`layer.mechanical_beyond`); a footprint graphic there is dropped ("Signex holds mechanical layers 1 to 32 only", `footprint.mechanical_beyond`). Each such layer is reported once. A side id decides the layer only on its placeholder byte (72 here; 31 and 54 for copper, row "Mid 31 and up, Plane 17 and up"); one that names another layer than an item's byte is reported and the byte kept (`layer.id_disagrees`). |
 | Drill drawing, drill guide | `DrillDrawing`, `Notes` |
 | Mid 31 and up, Plane 17 and up (#82) | Read from the side id on their placeholder byte (31, 54). When the board's V9/V8 stack rows list them, they are stack layers (row "Copper layers", #86). When the stack is the legacy chain, which is read by byte, or does not list them, a board item is on `UnmappedMid<m>` / `UnmappedPlane<m>`, never on another copper layer, each layer reported (`pcb.copper_layer_unheld`). Signex reads no such layer name, so that copper is in no fabrication output, DRC or connectivity until the layer is assigned in Signex. Plane 17 and up keep the plane rules of a plane outside the stack: a line or arc is a split line, dropped (`pcb.plane_split_line_dropped`); a fill or solid region is a void, a keepout on its `UnmappedPlane<m>` (`pcb.plane_void_keepout`), never positive copper. In a library such copper is refused as other inner copper is. |
@@ -683,8 +708,58 @@ They have no form a board places today:
   octagon" above), with what the board cannot hold reported.
 - Hatched pours become solid.
 
+**Matched-length rules** (#107). Each `MatchedLengths` rule becomes a
+skew-only length-matching group of the board
+(`BoardOptions::length_groups`, signex #4365), named after the rule (a
+name an earlier group has takes a number, `pcb.length_rule_renamed`,
+info). Its first scope must be `InDifferentialPairClass('<class>')` (the
+function name in any case, the class name in any ASCII case) and its
+second `All`: the members are the positive then negative net of each
+differential pair the class lists (`DifferentialPairs6/Data`, every pair
+for the built-in all-pairs class), in the class's order. A first scope
+`InNetClass('<class>')` (#163, same case rules) gives one group of the
+net class's member nets in the class's order (every board net for the
+built-in all-nets class); a member the board does not have is left out
+(`pcb.length_rule_class_net_missing`), and the pair flags do not split
+it, as a net class has no pairs. Its `TOLERANCE`
+becomes the group's skew: the longest and shortest routed member may be
+that far apart. A rule checks no target length, so the group has none
+(target and tolerance 0): only the skew is checked. A rule with
+`CHECKNETSINDIFFPAIR` `TRUE` and `CHECKDIFFPAIRVSDIFFPAIR` not `TRUE`
+matches the two nets of each pair against each other only, so it becomes
+one group per pair instead, named `<rule> <pair>`, each with the rule's
+skew. A net is in one group only: a later rule's net that an earlier
+group holds is left out (`pcb.length_rule_net_shared`). What the other
+flags ask for (`CHECKOTHERS`, `CHECKXSIGNALS`, and the two pair flags of a
+rule that gives one group) is not modelled: the groups check the skew
+over their nets, and each such flag that is `TRUE` is reported once per
+rule (`pcb.length_rule_flags`). A rule, or for groups per pair a pair, is not
+imported, with why (`pcb.length_rule_not_carried`), when it is not
+enabled or its `ENABLED` does not read; when its scopes are another form;
+when the board's classes or its differential pairs do not read (the
+pairs' fault named); when its class is not a pair class the board has,
+names a pair the board lacks, or has no net; when its net class is not
+one the board has, or has no net the board has; when its tolerance does not
+read or is negative; or when fewer than two distinct nets are left (a
+skew needs two): because earlier groups hold the rest, or because its
+class (or, per pair, its pair) has fewer than two distinct nets (a pair
+whose two names are one net, or a blank net name). A pair whose positive or negative net name is
+blank, or names a net the board does not have, gives that side to no group and is said per pair
+(`pcb.length_rule_pair_net_missing`). Members are named as the board
+writes its nets, overlines in Signex's form (`RST\` as the board's net
+for it), so the skew check finds them. Pair names, like class names,
+compare in any ASCII case. A rule
+with no `NAME` is named `MatchedLengths<k>`, `k` its place among the
+matched-length rules; a group is named only once it is built. Rule kinds
+are counted in any case, as they are matched; a rule with no kind counts
+as `(none)`.
+
 **Not imported:** 3D bodies, dimensions of the kinds Signex does not hold (row "Dimension" above), board cutouts outside a footprint,
-design rules and classes other than the pour rules below. Recheck clearances in Signex before you send a board out.
+design rules other than the solder mask, paste and matched-length ones
+and the pour rules below (each kind reported once with its count,
+`pcb.rule_kind_not_imported`; a clearance rule is still reported, as only
+pours keep it), and classes. Recheck clearances in Signex before you
+send a board out.
 
 ### Removed pad and via rings
 
@@ -697,15 +772,62 @@ The source can take the ring off a via or a through-hole pad on copper layers wh
 - **Not read:** the stack-table rows written after a via with removed rings, and the pad/via templates' `REMOVEUNUSED` key. Neither is needed for the map, and neither is confirmed.
 - Once per board, how many rings were carried (`pcb.removed_rings`, info).
 
+### Pad per-layer table
+
+A full-stack drilled pad (stack mode 2) stores its copper size and shape by layer twice: in the main block and the per-layer slots (Pad copper sizes by layer, above), and in a table of per-layer rows after the removed-ring map (#162). The slots stay the source of the pad's copper; the table is only checked against them.
+
+- **Where it is read.** The row count at 628 of the per-layer block, the row stride at 632, the rows from 636; each row's first 15 bytes give its layer id, shape, size and corner. Layout: `docs/FORMAT_NOTES.md`, "Full stack per-layer table".
+- **Which rows.** Each layer of the board's copper stack that is Top, Mid 1 to Mid 30 or Bottom is looked up by its layer id, never by the row's place: the rows are not stored in layer order. Rows for mid layers the board does not have may hold leftovers and are not compared. A plane or a mid layer past Mid 30 has no slot to compare with. The solder mask and paste rows and the row of unknown meaning (id 0x01800004) are not compared.
+- **What is compared.** The row's size (x and y) and shape against the main block's top, mid (Mid 1) or bottom value, or slot n − 2 for Mid n (a zero slot gives that layer the mid size, #161, and the row is compared with that). Shapes compare by the face rule ("Pad shapes and corners"): the pad's code 4 with no corner is round. A row is a rounded rectangle only by its code (9), and its corner is compared only where the pad's face is a rounded rectangle too: on round pads the rows hold a corner the per-layer corners do not. A pad whose per-layer block does not read whole is not compared. A layer whose row differs is reported once per pad and layer, naming the pad, the layer and both values (`pcb.pad_layer_table_unmatched`, why `row_differs`, detail `differs`: `size`, `shape` or `corner`); the pad keeps its slot's size.
+- **A table that does not read** (the block ends inside the row count or stride, a stride shorter than 15 bytes, or rows running past the block's end) is reported once per pad and not compared (`pcb.pad_layer_table_unmatched`, why `table_short`, `stride_short` or `rows_past_end`). A pad with no table, a table with no rows, or no row for a layer says nothing; a pad whose slots do not read is reported by the per-layer block reports, not here.
+- Only full-stack pads are checked: simple and top-middle-bottom pads do not use the slots. **Open:** which store the source draws when the two disagree; no sample pad has a differing row.
+
+### Pads on a solder mask or paste layer
+
+A pad of a placed footprint with no hole whose layer is a solder mask or paste layer opens that layer only: it has no copper, and no opening on any other layer. A Signex pad always has copper, so such a pad is carried as a filled drawing of its footprint on its layer, with the pad's outline at its own size (a rectangle or an octagon exactly; a round or rounded shape as the polygon that holds its curve, the one pad contacts are judged on). The footprint keeps no pad for it. A paste or solder mask region linked to the pad on its layer draws the opening instead, so the pad's own outline is not drawn too. A custom mask shape of the pad on its layer is not carried: its own outline is drawn, reported (`pcb.pad_opening_shape_unheld`, approximated). A pad whose outline has no area (a zero size) draws nothing, reported (`pcb.pad_opening_no_area`, dropped). Its per-layer block is checked as any board pad's (`pcb.pad_shape_arc` and the unread-block report). Once per board a line names these pads (`pcb.pad_opening_drawn`, info). A free pad of this kind is converted as before, as a pad.
+
 ### Board text fonts
 
-A Signex board text is drawn with Signex's stroke font. It has no font family, TrueType face, knockout or barcode (#126). Each source text's font kind is read (`docs/FORMAT_NOTES.md`, "Board text fonts"), and once per board a line says what is drawn differently (`pcb.text_font_stroke`):
-- the texts in a TrueType font, and their fonts, each named once;
+A free board text (one that belongs to no footprint) the source draws in a TrueType font keeps its face on the Signex board string (#145, `BoardText::face`; bytes: `docs/FORMAT_NOTES.md`, "Board text fonts"):
+- **Family, bold, italic:** the TrueType font name, bold and italic as stored. A text of a font kind the format does not define is read as TrueType, as the reader names its font.
+- **Inverted:** an inverted TrueType string is knocked out of a solid box, with the source's margin (internal units to mm). A margin over 100 mm, the most Signex draws, or one the record ends before, is left unset, so Signex uses its own share of the text height. Where the source's box is its saved text box (the "use inverted rectangle" byte, set on every inverted sample), Signex still draws the glyphs plus the margin. Follow-up: work the margin out of the saved box (width at 124, height at 128) less the text's extent; the extent needs the font's glyphs, which the importer does not read.
+- **Inverted stroke text:** stays plain, as the source draws it; Signex would knock out a stroke string with the flag set, so the flag is not carried.
+- **Font files:** never copied. Signex reads a board string's font only from the project's own fonts folder, and draws it in the stroke font with a Messages line while the family is not there.
+- **Format:** a board with such a string is written as `snxpcb/1.27`, which a Signex build before board string faces opens read-only. A board with none keeps its token and bytes.
+
+Once per board with such strings a line names the families to add to the project's fonts (`pcb.text_font_families`), and one counts the knockouts drawn differently (`pcb.text_knockout_box`).
+
+A footprint's designator, comment or other text has no face in Signex, and no text has a barcode. Those are drawn with Signex's stroke font (#126), and once per board a line says what is drawn differently (`pcb.text_font_stroke`):
+- the footprint texts in a TrueType font, and their fonts, each named once;
 - how many of those are inverted, i.e. knocked out of a solid box;
 - how many barcodes there are;
 - how many texts have a font kind the format does not define. These are counted as TrueType, as the reader names their font.
 
-Only imported texts with something to draw are counted. A text dropped from the multi-layer, or an empty one, is left out. An inverted stroke text is not counted either: the source draws it plainly too. A board of stroke texts only gets no line.
+Only imported texts with something to draw are counted. A text dropped from the multi-layer, or an empty one, is left out, and so is a hidden designator or comment (#160): neither tool draws it. An inverted stroke text is not counted either: the source draws it plainly too. A board of stroke texts only gets no line. A barcode counts whether or not it belongs to a footprint.
+
+### Designator and comment texts
+
+Each component's designator and comment text record becomes its footprint's `Reference` or `Value` property (#160; fields: `docs/FORMAT_NOTES.md`, "Board text anchor"). The text is the footprint's designator or comment, as before.
+- **Shown:** the component's `NAMEON` (designator) or `COMMENTON` (comment) switch, read case-insensitively; `FALSE`, `0`, `NO` and `OFF` hide it. A component with no switch shows its designator and hides its comment, as the reference material says; no sample omits the switch, so each such text is counted in the board's line (`switch_absent`). A hidden text is carried hidden, so turning it on shows the saved text.
+- **Layer, height, turn:** the record's layer; its height as the property's height (Signex's cap height); its turn made relative to the footprint, as for a footprint's other texts.
+- **Place:** Signex centres the text's cap height on the property's position. With no snap point the source's position is the start of the baseline, so the position is moved up by half the height and the line starts there (left). With the justification marked valid and a snap point set, the snap point is the point the justification names on the text's box: the line is justified by its column (left, centre, right). The box reaches past the ink by half the stroke width, and the inverted margin unless the text is inverted, so for the top or bottom row the position is moved across the line by half the height plus that, and for the left or right column along the line by that, to the start or end of the line. A framed text with no snap point is placed by the point its justification names on the frame.
+- **Approximated** (`pcb.footprint_text_approximated`, detail counts): a shown text mirrored other than its footprint's side, drawn mirrored by the side as Signex does (`mirror_differs`); a shown stroke text whose stroke width is not Signex's 0.15 of the height (`stroke_differs`); a framed text, drawn as one line (`framed`); a text of several lines, drawn as one line (`multi_line`); a justification byte past 9, placed by the baseline start (`unknown_justification`). A TrueType or inverted designator is drawn with Signex's stroke font and counted in `pcb.text_font_stroke`.
+- **Not carried** (`pcb.footprint_text_dropped`): a second designator or comment text of one component (`extra`); a text at a place or turn the footprint cannot hold (`unplaced`).
+- **Not done:** the auto-position keys (`NAMEAUTOPOSITION`, `COMMENTAUTOPOSITION`) are not read: they do not move the saved text. Designator and comment texts in a footprint library are not read (not described for libraries). Where the snap point is set, the text's box is not measured: the named point is taken as the box's, so a descender or a TrueType glyph's offset is not followed.
+
+Once per board with such texts a line counts the designators and comments carried and how many are hidden (`pcb.footprint_text`, info).
+
+### Openings over copper regions and fills
+
+A copper region or fill opens the solder mask or paste over itself only where the board's mask record for it says so (`ExtendedPrimitiveInformation`, #132; `docs/FORMAT_NOTES.md`, "Primitive mask and paste openings"). With no record it opens nothing. Each opening is a filled drawing on the mask or paste layer of its side: a drawing of its footprint when it has one, so it moves with the part, else a filled board drawing. Once per board a line counts them (`pcb.copper_openings`, info).
+
+- **Side:** only regions and fills on the top and bottom copper layers open, the top films from the top, the bottom films from the bottom; inner layers never.
+- **Expansion:** `Manual` takes the record's own length. `Rule` takes the board-wide rule's value: the solder mask rule (4 mil when the board has none), on the bottom its separate bottom value when it keeps one (`USESEPARATEEXPANSIONS`, `EXPANSIONBOTTOM`); the paste rule (0 when it has none; no paste when it uses no paste).
+- **Shape:** the opening is drawn from the region's vertex list in `Regions6`, not the arc outline of `ShapeBasedRegions6`, so a region whose record holds arcs or holes that list does not is not opened (below). Expansion 0 opens the exact outline. A region grows (or shrinks) with round corners, chorded by the board geometry's own resolution rather than the source's, a difference within a chord's sag; a shrink can leave several pieces, all opened, or none. A fill's rectangle grows with sharp corners, turned as the fill; a fill with no area, or one shrunk to nothing, opens nothing and is not counted.
+- **Not opened:** a region that is a pad's custom shape (its pad opens it); paste over a polygon or board cutout (the solder side follows the record). Keepouts and pour pieces are not opened and are counted as not carried: the source format says nothing of keepouts opening, and Signex fills pours again, so a piece's outline is not the copper the board will hold. This is the conversion's choice.
+- **Approximated** (`pcb.copper_opening_approximated`, detail counts): the board-wide rule's value used where narrower rules may cover the copper (`scoped_rule`) or the rules do not read (`unread_rule`); a percent paste rule, opened with no expansion (`paste_percent`); a manual length that does not read, opened with no expansion (`manual_unread`); a grown outline that leaves holes, opened solid over them (`holes_filled`).
+- **Not carried** (`pcb.copper_opening_not_carried`, detail counts): records on tracks and arcs; records naming no region or fill of the board, or another kind; regions whose pad link does not read (`pad_link_unread`) or whose outline is not whole (`outline_not_whole`), whose copper is not carried either; keepouts and pour pieces; outlines the geometry cannot grow; records repeating a region or fill already opened, which opens once (`repeated`); a record stream that does not read to its end, or holds more than 100 000 records, which are not read (`cut_short`).
+- A fill whose bytes 37..42 are not zero is counted once per board (`pcb.fill_expansion_bytes_unused`): they look like expansions, their meaning is not settled, and they are not used.
 
 ### Pour rules
 
@@ -713,8 +835,61 @@ Read for each polygon pour from the board's enabled rules, highest priority (1) 
 
 - **Clearance** (`Clearance`, not `NETSCOPE=SameNet`): the first rule with the pour on one side and `All` on the other sets `Zone.clearance`. Its value against a pour is the `OBJECTCLEARANCES` entry for each copper kind paired with `ClearanceObj_Poly` (Arc, Track, SMDPad, THPad, Via, Fill, Region, Poly; 1/10000 mil), else its `GAP`. Where these differ the pour keeps the widest, reported (`pcb.pour_clearance_by_object`). A rule above it that covers the pour against some objects only (another net, a class, a layer) is not carried, reported (`pcb.pour_clearance_scoped`). With no deciding rule, or a value that does not read or is 0, the pour defers to the board's clearance (`pcb.pour_rule_unread` for the value).
 - **Connect** (`PolygonConnect`): the first rule with `All` on both sides. `CONNECTSTYLE=Direct` turns thermal relief off; `Relief` turns it on with `AIRGAPWIDTH` as the air gap and `RELIEFCONDUCTORWIDTH` as the spoke width. Signex draws 4 spokes along the pad's axes: other `RELIEFENTRIES` or `POLYGONRELIEFANGLE` are reported (`pcb.pour_relief_spokes`). Another style, or a value that does not read, keeps Signex's relief for that field (`pcb.pour_rule_unread`). A rule above it for some objects only is not carried (`pcb.pour_connect_scoped`), except `IsVia` with `Direct`: Signex joins vias directly already.
-- **Board outline** (`BoardOutlineClearance`): the first rule with `All` on both sides becomes the project's DRC rule `rule board_outline_clearance on edge require clearance >= <GAP>` (`rules.drc.dsl`), which Signex's pour fill also keeps from the outline. The Signex rule covers all copper, so a different value for pours alone (`ClearanceObj_Poly-ClearanceObj_OutlineEdge`) is not carried, reported (`pcb.edge_clearance_pours`); a `GAP` of 0 writes no rule. A rule for some objects only is reported (`pcb.edge_clearance_scoped`). A board imported alone has no project: its rule is reported, not written (`pcb.edge_clearance_no_project`).
-- **Not read:** `PlaneConnect` and `PlaneClearance` (split planes keep their own handling), and the source's neck width.
+- **Board outline** (`BoardOutlineClearance`): the first rule with `All` on both sides becomes the project's DRC rule `rule board_outline_clearance on edge require clearance >= <GAP> then error` (`rules.drc.dsl`); a `GAP` of 0 writes no rule. Each pour takes its own edge clearance (`Zone.edge_clearance`, signex #4389; #128) from the first rule by priority with the pour on one side (`All`, `InPolygon`, or `InNet('<net>')` of its net) and `All` on the other: the rule's value for pours (`ClearanceObj_Poly-ClearanceObj_OutlineEdge`), else its `GAP`, above or below the value for all copper, so Signex's fill and board check use it for that pour. With both 0, or no such rule, the pour sets none and follows the board. In a project, a pour whose value equals the project's edge rule also sets none and follows the rule; a board imported alone has no rule to follow, so its pours keep their value. A value for pours that is present but not a length is reported (`pcb.pour_rule_unread`, field `ClearanceObj_Poly-ClearanceObj_OutlineEdge`) and the pour keeps the `GAP`; a readable value for pours is kept when the `GAP` does not read. A rule for some objects other than pours alone is reported (`pcb.edge_clearance_scoped`): its tracks, pads and other copper lose it; one for a net (`InNet`) is kept on that net's pours. A rule that may cover a pour in a scope not read for pours (`InNetClass`, or the pour paired with something other than `All`) is skipped for the pours, which take the next rule, and reported (`pcb.pour_edge_scoped`). A board imported alone has no project: the rule for tracks, pads and other copper is reported, not written (`pcb.edge_clearance_no_project`).
+- **Plane rules:** `PlaneConnect` and `PlaneClearance` set the plane pours (Plane rules, below), not polygon pours. A pour's neck width is its own setting, not a rule (Island removal, above).
+
+### Clearance rules
+
+The board's enabled `Clearance` rules for its copper other than pours (#155), highest priority (1) first; the first rule that covers a pair of objects is the one the source applies, so each rule is read in that order. A rule whose `ENABLED` or `PRIORITY` does not read may rank anywhere and is not carried (`pcb.clearance_rule_uncertain`). A disabled rule for a net, a class or two classes is written as `disabled rule ...`, kept and not applied, as in the source; a disabled board-wide rule is said (`pcb.clearance_rule_disabled`), as the board setup has no place for it. Fields: `docs/FORMAT_NOTES.md`, "Design rules".
+
+- **Board-wide:** the first rule with `All` on both sides sets the board's clearance (`PcbSetup.clearance`), for a board imported alone too. A value equal to Signex's default writes the same board and is said (`pcb.clearance_default`). Every rule below it never applies in the source, and is left out and said (`pcb.clearance_rule_shadowed`).
+- **Scoped:** each rule above the board-wide one becomes a line of the project's DRC rule text (`rules.drc.dsl`): `InNet('<net>')` with `All` as `when net == "<net>"`, `InNetClass('<class>')` with `All` as `when class == "<class>"`, two classes as `when class == "<a>" and other_class == "<b>"`, each `require clearance >= <value> then error`. Net names are the board's (overlines as Signex writes them); a name or class the board does not have, a name pattern, a name holding a double quote, a net paired with a net or a class, and any other scope are not carried (`pcb.clearance_rule_scoped`). Two classes are read in one order, so a rule for A with B and one for B with A cover the same objects. A rule for the same objects as one above it never applies and is said as shadowed; a value equal to the board's writes no line (`pcb.clearance_rule_redundant`) unless another kept rule covers some of its copper, where Signex could apply that one instead. A value over 100 mm, more than the rule text holds, is not carried (`pcb.clearance_rule_too_large`).
+- **Net classes:** the board's net classes (named, not the built-in ones) become the project's (`net_classes`), members by the board's net names, so `class ==` finds them. A class whose name repeats an earlier one, case aside, is left out (`pcb.net_class_repeated`).
+- **Object pairs:** a rule's value for each pair of tracks (arcs with them), pads (both kinds) and vias, when it differs from the rule's own value, becomes a line `between <a> and <b>` with the rule's scope; where the kinds one rule-text object stands for differ, the widest is kept. Signex checks fills, regions and texts on copper with the rule's own value and holes not against copper, so a value for fills, regions, texts or holes that the rule's own value does not give is not carried, nor a value of texts or holes against pours; both are said (`pcb.clearance_by_object`). Pours keep their own clearance against the other kinds (Pour rules, above). The table's object kinds are read in their exact case: an unknown one makes the table unread. `IGNOREPADTOPADCLEARANCEINFOOTPRINT=TRUE` is said (`pcb.clearance_ignore_pad_to_pad`): what it changes is not settled.
+- **Where Signex differs:** between two nets the source applies the first rule by priority that covers them. Signex takes, on each side, the most specific written rule for that side's net (its own net, then a pair of classes, which covers a net of either class facing the other, then a class), else the board's, and keeps the larger side; a net in more than one class has, in Signex, the class the project lists first. Every pair of the board's nets (and copper of no net) is read both ways. Where Signex asks more than the source applies it is said as stricter (`pcb.clearance_rule_stricter`), where less as looser (`pcb.clearance_rule_looser`), once for each pair of the rule the source applies and the rule Signex applies, with one pair of nets for an example. Examples: a net or class rule asking less than the board's keeps the board's against other copper; a net rule below a class rule holding the net takes the net's own; a pair of classes ranks above a rule for one of them. A rule's object-pair value asking less than the board's same pair is said as stricter too. The nets of a class rule that are also in a class listed before it are said by name (`pcb.clearance_class_overlap`). A rule for copper of one net only (`NETSCOPE=SameNet`, `SameNetOnly`) is not carried (`pcb.clearance_same_net`); `AnyNet` keeps the check between nets (`pcb.clearance_any_net`), and `LAYERKIND=AdjacentLayer` keeps the check on each layer (`pcb.clearance_adjacent_layer`). A rule whose value does not read is not carried (`pcb.clearance_rule_unread`); one whose pair values do not read keeps its own value for every pair (`pcb.clearance_pairs_unread`).
+- **A board imported alone** has no project for the scoped lines and the net classes: once per board, their counts are said (`pcb.clearance_no_project`).
+- **Known limits of that reading:** it compares each rule's own value only. An object-pair line of a net or class rule ranks, in Signex, with a class pair, and the strictest of equals wins, so it can only make Signex stricter than said. Past 512 ways of reading the nets the comparison is not run, and that is said (`pcb.clearance_reading_skipped`).
+- **Known limit, several boards:** a project's rule text and net classes come from its first board, as its board outline rule does; each other board sets its own board-wide clearance only, and its scoped rules and classes are not carried, with no line for it yet.
+
+### Width, via and hole rules
+
+The board's enabled `Width`, `RoutingVias` and `HoleSize` rules (#155), each kind read by priority, the first rule that covers an object being the one the source applies. A rule's scope is its first: `All`, `InNet('<net>')` or `InNetClass('<class>')`, as for clearance rules; any other scope is not carried (`pcb.rule_scoped`). A rule whose `ENABLED` or `PRIORITY` does not read is not carried (`pcb.rule_uncertain`); a rule below a rule for the same objects, or below the board-wide one, never applies (`pcb.rule_shadowed`). Fields: `docs/FORMAT_NOTES.md`, "Design rules".
+
+- **Board-wide:** the first rule with scope `All` sets the board setup: a width rule its smallest and preferred track width (`PcbSetup.track_min_width`, `trace_width`), a via rule its smallest and preferred via diameter and drill (`via_min_diameter`, `via_diameter`, `via_min_drill`, `via_drill`). Signex checks only limits a written rule sets, not the setup's smallest sizes, so the board-wide rule is also a line of the project's DRC rule text: `rule track_<name> on track require width >= <min> and width <= <max> then error`, `rule via_<name> on via require diameter >= <min> and drill >= <min> then error`, `rule hole_<name> on hole require diameter >= <min> and diameter <= <max> then error`. A setup value equal to Signex's default writes the same board and is said (`pcb.rule_default`).
+- **Scoped:** each rule above the board-wide one for a net or a class becomes a line with `when net == "<net>"` or `when class == "<class>"`. A width rule's value on one copper layer of the board, where it differs from the rule's own, becomes a line of its own with `and layer == <layer>` (a layer the board does not have is left out). A class rule's preferred width and via size become the net class's (`trace_width`, `via_diameter`, `via_drill`); a net rule's are not carried (`pcb.rule_preferred_unheld`), nor a width rule's preferred width on one layer.
+- **Not carried:** a via rule's largest diameter or drill (`pcb.via_rule_max`), a hole size rule in percent of the land (`pcb.hole_rule_percent`), a rule's minimum above its maximum, which the rule text refuses (`pcb.rule_min_above_max`), and a value that does not read (`pcb.rule_value_unread`). A limit written as 0 writes no limit: a hole size bound of 0 is not checked in the source, and a width or via limit of 0 is read the same way (`docs/FORMAT_NOTES.md`, open). A hole size rule whose `ABSOLUTEVALUES` does not read is not carried (`pcb.rule_value_unread`). Widths from an impedance profile are not carried; the rule's written widths are (`pcb.rule_impedance`). A disabled rule for a net or a class is written as `disabled rule ...`, with its lines for one layer; a disabled board-wide rule is said (`pcb.rule_disabled`).
+- **Where Signex differs:** Signex takes each limit apart from the most specific written rule that sets it (the net's own, then its class, the one the project lists first, then the board-wide one; a line for one layer above the rule's own line), the strictest among equals. Each way the board's nets (and copper of no net) read is compared on each layer a rule names and elsewhere: where Signex asks more than the rule the source applies it is said as stricter (`pcb.rule_stricter`), where less as looser (`pcb.rule_looser`), once for each limit, rule the source applies and rule Signex applies. Examples: a net rule below a class rule holding the net takes the net's own; a net rule with a smallest width or hole of 0 takes the board-wide one's. A limit written as 0 is compared as no limit; one the source rule does not hold otherwise is not compared, as its value is not known (a via rule's missing size has no known default). Nets the source checks with a hole size rule in percent, or one whose `ABSOLUTEVALUES` does not read, take, in Signex, each limit from the next absolute rule, or none (`pcb.hole_rule_percent_replaced`).
+- **Known limit, slots:** the source checks a slot's length against the absolute hole size limits too; Signex checks the hole's diameter only, so a slot longer than the largest hole is not found.
+- **A board imported alone** keeps the board setup values but has no project for the rule lines: once per board, the count of lines (with the spacing and height rules', below) and that Signex does not check the setup's smallest sizes yet are said (`pcb.rule_no_project`).
+
+### Spacing and height rules
+
+The board's enabled `HoleToHoleClearance`, `MinimumSolderMaskSliver`, `SilkToSilkClearance`, `ComponentClearance` and `Height` (also `MaxMinHeight`) rules (#155), each kind read by priority, first match. The board setup has no field for them, so each carried rule is a line of the project's DRC rule text; a board imported alone counts them in `pcb.rule_no_project`. A rule whose `ENABLED` or `PRIORITY` does not read is not carried (`pcb.rule_uncertain`); one below a rule for the same objects, or below the board-wide one, never applies (`pcb.rule_shadowed`). Fields: `docs/FORMAT_NOTES.md`, "Design rules".
+
+- **Hole to hole:** `GAP` (10 mil when absent) becomes `rule hole_<name> on hole require spacing >= <gap> then error`. `ALLOWSTACKEDMICROVIAS` is said (`pcb.hole_spacing_stacked`): Signex has no such exemption. **Known limit:** the source does not check holes whose layer spans do not overlap (blind and buried vias on different layers); Signex skips only holes of the same object, so it is stricter there.
+- **Solder mask sliver:** `MINSOLDERMASKWIDTH` becomes `on mask require sliver >= <width>`.
+- **Silk to silk:** `SILKTOSILKCLEARANCE` becomes `on silk require spacing >= <gap>`. A gap of 0 is still written: Signex's silk to silk limit at 0 still finds overlapping silk, and with no line it checks no silk.
+- **Silk to solder mask** (#157): `MINSILKSCREENTOMASKGAP` becomes `on silk require pad_clearance >= <gap>`, said once per rule (`pcb.silk_mask_as_pad`): Signex measures silk to pad copper, the source to the mask opening, and `CLEARANCETOEXPOSEDCOPPER` is not carried. A gap of 0 is still written, as for silk to silk.
+- **Component clearance:** its horizontal `GAP` becomes `on courtyard require spacing >= <gap>`: Signex checks it between courtyards, and its vertical gap and check mode are not carried, said once per rule (`pcb.component_clearance_courtyard`).
+- **Height:** `MAXHEIGHT` becomes `on component require height <= <height>`; a rule for one side (`OnTop` / `OnTopLayer`, `OnBottom` / `OnBottomLayer`) adds `when layer == TopCopper` or `BottomCopper`. Its smallest and preferred heights are not carried (`pcb.height_rule_min`). Signex measures each part's 3D body from its library, and a part with no 3D model is not measured; that is said once per rule (`pcb.height_rule_bodies`). A side rule that writes no line (a value of 0 or one that does not read) still holds its side in the source; Signex applies the board-wide line there, which is said (`pcb.rule_side_replaced`).
+- **Scopes:** Signex keeps these rules for the whole board only (a height rule also for one side), so a rule in any other scope is not carried (`pcb.rule_scoped`); the pair kinds need `All` on both sides. A value that does not read, or a missing one with no known default, is not carried (`pcb.rule_value_unread`); a value of 0 or less checks nothing and writes no line, except silk to silk (`pcb.rule_not_checked`). A disabled rule in a carried scope is written as `disabled rule ...`.
+
+### Short circuit and unrouted net rules
+
+The board's enabled `ShortCircuit` and `UnRoutedNet` (also `BrokenNet`) rules (#157), each kind read by priority. Signex checks both by default, so the first rule for the whole board decides only whether the check is on: a rule that checks writes nothing (`pcb.check_rule_default`, info); only a short circuit rule for the whole board with `ALLOWED` true turns the short check off in the project's DRC severities (`builtin::short` set to `off`, `pcb.check_rule_off`, info). A kind with only disabled rules is as no rule: Signex's check stays on, which may find more than the source did, never less (`pcb.check_rule_default`, info, detail `disabled`). A rule for some objects only is reported (`pcb.check_rule_scoped`): Signex checks them as the rest of the board, so shorts such a rule allows are reported in Signex. A board imported alone has no project for the severities (`pcb.check_rule_no_project`).
+
+### Differential pair rules
+
+The board's enabled `DiffPairsRouting` rules (#157), by priority, first match per pair class. A rule for `InDifferentialPairClass('<class>')` (second scope `All`) becomes the project's differential pair class of that name, which the schematic's pair directives name (`sch.diff_pair_*`): its gap from `MOSTFREQGAP` (with none, the one `<LAYER>_PREFGAP` on the board's copper layers), its trace width from the one `<LAYER>_PREFWIDTH` on the board's copper layers (`pcb.pair_rule_layers_differ` when those differ). Signex routes with a class's width and gap but does not check them; `MINLIMIT`, `MAXLIMIT`, `MAXUNCOUPLEDLENGTH` and the impedance profile are not carried, said once per rule (`pcb.pair_rule_class`). A rule for anything else is not carried (`pcb.rule_scoped`); a gap or width that does not read is reported (`pcb.rule_value_unread`, saying whether a value does not read or the layers differ). The first rule for a class decides it even when it gives the class no value: a lower rule for the class never applies (`pcb.rule_shadowed`). A disabled rule is reported (`pcb.rule_disabled`). A board imported alone has no project for the classes (`pcb.check_rule_no_project`).
+
+### Plane rules
+
+The board's enabled `PlaneConnect` (also `PowerPlaneConnectStyle`) and `PlaneClearance` (also `PowerPlaneClearance`) rules (#157) set the pours internal planes become (Internal plane, above). Per plane, the first rule by priority whose first scope is `All`, the plane's net (`InNet`) or a net class holding it (`InNetClass`), and whose second, when written, is `All`, decides; a rule above it for some objects on the plane only is reported (`pcb.plane_rule_scoped`), as the plane pour has one setting.
+
+- **Connect:** `PLANECONNECTSTYLE` (relief when absent) Direct turns the pour's relief off; Relief turns it on with `RELIEFAIRGAP` (10 mil) as the gap and `RELIEFCONDUCTORWIDTH` (10 mil) as the spoke width. Relief entries other than Signex's 4, and `RELIEFEXPANSION`, are not carried (`pcb.plane_relief_unheld`); `PAD.` / `VIA.` fields that differ from the rule's own are reported, the pour keeping the rule's own (`pcb.plane_connect_split`); no connect is reported, Signex joining with its relief (`pcb.plane_no_connect`); a style that does not read is reported (`pcb.rule_value_unread`).
+- **Clearance:** `CLEARANCE` (20 mil when absent) becomes the plane pour's own clearance. With no rule the pour follows the board's pour clearance, as before. The source measures it around another net's hole; Signex keeps a pour's clearance from that net's copper, so the plane clears more where the pad or via ring is wider than the hole (`pcb.plane_clearance_from_land`, approximated, once per rule).
+- A disabled plane rule is reported (`pcb.rule_disabled`).
+- On a board with no internal plane the rules apply to nothing (`pcb.plane_rule_no_plane`, info).
 
 ## Output
 
@@ -742,6 +917,7 @@ Signex repository is the format; `docs/APP_INTEGRATION.md` the command).
   symbols/<name>.snxsym     one envelope per SchLib, every symbol in it
   footprints/<uuid>.snxfpt  one footprint per file (Signex reaches only
                             the first in a file)
+  assets/images/<sha256>.<ext>  a symbol picture, one per content (#141)
   import-report.json, import-report.md
 ```
 
@@ -848,7 +1024,11 @@ Signex repository is the format; `docs/APP_INTEGRATION.md` the command).
   (`library.kept_referenced`) and stays in the ledger. A part number a user
   row already holds stops the run. The library name is kept unless `--name`
   is given. A stale name that is the same file as a written one (another
-  case, or the same inode) is never deleted.
+  case, or the same inode) is never deleted. A symbol picture is ledgered
+  too (#141); a stale one that a symbol file still names (one written this
+  run, or one on disk that stays) is kept and stays in the ledger, and a
+  picture path holding a file not in the ledger with other bytes stops the
+  run before anything is written.
 - **Limits.** One run inflates at most 2 GiB of embedded data, and a stream
   may not inflate to more than 200 times its size (1 MiB always allowed).
 - **Not carried yet:** `.DbLib` sources, folder inputs, simulation models.
@@ -892,6 +1072,273 @@ requires parameters the part lacks, one `info` item lists them
   ("Fonts" under "Schematic"). A port, an off-sheet connector and a power
   port's net name were written at Signex's text size (1.27 mm) and their
   font's size was reported as lost; they now take their font's size.
+- **An open via side is written open (signex #4469).** Signex now reads a
+  via side with no tenting cell as covered, where it read open before.
+  The converter writes `false` for each side the source leaves open and
+  nothing for a tented side, so the open and covered sides read back as
+  the source has them. A board converted before this change wrote
+  nothing for an open side and `true` for a tented one, so Signex now
+  reads all its vias covered: convert it again to keep its open sides.
+- **Board vias keep their solder mask tenting (#169).** Only a via's lock
+  and keepout bits were read, so every converted via got the default
+  mask settings, the same on both sides. Now each side takes the
+  via's own tent bit and expansion (a via on its own settings, its
+  separate bottom value and hole-edge flag too), or the tenting and
+  expansion of the solder mask rule that covers it (Via solder mask
+  tenting, above). A via that the source leaves open on one side now
+  comes out open on that side and covered on the other. A via whose
+  rule, or part of it, is not known, whose mode byte no file shows, or
+  whose hole-edge flag is dropped is reported via by via
+  (`pcb.via_mask_rule_unknown`, once with a count where the rules do
+  not read whole; `pcb.via_mask_mode_unknown`;
+  `pcb.via_mask_from_hole_dropped`; all new). `pcb.mask_rule_tenting`
+  now says vias take the rule's tenting.
+- **A full-stack pad's per-layer table is checked against its sizes
+  (#162).** The table of per-layer rows after a full-stack pad's
+  removed-ring map was not read. Its copper rows on the board's own
+  layers are now compared with the sizes the pad takes from its main
+  block and slots, and a row that differs, or a table that does not read,
+  is reported (`pcb.pad_layer_table_unmatched`, new). The pad's copper is
+  unchanged: the slots stay the source.
+- **Full-stack pads keep their inner sizes (#161).** A drilled pad in the
+  full stack mode kept its mid size on every inner layer, and its
+  per-layer inner sizes were reported as not placed
+  (`inner_sizes_differ`). Now each inner layer gets its own size by its
+  mid number (Pad copper sizes by layer, above), and only a layer with no
+  known size is reported. A simple or top-middle-bottom pad whose
+  per-layer slots differ from its mid size is no longer reported: those
+  modes do not use the slots. A simple pad now has its top size on every
+  layer: a stored bottom or mid size that differs was carried and is now
+  reported instead. A top-middle-bottom pad with a 0 x 0 mid size has no
+  inner copper (every inner ring removed); it used to take its top size
+  there, said as a size that cannot be stored.
+- **Matched-length rules on a net class are carried (#163).** A
+  matched-length rule whose first scope is a net class was not imported
+  ("not a differential pair class"); it now becomes one skew-only length
+  group of the class's nets. The refusal for any other scope now reads
+  "not a differential pair class or a net class".
+- **Designators and comments are drawn on the board (#160).** A
+  component's designator and comment text records were skipped, so
+  Signex drew no designator or comment on an imported board. Now each
+  becomes the footprint's Reference or Value property with the source's
+  place, turn, height, layer and shown state (Designator and comment
+  texts, above). A shown designator now appears on the legend; a hidden
+  one, like every comment on the corpus boards, is carried hidden. The
+  `pcb.text_font_stroke` line no longer counts a hidden designator or
+  comment, which neither tool draws.
+- **Board clearance rules are carried (#155).** A board's clearance rules
+  were read for its pours only, and every other copper kept Signex's
+  default clearance; the rules were said as a kind not imported. Now the
+  board-wide rule sets the board's clearance, and in a project the net
+  and class rules, their object-pair values and the board's net classes
+  are written to the project (Clearance rules, above), which says where
+  Signex reads them differently. A board imported alone keeps only the
+  board-wide value. The project's board outline clearance rule also now
+  ends `then error`: without a severity the rule text did not parse, so
+  a project with that rule had no rules that Signex could check. The
+  detail `rule` of `pcb.edge_clearance_no_project` (a board imported
+  alone) ends `then error` too.
+- **Board width, via and hole size rules are carried (#155).** They were
+  said as kinds not imported, and the board setup kept Signex's track and
+  via sizes. Now the board-wide width and via rules set the board setup,
+  and in a project every kept rule, the board-wide ones too, becomes a
+  line of the project's rule text, since Signex checks only the limits a
+  written rule sets; a class rule's preferred sizes go to its net class
+  (Width, via and hole rules, above). A board imported alone keeps the
+  setup values and says once that its rule lines have no project and that
+  Signex does not check the setup's smallest sizes yet.
+- **Board spacing and height rules are carried (#155).** Hole to hole,
+  solder mask sliver, silk to silk, component clearance and height rules
+  were said as kinds not imported. Now each board-wide one (and a height
+  rule for one side) becomes a line of the project's rule text; component
+  clearance is checked between courtyards (Spacing and height rules,
+  above).
+- **Check, pair, plane and silk to mask rules are carried (#157).**
+  Short circuit, unrouted net, differential pair routing, plane connect,
+  plane clearance and silk to solder mask rules were said as kinds not
+  imported. Now a short circuit rule allowing shorts turns the short
+  check off in the project (a kind with only disabled rules keeps
+  Signex's check on), a pair class rule becomes the project's pair class
+  with its width and gap, plane pours take their relief and clearance
+  from the plane rules, and silk to mask becomes Signex's silk to pad
+  clearance (sections above). Disabled pair and plane rules are said.
+- **Pad mask lines after the netlist fix (#153).** Signex's IPC-356
+  netlist reads the same openings as the mask Gerber (signex #4313), so
+  `pcb.pad_netlist_mask_open` is no longer written. A custom mask shape
+  face with no linked region (`pcb.pad_mask_shape_no_region`) is info:
+  each such face is checked on the final pad by the rule the fabrication
+  images read, and one Signex would still open is said under the new code
+  `pcb.pad_mask_shape_opened`. A drilled pad's face the board opens
+  (`pcb.pad_mask_shape_open`) stays a loss.
+
+- **A removed paste opening is info (#152).** A pad whose own paste
+  expansion, or the board's paste rule, takes its paste away
+  (`footprint.pad_paste_removed`, `pcb.pad_paste_removed`) was reported as
+  approximated. Since Signex keeps a pad's own paste value (signex #4295)
+  and the pad lists no paste layer, the converted pad opens no paste
+  either, as in the source, so these lines are info now; the merged line
+  per footprint is unchanged. A board pad that Signex would still open
+  paste on is said as a loss under the new code `pcb.pad_paste_opened`.
+  Exit statuses do not change: approximated items already exit 0.
+
+- **Parameter set flags keep their direction (#149).** A Net Parameters
+  flag was always drawn pointing up; one the source turned past up was
+  reported (`sch.directive_look_not_carried`, look `orientation`), and the
+  source's default, pointing right, was drawn up without a word. The flag
+  now points the set's way and the line is gone. Every flag not pointing
+  up, the source's default included, makes the sheet at least
+  `snxsch/1.15`, which a Signex build before directive looks opens
+  read-only; a sheet whose flags all point up keeps its bytes and token.
+  So a sheet with a Net Parameters flag left at the source's default
+  (pointing right), the common case, now writes `snxsch/1.15` where it
+  wrote an older token. A pair's glyph and a set folded into a blanket
+  still report a turn.
+
+- **Parameter set flags keep their colour (#147).** A parameter set's flag
+  colour other than the source's default red was reported
+  (`sch.directive_look_not_carried`, look `colour`) and the directive drawn
+  in the theme's colour. Its Net Parameters directive and Differential Pair
+  now take the colour, and the line is gone; such a sheet is written as at
+  least `snxsch/1.15`, which a Signex build before directive colours opens
+  read-only. A flag in the default red is converted as before. The line
+  stays for a set folded into a blanket's class and for a merged pair's
+  negative half in a colour other than the positive half's.
+
+- **Board strings keep their TrueType face (#145).** A free board text in
+  a TrueType font was drawn with Signex's stroke font and counted in
+  `pcb.text_font_stroke`. It now keeps its family, bold, italic and, when
+  inverted, its knockout and margin, so the board is written as
+  `snxpcb/1.27`; a Signex build before board string faces opens such a
+  board read-only. Font files are not copied: a new line names the
+  families to add to the project's fonts folder
+  (`pcb.text_font_families`), and one counts knockouts drawn as glyphs
+  plus margin instead of the saved box (`pcb.text_knockout_box`). The
+  `pcb.text_font_stroke` line now counts only footprint texts and
+  barcodes, and says "footprint text(s)". A board with no TrueType board
+  string keeps its output.
+- **Library builds keep their symbols' pictures (#141).** A library
+  build reported each symbol image as not imported (`sch.image_dropped`).
+  It now writes each picture once under the library's `assets/images/`,
+  named by its content, and the symbol names it as a single-library run
+  does (#108). The report's record of written files lists the pictures,
+  so `--update` removes one whose symbols left the source, and refuses a
+  file at a picture's path that it did not write. `sch.image_dropped`
+  stays for an image whose picture cannot be read.
+- **Mechanical layer pairs carried on boards (#84).** A board's
+  mechanical layer pairs were reported as not carried. They are now the
+  board's Signex mechanical layer pairs (signex #4331), so a part changed
+  to the other side in Signex swaps its drawings on them; no drawing is
+  moved on import. A pair Signex cannot hold is reported with why
+  (`layer.mechanical_pair_not_held`), and an assembly or courtyard pair
+  for the top and bottom needs none. A board's
+  `layer.mechanical_pairs_not_carried` line is gone; a library's stays,
+  as a Signex footprint library holds no pairs.
+- **Images in parts and library symbols (#108).** An image inside a
+  placed part was dropped ("inside part U7's symbol"), and one in a
+  library symbol was lost without a word. Each is now a picture of its
+  symbol (signex #4367), its file under `assets/images/` named by its
+  content, so a sheet with such a part is `snxsch/1.16` and a library
+  with such a symbol `snxsym/v6`. Callers that write no image files
+  report each as not imported (library builds did too, until #141).
+  Converting a single
+  `.SchLib` whose symbols hold an embedded image now also writes that
+  picture under `assets/images/` beside the `.snxsym`, and the `--json`
+  summary lists it after the `.snxsym` (the sample libraries
+  `simple.SchLib` and `graphic-mixed.SchLib` each gain one such file).
+- **Loss counts split by object kind (#136).** The single-file `--json`
+  summary gave each message one count. An entry whose report items name
+  their object kind now also has `kinds`, the count split by kind
+  (`docs/APP_INTEGRATION.md`), so a corpus run can tell, for example, how
+  many "text style not carried" lines are on net labels and how many on
+  part texts. Board and library runs can carry `kinds` too, as some PCB
+  codes set a detail kind (for a dimension it is the dimension kind; for
+  a keepout flag or a multi-layer drop, the object). Messages and counts
+  are unchanged.
+- **Note colours and author (#109).** A note was drawn in the theme's
+  colours and lost its author. It now keeps each colour that is not the
+  source's default (black border and text, the new-note pale yellow fill;
+  a fill of the paper's colour stays a border-only note) and a non-blank
+  author, which makes the sheet use the format version that holds them; a
+  note on the default colours with no author changes nothing there. The
+  `sch.note_not_carried` line now names only what the note still loses
+  (folded corner and shadow; collapsed state and word-wrap off when they
+  apply) and its detail no longer lists the colours and author.
+- **Harness ports of a flat design (#119).** Each signal of a harness port
+  got a global label on its wire, or at the end of an added stub wire, a net
+  label on it could become a global one, and a clashing name got a number;
+  report codes said where. Signex now joins global harness ports by name
+  itself (signex #4374), so the port stays a global label and nothing else
+  is added. `sch.harness_port_labels`, `sch.harness_label_stub`,
+  `sch.harness_label_on_wire`, `sch.harness_label_crossing`,
+  `sch.harness_name_changed` and `sch.harness_port_unjoined` are gone;
+  Signex's own design check reports a port that joins nothing.
+  `sch.harness_too_deep` stays. A signal whose net has no label is now
+  named by Signex (`<Type>.<path>`), not `PORT.ENTRY`, so its board net
+  name (the source board's, unchanged) can differ from the schematic's.
+  Two harness signals that differ only by an overline escape on different
+  sheets are now reported by the project check
+  (`sch.overline_names_joined`, detail `harness`).
+- **Pour neck removal and island area (#110).** A pour's narrow-neck
+  removal was not carried, and every board with such a pour said so; a
+  board with pours that remove islands by area also said Signex measures
+  an island otherwise. A pour now keeps its neck width as `neck_width`
+  (signex #4371), and Signex measures an island inside its outer contour as
+  the source does (signex #4322), so both lines are gone. A board whose
+  pours remove dead copper now says once that Signex keeps an island
+  touching its net at a single point (`pcb.pour_dead_copper_touch`); that
+  was part of the neck line before. A board with a pour whose neck width
+  is above 0 is written as `snxpcb/1.25`, so builds before that open it
+  read-only; neck removal is on by default (5 mil), so nearly every
+  imported board with a pour is now `snxpcb/1.25`.
+- **A pour's own board-edge clearance (#128).** The board outline
+  clearance rule's value for pours alone was not carried, and a board with
+  one said so (`pcb.edge_clearance_pours`, now gone); a board imported
+  alone lost the clearance on its pours too, and a rule for pours or one
+  net (`InPolygon`, `InNet`) was dropped. Each pour now keeps the value of
+  the first rule that covers it, for pours else its gap, as its own edge
+  clearance (signex #4389), so Signex fills and checks it as the source
+  does. A board with such a pour is written as `snxpcb/1.26`, so builds
+  before that open it read-only. In a project that is only a board with a
+  pour whose value differs from the project's edge rule; a board imported
+  alone with an outline clearance above 0 always has one.
+- **Courtyard strays inside the outline (#137).** Every loose courtyard
+  line was reported as `footprint.courtyard_lines_drawn`, though one
+  inside the outline's box (a centre cross) leaves the board's courtyard
+  box as it is. Only loose lines reaching outside that box are counted
+  now, and the line says how far the furthest one reaches past it
+  (`outside_mm`); a footprint with none has no such line. Further closed
+  outlines (`footprint.courtyard_second_outline`) follow the same rule: a
+  body outline inside the courtyard box is no longer reported, one
+  outside says how far. The drawings are the same.
+- **Design rules said (#107).** A board's design rules other than the
+  solder mask, paste and pour rules went unreported. Matched-length rules
+  now become skew-only length groups (one per pair for a rule that matches
+  within each pair), and every rule kind the importer does not
+  read in full is reported once with its count
+  (`pcb.rule_kind_not_imported`; a clearance rule too, as only pours keep
+  it), as is a matched-length rule that does not become a group
+  (`pcb.length_rule_not_carried`); both are *dropped*, since such a rule
+  does not arrive. A board with design rules therefore reports a dropped
+  item. The `library` command's exit status follows the worst item, but
+  it converts libraries, which hold no design rules; the single-file
+  command exits 0 whatever it reports, so the legacy `simple.PcbDoc` run
+  still exits 0, and its golden gains 28 rule-kind lines.
+- **Library pads' own mask and paste margins (#130).** A library pad's own
+  solder mask or paste expansion was written as its margin and reported as
+  kept in the library but not used on a board
+  (`footprint.pad_mask_margin_board_rule`,
+  `footprint.pad_paste_margin_board_rule`; about 250 lines on the corpus,
+  most on BGA footprints). Since Signex #4295 a placed footprint carries
+  each pad's own margins, so these two codes are gone. The written
+  footprint is unchanged, and a paste opening the pad's own expansion
+  removes is still reported (`footprint.pad_paste_removed`).
+- **Pads on a solder mask or paste layer.** A pad of a placed footprint
+  with no hole on a solder mask or paste layer became a pad with no copper
+  layer that also listed the top paste and top solder mask: the board
+  opened top paste and top mask where the source opens one layer only, and
+  Signex gave it copper on its footprint's side. It is now a filled drawing
+  of its footprint on its own layer ("Pads on a solder mask or paste layer"
+  under "PCB"; `pcb.pad_opening_drawn`).
 - **Removed pad and via rings (#125).** A via or through-hole pad whose
   ring the source removed on an unconnected copper layer was imported with
   every ring, so the Gerbers drew a pad there, and this was not reported. On
@@ -903,6 +1350,12 @@ requires parameters the part lacks, one `info` item lists them
   this was not reported. One line per board now says how many there are,
   with the fonts (`pcb.text_font_stroke`). How the texts are drawn is
   unchanged.
+- **Openings over copper regions and fills (#132).** A copper region or
+  fill whose mask record opens the solder mask or paste had copper but no
+  opening, so the Gerbers covered it. On one corpus board this was a
+  footprint copper region whose reference opens paste on its outline and
+  mask 4 mil wider. Each such opening is now a filled drawing on its
+  layer ("Openings over copper regions and fills" under "PCB").
 
 - **Pour rules (#123).** A polygon pour deferred to the board's clearance
   (Signex's 0.2 mm when the board sets none) and joined pads of its net
@@ -1206,7 +1659,8 @@ requires parameters the part lacks, one `info` item lists them
   loose end, its global label went on the entry, along its wire. It now
   goes at the end of a short stub wire from a clear point of the net
   (`sch.harness_label_stub`), and only else on the entry, reported
-  (`sch.harness_label_on_wire`).
+  (`sch.harness_label_on_wire`). No longer since #119: no signal label is
+  added.
 - **Port ends (#31).** On a sheet in metric units a port end touches what
   lies within 2 mil of it, as in the source (0.5 mil, as before, in
   imperial units), and the label is placed on the point the end touched,
@@ -1266,7 +1720,8 @@ requires parameters the part lacks, one `info` item lists them
 - Parameter references with a quoted name resolve, chains of references are
   followed, and library symbols, part fields and text drawn in a symbol
   resolve too. Those kept the raw text before.
-- Signal harnesses are imported. On a flat design this adds global labels.
+- Signal harnesses are imported. On a flat design this added global labels
+  (no longer since #119).
 - A record of the main stream whose owner is in the harness stream
   (`OwnerIndexAdditionalList=T`) is reported as `sch.record_dropped`. Its
   owner index was looked up in the main stream before, which could give the
@@ -1556,8 +2011,7 @@ part repeats once per pad is written once per library footprint, or once
 per placed footprint on a board, for these families:
 `footprint.pad_paste_removed` and `pcb.pad_paste_removed` (a pad's own
 expansion; one saved from the board's rules, or the board's paste rule,
-stays one item per pad), `footprint.pad_mask_margin_board_rule` and
-`footprint.pad_paste_margin_board_rule`. The message names the footprint,
+stays one item per pad). The message names the footprint,
 up to eight pads and the distinct values; the detail lists `pads`, the
 distinct `values_mm` and `footprint`. On a board every pad line of these
 families, merged or not (and `pcb.pad_mask_removed`), names the placed
@@ -1581,14 +2035,14 @@ rule; a free pad names none.
 | `sch.rounded_rect_square` | approximated | Sheet rounded rectangle imported with square corners |
 | `sch.bezier_polygon` | approximated | Sheet bezier imported as its control polygon |
 | `sch.image_border_style` | approximated | A bordered image whose border sets a width (`LineWidth` above 0) or a colour (`Color` not black): the border is placed as Signex's line, without them (#108; detail `file`, `width`, `color`) |
-| `sch.image_dropped` | dropped | An embedded image not imported: no stored bytes, bytes that do not inflate or read, or a picture Signex does not place (#92; detail `file`) |
+| `sch.image_dropped` | dropped | An embedded image not imported: no stored bytes, bytes that do not inflate or read, a picture Signex does not place, or a caller that writes no image files; for a sheet image, a part's or a library symbol's (#92, #108; detail `file`, and `part` or `symbol`) |
 | `sch.image_linked` | dropped | A linked image not imported: the file it names is not read (#92; detail `file`) |
 | `sch.image_preview` | approximated | An image placed from its stored preview, at the preview's size: a metafile, or native bytes that do not read (#92; detail `file`) |
-| `sch.image_rotation_dropped` | approximated | A turned image placed unturned: a Signex image does not turn (#92; detail `file`, `orientation`, `rotation`) |
+| `sch.image_rotation_dropped` | approximated | A turned sheet image placed unturned: a Signex image does not turn; or a part's or library symbol's picture with a turn of its own, which turns with the part only (#92, #108; detail `file`, `orientation`, `rotation`, and `part` or `symbol`) |
 | `sch.record_dropped` | dropped | Other schematic record type not imported (detail `record`); also a parameter (41) whose owner keeps none, "parameter of a record of type N" (#78; detail `record`, `owner_record`) |
-| `sch.note_not_carried` | approximated | A note imported as a framed text note without its author, collapsed state, own colours, folded corner, shadow, or word-wrap and clip switches (#78; detail `author`, `collapsed`, `fill`, `border`, `text_color` as `#RRGGBB`, `word_wrap`, `clip`) |
+| `sch.note_not_carried` | approximated | A note imported as a framed text note without what it still loses: its folded corner and shadow, its collapsed state when collapsed, its word-wrap switch when off (#78, #109; detail `collapsed`, `word_wrap`, `clip`, `lost`) |
 | `sch.note_tabs` | approximated | A note's text has tabs, each imported as a space: tab stops are not kept (#78) |
-| `sch.directive_look_not_carried` | approximated | One look of a parameter set's flag that the source sets away from its default and Signex has no home for: direction, tiny style, colour or label, one line per look (#102; detail `look`, `value`, `position`, `became`: `net_parameters`, `diff_pair` or `blanket_class`). Was `sch.directive_not_carried`, one line per set |
+| `sch.directive_look_not_carried` | approximated | One look of a parameter set's flag that the source sets away from its default and Signex has no home for: direction (only a pair's glyph or a set folded into a blanket, #149), tiny style, colour (only a set folded into a blanket, or a merged pair's other half, #147) or label, one line per look (#102; detail `look`, `value`, `position`, `became`: `net_parameters`, `diff_pair` or `blanket_class`). Was `sch.directive_not_carried`, one line per set |
 | `sch.directive_rule_dropped` | dropped | A `Rule` parameter of a parameter set not imported (#78; detail `name`, `text`) |
 | `sch.directive_child_dropped` | dropped | A `CompClassName` parameter, or one no directive reads, of a parameter set not imported (#78; detail `name`, `text`) |
 | `sch.directive_text_dropped` | dropped | A visible parameter of a parameter set whose text is not drawn (#78; detail `name`, `text`) |
@@ -1601,8 +2055,6 @@ rule; a free pad names none.
 | `sch.blanket_class_inferred` | approximated | A blanket's net class taken from a parameter set on its outline, inferred from where the set stands, on no wire (#78; detail `class`, `position` and `blanket` corners in mm) |
 | `sch.junction_added` | info | A junction added where a wire end, bend point, pin end or power port lies on the middle of a wire, which the source joins there (detail `x`, `y` in mm, `objects`, `wires`: the directions through the point, `crossing`: two or more, so all are one net) |
 | `sch.reference_unresolved` | approximated | A parameter reference names no parameter; its text is kept (detail `reference`, `owner`) |
-| `sch.harness_label_stub` | info | A harness signal's global label placed at the end of an added 100 mil stub: its net has no loose end (detail `name`, `x`, `y` in mm) |
-| `sch.harness_label_on_wire` | approximated | A harness signal's global label placed on its entry, over its wire: no loose end and no clear stub (detail `name`, `harness`, `entry`, `x`, `y` in mm) |
 | `sch.port_end_unmatched` | approximated | A port touches nothing, but an end is within 10 mil of a wire end, pin end or harness point (detail `port`, `distance_mil`: the nearest, `x`, `y` in mm) |
 | `sch.pin_numbers_split` | approximated | A placed part's pin listing several pads written as one stacked pin per pad, the first drawn (detail `designator`, `pin`, `pads`) |
 | `sch.overline_names_joined` | approximated | Two source names written as one overlined name on a sheet, so Signex joins nets the source keeps apart: net names together, and the entries of one harness together (detail `written`, `names`, and `harness` for entries); in a project also across sheets, for power ports, off-sheet connectors and global ports (#65; detail `written`, `names`, `sheets`: each name's sheets) |
@@ -1622,14 +2074,10 @@ rule; a free pad names none.
 | `sch.harness_not_carried` | dropped | A harness joins sheet entries, ports or a connector's entry with no connector of its own; Signex does not carry its signals (detail `sheet`, `harness`, `names`) |
 | `sch.harness_bus_dropped` | dropped | A bus on a harness connector's entry is drawn but not joined to the entry (detail `harness`, `entry`) |
 | `sch.harness_entry_side` | dropped | A connector's entry touches nothing and a wire ends straight across the connector; the entry's side may be read wrongly (detail `harness`, `entry`, `side`) |
+| `sch.harness_too_deep` | dropped | On a flat design, harnesses nested more than 64 deep under a port are not followed by the import's checks of the signals' names (detail `port`) |
 | `sch.harness_entry_crossing` | dropped | Wires cross at a connector's entry without a junction, and none ends there; the entry is joined to none of them (detail `harness`, `entry`, `wire_ends`: false since a wire that ends there gets a junction, #28, and the place `x`, `y` in mm) |
 | `sch.harness_line_over_entry` | dropped | A line of another harness runs over a connector's entry; Signex joins the two, the source does not (detail `harness`, `entry`, `line`: the line's type) |
 | `sch.harness_entry_renamed` | approximated | A connector's entry got another name, since Signex would join it to another harness signal (detail `harness`, `entry`, `written`) |
-| `sch.harness_name_changed` | approximated | A harness signal's name `PORT.ENTRY` got a number because another net has it (detail `port`, `name`, `written`) |
-| `sch.harness_port_labels` | approximated | Signals of a harness port of a flat design joined by global labels (detail `port`, `labels`) |
-| `sch.harness_label_crossing` | approximated | A net label is where wires cross without a junction, and the wire Signex does not give it to got a global label of the same name; both wires are one net (detail `label`, and the place `x`, `y` in mm) |
-| `sch.harness_port_unjoined` | dropped | A harness port of a flat design has signals with no connector on its sheet; they are not joined to other sheets (detail `port`) |
-| `sch.harness_too_deep` | dropped | Harnesses nested more than 64 deep under a port of a flat design are not followed, their signals not joined (detail `port`) |
 | `footprint.courtyard_text_dropped` | dropped | Text on a courtyard layer not imported |
 | `footprint.graphic_layer_unmapped` | dropped | Footprint graphic on a layer Signex does not know (a mechanical layer past 16: "no such layer") or on the board outline or its margin ("a footprint does not draw the board's edge"); mechanical and the other known layers are kept as layer graphics (signex #3133; detail `layer`) |
 | `footprint.keepout_line_dropped` | dropped | A keepout track, arc or text off copper in a library footprint (flagged, or on the keep-out layer) not imported: a keepout is a rule, not a drawing (detail `kind`, `layer`) |
@@ -1642,14 +2090,12 @@ rule; a free pad names none.
 | `footprint.cutout` | info | A board cutout region written as a cutout (detail `region`) |
 | `footprint.keepout_flag_unexpected` | approximated | A library region or fill whose keepout flag byte has the keepout bit but is not exactly 2 is read as no keepout (#3; detail `kind`, `flags`); not said on the keep-out layer |
 | `footprint.via_dropped` | dropped | Vias that all lie inside pads not imported; the footprint is written (detail `vias`) |
-| `footprint.pad_paste_removed` | approximated | Pads whose own paste expansion takes their paste opening away; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
+| `footprint.pad_paste_removed` | info | Pads whose own paste expansion takes their paste opening away; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`). The pad lists no paste layer, so placed it opens no paste, as in the source (#152; a pad with neither opening is refused) |
 | `footprint.pad_mask_removed` | approximated | A pad's own mask expansion takes its mask opening away, once per pad with no face, a drilled one included; for a mask measured from the hole (#47), the disk of no size, with the file's value (detail `pad`, `expansion_mm`; `disk_mm`, `from_hole` then) |
-| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them (#114; detail `footprint`, `segments`, `search_stopped`: the search for further outlines ran out of its work budget, see `footprint.courtyard_open_bbox`) |
-| `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it (#114; detail `footprint`, `outline`, `corners`) |
+| `footprint.courtyard_lines_drawn` | approximated | Courtyard lines or arcs outside the closed courtyard outline (and outside any further closed loop) kept as drawings on their courtyard layer, not part of the courtyard outline; on a board the courtyard box includes them. Counted only when they reach outside the outline's box, an arc as its whole circle, the line width left out (#114, #137; detail `footprint`, `segments`, `outside_mm`: how far the furthest reaches past the outline's box, `search_stopped`: the search for further outlines ran out of its work budget, see `footprint.courtyard_open_bbox`) |
+| `footprint.courtyard_second_outline` | approximated | A further closed courtyard loop (not a single circle, which counts in `footprint.courtyard_lines_drawn`), one item each, kept as a drawing on its courtyard layer, not part of the courtyard outline; on a board the courtyard box includes it. Reported only when it reaches outside the outline's box (#114, #137; detail `footprint`, `outline`, `corners`, `outside_mm`) |
 | `footprint.courtyard_open_bbox` | approximated | Open courtyard outline, or one of more than 500 lines (tracks, arc chords, and the edges of courtyard regions and fills; the loop search grows with their cube), replaced by its bounding box; never a refusal. All the loop searches of one footprint (the outline's and each further outline's) share a budget of 200 000 000 steps, the same size as the footprint checks', a search counted as its lines cubed; when it is spent no further closed outline is looked for and the lines left are drawings, said by `search_stopped` on `footprint.courtyard_lines_drawn` |
 | `footprint.pad_octagon_custom` | approximated | Octagonal library pad written as a custom outline, each corner cut by a quarter of its shorter side (the cut is not read from the file) |
-| `footprint.pad_paste_margin_board_rule` | approximated | Pads whose own paste expansion is written as their paste margin, but a board uses its own paste rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
-| `footprint.pad_mask_margin_board_rule` | approximated | Pads whose own solder mask expansion is written as their mask margin, but a board uses its own mask rule; one item per footprint (detail `pads`, `values_mm`, `footprint`, `items`) |
 | `footprint.unplated_corners_dropped` | dropped | An unplated hole's copper has corners (a rectangle, an octagon, or a rounded rectangle under 100 %) whose corner point lies outside the hole (round, or a slot with round ends): the pad is written as the hole, and the corners past it are lost. Once per footprint, naming it and the pads (detail `footprint`, `pads`) |
 | `footprint.slotted_drill` | info | A footprint has a slotted drill, written exactly: slot length, and its axis as the pad's hole rotation (Y flip negates it). A board places it and its drill file cuts it as written (signex #3128). Only quarter turns: a slot turned otherwise is not written. Once per footprint, naming it (detail `footprint`). Replaces `pad.slot_not_placeable`. |
 | `pcb.keepout_line_no_width` | dropped | Keepout line or arc with no width not imported |
@@ -1672,16 +2118,70 @@ rule; a free pad names none.
 | `pcb.plane_void_keepout` | approximated | A plane void (fill or region on an internal plane) or a footprint cutout grown by the plane's pullback could not be a hole in the plane's pour, and is a keepout zone on the plane (detail `layer`, `kind`: `void` or `cutout`; each kind has its own message). The hole goes in the plane's own pour, never in a polygon pour on the plane layer. |
 | `pcb.pour_hatch_solid` | approximated | Hatched polygon pour imported as a solid pour |
 | `pcb.pour_island_area_unread` | approximated | A pour's `AREATHRESHOLD` is no number: the default 2500 mil² is used (#3; detail `value`) |
-| `pcb.pour_island_area_measure` | approximated | Once per board with a pour that removes islands by area: Signex measures an island with its holes subtracted, the source by its outer contour (#3, signex #4322; detail `pours`) |
-| `pcb.pour_neck_removal_lost` | approximated | Once per board with a pour that removes narrow necks (`REMOVENECKS`, on unless set off): Signex has no such setting, and the source cuts necks before it removes islands, so Signex can keep copper the source removes; it also keeps an island touching its net's copper at a single point, where the source needs them to overlap (detail `pours`) |
+| `pcb.pour_neck_width_unread` | approximated | A pour's `NECKWIDTHTHRESHOLD` is no length or below 0: the default 5 mil is used (#110; detail `value`) |
+| `pcb.pour_dead_copper_touch` | approximated | Once per board with a pour that removes dead copper: Signex keeps an island touching its net's copper at a single point, where the source needs them to overlap (#110; detail `pours`) |
 | `pcb.pour_clearance_scoped` | approximated | Once per board: clearance rules that cover a pour against some objects only are not carried; each pour keeps one clearance to all copper of other nets (detail `rules`) |
+| `pcb.pour_edge_scoped` | approximated | Once per board: board outline clearance rules that may cover a pour in a scope not read for pours are not carried for them; each pour takes the next rule that covers it (detail `rules`) |
 | `pcb.pour_clearance_by_object` | approximated | A clearance rule whose values against a pour differ by object kind: the pour keeps the widest (detail `rule`, `narrowest_mm`, `widest_mm`) |
 | `pcb.pour_connect_scoped` | approximated | Once per board: pour connect rules for some pads or vias only are not carried (detail `rules`) |
 | `pcb.pour_relief_spokes` | approximated | A relief connect rule with a spoke count other than 4 or an angle other than 90°: Signex draws 4 spokes along the pad's axes (detail `rule`, `entries`, `angle`) |
-| `pcb.pour_rule_unread` | approximated | A pour rule's value or style does not read: the pour keeps the board's clearance or Signex's relief for it (detail `rule`, `field`) |
-| `pcb.edge_clearance_pours` | dropped | The board outline clearance for pours alone differs from the one for all copper: the project's edge rule takes the one for all copper (detail `rule`, `pours_mm`, `all_mm`) |
-| `pcb.edge_clearance_scoped` | dropped | Board outline clearance rules for some objects only are not carried (detail `rules`) |
-| `pcb.edge_clearance_no_project` | dropped | A board imported alone: its board outline clearance rule has no project to hold it (detail `rule`, the rule text) |
+| `pcb.pour_rule_unread` | approximated | A pour rule's value or style does not read: the pour keeps the board's clearance or Signex's relief for it (detail `rule`, `field`); for a board outline clearance, `falls_back_to` says what the pour keeps |
+| `pcb.edge_clearance_scoped` | dropped | Board outline clearance rules for some objects only, other than pours alone, are not carried for tracks, pads and other copper; one for a net (`InNet`) is kept on that net's pours (detail `rules`) |
+| `pcb.edge_clearance_no_project` | dropped | A board imported alone: its board outline clearance rule has no project to hold it, so tracks, pads and other copper lose it; its pours keep theirs (detail `rule`, the rule text) |
+| `pcb.clearance_rule_shadowed` | info | A clearance rule below the board-wide one, or below one for the same objects, never applies in the source and is left out (detail `rule`, `by`) |
+| `pcb.clearance_default` | info | The board-wide clearance rule equals Signex's default clearance (detail `rule`, `clearance_mm`) |
+| `pcb.clearance_rule_redundant` | info | A scoped clearance rule equals the board's clearance and writes no line (detail `rule`) |
+| `pcb.clearance_same_net` | dropped | A clearance rule for copper of one net only is not carried (detail `rule`, `netscope`) |
+| `pcb.clearance_any_net` | approximated | A clearance rule that also checks copper of one net: Signex checks it between nets only (detail `rule`, `netscope`) |
+| `pcb.clearance_adjacent_layer` | approximated | A clearance rule that also checks copper on adjacent layers: Signex checks each layer only (detail `rule`) |
+| `pcb.clearance_rule_scoped` | dropped | A clearance rule whose scope the rule text cannot hold is not carried (detail `rule`, `scope1`, `scope2`) |
+| `pcb.clearance_rule_unread` | dropped | A clearance rule whose value does not read is not carried (detail `rule`) |
+| `pcb.clearance_pairs_unread` | approximated | A clearance rule whose object-pair values do not read keeps its own value for every pair (detail `rule`, `field`) |
+| `pcb.clearance_rule_stricter` | approximated | Signex asks more than the source applies: between two nets (detail `rule`, the source's, null for the board setup's own value; `signex_rule`; `source_mm`; `signex_mm`; `nets`, one example, `""` for copper of no net), or for an object-pair value of a net or class rule below the board's same pair (detail `rule`, `pair`, `clearance_mm`, `board_mm`) |
+| `pcb.clearance_rule_looser` | approximated | Between two nets Signex asks less than the source applies (detail as for `pcb.clearance_rule_stricter` between nets) |
+| `pcb.clearance_reading_skipped` | approximated | The board's nets read the clearance rules in more than 512 ways: where Signex reads them apart from the source is not compared (detail `ways`) |
+| `pcb.clearance_class_overlap` | approximated | Nets of a class clearance rule are also in a class listed before it: Signex gives them that class's rules (detail `rule`, `class`, `earlier`, `nets`) |
+| `pcb.clearance_rule_too_large` | dropped | A clearance value over 100 mm, more than the rule text holds, is not carried (detail `rule`, `clearance_mm`) |
+| `pcb.clearance_rule_disabled` | dropped | A disabled board-wide clearance rule: the board setup has no place for it (detail `rule`, `clearance_mm`) |
+| `pcb.clearance_rule_uncertain` | dropped | A clearance rule whose `ENABLED` or `PRIORITY` does not read is not carried (detail `rule`) |
+| `pcb.clearance_ignore_pad_to_pad` | approximated | A clearance rule with `IGNOREPADTOPADCLEARANCEINFOOTPRINT=TRUE`, whose meaning is not settled, is carried without it (detail `rule`) |
+| `pcb.clearance_by_object` | approximated | A clearance rule's object-pair values the rule text cannot hold: kinds one rule-text object stands for differ (the widest is kept), or a fill, region, text or hole value (detail `rule`, `mixed`, `unheld`) |
+| `pcb.clearance_no_project` | dropped | A board imported alone: its scoped clearance rules and net classes have no project to hold them (detail `rule_lines`, `net_classes`) |
+| `pcb.rule_shadowed` | info | A width, via, hole size, spacing, height, check or differential pair rule below one for the same objects, or below the board-wide one, never applies (detail `rule`, `rule_kind`, and `by` or `class`) |
+| `pcb.rule_default` | info | A board-wide width or via rule whose setup values equal Signex's defaults; its line is still written (detail `rule`, `rule_kind`) |
+| `pcb.rule_scoped` | dropped | A rule in a scope Signex does not keep for its kind is not carried: a width, via or hole size rule not for a net, a class the board has, or `All`; a spacing rule not `All` on both sides; a height rule not for the board or one side; a differential pair rule not for a pair class (detail `rule`, `rule_kind`, `scope1`, and `scope2` for spacing, height and pair rules) |
+| `pcb.rule_value_unread` | dropped | A width, via, hole size, spacing, height, plane or differential pair value that does not read, or is missing with no known default, is not carried (detail `rule`, `rule_kind`, `field`) |
+| `pcb.rule_not_checked` | info | A spacing or height rule whose value is 0 or less, which checks nothing: no line is written; a silk to silk gap of 0 is still written (detail `rule`, `rule_kind`, `field`) |
+| `pcb.hole_spacing_stacked` | approximated | A hole to hole rule with `ALLOWSTACKEDMICROVIAS`: Signex has no exemption for stacked microvias (detail `rule`) |
+| `pcb.component_clearance_courtyard` | approximated | A component clearance rule is checked between courtyards in Signex, from its horizontal gap; its vertical gap and check mode are not carried (detail `rule`) |
+| `pcb.height_rule_min` | dropped | A height rule's smallest or preferred height: Signex checks the largest only (detail `rule`, `fields`) |
+| `pcb.height_rule_bodies` | approximated | A height rule is checked in Signex against each part's 3D body from its library; a part with no 3D model is not measured (detail `rule`) |
+| `pcb.rule_side_replaced` | approximated | A height rule for one side writes no line (a value of 0 or one that does not read), so Signex applies the board-wide line on that side (detail `rule`, `rule_kind`, `side`, `signex_rule`) |
+| `pcb.silk_mask_as_pad` | approximated | A silk to solder mask rule is checked in Signex from silk to pad copper, not to the mask opening; its exposed copper gap is not carried (detail `rule`, `exposed_copper_unheld`) |
+| `pcb.check_rule_default` | info | A board-wide short circuit or unrouted net rule Signex checks by default, or a kind with only disabled rules, which leaves Signex's check on: nothing is written (detail `rule`, `rule_kind`, `rule_id`; `disabled` for the second case) |
+| `pcb.check_rule_off` | info | A board-wide short circuit rule that allows shorts: the project turns Signex's short check off (detail `rule`, `rule_kind`, `rule_id`) |
+| `pcb.check_rule_scoped` | approximated | A short circuit or unrouted net rule for some objects only: Signex checks them as the rest of the board, so shorts it allows are reported (detail `rule`, `rule_kind`, `scope1`, `scope2`, `allowed`) |
+| `pcb.check_rule_no_project` | dropped | A board imported alone: the checks its rules turn off and the pair classes its pair rules set have no project (detail `checks_off`, `pair_classes`) |
+| `pcb.pair_rule_class` | approximated | A differential pair rule sets its pair class's width and gap, which Signex routes with but does not check; its limits, uncoupled length and impedance profile are not carried (detail `rule`, `class`, `unheld`) |
+| `pcb.pair_rule_layers_differ` | dropped | A differential pair rule's preferred width is not one value on every copper layer of the board: the pair class keeps no width (detail `rule`, `field`) |
+| `pcb.plane_clearance_from_land` | approximated | A plane clearance rule carried as the plane pour's clearance: Signex keeps it from the other net's copper, not from its hole (detail `rule`) |
+| `pcb.plane_rule_scoped` | approximated | A plane connect or plane clearance rule for some objects on a plane only: the plane pour has one setting, from the rule for the whole plane (detail `rule`, `rule_kind`, `scope1`) |
+| `pcb.plane_no_connect` | approximated | A plane connect rule that leaves pads and vias unjoined: Signex joins them, with its relief (detail `rule`) |
+| `pcb.plane_relief_unheld` | approximated | A plane connect rule's relief entries other than Signex's or its relief expansion: not carried (detail `rule`, `entries`, `expansion_mm`) |
+| `pcb.plane_connect_split` | approximated | A plane connect rule that sets pads and vias apart (`PAD.` / `VIA.` fields): the plane pour keeps the rule's own (detail `rule`, `fields`) |
+| `pcb.plane_rule_no_plane` | info | Plane connect and plane clearance rules on a board with no internal plane apply to nothing |
+| `pcb.rule_min_above_max` | dropped | A rule's minimum above its maximum, which the rule text refuses: neither is carried (detail `rule`, `rule_kind`, `min_mm`, `max_mm`, `layer`) |
+| `pcb.rule_preferred_unheld` | dropped | A preferred width or via size Signex has no place for: a net rule's, or a width rule's on one layer (detail `rule`, `rule_kind`) |
+| `pcb.rule_impedance` | approximated | A width rule driven by an impedance profile: its written widths are carried, the profile is not (detail `rule`) |
+| `pcb.via_rule_max` | dropped | A routing via rule's largest diameter or drill: Signex has no such limit (detail `rule`, `fields`) |
+| `pcb.hole_rule_percent` | dropped | A hole size rule in percent of the land: Signex has no such limit (detail `rule`) |
+| `pcb.hole_rule_percent_replaced` | approximated | Nets the source checks with a hole size rule in percent: Signex takes that limit from the next absolute rule, or none (detail `limit`, `rule`, `signex_rule`, `net`) |
+| `pcb.rule_disabled` | dropped | A disabled board-wide width, via or hole size rule: the board setup has no place for it; or a disabled differential pair, plane connect or plane clearance rule, which Signex has no place for (detail `rule`, `rule_kind`) |
+| `pcb.rule_uncertain` | dropped | A width, via, hole size, spacing, height, check, plane or differential pair rule whose `ENABLED` or `PRIORITY` does not read is not carried (detail `rule`, `rule_kind`) |
+| `pcb.rule_stricter` | approximated | Signex takes a width, via or hole limit from a rule asking more than the rule the source applies (detail `rule_kind`, `limit`, `rule`, `signex_rule`, `source_mm`, `signex_mm`, `net`, `layer`) |
+| `pcb.rule_looser` | approximated | Signex takes a width, via or hole limit from a rule asking less than the rule the source applies (detail as `pcb.rule_stricter`) |
+| `pcb.rule_no_project` | dropped | A board imported alone: its width, via, hole size, spacing and height rule lines have no project, and Signex does not check the setup's smallest sizes yet (detail `rule_lines`, `setup_minimums`) |
+| `pcb.net_class_repeated` | dropped | A net class whose name repeats an earlier one, case aside, is not written to the project (detail `class`) |
 | `pcb.region_too_few_points` | dropped | Region with fewer than 3 points not imported |
 | `pcb.footprint_region_split` | info | A footprint copper region whose outline crosses itself or folds back imported as simple polygons, the same copper, each decided on its own (#63; detail `layer`, `pieces`, `corners_dropped`) |
 | `pcb.footprint_region_dropped` | dropped | Region inside a placed footprint not imported: a cavity, a region on a plane or the multi-layer, copper whose outline does not come apart into simple loops or curls over its own area (#63), or its kind, outline or pad link is not confirmed (detail `layer`, `reason`) |
@@ -1693,10 +2193,10 @@ rule; a free pad names none.
 | `pcb.free_region_pad_not_shaped` | approximated | A copper region in no component whose `PADINDEX` names a pad does not shape it, and is imported as board copper as before (detail `reason`, `padindex`; `pad`, `footprint`, and `fault` for an outline that cannot be a pad's, where the pad was found) |
 | `pcb.footprint_region_zone` | approximated | A copper region inside a placed footprint imported as board copper that does not move with the footprint, as a footprint copper drawing would take another net (detail `layer`, `reason`) |
 | `pcb.footprint_fill_zone` | approximated | A copper fill inside a placed footprint imported as board copper that does not move with the footprint, as a footprint copper drawing would take another net (detail `layer`, `reason`) |
-| `pcb.pad_paste_removed` | approximated | A board pad's own paste expansion, or the one it saved from the board's rules (`pcb.rule_cache_used`), takes its paste opening away, or the board's paste rule gives the pads it covers none (#43); the message says which (detail `pad`, `expansion_mm`; `from_rules: true` for a saved value; `from_paste_rule: true`, without `expansion_mm`, for the rule). The pads' own expansions are one item per placed footprint (#91; detail `pads`, `values_mm`, `footprint`, `items`) |
+| `pcb.pad_paste_opened` | approximated | A board pad with no paste opening in the source that Signex still opens paste on: it lists no opening, so it takes its type's mask and paste, and its paste value leaves an opening (#152; detail `pad`, `why`, and `footprint` as the other board pad lines name it, left out for a free pad) |
+| `pcb.pad_paste_removed` | info | Since #152 info: the pad lists no paste, or its own value closes the paste it takes, so Signex opens none either; where it would, `pcb.pad_paste_opened` says so. A board pad's own paste expansion, or the one it saved from the board's rules (`pcb.rule_cache_used`), takes its paste opening away, or the board's paste rule gives the pads it covers none (#43); the message says which (detail `pad`, `expansion_mm`; `from_rules: true` for a saved value; `from_paste_rule: true`, without `expansion_mm`, for the rule). The pads' own expansions are one item per placed footprint (#91; detail `pads`, `values_mm`, `footprint`, `items`) |
 | `pcb.pad_mask_removed` | approximated | A board pad's own mask expansion, or the one it saved from the board's rules (`pcb.rule_cache_used`), takes its mask opening away; on a drilled pad, once per face, judged on the imported pad's copper there (its per-layer size on that face, else its top size); the message says which value (detail `pad`, `expansion_mm`; `face` on a drilled pad; `from_rules: true` for a saved value). A tented face is reported as any other. For a mask measured from the hole (#47), a face whose disk is of no size and the imported pad's copper closes too, with the file's value of that face (`disk_mm`, `from_hole: true`); never a face a custom mask shape owns (#45). Replaces `pcb.pad_hole_mask_kept`; `pcb.pad_no_opening` is no longer written, since such a pad now opens nothing, as in the source. |
 | `pcb.pad_mode_unknown` | approximated | A board pad's paste or mask mode byte is above 2, which no file read so far shows; read as following the board's rule. Once per pad and mode (detail `pad`, `mode`: `paste` or `mask`, `byte`) |
-| `pcb.pad_netlist_mask_open` | approximated | A pad that lists no solder mask layer and opens no mask on a face (a surface pad with both openings removed, or a drilled pad's face whose mask is removed): the mask Gerber covers it, but Signex's IPC-356 netlist still marks it open there (signex #4298). Once per pad and face (detail `pad`, `face`; a surface pad's face is its footprint's side, as the netlist places it, so a free pad's is `top`) |
 | `pcb.pad_mask_from_hole` | approximated | A pad whose solder mask is measured from its hole edge (a disk of the hole plus twice its expansion) cannot hold it: it has no hole, its hole is not round, or its copper is not a circle on both faces; its opening stays grown from its copper (detail `pad`, `why`, and `disk_mm` for the top face of a pad with a hole). Or a held pad's face, whose disk the one value opens to another size (its separate bottom value, or the copper it keeps there being of another size) (detail `pad`, `face`, `disk_mm`, `opened_mm`, `why`) |
 | `pcb.pad_mask_from_hole_lost` | dropped | A held pad's face (not tented, not owned by a custom mask shape) whose disk closes where the one value opens it, or opens where it closes it (detail `pad`, `face`, `disk_mm`, `outcome` `opened` or `closed`) |
 | `pcb.pad_mask_bottom_unheld` | approximated | A drilled pad on its own mask settings keeps a separate bottom solder mask expansion that differs from its top one, and the source and the board both open its bottom face: the board pad has one value, so its bottom opening is grown by the top one (an octagon's: its bottom value is not carried) (detail `pad`, `top`, `bottom` in mm, `outcome` `grown`) |
@@ -1712,10 +2212,14 @@ rule; a free pad names none.
 | `pcb.pad_mask_drawn` | approximated | A custom mask shape and a solder mask region linked to the pad on that face: the region is its mask opening, so the pad lists no mask layer there (detail `pad`, `face`) |
 | `pcb.pad_mask_drawn_open` | dropped | As `pcb.pad_mask_drawn` on one face of a drilled pad whose other face opens: the board pad opens both faces or neither, so it opens this one (detail `pad`, `face`) |
 | `pcb.pad_mask_drawn_unread` | approximated | A solder mask region is linked to the pad with no custom mask shape on that face; what it does to the opening is not known, so the opening is left as computed (detail `pad`, `face`) |
-| `pcb.pad_mask_shape_no_region` | approximated | A custom mask shape replaces the pad's opening on a layer with no region linked by `PADINDEX` there: the source opens nothing, and the pad drops that layer and closes it (detail `pad`, `layer`) |
+| `pcb.pad_mask_shape_no_region` | info | A custom mask shape replaces the pad's opening on a layer with no region linked by `PADINDEX` there: the source opens nothing, and the pad drops that layer and closes it, so Signex opens nothing there either (#153; detail `pad`, `layer`) |
+| `pcb.pad_mask_shape_opened` | approximated | A face `pcb.pad_mask_shape_no_region` says the source opens nothing on, that the final pad still opens in Signex by the rule the fabrication images read (#153; detail `pad`, `layer`) |
 | `pcb.pad_mask_shape_open` | dropped | As `pcb.pad_mask_shape_no_region` on one face of a drilled pad whose other face opens: the board pad opens this one where the source opens nothing (detail `pad`, `layer`) |
 | `pcb.mask_shapes_unread` | approximated | Custom mask shape records that do not read, or name a pad the board does not have; their pads keep their openings. Once (detail `count`) |
 | `pcb.pad_tenting_lost` | dropped | A pad face that is tented (covered by solder mask, its own bits or the board-wide rule's, #41) keeps its mask opening, because a Signex pad closes a face only by listing no mask layer beside a paste one: a drilled pad's face (it lists no mask layer, so fabrication opens both), or a surface pad whose paste opening is removed. Once per pad and face (detail `pad`, `face`) |
+| `pcb.via_mask_mode_unknown` | approximated | A via's mask mode byte is not 0, 1 or 2, which no file read so far shows; it is read as following the solder mask rules, with no saved expansion. Once per via (detail `via`, counted from 1, `at_mil`, `byte`) |
+| `pcb.via_mask_rule_unknown` | approximated | A via follows the solder mask rules, but part of what its rule gives is not known. `undecided`: a rule before the match is skipped, so it keeps its own tent bits and saved expansions. `value_unread`: the covering rule's expansion does not read (its tenting still applies; the saved expansions are kept). `bottom_unread`: the covering rule's separate bottom value does not read (the bottom keeps its saved value). `tenting_unread`: the covering rule's tenting field does not read (the via keeps its own bit there). Once per via and reason (detail `via`, counted from 1, `at_mil`, `why`, `rule`: the covering rule's name, empty for `undecided`). `unread`: the rules stream does not read whole; once for the board, with the `count` of vias that follow the rules (detail `why`, `count`) |
+| `pcb.via_mask_from_hole_dropped` | approximated | A via that follows the solder mask rules has its hole-edge flag set; the flag is carried only for a via on its own settings, so its openings grow from its copper. Once per via (detail `via`, counted from 1, `at_mil`) |
 | `pcb.rule_tenting_unused` | approximated | Narrower solder mask rules apply, or the rules do not read, so the board-wide rule's tenting is not given to the pads that follow the rule; each keeps its own tent bits, which may not be its rule's. Once, where tenting can matter: for `unread`, whenever a pad follows the rule; for `scoped`, when an enabled solder mask rule saved tenting on either face, the board-wide rule's tenting would change a following pad, or a following pad has a tent bit set (detail `why`, `count` of following pads) |
 | `pcb.paste_rule_unused` | approximated | Narrower paste rules apply, or the rules do not read, so the board-wide paste rule's no-paste or percent sizing is not given to the pads that follow the rule; each keeps its saved or the board's value. Once, where it can matter: with a rules stream that does not read whole, whenever a surface pad follows the rule; otherwise when an enabled paste rule gives no paste or sizes by percent (detail `why`, `count` of following pads) |
 | `pcb.paste_rule_field_unread` | approximated | The board-wide paste rule's `USEPASTE` or `PERCENT` is neither empty nor readable; it is read as not set (detail `rule`, `fields`). Also once per narrower paste rule that covers pads (#50; detail `scoped_rule`) |
@@ -1733,9 +2237,16 @@ rule; a free pad names none.
 | `pcb.class_unnamed` | approximated | Board net, component or pad classes with a blank name are left out (#55; detail `count`) |
 | `pcb.rule_scope_skipped` | approximated | A solder mask or paste rule not used for some or all pads, a skip for every pad that reaches it (it may apply, so those pads' rule is not known, `pcb.mask_rule_scoped`): its `ENABLED` or `PRIORITY` does not read (detail `reason`: `field`, `detail`: the field), or its first scope does not parse (`syntax`), is outside the supported subset (`unsupported`), or reaches a fact a pad cannot answer (`unresolved`). Once per rule (detail `rule`, `kind`, `reason`, `detail`) |
 | `pcb.mask_rule_none` | approximated | The board has solder mask or paste expansion rules of a kind but no enabled board-wide one; 0 is used. Once per kind (detail `rule`) |
-| `pcb.mask_rule_tenting` | dropped | The board-wide solder mask rule tents the objects it covers. Pads that follow the rule take its tenting where it is the rule that covers them (#41; `pcb.rule_tenting_unused` where that is not known, `pcb.pad_tenting_lost` where a pad cannot hold it); other objects (vias, tracks) are not tented and keep their openings (detail `rule`) |
+| `pcb.mask_rule_tenting` | dropped | The board-wide solder mask rule tents the objects it covers. Pads that follow the rule take its tenting where it is the rule that covers them (#41; `pcb.rule_tenting_unused` where that is not known, `pcb.pad_tenting_lost` where a pad cannot hold it), and so do vias that follow the rules (#169; `pcb.via_mask_rule_unknown` where that is not known); other objects (tracks) are not tented and keep their openings (detail `rule`) |
 | `pcb.mask_rule_unread` | dropped | The board-wide solder mask or paste rule has no value that reads or can be stored; the board's value for it is no expansion, and board pads in mode 1 take their saved values (`pcb.rule_cache_used`) (detail `rule`, `expansion`) |
 | `pcb.rules_unread` | dropped | The board's design rules do not read whole: the stream does not read, or ends in a record that does not; the rules not read are not imported, board pads in mode 1 take their saved mask and paste values (`pcb.rule_cache_used`), and the board still converts (detail `error`: the fault's text) |
+| `pcb.rule_kind_not_imported` | dropped | The board has design rules of a kind the importer does not read in full (all but the solder mask, paste, matched-length, polygon connect and board outline clearance kinds; a clearance rule is reported, as only pours keep it); once per kind, compared in any case, a rule with no kind as `(none)` (#107; detail `rule_kind`, `count`) |
+| `pcb.length_rule_not_carried` | dropped | A matched-length rule that does not become a length group: not enabled or `ENABLED` unreadable, scopes of another form than a pair class or a net class (#163) and `All`, a net class the board lacks or with no net on the board, the board's classes or differential pairs unreadable, a class the board does not have, one naming a pair it lacks or one with no net, a tolerance that does not read or is negative, or fewer than two distinct nets left, once earlier groups' nets are taken out or because its class (per pair, its pair) has fewer than two (#107; detail `rule`, `why`; `rule` is `<rule> <pair>` for a pair) |
+| `pcb.length_rule_pair_net_missing` | approximated | A differential pair of a matched-length rule's class whose positive or negative net name is blank or names a net the board does not have: that side is in no group (#107; detail `rule`, `pair`, `side`, `why`) |
+| `pcb.length_rule_class_net_missing` | approximated | A matched-length rule over a net class whose class names nets the board does not have: those nets are in no group (#163). Once per rule (detail `rule`, `nets`) |
+| `pcb.length_rule_flags` | approximated | A matched-length rule with `CHECK*` flags set `TRUE` that its groups do not express (all but the two pair flags of a rule that gives one group per pair): the groups check the skew over their nets, and what those flags ask for is not modelled; once per rule (#107; detail `rule`, `flags`) |
+| `pcb.length_rule_net_shared` | approximated | A net of a matched-length rule that an earlier rule's group holds, left out of this group: a net is in one group only (#107; detail `group`, `net`) |
+| `pcb.length_rule_renamed` | info | A matched-length rule whose name an earlier group has: its group takes a number (#107; detail `rule`, `group`) |
 | `pcb.board_fill_outline` | dropped | A fill or plain region outside a footprint on a layer Signex draws as lines only (the board outline, its margin) is drawn as an outline (detail `layer`); on any other layer that is not copper it is a filled board drawing (#113) |
 | `pcb.overline_names_joined` | approximated | Two board net names written as one overlined name (`N\`, `N\\`), so Signex joins nets the source keeps apart (#30; detail `written`, `names`) |
 | `pcb.multilayer_fill_dropped` | dropped | A fill on the multi-layer not imported, rather than written as top copper alone (detail `in_footprint`) |
@@ -1754,7 +2265,8 @@ rule; a free pad names none.
 | `pcb.layer_unmapped` | approximated | Source layer with no Signex layer; its items are on `Unmapped<n>` (detail `layer`) |
 | `layer.mechanical_beyond` | approximated | A board's items are on a mechanical layer past 32 with no technical role, which Signex does not hold; they are on `UnmappedMechanical<n>`; once per layer (detail `mechanical`) |
 | `footprint.mechanical_beyond` | dropped | A library's footprint graphics are on a mechanical layer past 32 with no technical role, which Signex does not hold; they are dropped; once per layer (detail `mechanical`) |
-| `layer.mechanical_pairs_not_carried` | info | The board or library defines mechanical layer pairs, which Signex does not hold yet; once per board or library, a library set's under the library's name and not for a library none of whose footprints is kept (detail `pairs`: the two mechanical numbers of each, `count`, `of`) |
+| `layer.mechanical_pairs_not_carried` | info | The library defines mechanical layer pairs, which a Signex footprint library does not hold (a board does, #84); once per library, a library set's under the library's name and not for a library none of whose footprints is kept (detail `pairs`: the two mechanical numbers of each, `count`, `of`) |
+| `layer.mechanical_pair_not_held` | dropped | A board's mechanical layer pair Signex cannot hold, left out: a layer past Mechanical 32, a role layer (assembly, courtyard, outline) paired with a plain mechanical layer or with a role layer that is not its other side, or a pair Signex refuses (#84; detail `pair`: the two mechanical numbers, `why`) |
 | `layer.mechanical_pair_unread` | info | A `MECHPAIR<k>` entry with a side missing, a token that names no mechanical layer, a layer paired with itself, a repeat of a pair, or a layer already in another pair (the first pair by k wins); skipped (detail `pair`: k, `of`: the board or library) |
 | `layer.id_disagrees` | approximated | Items whose side layer id names another signal, plane or mechanical layer than their layer byte; the byte places them (detail `layer_id`, `layer`: the item's layer by name, `id_layer`: the layer the id names, `count`) |
 | `pcb.copper_layer_unheld` | approximated | A board's copper is on Mid 31 and up or Plane 17 and up, which no copper stack the importer reads names; it is on `UnmappedMid<m>` / `UnmappedPlane<m>`, not on another copper layer, and in no fabrication output, DRC or connectivity until the layer is assigned in Signex; once per layer (detail `layer`). Since #86 only for a layer the board's stack does not list |
@@ -1765,11 +2277,23 @@ rule; a free pad names none.
 | `pcb.plane_not_poured` | dropped | An internal plane of a refused stack: no stack holds it, so it is not poured and its copper is missing; once per plane (detail `layer`) |
 | `pcb.via_span_provisional` | approximated | Vias with an end on a placeholder byte (31, 54) take the one drill pair that fits, whose span differs from their bytes; once per pair (detail `pair`, `low`, `high`, `count`) |
 | `pcb.via_span_ambiguous` | approximated | Vias with an end on a placeholder byte fit two or more drill pairs, so their span is not known; they keep their bytes; once per set of pairs (detail `pairs`, `from`, `to`, `count`) |
+| `pcb.pad_opening_drawn` | info | Once per board: pads of placed footprints on a solder mask or paste layer with no hole, carried as filled drawings of their footprint on that layer (detail `pads` drawn with their own outline, `by_region` left to their linked region, `items`) |
+| `pcb.pad_opening_shape_unheld` | approximated | Once per board: those pads with a custom mask shape on their own layer; the shape is not carried and the pad's own outline is drawn (detail `pads`, `items`) |
+| `pcb.pad_opening_no_area` | dropped | Once per board: those pads whose outline has no area (a zero size); nothing is drawn (detail `pads`, `items`) |
+| `pcb.copper_openings` | info | Once per board: solder mask and paste openings over copper regions and fills, drawn as filled drawings (detail `region_openings`, `fill_openings`, `solder`, `paste`, `items`; one per side drawn) |
+| `pcb.copper_opening_approximated` | approximated | Once per board: openings over copper whose expansion or shape is approximated (detail counts `scoped_rule`, `unread_rule`, `paste_percent`, `manual_unread`, `holes_filled`, `items`) |
+| `pcb.copper_opening_not_carried` | dropped | Once per board: mask records over copper not carried (detail counts `tracks`, `arcs`, `no_primitive`, `pad_link_unread`, `outline_not_whole`, `pour_pieces`, `keepouts`, `other_kinds`, `geometry`, `repeated`, `cut_short`, `items`) |
+| `pcb.fill_expansion_bytes_unused` | approximated | Once per board: fills whose bytes 37..42, of unsettled meaning, are not zero; not used (detail `items`) |
 | `pcb.removed_rings` | info | Once per board: the via and pad rings removed in the source that are removed in Signex too (detail `vias`, `via_rings`, `pads`, `pad_rings`) |
 | `pcb.removed_ring_off_stack` | dropped | Removed rings on a layer the board's copper stack lacks, outside a via's layers, or on a surface or unplated pad, not carried; once per board (detail `rings`) |
 | `pcb.removed_ring_outer_pad` | approximated | Pads with a top or bottom ring removed in the source keep it, as a Signex pad keeps its outer rings; their inner rings are carried; once per board (detail `pads`) |
 | `pcb.removed_ring_flipped_pad` | dropped | Pads of bottom-side parts with rings removed in the source keep all their rings: which inner layer each byte of a flipped map names is not confirmed; once per board (detail `pads`) |
-| `pcb.text_font_stroke` | approximated | Once per board with TrueType or barcode texts: they are drawn with Signex's stroke font, as a Signex board text has no TrueType face, knockout or barcode (detail `truetype`, `fonts` each once and sorted, `inverted` of the TrueType texts, `barcodes`, `unknown_kinds`: texts of a font kind the format does not define, counted as TrueType) |
+| `pcb.text_font_stroke` | approximated | Once per board with TrueType footprint texts or barcodes: they are drawn with Signex's stroke font, as a Signex footprint text has no TrueType face or knockout and no text has a barcode (detail `truetype` footprint texts, `fonts` each once and sorted, `inverted` of the TrueType texts, `barcodes`, `unknown_kinds`: texts of a font kind the format does not define, counted as TrueType) |
+| `pcb.text_font_families` | approximated | Once per board whose free board strings keep a TrueType face (#145): font files are not copied, so the families must be added to the project's fonts folder, else Signex draws those strings in the stroke font (detail `strings`, `families` each once and sorted, `unknown_kinds`: strings of a font kind the format does not define, read as TrueType) |
+| `pcb.text_knockout_box` | approximated | Once per board with inverted board strings whose knockout is drawn differently (#145): `saved_box` strings whose source box is the saved text box, drawn as glyphs plus margin; `margin_capped` strings with a margin over 100 mm, drawn with Signex's default margin; the message names only the counts above 0 |
+| `pcb.footprint_text` | info | Once per board with designator or comment texts: carried onto their footprints as `Reference` / `Value` properties (#160; detail `designators`, `comments`, `hidden`, `switch_absent`: texts whose component has no shown switch for them, taken as designator shown, comment hidden) |
+| `pcb.footprint_text_approximated` | approximated | Once per board: designator and comment texts drawn otherwise (#160; detail `mirror_differs`, `stroke_differs`, `framed`, `multi_line`, `unknown_justification`); the message names only the counts above 0 |
+| `pcb.footprint_text_dropped` | dropped | Once per board: designator or comment texts not carried (#160; detail `extra`: a second one of the same component, `unplaced`: a place or turn the footprint cannot hold) |
 | `layer.mechanical_undefined` | info | Items on a mechanical layer past 16 that the header does not define or enable; they keep that layer (detail `mechanical`) |
 | `layer.kind_conflict` | approximated | The layer-kind table and a mechanical layer's header kind text name different kinds; the table's is used (detail `mechanical`) |
 | `layer.id_unknown` | approximated | Items whose side layer id is in no family the format defines; their layer byte places them (detail `layer_id`, `count`) |
@@ -1780,7 +2304,10 @@ rule; a free pad names none.
 | `pcb.pad_layer_block_unread` | dropped | A board pad's per-layer size and shape block does not read whole, on any board (#39); the pad takes its main block's values, and what the block holds is not carried, named in detail `holds`: per-layer shapes and corner radii (a rounded-rectangle corner, a bottom shape) on every pad; on a drilled pad also the hole shape, slot length and hole rotation, and the copper offsets from the hole (detail `pad`, `holds`). On a board with inner copper the inner sizes it holds are `pcb.pad_layer_size_dropped`'s (why `unread`), not named here again |
 | `pcb.pad_shape_arc` | dropped | A board pad face with copper whose shape code is an arc (5), a thermal shape a Signex pad does not have; the pad keeps the shape of the face it keeps (a surface pad's own face, a drilled pad's top), a circle or an oval for its size where that face is the arc (detail `pad`, `faces`, `kept`: `circle`, `oval`, `rectangle`, `rounded rectangle` or `octagon`) |
 | `footprint.pad_shape_arc` | dropped | As `pcb.pad_shape_arc`, for a library pad (same details) |
-| `pcb.pad_layer_size_dropped` | dropped | A drilled board pad's copper size or shape on some layers is not carried: per-layer inner sizes other than its mid size (which inner layer each is for is not proven; every inner layer takes the mid size, detail `differing`: how many of the 29 stored slots, which may include mid layers the board does not have), a per-layer block that does not read (every inner layer takes the mid size; what else the block holds is `pcb.pad_layer_block_unread`'s), a middle or bottom size the file cannot store (that layer takes the top size, detail `size_mm`), a top size it cannot store (the pad keeps one size, detail `size_mm`), or bottom or inner copper of another shape or corner than the top (every layer takes the top shape, detail `layers`: `bottom`, `inner` or both). Once per pad and cause (detail `pad`; `layer`: `inner`, `top`, `middle` or `bottom` for a size; `why`: `inner_sizes_differ`, `unread`, `not_storable` or `shape_differs`) |
+| `pcb.pad_layer_size_dropped` | dropped | A drilled board pad's copper size or shape on some layers is not carried: a stack mode other than simple, top-middle-bottom or full (#161; every inner layer takes the mid size, detail `stack_mode` and `differing`: how many of the 29 stored slots differ from the mid size, which may include mid layers the board does not have), full-stack inner layers with no known size (#161; they take the mid size, detail `layers`: a zero slot `zero_slot`, past Mid 30 `past_slots`, a plane `plane`), a full-stack pad on inner copper with no per-layer block (`no_slots`; every inner layer takes the mid size), a simple pad's stored mid or bottom size other than its top (`simple_sizes_differ`, detail `layers`: `inner`, `bottom` or both; the top size is on every layer), an unplated top-middle-bottom pad with a 0 x 0 mid size (`no_inner_unplated`; it has no inner copper, but Signex removes no ring on an unplated pad, so every inner layer takes the top size), a per-layer block that does not read (every inner layer takes the mid size; what else the block holds is `pcb.pad_layer_block_unread`'s), a middle or bottom size the file cannot store (that layer takes the top size, detail `size_mm`), a top size it cannot store (the pad keeps one size, detail `size_mm`), or bottom or inner copper of another shape or corner than the top (every layer takes the top shape, detail `layers`: `bottom`, `inner` or both). Once per pad and cause (detail `pad`; `layer`: `inner`, `top`, `middle`, `bottom`, or a full-stack pad's inner layer such as `Mid 2`, for a size; `why`: `stack_mode_unknown`, `zero_slot`, `past_slots`, `plane`, `no_slots`, `simple_sizes_differ`, `no_inner_unplated`, `unread`, `not_storable` or `shape_differs`) |
+| `pcb.pad_layer_sizes_unproven` | approximated | A top-middle-bottom board pad whose top, middle and bottom sizes differ is carried as stored, but no sample pad of that stack mode has differing sizes (#161). Once per pad (detail `pad`) |
+| `pcb.pad_layer_table_unmatched` | approximated | A full-stack drilled board pad's per-layer table does not match the sizes it takes from its main block and slots (#162, "Pad per-layer table"); the slots are used. A row on a layer of the board's stack (Top, Mid 1 to Mid 30, Bottom) whose size, shape or rounded-rectangle corner differs: once per pad and layer (detail `pad`, `layer`: `top`, `bottom` or `Mid n`, `why` `row_differs`, `differs`, `sizes` and `row`: `size_mm`, `shape`, and `corner_pct` where corners are compared). A table that does not read: once per pad (detail `pad`, `why`: `table_short`, `stride_short` or `rows_past_end`) |
+| `pcb.pad_no_inner_copper` | info | Drilled plated board pads in the top-middle-bottom stack mode with a 0 x 0 mid size have no inner copper: every inner ring is removed (#161). Once per board (detail `pads`) |
 | `project.several_boards` | info | Project has several PCB documents; the first is the project's board |
 | `project.harness_definition_merged` | approximated | Several `.Harness` files define a type with different entries; merged (detail `harness`) |
 | `project.harness_line_unread` | dropped | A line of a `.Harness` file defines no type (detail `file`, `lines`) |

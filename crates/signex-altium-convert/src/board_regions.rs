@@ -548,6 +548,7 @@ mod tests {
                 a: Pt::new(1080.0, 2040.0),
                 b: Pt::new(1120.0, 2060.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
             let (board, report) = converted(&doc);
             let graphics = &board.footprints[0].graphics;
@@ -581,6 +582,7 @@ mod tests {
                 a: Pt::new(500.0, 500.0),
                 b: Pt::new(540.0, 520.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
             let (board, report) = converted(&doc);
             assert!(board.footprints[0].graphics.is_empty(), "owned {owned}");
@@ -942,6 +944,8 @@ mod tests {
         let p = &mut doc.primitives.pads[0];
         (p.common.layer, p.hole, p.plated) = (Layer::MULTI_LAYER, 10.0, true);
         p.size_mid = Pt::new(60.0, 60.0);
+        // A simple pad has its top size everywhere (#161).
+        p.stack_mode = apcb::PadStackMode::TopMiddleBottom;
         // 15 mil right of the top copper's edge, inside the mid size.
         let mut r = region(
             Layer(2),
@@ -1049,6 +1053,7 @@ mod tests {
                 a: Pt::new(at.x + 12.0, at.y - 8.0),
                 b: Pt::new(at.x + 18.0, at.y - 2.0),
                 rotation: 0.0,
+                expansion_bytes_set: false,
             });
             let (board, report) = converted(&doc);
             let what = format!("{layer:?} at {rotation}");
@@ -1075,6 +1080,7 @@ mod tests {
         (pad.shape_top, pad.shape_bottom) = (apcb::PadShape::Octagonal, apcb::PadShape::Octagonal);
         (pad.size_top, pad.size_bottom) = (Pt::new(80.0, 80.0), Pt::new(80.0, 80.0));
         pad.size_mid = Pt::new(40.0, 40.0);
+        pad.stack_mode = apcb::PadStackMode::TopMiddleBottom;
         let at = pad.position;
         doc.primitives.fills.push(apcb::Fill {
             common: apcb::Common {
@@ -1085,6 +1091,7 @@ mod tests {
             a: Pt::new(at.x + 30.0, at.y - 3.0),
             b: Pt::new(at.x + 36.0, at.y + 3.0),
             rotation: 0.0,
+            expansion_bytes_set: false,
         });
         let (board, report) = converted(&doc);
         assert_eq!(board.footprints[0].pads[0].shape, PadShape::Custom);

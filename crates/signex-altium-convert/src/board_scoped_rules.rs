@@ -18,8 +18,9 @@ use crate::report::Report;
 use crate::rule_scope::{Choice, PadFacts, RuleChoice};
 
 /// The value in mils that applies where no rule of `kind` matches: solder
-/// mask 4 mil; paste 0 (not confirmed, `docs/FORMAT_NOTES.md`).
-fn default_mils(kind: MaskKind) -> f64 {
+/// mask 4 mil; paste 0 (not confirmed, `docs/FORMAT_NOTES.md`). Vias
+/// take the solder mask one too (#169).
+pub(crate) fn default_mils(kind: MaskKind) -> f64 {
     match kind {
         MaskKind::Solder => 4.0,
         MaskKind::Paste => 0.0,

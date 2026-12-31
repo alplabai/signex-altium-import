@@ -33,7 +33,7 @@ mod blankets;
 mod diff_pairs;
 mod directives;
 mod graphics;
-mod images;
+pub(crate) mod images;
 mod notes;
 mod sheets;
 
@@ -61,9 +61,6 @@ pub struct SchOptions {
     pub sheet_files: HashMap<String, String>,
     /// Project-level parameters, used to resolve `=Name` special strings.
     pub project_parameters: Vec<(String, String)>,
-    /// Net names of harness port signals on a flat design, from
-    /// [`crate::harness::port_signal_names`]. Empty for a sheet converted alone.
-    pub harness_net_names: HashMap<String, String>,
     /// Harness entries written with another name, from
     /// [`crate::harness::entry_names`]. Empty for a sheet converted alone.
     pub harness_entry_names: HashMap<String, String>,
@@ -152,8 +149,18 @@ fn convert_sheet(
     // Symbol ids derive from each part's source id and unit, so a
     // re-import keeps them (`crate::source_ids`).
     let (symbol_uuids, ids) = symbol_ids(doc, &opts.document);
-    for (comp, uuid) in doc.components.iter().zip(symbol_uuids) {
-        let mut symbol = component(comp, &frame, &doc.setup, &params, &parts, &mut libs, report);
+    // The document's pictures, for its parts' symbols and its sheet (#108).
+    let mut pictures = images::Pictures::new(names, place_images);
+    for (slot, (comp, uuid)) in doc.components.iter().zip(symbol_uuids).enumerate() {
+        let place = Placement::of(comp);
+        let designator = comp.designator.as_ref().map(|d| d.text.trim());
+        let shown = designator.filter(|d| !d.is_empty()).unwrap_or("(unnamed)");
+        let drawn = images::part_pictures(doc, slot, &place, shown, &mut pictures, report);
+        let part = Part {
+            comp,
+            pictures: drawn,
+        };
+        let mut symbol = component(part, &frame, &doc.setup, &params, &parts, &mut libs, report);
         symbol.uuid = uuid;
         sheet.symbols.push(symbol);
     }
@@ -298,7 +305,8 @@ fn convert_sheet(
     notes::add_notes(&doc.notes, &doc.setup, &frame, &mut sheet, report);
     directives::add_directives(doc, &frame, &mut sheet.directives, report);
     // Images and the files they refer to (#92).
-    let assets = images::add_images(doc, &frame, &mut sheet, names, place_images, report);
+    images::place_sheet_images(doc, &frame, &mut sheet, &mut pictures, report);
+    let assets = pictures.into_assets();
     for (kind, n) in &doc.skipped {
         for _ in 0..*n {
             report.warn_detail(
@@ -456,6 +464,15 @@ struct Placement {
 }
 
 impl Placement {
+    /// The placement of a placed part.
+    fn of(comp: &Component) -> Self {
+        Self {
+            origin: comp.location,
+            quarter_turns: comp.orientation,
+            mirrored: comp.mirrored,
+        }
+    }
+
     fn local(&self, p: Pt) -> Pt {
         let (dx, dy) = (p.x - self.origin.x, p.y - self.origin.y);
         // R(-theta) for quarter turns.
@@ -494,8 +511,15 @@ fn lib_pt(p: Pt) -> Point {
     Point::new(mm(p.x), mm(p.y))
 }
 
+/// A placed part and the pictures of its images, as graphics of its
+/// symbol (#108).
+struct Part<'a> {
+    comp: &'a Component,
+    pictures: Vec<LibGraphic>,
+}
+
 fn component(
-    comp: &Component,
+    part: Part<'_>,
     frame: &Frame,
     setup: &altium_format::sch::SheetSetup,
     params: &Params,
@@ -503,11 +527,8 @@ fn component(
     libs: &mut LibTable,
     report: &mut Report,
 ) -> Symbol {
-    let place = Placement {
-        origin: comp.location,
-        quarter_turns: comp.orientation,
-        mirrored: comp.mirrored,
-    };
+    let Part { comp, pictures } = part;
+    let place = Placement::of(comp);
     let in_mode = |mode: i32| mode == comp.display_mode;
     let unit_of = |part: i32| u32::try_from(part).ok().filter(|&p| p > 0).unwrap_or(0);
 
@@ -526,6 +547,7 @@ fn component(
             });
         }
     }
+    graphics.extend(pictures);
     let write = |p: &APin| LibPin {
         unit: unit_of(p.owner_part_id),
         body_style: 1,

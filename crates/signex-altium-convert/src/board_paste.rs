@@ -416,6 +416,9 @@ mod tests {
             .collect();
         assert_eq!(removed.len(), 1, "{:?}", codes(&report));
         assert_eq!(removed[0].detail["from_paste_rule"], true);
+        // Signex opens no paste on it either: said as info (#152).
+        assert_eq!(removed[0].severity, crate::report::Severity::Info);
+        assert!(!codes(&report).contains(&"pcb.pad_paste_opened"));
         let mut own = doc.clone();
         own.primitives.pads[0].paste_mode = Some(2);
         assert!(has_paste(&converted(&own).0));
