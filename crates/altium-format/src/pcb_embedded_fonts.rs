@@ -205,8 +205,10 @@ pub fn inflate_font(
         let (in_before, out_before) = (d.total_in(), d.total_out());
         let consumed = usize::try_from(in_before).unwrap_or(payload.len());
         let rest = payload.get(consumed..).unwrap_or_default();
+        // `Finish` would fail the stream for good the first time the output
+        // buffer is too small; `None` lets it resume after the buffer grows.
         let status = d
-            .decompress_vec(rest, &mut out, FlushDecompress::Finish)
+            .decompress_vec(rest, &mut out, FlushDecompress::None)
             .map_err(|e| FontInflateProblem::NotZlib(e.to_string()))?;
         if out.len() > cap {
             return Err(FontInflateProblem::TooLarge);
