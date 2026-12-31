@@ -4,6 +4,8 @@
 use super::graphics::{arc_points, closed, ellipse_points, fill, is_full_circle};
 use super::*;
 
+use signex_types::schematic::SheetTextFont;
+
 pub(super) fn child_sheet(s: &SheetSymbol, frame: &Frame, opts: &SchOptions) -> ChildSheet {
     let top_left = frame.world(s.location);
     let size = (mm(s.size.x), mm(s.size.y));
@@ -31,6 +33,7 @@ pub(super) fn child_sheet(s: &SheetSymbol, frame: &Frame, opts: &SchOptions) -> 
                 rotation,
                 auto_generated: false,
                 user_moved: true,
+                font: SheetTextFont::default(),
             }
         })
         .collect();
@@ -48,6 +51,8 @@ pub(super) fn child_sheet(s: &SheetSymbol, frame: &Frame, opts: &SchOptions) -> 
         pins,
         instances: Vec::new(),
         library_sheet: None,
+        name_font: SheetTextFont::default(),
+        filename_font: SheetTextFont::default(),
     }
 }
 

@@ -188,6 +188,48 @@ pub struct TextNote {
     /// kept when the note goes back to plain, which ignores them.
     #[serde(default, skip_serializing_if = "RichNoteLayout::is_default")]
     pub rich: RichNoteLayout,
+    /// Own box fill; `None` draws the theme's note fill (none for a plain
+    /// note). A set fill fills the box behind the text whatever the frame.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "super::bus_style::color"
+    )]
+    pub fill: Option<crate::theme::Color>,
+    /// Own frame line colour; `None` draws the theme's note border colour.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "super::bus_style::color"
+    )]
+    pub border_color: Option<crate::theme::Color>,
+    /// Own text colour; `None` draws the theme's text colour.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "super::bus_style::color"
+    )]
+    pub text_color: Option<crate::theme::Color>,
+    /// Who wrote the note: plain text, shown and edited in the inspector,
+    /// not drawn on the canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+}
+
+impl TextNote {
+    /// Whether the note carries a colour or a non-blank author of its own; a
+    /// blank author read from a file is kept but does not count. Format:
+    /// `docs/architecture/snxsch-note-format.md`, "Colours and author".
+    #[must_use]
+    pub fn has_own_style(&self) -> bool {
+        self.fill.is_some()
+            || self.border_color.is_some()
+            || self.text_color.is_some()
+            || self
+                .author
+                .as_deref()
+                .is_some_and(|author| !author.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -240,6 +282,10 @@ pub struct SheetPin {
     pub auto_generated: bool,
     #[serde(default)]
     pub user_moved: bool,
+    /// Font of the entry's name (#4400); on disk in `sheet_entry_fonts` of
+    /// the sheet's extras.
+    #[serde(default, skip_serializing_if = "SheetTextFont::is_default")]
+    pub font: SheetTextFont,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -271,6 +317,13 @@ pub struct ChildSheet {
     /// schematic (#3511, `snxsch/1.13`). `None` for a project sheet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_sheet: Option<LibrarySheetLink>,
+    /// Font of the sheet symbol's name (#4400); on disk in
+    /// `sheet_name_fonts` of the sheet's extras.
+    #[serde(default, skip_serializing_if = "SheetTextFont::is_default")]
+    pub name_font: SheetTextFont,
+    /// Font of the file name, as [`Self::name_font`] (`sheet_file_fonts`).
+    #[serde(default, skip_serializing_if = "SheetTextFont::is_default")]
+    pub filename_font: SheetTextFont,
 }
 
 // ---------------------------------------------------------------------------

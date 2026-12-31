@@ -235,6 +235,18 @@ impl ScopedRule {
         (a, b) == (x, y) || (a, b) == (y, x)
     }
 
+    /// Whether an item of `object` can be a side [`Self::pairs_with`]
+    /// takes: any item for a rule with no object pair, and for one with a
+    /// pair only an item of a kind it names; an item of no kind (a zone, a
+    /// copper drawing or string) never. What a rule's object count lists
+    /// (#4325).
+    pub(crate) fn may_pair(&self, object: Option<CopperObject>) -> bool {
+        match self.rule.pair {
+            None => true,
+            Some(pair) => object.is_some_and(|o| pair.contains(&o)),
+        }
+    }
+
     /// Whether some object could fall under both rules: they share a net
     /// and a layer, and any object pairs they name are the same.
     pub(crate) fn overlaps(&self, other: &ScopedRule) -> bool {
@@ -299,6 +311,39 @@ pub(crate) fn pick_between(
             {
                 best = Some((rank, value, scoped));
             }
+        }
+    }
+    best.map(|(_, value, scoped)| (value, scoped))
+}
+
+/// The limit of `kind` the written rules set for a set of `nets` as one
+/// (a length group's skew, #4388): a rule takes part only when its scope
+/// covers every one of `nets`; among those, the usual precedence
+/// ([`UserRule::wins_over`]). A rule with a layer or an object pair takes
+/// no part, and an empty `nets` matches no rule.
+pub(crate) fn pick_for_nets<'a>(
+    rules: &'a [ScopedRule],
+    kind: LimitKind,
+    nets: &[u32],
+) -> Option<(i64, &'a ScopedRule)> {
+    if nets.is_empty() {
+        return None;
+    }
+    let mut best: Option<((u8, u8), i64, &ScopedRule)> = None;
+    let covers_all = |scoped: &ScopedRule| nets.iter().all(|net| scoped.covers_net(*net));
+    for scoped in rules {
+        let narrowed = scoped.rule.layers.is_some() || scoped.rule.pair.is_some();
+        if narrowed || scoped.is_pair_scope() || !covers_all(scoped) {
+            continue;
+        }
+        let Some(value) = scoped.rule.limit(kind) else {
+            continue;
+        };
+        if scoped
+            .rule
+            .wins_over(kind, value, best.map(|(r, v, _)| (r, v)))
+        {
+            best = Some((scoped.rule.rank(), value, scoped));
         }
     }
     best.map(|(_, value, scoped)| (value, scoped))

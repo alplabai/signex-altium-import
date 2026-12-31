@@ -593,6 +593,10 @@ pub enum Graphic {
         bold: bool,
         #[serde(default)]
         italic: bool,
+        /// The text's own font family (#4401); `None` is the default face.
+        /// Makes the sheet `snxsch/1.20` (`format::sch_token`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font_family: Option<String>,
         #[serde(default)]
         justify_h: HAlign,
         #[serde(default)]
@@ -624,6 +628,10 @@ pub enum Graphic {
         #[serde(default)]
         fill: FillType,
     },
+    /// A picture (#4367), the sheet image's fields in library space: see
+    /// `symbol_image` for its frame and docs/SCHEMATIC_IMAGES.md, "Images in
+    /// library symbols".
+    Image(SchImage),
 }
 
 // ---------------------------------------------------------------------------
@@ -828,6 +836,7 @@ pub use authored_fill::AuthoredFill;
 mod body_fill;
 pub use body_fill::{BodyFillShape, default_body_fill_shapes};
 mod body_style;
+mod body_text_family;
 pub use body_style::{BODY_ALTERNATE, BODY_COMMON, BODY_NORMAL, BodyStyle, item_shown, shown_on};
 mod bus_entry;
 pub use bus_entry::*;
@@ -881,6 +890,8 @@ pub use directive::{
     BlanketBoardPour, BlanketPour, DIFF_PAIR_SUFFIX_PAIRS, DiffPairHalves, DirectiveDisplay,
     NetRules, diff_pair_candidates, diff_pair_halves, diff_pair_halves_present,
 };
+mod directive_look;
+pub use directive_look::FlagDirection;
 mod directive_flag;
 pub use directive_flag::{
     DIRECTIVE_FLAG_LINE_MM, DIRECTIVE_FLAG_PAD_MM, DIRECTIVE_FLAG_TEXT_MM, DirectiveFlag,
@@ -905,6 +916,8 @@ mod note_format;
 pub use note_format::{RICH_NOTE_TYPST_RELEASE, TextNoteFormat};
 mod text_style;
 pub use text_style::TextStyle;
+mod sheet_text_font;
+pub use sheet_text_font::SheetTextFont;
 mod rich_note_layout;
 pub use rich_note_layout::{
     DEFAULT_NOTE_HEIGHT_MM, DEFAULT_NOTE_WIDTH_MM, MIN_NOTE_EDGE_MM, NoteFrame, NoteSize,
@@ -940,7 +953,7 @@ pub use wire_width::WireWidthPreset;
 mod hotspot;
 pub use hotspot::{
     DEFAULT_SHEET_GRID_MM, MoveHotspots, SCHEMATIC_HOTSPOT_RADIUS_MM, hotspot_capture_radius,
-    snap_move_to_hotspot, snap_to_hotspot,
+    snap_move_to_hotspot, snap_to_grid, snap_to_hotspot,
 };
 mod junction_color;
 pub use junction_color::junction_wire_colors;
@@ -977,9 +990,9 @@ mod text_extents;
 mod text_widths;
 pub use symbol_geometry::{
     SymbolPrimitive, arc_polyline, body_bounds, instance_pins, lower_placed_symbol, lower_symbol,
-    pin_direction, pin_outward, pin_tips, primitives_bounds, primitives_bounds_in,
-    segment_crosses_interior, symbol_crossed_by, text_aabb, text_aabb_lines, text_aabb_with_width,
-    text_height_mm,
+    marked_body_bounds, pin_direction, pin_outward, pin_tips, primitives_bounds,
+    primitives_bounds_in, segment_crosses_interior, symbol_crossed_by, text_aabb, text_aabb_lines,
+    text_aabb_with_width, text_height_mm,
 };
 pub use text_extents::{
     StoredTextExtent, TextExtents, TextProbe, decide_width_mm, face_is_available, probes, text_hash,
@@ -1023,9 +1036,13 @@ pub use sch_table::{
 mod drawing_kinds_tests;
 mod sch_image;
 pub use sch_image::{SchImage, first_size_mm, free_area_mm};
+mod symbol_image;
+pub use symbol_image::{PlacedSymbolImage, picture_frame, symbol_images};
 mod sch_timing;
 #[cfg(test)]
 mod sch_timing_tests;
+#[cfg(test)]
+mod symbol_image_tests;
 pub use sch_timing::{
     LaneBinding, SchTimingDiagram, TIMING_SCALE_FULL_PERCENT, TIMING_SCALE_MAX_PERCENT,
     TIMING_SCALE_MIN_PERCENT, timing_point_on_sheet,

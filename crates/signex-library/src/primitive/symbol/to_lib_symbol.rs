@@ -337,6 +337,7 @@ fn to_graphic(graphic: &SymbolGraphic) -> Graphic {
             position,
             content,
             size,
+            font_family,
         } => Graphic::Text {
             text: content.clone(),
             position: Point::new(position[0], position[1]),
@@ -344,6 +345,7 @@ fn to_graphic(graphic: &SymbolGraphic) -> Graphic {
             font_size: *size,
             bold: false,
             italic: false,
+            font_family: font_family.clone(),
             justify_h: HAlign::default(),
             justify_v: VAlign::default(),
         },
@@ -383,6 +385,8 @@ fn to_graphic(graphic: &SymbolGraphic) -> Graphic {
             width,
             fill: FillType::None,
         },
+        // The same fields, the same library-space box: carried as it is.
+        SymbolGraphicKind::Image(image) => Graphic::Image(image.clone()),
         SymbolGraphicKind::Pie { .. } | SymbolGraphicKind::RoundRectangle { .. } => {
             let ring = graphic.kind.flattened_outline();
             let closing = ring.first().copied();

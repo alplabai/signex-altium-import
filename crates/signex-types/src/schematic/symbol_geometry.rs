@@ -63,6 +63,8 @@ pub enum SymbolPrimitive {
         v_align: VAlign,
         /// The bold and italic the library text stores (#4394).
         style: FaceStyle,
+        /// The text's own font family (#4401); `None` takes the caller's.
+        family: Option<String>,
     },
     /// Pin stub from its connection point (`tip`) to the body end, stroked at
     /// the symbol's library width ([`super::SchematicDefaults::symbol_stroke_mm`]).
@@ -131,6 +133,20 @@ pub fn body_bounds(lib: &LibSymbol, sym: &Symbol) -> Option<Aabb> {
             | SymbolPrimitive::Pin { .. }
             | SymbolPrimitive::PinMark { .. } => None,
         })
+        .reduce(|a, b| a.union(&b))
+}
+
+/// [`body_bounds`] with the whole box of every picture `sym` draws, border
+/// or not (#4367): the box the not-fitted marks are set on, so a part drawn
+/// only as a picture still gets its cross, outline or badge. Only those
+/// marks read it; wire runs, the border check and placement boxes keep
+/// [`body_bounds`].
+pub fn marked_body_bounds(lib: &LibSymbol, sym: &Symbol) -> Option<Aabb> {
+    let pictures = (super::symbol_images(lib, sym).into_iter())
+        .filter_map(|picture| points_bounds(&picture.corners()));
+    body_bounds(lib, sym)
+        .into_iter()
+        .chain(pictures)
         .reduce(|a, b| a.union(&b))
 }
 
@@ -346,6 +362,7 @@ fn lower_graphic(
             font_size,
             bold,
             italic,
+            font_family,
             justify_h,
             justify_v,
         } => out.push(readable_text(
@@ -355,10 +372,13 @@ fn lower_graphic(
             *rotation,
             *font_size,
             (*justify_h, *justify_v),
-            FaceStyle {
-                bold: *bold,
-                italic: *italic,
-            },
+            (
+                font_family.as_deref(),
+                FaceStyle {
+                    bold: *bold,
+                    italic: *italic,
+                },
+            ),
         )),
         Graphic::TextBox {
             text,
@@ -383,11 +403,22 @@ fn lower_graphic(
                 0.0,
                 *font_size,
                 (HAlign::Left, VAlign::Top),
-                FaceStyle {
-                    bold: *bold,
-                    italic: *italic,
-                },
+                (
+                    None,
+                    FaceStyle {
+                        bold: *bold,
+                        italic: *italic,
+                    },
+                ),
             ));
+        }
+        // The picture itself is drawn from the image cache
+        // (`symbol_image::symbol_images`); only its border line is a path.
+        Graphic::Image(image) => {
+            if image.border {
+                let (lo, hi) = image.bounds();
+                out.push(path(&rect_corners(lo, hi), true, 0.0, FillType::None));
+            }
         }
     }
 }
@@ -401,7 +432,7 @@ fn readable_text(
     rotation: f64,
     font_size: f64,
     (justify_h, justify_v): (HAlign, VAlign),
-    style: FaceStyle,
+    (family, style): (Option<&str>, FaceStyle),
 ) -> SymbolPrimitive {
     let (rotation_deg, h_align, v_align) = readable_text_style(
         t.rotation_deg + rotation,
@@ -418,6 +449,7 @@ fn readable_text(
         h_align,
         v_align,
         style,
+        family: family.map(str::to_owned),
     }
 }
 
@@ -504,13 +536,14 @@ fn primitive_bounds(primitive: &SymbolPrimitive, family: Option<&str>) -> Option
             h_align,
             v_align,
             style,
+            family: own,
         } => Some(text_aabb_styled(
             text,
             *size,
             (position.x, position.y),
             *rotation_deg,
             (*h_align, *v_align),
-            family,
+            own.as_deref().or(family),
             *style,
         )),
         SymbolPrimitive::Pin { tip, body, .. } => points_bounds(&[*tip, *body]),

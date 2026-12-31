@@ -168,6 +168,7 @@ pub(super) fn lib_graphic(
                 font_size: setup.font_size(t.font_id) * MM_PER_PT,
                 bold: font.is_some_and(|f| f.bold),
                 italic: font.is_some_and(|f| f.italic),
+                font_family: None,
                 justify_h: h,
                 justify_v: v,
             }

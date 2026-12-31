@@ -8,7 +8,7 @@ use signex_types::net_class::{NetClass, first_matching_class};
 use signex_types::pcb::{PcbBoard, Via};
 use signex_types::violation::Severity;
 
-use pcb_geom::{CopperItem, GeomError, ItemRef, MAX_ABS_NM, mm_to_nm};
+use pcb_geom::{CopperItem, EdgeGaps, GeomError, ItemRef, MAX_ABS_NM, mm_to_nm};
 use signex_i18n_ids::Translatable;
 
 use crate::DrcSeverities;
@@ -250,6 +250,14 @@ impl DrcRules {
             .map_or(0, |(nm, _)| nm)
     }
 
+    /// The board-edge clearance each pour of `board` keeps when it fills
+    /// (#4299): [`Self::edge_clearance`] of its net and layer, the gap the
+    /// edge check measures its fill against. None where no rule sets one,
+    /// so such a board fills as before.
+    pub fn pour_edge_gaps(&self, board: &PcbBoard) -> EdgeGaps {
+        EdgeGaps::of_pours(board, |net, layers| self.edge_clearance(net, layers))
+    }
+
     /// The widest board-edge clearance any written rule sets, in nm: the
     /// safe side when an item's own cannot be read.
     pub fn widest_edge_clearance(&self) -> i64 {
@@ -400,6 +408,13 @@ impl DrcRules {
 
     pub(crate) fn sets(&self, kind: LimitKind) -> bool {
         user_rules::sets(&self.user, kind)
+    }
+
+    /// The limit of `kind` the written rules set for `nets` as one set (a
+    /// length group's members), and the rule's id; `None` where no rule
+    /// covers them all (`user_rules::pick_for_nets`, #4388).
+    pub(crate) fn set_limit(&self, kind: LimitKind, nets: &[u32]) -> Option<(i64, String)> {
+        user_rules::pick_for_nets(&self.user, kind, nets).map(|(nm, scoped)| (nm, scoped.rule.id()))
     }
 
     /// The largest value any written rule sets for `kind`, whatever it

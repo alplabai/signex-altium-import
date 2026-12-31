@@ -1,5 +1,5 @@
 //! Bold and italic schematic texts (#4394): a designator, value, parameter
-//! text, net label or text note that is not plain writes `snxsch/1.15`
+//! text, net label or text note that is not plain writes `snxsch/1.18`
 //! (`ref_style` / `val_style` in the part's table, `note_styles` in
 //! `[extras.sheet]`, the label `text_style` column); a sheet whose texts are
 //! all plain saves as it did before, byte for byte. Policy:
@@ -66,6 +66,10 @@ fn note(n: u128) -> TextNote {
         locked: false,
         format: Default::default(),
         rich: Default::default(),
+        fill: None,
+        border_color: None,
+        text_color: None,
+        author: None,
     }
 }
 
@@ -131,7 +135,7 @@ fn a_plain_sheet_writes_no_style_and_keeps_its_token() {
 }
 
 #[test]
-fn every_styled_kind_round_trips_on_1_15() {
+fn every_styled_kind_round_trips_on_1_18() {
     let sheet = styled_sheet();
     let text = save(&sheet);
     assert!(starts_with_token(&text, SNXSCH_FORMAT_TEXT_STYLE), "{text}");
@@ -202,7 +206,7 @@ fn an_unknown_label_style_word_is_kept() {
     assert!(save(&back).contains(unknown), "the cell is kept");
 }
 
-/// A build that reads up to 1.14 opens a 1.15 sheet read-only; this build
+/// A build that reads up to 1.17 opens a 1.18 sheet read-only; this build
 /// reads and edits it.
 #[test]
 fn a_styled_sheet_is_this_builds_own_minor_and_read_only_before() {
@@ -210,9 +214,13 @@ fn a_styled_sheet_is_this_builds_own_minor_and_read_only_before() {
     let file = SnxSchematic::parse(&save(&styled_sheet())).unwrap();
     assert!(!file.is_from_newer_minor());
     assert!(!file.sheet.is_read_only());
+    // A build that reads up to the token before 1.18, whatever came after.
+    let at = (SNXSCH_VERSION.readable.iter())
+        .position(|token| *token == SNXSCH_FORMAT_TEXT_STYLE)
+        .unwrap();
     let older = FormatVersion {
-        current: SNXSCH_FORMAT_FIELD_TEXTS,
-        readable: &SNXSCH_VERSION.readable[..SNXSCH_VERSION.readable.len() - 1],
+        current: SNXSCH_FORMAT_NOTE_STYLE,
+        readable: &SNXSCH_VERSION.readable[..at],
         ..SNXSCH_VERSION
     };
     assert!(!older.readable.contains(&SNXSCH_FORMAT_TEXT_STYLE));
@@ -220,10 +228,10 @@ fn a_styled_sheet_is_this_builds_own_minor_and_read_only_before() {
     assert!(older.refuse_save(SNXSCH_FORMAT_TEXT_STYLE).is_err());
 }
 
-/// A project sheet with a styled text writes 1.15 with refs only, names its
+/// A project sheet with a styled text writes 1.18 with refs only, names its
 /// body holder and reads back waiting for its bodies, as a 1.6 sheet does.
 #[test]
-fn a_project_sheet_with_a_style_writes_1_15_with_refs_only() {
+fn a_project_sheet_with_a_style_writes_1_18_with_refs_only() {
     let body: LibSymbol = serde_json::from_value(serde_json::json!({
         "id": "L:A",
         "description": "1",
@@ -249,10 +257,54 @@ fn a_project_sheet_with_a_style_writes_1_15_with_refs_only() {
     assert!(starts_with_token(&text, SNXSCH_FORMAT_TEXT_STYLE), "{text}");
     assert!(text.contains("body_table = \"Proj.snxprj\""), "{text}");
     let read = SnxSchematic::parse(&text).unwrap();
-    assert!(!read.is_from_newer_minor(), "1.15 is this build's own");
+    assert!(!read.is_from_newer_minor(), "1.18 is this build's own");
     assert!(read.sheet.unknown.bodies_pending);
     assert_eq!(read.sheet.symbols[0].ref_text, sheet.symbols[0].ref_text);
     assert_eq!(read.write_string().unwrap(), text, "unhydrated, unchanged");
+}
+
+/// #4403 review: a sheet with a coloured note (1.17) and a bold text writes
+/// the text-style token on both save paths, embedding and refs-only, so a
+/// build that knows 1.17 but not the style opens it read-only.
+#[test]
+fn a_coloured_note_and_a_bold_text_write_the_style_token_on_both_paths() {
+    let body: LibSymbol = serde_json::from_value(serde_json::json!({
+        "id": "L:A",
+        "description": "1",
+        "pin_name_offset": 0.5,
+    }))
+    .unwrap();
+    let mut sheet = empty_sheet();
+    let key = sheet.embed_body(body).unwrap();
+    let mut symbol = part(1);
+    symbol.lib_id = "L:A".into();
+    symbol.body_ref = key;
+    sheet.symbols.push(symbol);
+    let mut coloured = note(5);
+    coloured.fill = Some(crate::theme::Color::new(240, 240, 240, 255));
+    sheet.text_notes.push(coloured);
+    let mut bold = label(3, "SDA");
+    bold.style = BOLD;
+    sheet.labels.push(bold);
+    let embedded = save(&sheet);
+    assert!(
+        starts_with_token(&embedded, SNXSCH_FORMAT_TEXT_STYLE),
+        "{embedded}"
+    );
+    let mut table = ProjectLibSymbols::default();
+    table.hoist_sheets([("A.snxsch", &sheet)]).unwrap();
+    let refs_only = SnxSchematic::new(sheet.clone())
+        .write_string_as(BodyStorage::Project {
+            table: &table,
+            project_file: "Proj.snxprj",
+        })
+        .unwrap();
+    assert!(
+        starts_with_token(&refs_only, SNXSCH_FORMAT_TEXT_STYLE),
+        "{refs_only}"
+    );
+    sheet.labels[0].style = TextStyle::default();
+    assert!(starts_with_token(&save(&sheet), SNXSCH_FORMAT_NOTE_STYLE));
 }
 
 /// A parameter text started like the part's value text takes its style too.
