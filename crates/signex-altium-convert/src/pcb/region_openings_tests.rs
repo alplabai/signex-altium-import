@@ -6,7 +6,7 @@ use altium_format::sch::Pt;
 use signex_types::pcb::{PcbBoard, Point};
 
 use super::super::convert;
-use super::super::tests::{one_pad_board, world_of};
+use super::super::tests::{assert_lands_on, one_pad_board, world_of};
 use crate::report::Report;
 
 /// A square region of footprint 0 on `layer`, 40 mil, clear of the pad.
@@ -525,6 +525,93 @@ fn a_repeated_record_opens_once() {
     assert_eq!(drawn(&board, "TopSolderMask").len(), 1);
     let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
     assert_eq!(lost["repeated"], 2);
+}
+
+/// The area of a ring (board frame, mm), by the shoelace sum.
+fn area(ring: &[Point]) -> f64 {
+    let twice: f64 = (0..ring.len())
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    twice.abs() / 2.0
+}
+
+/// A footprint's 8-corner copper tab, the fourth region of the board
+/// (index 3), with a Rule/Rule record and the board's rules both scoped to
+/// All: paste 0 mil, solder mask 4 mil. Paste opens on the tab's outline;
+/// the mask opens 0.1016 mm wider with round corners.
+#[test]
+fn a_footprint_tab_with_rule_records_opens_by_the_boards_rules() {
+    // The tab's corners in mm, about a point clear of the pad.
+    let mm = [
+        (-0.9, -0.1),
+        (-0.05, -0.95),
+        (1.85, -0.95),
+        (2.5, -0.3),
+        (2.5, 0.3),
+        (1.85, 0.95),
+        (-0.05, 0.95),
+        (-0.9, 0.1),
+    ];
+    let tab: Vec<Pt> = (mm.iter())
+        .map(|&(x, y)| Pt::new(1400.0 + x / 0.0254, 2000.0 + y / 0.0254))
+        .collect();
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    for _ in 0..3 {
+        doc.primitives.regions.push(region(Layer::TOP));
+    }
+    let mut copper = region(Layer::TOP);
+    copper.outline = tab.clone();
+    doc.primitives.regions.push(copper);
+    doc.primitive_masks = PrimitiveMasks {
+        records: vec![record(
+            MaskPrimitive::Region,
+            3,
+            MaskMode::Rule,
+            MaskMode::Rule,
+        )],
+        cut_short: false,
+    };
+    let doc = with_rules(
+        doc,
+        &[
+            "|RULEKIND=PasteMaskExpansion|EXPANSION=0mil",
+            "|RULEKIND=SolderMaskExpansion|EXPANSION=4mil",
+        ],
+    );
+
+    let (board, report) = converted(&doc);
+
+    let paste = drawn(&board, "TopPaste");
+    assert_eq!(paste.len(), 1, "only the tab opens paste");
+    assert_lands_on(&doc, &paste[0], &tab, "paste on the tab's outline");
+    assert!(
+        (area(&paste[0]) - 5.315).abs() < 1e-3,
+        "{}",
+        area(&paste[0])
+    );
+    let mask = drawn(&board, "TopSolderMask");
+    assert_eq!(mask.len(), 1, "only the tab opens the mask");
+    assert!(mask[0].len() > 8, "corners rounded: {}", mask[0].len());
+    let want: Vec<Point> = tab.iter().map(|p| world_of(&doc, *p)).collect();
+    let [x0, y0, x1, y1] = bounds(&mask[0]);
+    let [w0, v0, w1, v1] = bounds(&want);
+    let grow = 0.1016;
+    for (got, want) in [
+        (x0, w0 - grow),
+        (y0, v0 - grow),
+        (x1, w1 + grow),
+        (y1, v1 + grow),
+    ] {
+        assert!((got - want).abs() < 2e-3, "{got} against {want}");
+    }
+    assert!((area(&mask[0]) - 6.246).abs() < 0.01, "{}", area(&mask[0]));
+    assert!(
+        detail(&report, "pcb.copper_opening_approximated").is_none(),
+        "the board's rules cover it as they are"
+    );
 }
 
 /// Fills whose unsettled bytes are set are reported once.
