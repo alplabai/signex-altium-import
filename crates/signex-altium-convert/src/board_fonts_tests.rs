@@ -107,7 +107,7 @@ fn every_font_is_copied_byte_exact_listed_and_named_in_one_line() {
 
     fonts.add_board(&doc, "Board.PcbDoc", &mut report);
 
-    let files = fonts.files();
+    let files = fonts.files().to_vec();
     assert_eq!(files.len(), 2);
     assert_eq!(files[0].bytes, regular, "byte-exact");
     assert_eq!(files[1].bytes, bold, "byte-exact");
