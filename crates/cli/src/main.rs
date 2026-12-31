@@ -30,6 +30,7 @@ use altium_format::sch::{SchDoc, SchLib};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use signex_altium_convert::Report;
+use signex_altium_convert::board_fonts::{FontAsset, ProjectFonts};
 use signex_altium_convert::check::{EndCheck, track_ends};
 use signex_altium_convert::harness;
 use signex_altium_convert::part_links::{PartIndex, SheetSource, link_parts};
@@ -266,6 +267,31 @@ fn port_scope(ports: Ports, has_sheet_symbols: bool) -> PortScope {
     }
 }
 
+/// A file written under the project root at its own relative path: a
+/// sheet's picture or a board's font file.
+trait AssetFile {
+    fn path(&self) -> &str;
+    fn bytes(&self) -> &[u8];
+}
+
+impl AssetFile for ImageAsset {
+    fn path(&self) -> &str {
+        &self.path
+    }
+    fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl AssetFile for FontAsset {
+    fn path(&self) -> &str {
+        &self.path
+    }
+    fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 /// Writes outputs, refusing to replace existing files unless `--force`.
 struct Output {
     dir: PathBuf,
@@ -289,8 +315,9 @@ impl Output {
     }
 
     /// Fail before anything is written if an image file the sheets refer to
-    /// (#92) is already there with other bytes, unless `--force`.
-    fn check_assets(&self, assets: &[ImageAsset]) -> Result<()> {
+    /// (#92) or a board's font file (#168) is already there with other
+    /// bytes, unless `--force`.
+    fn check_assets<A: AssetFile>(&self, assets: &[A]) -> Result<()> {
         if assets.is_empty() {
             return Ok(());
         }
@@ -298,10 +325,11 @@ impl Output {
         for dir in [
             self.dir.join("assets"),
             self.dir.join("assets").join("images"),
+            self.dir.join(signex_types::project::PROJECT_FONTS_DIR),
         ] {
             if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
                 bail!(
-                    "{} is a symbolic link; image files are not written through it",
+                    "{} is a symbolic link; asset files are not written through it",
                     dir.display()
                 );
             }
@@ -310,8 +338,8 @@ impl Output {
             return Ok(());
         }
         for a in assets {
-            let path = self.dir.join(&a.path);
-            if path.exists() && !same_file(&path, &a.bytes) {
+            let path = self.dir.join(a.path());
+            if path.exists() && !same_file(&path, a.bytes()) {
                 bail!(
                     "{} already exists; pass --force to replace it",
                     path.display()
@@ -323,13 +351,13 @@ impl Output {
 
     /// Write each image file once; one already there with the same bytes
     /// is kept, and listed as written and as kept.
-    fn write_assets(&mut self, assets: &[ImageAsset]) -> Result<()> {
+    fn write_assets<A: AssetFile>(&mut self, assets: &[A]) -> Result<()> {
         for a in assets {
-            let path = self.dir.join(&a.path);
+            let path = self.dir.join(a.path());
             if self.written.contains(&path) {
                 continue;
             }
-            if same_file(&path, &a.bytes) {
+            if same_file(&path, a.bytes()) {
                 self.kept.push(path.clone());
                 self.written.push(path);
                 continue;
@@ -338,7 +366,7 @@ impl Output {
                 std::fs::create_dir_all(dir)
                     .with_context(|| format!("creating {}", dir.display()))?;
             }
-            signex_types::atomic_io::atomic_write(&path, &a.bytes)
+            signex_types::atomic_io::atomic_write(&path, a.bytes())
                 .with_context(|| format!("writing {}", path.display()))?;
             self.written.push(path);
         }
@@ -524,8 +552,15 @@ fn convert_project(
         }
         texts.push((name, SnxPcb::new(board).write_string()?));
     }
+    // The font files every board embeds go into the project's fonts (#168).
+    let mut fonts = ProjectFonts::default();
+    for (path, doc) in &boards {
+        fonts.add_board(doc, &project_path(project_dir, &prj, path), report);
+    }
     out.check_assets(&assets)?;
+    out.check_assets(fonts.files())?;
     out.write_assets(&assets)?;
+    out.write_assets(fonts.files())?;
     for (name, text) in &texts {
         out.write(name, text)?;
     }
@@ -538,7 +573,7 @@ fn convert_project(
         write_footprints(lib, &stem(p), name, out, report)?;
     }
 
-    let data = ProjectData {
+    let mut data = ProjectData {
         name: stem(input),
         dir: out.dir.to_string_lossy().into_owned(),
         schematic_root: root.or_else(|| sheet_names.first().cloned()),
@@ -593,6 +628,8 @@ fn convert_project(
         layout: None,
         lib_symbols: Default::default(),
     };
+    fonts.list_in(&mut data, report);
+    fonts.report(report);
     let path = out.dir.join(&project_name);
     signex_types::project::write_project(&path, &data)
         .with_context(|| format!("writing {}", path.display()))?;

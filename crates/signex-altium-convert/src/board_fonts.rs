@@ -1,0 +1,270 @@
+//! The font files a board embeds, carried into the project's fonts folder
+//! (#168) so board strings find their face there. Every record that gives
+//! a whole TrueType or OpenType file is copied, commercial faces included
+//! (maintainer decision of 2026-12-31); each file is named by the hash of
+//! its bytes as the project font list requires, so two different files
+//! never share a name and the same file is written once. Mapping:
+//! `docs/CONVERSION.md`, "Embedded fonts".
+
+use altium_format::pcb::PcbDoc;
+use altium_format::pcb_embedded_fonts::{
+    EmbeddedFont, FontInflateProblem, FontPayload, MAX_FONT_PAYLOAD_BYTES, inflate_font,
+};
+use serde_json::{Value, json};
+use signex_types::image_asset::content_hash;
+use signex_types::project::{
+    FontEmbedding, FontFace, MAX_PROJECT_FONT_BYTES, MAX_PROJECT_FONT_FILES,
+    MAX_PROJECT_FONT_TOTAL_BYTES, ProjectData, project_font_asset_path,
+};
+
+use crate::report::Report;
+
+/// A font file for the caller to write under the project root at `path`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontAsset {
+    /// `assets/fonts/<sha256>.<ext>`.
+    pub path: String,
+    pub bytes: Vec<u8>,
+    /// The family and style of each record that gave these bytes.
+    pub faces: Vec<FontFace>,
+    pub embedding: FontEmbedding,
+}
+
+/// The font files of a project's boards, each once.
+#[derive(Debug, Default)]
+pub struct ProjectFonts {
+    files: Vec<FontAsset>,
+    total_bytes: u64,
+    /// One entry per family, style and file copied, in board order.
+    copied: Vec<Value>,
+}
+
+impl ProjectFonts {
+    /// The files to write, in the order first met.
+    pub fn files(&self) -> &[FontAsset] {
+        &self.files
+    }
+
+    /// Take the fonts board `doc` (written as `document`) embeds; a record
+    /// that gives no font file is reported and skipped.
+    pub fn add_board(&mut self, doc: &PcbDoc, document: &str, report: &mut Report) {
+        let fonts = &doc.embedded_fonts;
+        for font in &fonts.fonts {
+            if let Err(why) = self.add(font) {
+                report_skipped(font, document, why, report);
+            }
+        }
+        report_unread(fonts, document, report);
+    }
+
+    fn add(&mut self, font: &EmbeddedFont) -> Result<(), &'static str> {
+        let family = match font.family.trim() {
+            "" => font.full_name.trim(),
+            family => family,
+        };
+        if family.is_empty() {
+            return Err("no_family");
+        }
+        let FontPayload::Stored(payload) = &font.payload else {
+            return Err("payload_over_cap");
+        };
+        let cap = usize::try_from(MAX_PROJECT_FONT_BYTES).unwrap_or(MAX_FONT_PAYLOAD_BYTES);
+        let bytes = inflate_font(payload, cap).map_err(|problem| match problem {
+            FontInflateProblem::NotZlib(_) => "not_zlib",
+            FontInflateProblem::CutShort => "payload_cut_short",
+            FontInflateProblem::TooLarge => "file_over_cap",
+        })?;
+        let (extension, embedding) = sfnt_facts(&bytes).ok_or("not_a_font")?;
+        if !embedding.allows_project_copy() {
+            return Err("restricted");
+        }
+        let face = FontFace {
+            family: family.to_string(),
+            style: font.style.trim().to_string(),
+        };
+        let path = project_font_asset_path(&content_hash(&bytes), extension);
+        let at = match self.files.iter().position(|file| file.path == path) {
+            Some(at) => at,
+            None => {
+                let size = bytes.len() as u64;
+                let too_many = self.files.len() >= MAX_PROJECT_FONT_FILES;
+                if too_many || self.total_bytes + size > MAX_PROJECT_FONT_TOTAL_BYTES {
+                    return Err("project_limit");
+                }
+                self.total_bytes += size;
+                self.files.push(FontAsset {
+                    path: path.clone(),
+                    bytes,
+                    faces: Vec::new(),
+                    embedding,
+                });
+                self.files.len() - 1
+            }
+        };
+        let file = &mut self.files[at];
+        if !file.faces.contains(&face) {
+            file.faces.push(face.clone());
+            self.copied.push(json!({
+                "family": face.family,
+                "style": face.style,
+                "file": path,
+                "full_name": font.full_name,
+            }));
+        }
+        Ok(())
+    }
+
+    /// List every file in the project's font list. A file the list
+    /// refuses is reported; the file itself is written all the same.
+    pub fn list_in(&self, data: &mut ProjectData, report: &mut Report) {
+        for file in &self.files {
+            if let Err(problem) = data.add_project_font_file(&file.path, &file.faces, file.embedding)
+            {
+                report.warn_detail(
+                    "pcb.embedded_font_skipped",
+                    format!("embedded font file {} not listed in the project: {problem}", file.path),
+                    json!({ "file": file.path, "why": "not_listed" }),
+                );
+            }
+        }
+    }
+
+    /// The one line naming each font copied: family, style and file.
+    pub fn report(&self, report: &mut Report) {
+        if self.copied.is_empty() {
+            return;
+        }
+        let names: Vec<String> = (self.copied.iter())
+            .map(|c| {
+                let style = c["style"].as_str().filter(|s| !s.is_empty()).unwrap_or("no style");
+                format!(
+                    "{} {style} ({})",
+                    c["family"].as_str().unwrap_or_default(),
+                    c["file"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        report.warn_detail(
+            "pcb.embedded_fonts",
+            format!(
+                "{} font(s) the boards embed copied into the project's fonts: {}",
+                self.copied.len(),
+                names.join(", ")
+            ),
+            json!({ "fonts": self.copied }),
+        );
+    }
+}
+
+/// The extension a project stores the file under and its embedding
+/// permission, when `bytes` reads as one TrueType or OpenType font: an sfnt
+/// magic, a whole table directory and a `head` table inside the file. A
+/// collection is not one font. A font with no `OS/2` table states no
+/// restriction; one whose `OS/2` does not read, or whose flags no version
+/// defines, is taken as restricted.
+pub fn sfnt_facts(bytes: &[u8]) -> Option<(&'static str, FontEmbedding)> {
+    let extension = match bytes.get(..4)? {
+        [0, 1, 0, 0] | b"true" => "ttf",
+        b"OTTO" => "otf",
+        _ => return None,
+    };
+    let face = ttf_parser::RawFace::parse(bytes, 0).ok()?;
+    face.table(ttf_parser::Tag::from_bytes(b"head"))?;
+    let embedding = match face.table(ttf_parser::Tag::from_bytes(b"OS/2")) {
+        None => FontEmbedding::Installable,
+        Some(table) => match ttf_parser::os2::Table::parse(table).and_then(|t| t.permissions()) {
+            Some(ttf_parser::Permissions::Installable) => FontEmbedding::Installable,
+            Some(ttf_parser::Permissions::Editable) => FontEmbedding::Editable,
+            Some(ttf_parser::Permissions::PreviewAndPrint) => FontEmbedding::PreviewAndPrint,
+            Some(ttf_parser::Permissions::Restricted) | None => FontEmbedding::Restricted,
+        },
+    };
+    Some((extension, embedding))
+}
+
+fn report_skipped(font: &EmbeddedFont, document: &str, why: &'static str, report: &mut Report) {
+    let reason = match why {
+        "no_family" => "it names no family",
+        "payload_over_cap" => "its payload is over 64 MiB",
+        "not_zlib" => "its payload is not a whole zlib stream",
+        "payload_cut_short" => "its payload ends before the zlib end of stream",
+        "file_over_cap" => "the file is over the 32 MiB a project font may be",
+        "not_a_font" => "the file does not read as a TrueType or OpenType font",
+        "restricted" => "the font does not allow embedding",
+        _ => "the project holds 64 font files or 64 MiB of fonts already",
+    };
+    report.warn_detail(
+        "pcb.embedded_font_skipped",
+        format!(
+            "embedded font {} (record {} of {document}) not copied: {reason}",
+            display_name(font),
+            font.index
+        ),
+        json!({
+            "document": document,
+            "record": font.index,
+            "full_name": font.full_name,
+            "family": font.family,
+            "style": font.style,
+            "why": why,
+        }),
+    );
+}
+
+fn display_name(font: &EmbeddedFont) -> &str {
+    [&font.full_name, &font.family]
+        .into_iter()
+        .map(|n| n.trim())
+        .find(|n| !n.is_empty())
+        .unwrap_or("with no name")
+}
+
+/// One line when the storage did not read to its end.
+fn report_unread(
+    fonts: &altium_format::pcb_embedded_fonts::EmbeddedFonts,
+    document: &str,
+    report: &mut Report,
+) {
+    let mut parts = Vec::new();
+    if let Some(e) = &fonts.error {
+        parts.push(format!("the storage does not read ({e})"));
+    }
+    if let Some(cut) = &fonts.cut_short {
+        parts.push(format!(
+            "record {} at byte {} and every one after it are not read: {}",
+            cut.index, cut.offset, cut.what
+        ));
+    }
+    let counted = fonts.header_count.and_then(|n| usize::try_from(n).ok());
+    if fonts.cut_short.is_none() && counted.is_some_and(|n| n > fonts.fonts.len()) {
+        parts.push(format!(
+            "the header counts {} records, the data holds {}",
+            counted.unwrap_or_default(),
+            fonts.fonts.len()
+        ));
+    }
+    if fonts.past_count > 0 {
+        parts.push(format!(
+            "{} bytes after the header's {} records are not read",
+            fonts.past_count,
+            fonts.header_count.unwrap_or_default()
+        ));
+    }
+    if parts.is_empty() {
+        return;
+    }
+    report.warn_detail(
+        "pcb.embedded_fonts_unread",
+        format!("embedded fonts of {document}: {}", parts.join("; ")),
+        json!({
+            "document": document,
+            "error": fonts.error,
+            "cut_at_record": fonts.cut_short.as_ref().map(|c| c.index),
+            "past_count_bytes": fonts.past_count,
+        }),
+    );
+}
+
+#[cfg(test)]
+#[path = "board_fonts_tests.rs"]
+mod tests;
