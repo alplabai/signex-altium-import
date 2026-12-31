@@ -569,6 +569,28 @@ fn a_sheet_of_default_family_texts_writes_the_same_bytes() {
     assert!(lost(&report).is_empty(), "{:?}", lost(&report));
 }
 
+/// The same sheet with a sheet symbol, all in the plain default font, is
+/// not byte-identical: its texts carry their source size (#135), so it is
+/// written as `snxsch/1.19` and the fonts read back with the size only.
+#[test]
+fn a_sheet_with_a_sheet_symbol_writes_its_fonts_and_the_newer_token() {
+    let mut doc = every_text(2);
+    doc.sheet_symbols = vec![sheet_symbol(2, 2, 2)];
+    let (sheet, _) = run(&doc);
+    let text = SnxSchematic::new(sheet).write_string().unwrap();
+    let token = signex_types::format::SNXSCH_FORMAT_SHEET_FONTS;
+    assert!(text.contains(&format!("\"{token}\"")), "{text}");
+    let read = SnxSchematic::parse(&text).unwrap().sheet;
+    let child = &read.child_sheets[0];
+    let fixed = signex_types::schematic::SCHEMATIC_TEXT_MM;
+    for font in [&child.name_font, &child.filename_font, &child.pins[0].font] {
+        assert_eq!(font.family, None, "{font:?}");
+        assert!(font.style.is_plain(), "{font:?}");
+        let size = font.size.expect("the source size");
+        assert!((size - fixed).abs() < 1e-6, "{size}");
+    }
+}
+
 /// A symbol body's text keeps its family (#135), bold and italic through a
 /// save and read; the default family is no family of its own. A body text
 /// frame holds no family: another family is reported, once per library

@@ -135,7 +135,9 @@ once per library or sheet naming the symbols or parts
     family (case ignored): a designator, value and shown parameter text,
     a net label, an off-sheet connector, a port, a power port's net name,
     free text, a text frame and a note. A default-family text writes none,
-    so a sheet whose texts all use the default family keeps its bytes.
+    so a sheet whose texts all use the default family keeps its bytes,
+    unless it has a sheet symbol: a sheet symbol's texts carry their
+    source size (below), so their font is written whatever the family.
   - Size: from the font for every text above, a port, an off-sheet
     connector and a power port's net name included (#129). A text frame on
     the sheet and in a symbol body takes its font's size.
@@ -143,7 +145,8 @@ once per library or sheet naming the symbols or parts
     above (a designator, value, shown parameter text, net label, off-sheet
     connector, port, power port's net name, free text, text frame and
     note). A plain text writes none, so a sheet whose texts are all plain
-    keeps its bytes and its format token.
+    keeps its bytes and its format token, unless it has a sheet symbol,
+    whose texts carry their source size even when plain (below).
   - Font rotation (#129): on a designator, value, shown parameter text and
     free text, a rotation of whole quarter turns is added to the text's
     orientation before its angle and justification are worked out, as if
@@ -158,10 +161,15 @@ once per library or sheet naming the symbols or parts
     (#135); a body text frame keeps bold and italic and holds no family.
   - A sheet symbol's name, file name (`FontID`) and entries
     (`TextFontID`) keep their font (#135): the family (as above), the
-    size, bold and italic. A font the sheet's table lacks gives none, and
-    the text keeps the size Signex draws it at. A sheet with such a font
-    saves under the newer schematic token, which older builds open
-    read-only.
+    size, bold and italic. The size is carried for every font the
+    sheet's table has, so nearly every sheet with a sheet symbol has a
+    sheet symbol font. A font the table lacks gives none, and the text
+    keeps the size Signex draws it at.
+  - Format tokens: a sheet with a sheet symbol font writes
+    `snxsch/1.19`; an embedding save whose body text has a non-default
+    family writes `snxsch/1.20`; a project library table with such a body
+    makes the project `snxprj/1.10`. Signex builds before these open such
+    files read-only.
   - Reported per text (`sch.text_style_not_carried`, detail `kind`,
     `text`, `font`, `lost`): the family on a body text frame (once per
     library body, not per unit or placement); underline on any text; and
@@ -252,8 +260,9 @@ once per library or sheet naming the symbols or parts
   black, a colour too) is the directive's colour; the default red keeps the
   theme's directive colour, so such a sheet is written as before. A sheet
   with a directive in a colour of its own is written as at least
-  `snxsch/1.15` (note colours or an author, or symbol pictures, raise it
-  further).
+  `snxsch/1.15` (note colours or an author, symbol pictures, text styles
+  (`snxsch/1.18`), sheet symbol fonts (`snxsch/1.19`) or body text
+  families (`snxsch/1.20`) raise it further).
 - *Parameters of other records.* A parameter whose owner keeps none (a
   pin, the sheet record) is reported by the owner's record type
   (`sch.record_dropped`, "parameter of a record of type N"), no longer
@@ -1071,8 +1080,13 @@ requires parameters the part lacks, one `info` item lists them
   now stores them (signex #4400, #4401), so they are carried, and only an
   underline and a font rotation on a sheet symbol's text, and the family
   of a body text frame, are still reported ("Fonts" under "Schematic").
-  A sheet with a sheet symbol font set saves under the newer schematic
-  token, which older builds open read-only. Legacy golden:
+  The source size is carried for every font the sheet's table has, so
+  nearly every sheet with a sheet symbol now writes `snxsch/1.19` where
+  it wrote an older token; an embedding save whose body text has a
+  non-default family writes `snxsch/1.20`, and a project library table
+  with such a body makes the project `snxprj/1.10`. A Signex build
+  before these opens such files read-only; a sheet with no sheet symbol
+  and no such body text keeps its bytes and token. Legacy golden:
   `simple.SchDoc.json` loses its one warning (the size of its sheet
   symbol's texts).
 - **Schematic text bold, italic and font rotation (#129).** Bold and
