@@ -333,7 +333,7 @@ The common header of every main block:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | layer |
-| 1 | 1 | flags (bit 2 = *unlocked*; on a pad, bits 5 and 6 = tented top, bottom) |
+| 1 | 1 | flags (bit 2 = *unlocked*; on a pad or a via, bits 5 and 6 = tented top, bottom) |
 | 2 | 1 | flags: on a track, arc, fill or region the value exactly 2 = keepout; on a via bit 1 (0x02) = keepout, bit 0 another flag |
 | 3 | 2 | net index into `Nets6`, `0xFFFF` = none |
 | 5 | 2 | polygon index, `0xFFFF` = none |
@@ -349,7 +349,7 @@ block, an arc at 56, a fill at 46, in the full-length block (49, 60 and
 `KEEPOUTRESTRICTIONS` property (some writers use `KEEPOUTRESTRIC`, read
 only when the full key is absent). With no field or property a keepout
 blocks everything and anything else nothing. On a keepout the meaning of
-0 is not known. Vias and pads carry no mask.
+0 is not known. Vias and pads carry no keepout mask.
 
 **Pad flags.** On a pad, `0x20` of the first flag byte (offset 1) is its
 top face tented (covered by solder mask), `0x40` its bottom face (#41).
@@ -357,7 +357,8 @@ A pad on its own mask settings (mask mode 2, "Pad mask and paste
 expansion") is tented by these bits; a pad that follows the rule takes
 the tenting of the board-wide solder mask rule where that rule saved one
 ("Design rules"). The two flag bytes also hold test-point flags, which
-are not read.
+are not read. A via's tent bits are the same two ("Via mask and
+tenting").
 
 - **Open:** the two bits are taken from the issue's description of the
   record, not yet proven from a sample: no pad read so far is tented, and
@@ -680,6 +681,55 @@ draw it, but the source's outputs do not.
     must be read;
   - what the templates' `REMOVEUNUSED` key does.
   No corpus pad has a ring removed.
+
+### Via mask and tenting
+
+A via's solder mask settings (#169). Offsets count from the first byte
+of the via's block; a block that ends before a field reads it as 0,
+except the top expansion: a block shorter than 58 bytes saves none.
+
+| Offset | Size | Field |
+|---|---|---|
+| 1 | 1 | bit 0x20 top side tented, 0x40 bottom side tented; 0x80 test point top, 0x04 unlocked, 0x02 polygon outline, 0x01 selected, 0x08 unknown (set on every corpus via) |
+| 2 | 1 | 0x01 test point bottom, 0x02 keepout |
+| 29, 30 | 1, 1 | start and end copper layer (1 top, 32 bottom) |
+| 54 | 4 | i32 solder mask expansion, top (1/10000 mil); in rule mode the value the rules gave at the last save |
+| 66 | 1 | mask mode: 2 own (Manual), 0 or 1 rule; any other value is read as rule, with no saved value |
+| 209 | 32 | removed-ring map ("Removed pad and via rings") |
+| 241 | 1 | not 0: the bottom has its own expansion |
+| 242 | 4 | i32 bottom expansion, used only when byte 241 is not 0 (else the bottom copies the top) |
+| 246, 250 | 4, 4 | u32 stack table count C and row length S, read only from a block longer than 254 bytes |
+| 258 + K | 1 | bit 0x01: the expansion is measured from the hole edge |
+| T + 21 + H | 1 | "tenting follows rule": not 0 opens a rule-mode via that no rule covers |
+
+- **Shifts.** K is C × S when the block is longer than 254 bytes and
+  both are positive, else 0; every later fixed field moves by K: the
+  hole-edge byte is at 258 + K, the tail starts at T = 299 + K. H is the
+  thermal table's length: a u32 count and a u32 row length at T + 1;
+  when both are positive and 312 + K + count × row length is less than
+  the block's length, H is their product, else 0. On loz-old-man most
+  vias have C = 1, S = 9: byte 258 holds a stack row byte (0x40 or
+  0x30) and the hole-edge byte is at 267.
+- **Sides.** Each side is decided on its own. A tented side opens no
+  mask whatever its expansion; an open side opens the via's diameter
+  plus twice that side's expansion (from the hole with the flag). Bit
+  0x20 is the side of layer 1; the bottom is not mirrored.
+- **Confirmed** on loz-old-man: 687 vias, all Manual with 4 mil and a
+  follows-rule byte of 1. Six have byte 1 = 0x2C (top tented, bottom
+  open), the rest 0x6C (both tented); the source's bottom mask output
+  flashes a 0.7112 mm opening (20 mil + 2 × 4 mil) at exactly those six
+  and nothing at any via on the top mask.
+- **Not confirmed:**
+  - mode byte 0 read as rule (no corpus via has it);
+  - the rule-mode reading: a rule's saved tenting decides a side, the
+    via's bit where it saved none; with no rule matched, the
+    follows-rule byte opens both sides at the 4 mil default;
+  - the follows-rule byte's place after a thermal table;
+  - a fallback shift of 9 for a 330-byte or longer via in the external
+    stack mode when the table gives none, which no corpus via needs and
+    which is not read;
+  - whether the hole-edge flag applies to a via that follows the rules;
+    it is carried only for a via on its own settings, as for pads.
 
 ### Board text fonts
 

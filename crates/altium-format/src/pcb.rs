@@ -19,6 +19,9 @@ mod pad_table;
 mod records;
 mod stack;
 mod stack_extra;
+mod via_mask;
+
+pub use via_mask::{VIA_MODE_OWN, ViaMask};
 
 pub use stack_extra::{
     CUSTOM_DATA_ORDER_NOTE, DrillPair, ViaSpan, check_custom_data, drill_pairs, resolve_via,
@@ -199,6 +202,9 @@ pub struct Via {
     /// (0 top, 1..30 Mid 1..30, 31 bottom), from [`VIA_RING_MAP_AT`]; none
     /// where the record ends before the map.
     pub removed_rings: [bool; 32],
+    /// Its solder mask settings (#169); the tent bits are
+    /// [`Common::tent_top`] and [`Common::tent_bottom`].
+    pub mask: ViaMask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
