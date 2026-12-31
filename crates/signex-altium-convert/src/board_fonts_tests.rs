@@ -358,7 +358,10 @@ fn a_record_past_the_projects_font_files_is_refused() {
     assert_eq!(fonts.files().len(), MAX_PROJECT_FONT_FILES);
     assert_eq!(whys(&report), ["project_limit"]);
     let message = &report.items()[0].message;
-    assert!(message.contains("would pass the 64 font files or 64 MiB"), "{message}");
+    assert!(
+        message.contains("would pass the 64 font files or 64 MiB"),
+        "{message}"
+    );
 }
 
 /// A file the project's font list refuses (here the list already there
@@ -385,7 +388,10 @@ fn a_file_the_font_list_refuses_is_dropped() {
 #[test]
 fn an_unreadable_embedding_permission_is_skipped_with_its_own_wording() {
     let mixed = sfnt(&[0, 1, 0, 0], &[(b"OS/2", os2(6)), (b"head", vec![1; 54])]);
-    let short = sfnt(&[0, 1, 0, 0], &[(b"OS/2", vec![0; 10]), (b"head", vec![2; 54])]);
+    let short = sfnt(
+        &[0, 1, 0, 0],
+        &[(b"OS/2", vec![0; 10]), (b"head", vec![2; 54])],
+    );
     let doc = board(vec![
         font(0, "Mixed", "", stored(&mixed)),
         font(1, "Short", "", stored(&short)),
@@ -421,5 +427,8 @@ fn a_header_counting_more_records_than_the_data_holds_says_so() {
     ProjectFonts::default().add_board(&doc, "Board.PcbDoc", &mut report);
     let item = (report.items().iter()).find(|i| i.code == "pcb.embedded_fonts_unread");
     let message = &item.expect("the line").message;
-    assert!(message.contains("the header counts 3 records, the data holds 1"), "{message}");
+    assert!(
+        message.contains("the header counts 3 records, the data holds 1"),
+        "{message}"
+    );
 }

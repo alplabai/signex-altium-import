@@ -205,7 +205,11 @@ fn records_past_the_cap_are_not_read() {
 
 #[test]
 fn a_header_that_does_not_read_is_an_error_and_every_record_is_read() {
-    let data = [record("A", "A", "", b"true a"), record("B", "B", "", b"true b")].concat();
+    let data = [
+        record("A", "A", "", b"true a"),
+        record("B", "B", "", b"true b"),
+    ]
+    .concat();
     let header = Err(crate::error::Error::Malformed("bad sector".into()));
     let read = embedded_fonts_read(header, Ok(Some(data)));
     assert_eq!(read.header_count, None);

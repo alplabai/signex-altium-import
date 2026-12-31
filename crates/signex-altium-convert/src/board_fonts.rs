@@ -90,11 +90,12 @@ impl ProjectFonts {
         let head = inflate_font_prefix(payload, 4).map_err(inflate_why)?;
         sfnt_extension(&head).ok_or("not_a_font")?;
         let cap = MAX_PROJECT_FONT_BYTES.min(left);
-        let bytes = inflate_font(payload, usize::try_from(cap).unwrap_or(usize::MAX))
-            .map_err(|problem| match problem {
+        let bytes = inflate_font(payload, usize::try_from(cap).unwrap_or(usize::MAX)).map_err(
+            |problem| match problem {
                 FontInflateProblem::TooLarge if cap < MAX_PROJECT_FONT_BYTES => "project_limit",
                 problem => inflate_why(problem),
-            })?;
+            },
+        )?;
         let (extension, embedding) = sfnt_facts(&bytes).ok_or("not_a_font")?;
         let embedding = embedding.ok_or("permission_unread")?;
         if !embedding.allows_project_copy() {
@@ -162,7 +163,8 @@ impl ProjectFonts {
             return;
         }
         self.files.retain(|file| !refused.contains(&file.path));
-        self.copied.retain(|c| !refused.iter().any(|path| c["file"] == path.as_str()));
+        self.copied
+            .retain(|c| !refused.iter().any(|path| c["file"] == path.as_str()));
         self.total_bytes = self.files.iter().map(|file| file.bytes.len() as u64).sum();
     }
 
