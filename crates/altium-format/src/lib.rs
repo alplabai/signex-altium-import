@@ -24,6 +24,7 @@ pub mod pcb;
 pub mod pcb_classes;
 pub mod pcb_diff_pairs;
 pub mod pcb_dimensions;
+pub mod pcb_embedded_fonts;
 pub mod pcb_mask_shapes;
 mod pcb_pad_corners;
 pub mod pcb_primitive_masks;

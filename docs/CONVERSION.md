@@ -777,10 +777,10 @@ A free board text (one that belongs to no footprint) the source draws in a TrueT
 - **Family, bold, italic:** the TrueType font name, bold and italic as stored. A text of a font kind the format does not define is read as TrueType, as the reader names its font.
 - **Inverted:** an inverted TrueType string is knocked out of a solid box, with the source's margin (internal units to mm). A margin over 100 mm, the most Signex draws, or one the record ends before, is left unset, so Signex uses its own share of the text height. Where the source's box is its saved text box (the "use inverted rectangle" byte, set on every inverted sample), Signex still draws the glyphs plus the margin. Follow-up: work the margin out of the saved box (width at 124, height at 128) less the text's extent; the extent needs the font's glyphs, which the importer does not read.
 - **Inverted stroke text:** stays plain, as the source draws it; Signex would knock out a stroke string with the flag set, so the flag is not carried.
-- **Font files:** never copied. Signex reads a board string's font only from the project's own fonts folder, and draws it in the stroke font with a Messages line while the family is not there.
+- **Font files:** a project import copies the font files the board embeds into the project's fonts (#168, "Embedded fonts" below). Signex reads a board string's font only from the project's own fonts folder, and draws it in the stroke font with a Messages line while the family is not there. A board imported alone has no project, so nothing is copied, and one line says so (`pcb.embedded_fonts_no_project`).
 - **Format:** a board with such a string is written as `snxpcb/1.27`, which a Signex build before board string faces opens read-only. A board with none keeps its token and bytes.
 
-Once per board with such strings a line names the families to add to the project's fonts (`pcb.text_font_families`), and one counts the knockouts drawn differently (`pcb.text_knockout_box`).
+Once per board with such strings a line names the families to add to the project's fonts (`pcb.text_font_families`): in a project import, only those not copied from the board's embedded fonts, compared without case, and no line when every family was copied. One counts the knockouts drawn differently (`pcb.text_knockout_box`).
 
 A footprint's designator, comment or other text has no face in Signex, and no text has a barcode. Those are drawn with Signex's stroke font (#126), and once per board a line says what is drawn differently (`pcb.text_font_stroke`):
 - the footprint texts in a TrueType font, and their fonts, each named once;
@@ -789,6 +789,17 @@ A footprint's designator, comment or other text has no face in Signex, and no te
 - how many texts have a font kind the format does not define. These are counted as TrueType, as the reader names their font.
 
 Only imported texts with something to draw are counted. A text dropped from the multi-layer, or an empty one, is left out, and so is a hidden designator or comment (#160): neither tool draws it. An inverted stroke text is not counted either: the source draws it plainly too. A board of stroke texts only gets no line. A barcode counts whether or not it belongs to a footprint.
+
+### Embedded fonts
+
+A board can carry its own copies of the TrueType and OpenType fonts its strings use (`EmbeddedFonts6`; bytes: `docs/FORMAT_NOTES.md`, "Embedded fonts"). A project import copies every one of them into the project's fonts folder and lists it in the `.snxprj` font list, so board strings find their face there (#168). Commercial faces are copied too (maintainer decision of 2026-12-31); the person decides what to keep.
+- **File:** `assets/fonts/<sha256>.ttf` (`.otf` for CFF outlines), the name the project font list requires: Signex draws a board string only from a file named by the hash of its bytes. Two records with the same family and style but other bytes get two files; the same bytes, from one board or several, are written once and listed under each family and style that named them.
+- **Listed:** under the record's family name (its full name when the family is empty), with the record's style and the font's own embedding permission (`OS/2` `fsType`; none without the table).
+- **One line** names every font copied, with family, style and file (`pcb.embedded_fonts`).
+- **Skipped and reported** (`pcb.embedded_font_skipped`, detail `why`), the import goes on: a record with no name (`no_family`); a payload over 64 MiB (`payload_over_cap`, not read); a payload that is not a whole zlib stream (`not_zlib`) or ends before its end (`payload_cut_short`); a file over the 32 MiB a project font may be (`file_over_cap`); one that is not a single TrueType or OpenType file: no sfnt magic, a collection, a table directory past the file's end or no `head` table (`not_a_font`); a font that forbids embedding, which the project font list refuses (`restricted`, maintainer decision of 2026-12-31: skipped, and its line names the family and says the font forbids embedding, so the user can install it themselves); a font whose embedding permission does not read (an `OS/2` table too short for its version, or `fsType` flags no version defines), taken as forbidding embedding and worded so (`permission_unread`); a record that would take the project past the 64 files or 64 MiB it loads (`project_limit`); a file the project's font list refuses, which is then neither written nor carried (`not_listed`).
+- **Cheap refusals first:** once the project's 64 files or 64 MiB are used, later records are refused (`project_limit`) without being inflated, even one whose bytes an earlier record already copied; every other record first inflates only its first four bytes, and one with no sfnt magic is refused there (`not_a_font`), so a crafted board cannot make the import inflate 256 large files of zeros. The whole file is then inflated under the smaller of 32 MiB and what the project has left.
+- **Carried families:** a family counts as carried for the board's families line (`pcb.text_font_families`) when any one of its styles is copied. A string in a style that was not copied, such as Arial Bold when only Arial Regular is allowed, is drawn in the nearest copied style of the family, and the skipped style has its own line.
+- **Storage not read whole** (`pcb.embedded_fonts_unread`, once per board): a record cut short, with a name over 1024 bytes, or past the 256 records read from one board stops the read there, and the records before it are copied; bytes after the header's count of records, and a header that counts more records than the data holds, are named too. Without a header every record the data holds is read.
 
 ### Designator and comment texts
 
@@ -1047,6 +1058,17 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **A project import carries the fonts its boards embed (#168).** The
+  font files a board embeds were not read, so board strings in a font
+  the build machine lacked were drawn with the stroke font. A project
+  import now writes each one into `assets/fonts/`, lists it in the
+  `.snxprj` font list and names them in one line
+  (`pcb.embedded_fonts`, new); a record that gives no font file is
+  reported and skipped (`pcb.embedded_font_skipped`,
+  `pcb.embedded_fonts_unread`, new). The board's families line
+  (`pcb.text_font_families`) now names only the families not copied, and
+  is left out when all were. A board imported alone copies nothing, and a
+  new line says how many fonts it embeds (`pcb.embedded_fonts_no_project`).
 - **An open via side is written open (signex #4469).** Signex now reads a
   via side with no tenting cell as covered, where it read open before.
   The converter writes `false` for each side the source leaves open and
@@ -2264,7 +2286,11 @@ rule; a free pad names none.
 | `pcb.removed_ring_outer_pad` | approximated | Pads with a top or bottom ring removed in the source keep it, as a Signex pad keeps its outer rings; their inner rings are carried; once per board (detail `pads`) |
 | `pcb.removed_ring_flipped_pad` | dropped | Pads of bottom-side parts with rings removed in the source keep all their rings: which inner layer each byte of a flipped map names is not confirmed; once per board (detail `pads`) |
 | `pcb.text_font_stroke` | approximated | Once per board with TrueType footprint texts or barcodes: they are drawn with Signex's stroke font, as a Signex footprint text has no TrueType face or knockout and no text has a barcode (detail `truetype` footprint texts, `fonts` each once and sorted, `inverted` of the TrueType texts, `barcodes`, `unknown_kinds`: texts of a font kind the format does not define, counted as TrueType) |
-| `pcb.text_font_families` | approximated | Once per board whose free board strings keep a TrueType face (#145): font files are not copied, so the families must be added to the project's fonts folder, else Signex draws those strings in the stroke font (detail `strings`, `families` each once and sorted, `unknown_kinds`: strings of a font kind the format does not define, read as TrueType) |
+| `pcb.text_font_families` | approximated | Once per board whose free board strings keep a TrueType face (#145) in a family the project's fonts do not hold: the families must be added to the project's fonts folder, else Signex draws those strings in the stroke font (detail `strings`, `families` each once and sorted, `unknown_kinds`: strings of a font kind the format does not define, read as TrueType; `carried`, when any: the board's families a project import copied from its embedded fonts, #168, which are not named to add). No line when every family is carried |
+| `pcb.embedded_fonts_no_project` | info | Once per board imported alone that embeds font files (#168): they are not copied, as there is no project to put them in (detail `document`, `fonts` the record count, `families` each once and sorted) |
+| `pcb.embedded_fonts` | info | Once per project whose boards embed font files (#168): each one copied into the project's fonts folder and listed in its font list; the line names each family, style and file written (detail `fonts`: `family`, `style`, `file`, `full_name`) |
+| `pcb.embedded_font_skipped` | dropped | An embedded font record that gives no font file is not copied, and the import goes on (#168; detail `document`, `record`, `full_name`, `family`, `style`, `why`: `no_family`, `payload_over_cap`, `not_zlib`, `payload_cut_short`, `file_over_cap`, `not_a_font`, `restricted`, `permission_unread`, `project_limit`, or `not_listed` with detail `file` for a file the project font list refused, which is not written) |
+| `pcb.embedded_fonts_unread` | dropped | Once per board whose embedded font storage does not read whole (#168): records from the one cut short on are not read; bytes past the header's count are not read (detail `document`, `error`, `cut_at_record`, `past_count_bytes`) |
 | `pcb.text_knockout_box` | approximated | Once per board with inverted board strings whose knockout is drawn differently (#145): `saved_box` strings whose source box is the saved text box, drawn as glyphs plus margin; `margin_capped` strings with a margin over 100 mm, drawn with Signex's default margin; the message names only the counts above 0 |
 | `pcb.footprint_text` | info | Once per board with designator or comment texts: carried onto their footprints as `Reference` / `Value` properties (#160; detail `designators`, `comments`, `hidden`, `switch_absent`: texts whose component has no shown switch for them, taken as designator shown, comment hidden) |
 | `pcb.footprint_text_approximated` | approximated | Once per board: designator and comment texts drawn otherwise (#160; detail `mirror_differs`, `stroke_differs`, `framed`, `multi_line`, `unknown_justification`); the message names only the counts above 0 |

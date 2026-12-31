@@ -114,8 +114,20 @@ pub fn convert_document(
     document: &str,
     report: &mut Report,
 ) -> Result<PcbBoard, ConvertError> {
+    convert_document_carrying(doc, document, &BTreeSet::new(), report)
+}
+
+/// [`convert_document`] in a project that carries the font families
+/// `carried` (trimmed, lower case; #168): the board's families line names
+/// only the others.
+pub fn convert_document_carrying(
+    doc: &PcbDoc,
+    document: &str,
+    carried: &BTreeSet<String>,
+    report: &mut Report,
+) -> Result<PcbBoard, ConvertError> {
     let mark = report.items().len();
-    let board = convert_board(doc, document, report)?;
+    let board = convert_board(doc, document, carried, report)?;
     // One line per placed footprint for its pads' repeated lines (#91).
     crate::pad_lines::merge_pad_lines(report, mark, None);
     Ok(board)
@@ -124,6 +136,7 @@ pub fn convert_document(
 fn convert_board(
     doc: &PcbDoc,
     document: &str,
+    carried: &BTreeSet<String>,
     report: &mut Report,
 ) -> Result<PcbBoard, ConvertError> {
     let frame = Frame::for_doc(doc);
@@ -513,7 +526,7 @@ fn convert_board(
         }
     }
     fonts.report(report);
-    faces.report(report);
+    faces.report(carried, report);
     fp_texts.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);

@@ -228,6 +228,11 @@ pub const CODES: &[(&str, Severity)] = &[
     // Board string faces (#145).
     ("pcb.text_font_families", A),
     ("pcb.text_knockout_box", A),
+    // Embedded font files (#168).
+    ("pcb.embedded_fonts", I),
+    ("pcb.embedded_font_skipped", D),
+    ("pcb.embedded_fonts_unread", D),
+    ("pcb.embedded_fonts_no_project", I),
     // Designator and comment texts (#160).
     ("pcb.footprint_text", I),
     ("pcb.footprint_text_approximated", A),
