@@ -61,6 +61,7 @@ pub(crate) mod spacing_rules;
 mod stackup;
 mod text_faces;
 mod text_fonts;
+mod via_mask;
 mod vias;
 mod zones;
 
@@ -418,13 +419,14 @@ fn convert_board(
     }
 
     let mut via_spans = vias::ViaSpans::default();
-    for v in &p.vias {
+    let via_masks = via_mask::ViaMasks::new(doc, rules.solder.value);
+    for (i, v) in p.vias.iter().enumerate() {
         // A via stores bytes only: an end on a placeholder (31, 54) is
         // resolved against the drill pairs (#86).
         let (start, end) = via_spans.resolve(v, &doc.board.stack.drill_pairs, &board_copper);
         let through = start == Layer::TOP && end == Layer::BOTTOM;
         board.vias.push(Via {
-            attributes: Default::default(),
+            attributes: via_masks.attributes(doc, i, v, (start, end), report),
             layer_sizes: None,
             removed_rings: rings.via(v, start, end, &names),
             locked: false,

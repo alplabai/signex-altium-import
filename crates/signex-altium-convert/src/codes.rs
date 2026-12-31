@@ -253,6 +253,9 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pad_mask_removed", A),
     ("pcb.pad_mode_unknown", A),
     ("pcb.pad_tenting_lost", D),
+    // Via solder mask tenting (#169).
+    ("pcb.via_mask_mode_unknown", A),
+    ("pcb.via_mask_rule_unknown", A),
     ("pcb.opening_region_link_mismatch", A),
     ("pcb.pad_paste_drawn", A),
     ("pcb.pad_mask_drawn_unread", A),
