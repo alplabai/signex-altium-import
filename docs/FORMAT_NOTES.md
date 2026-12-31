@@ -743,6 +743,18 @@ In the main block of a text record (`Texts6/Data`, type 5), offsets are from the
 - **Use inverted rectangle**, a u8 at 123 (#145): when set, the knockout box is the saved text box (an i32 width at 124 and height at 128) instead of the glyphs plus the margin. On the samples it is set on every inverted text.
 - **Seen on samples:** every sample record has a 252-byte block and none is a barcode. Barcodes and the shorter blocks come from the reference material only.
 
+### Embedded fonts
+
+The font files a board's strings use can be embedded in the board, in root storage `EmbeddedFonts6` (#168). It holds two streams; no other stream of the sample boards holds a font, and the board settings record names none. Integers are little-endian.
+
+- **`Header`:** a u32, the record count; on the samples it equals the records `Data` holds. The reader reads that many records and counts the bytes after them; without a header it reads every record.
+- **`Data`:** records back to back, with no gap, type byte or padding; the last ends at the stream's end. Each record:
+  1. **Full name**, **family** and **style**: each a u32 byte length n, then n bytes of UTF-16LE that include one NUL unit ("Arial" is n = 12). An empty name is written as n = 2 with no bytes after it; a length below 3 reads as empty with nothing after it. The NUL is dropped. The style is `Regular`, `Bold` or empty.
+  2. **Bold**, **italic** (u8 each, 0 or 1; as saved, not derived from the names) and the **Windows charset** (u8, 1 on every sample).
+  3. **Compressed length**, a u32 m, then m bytes of **zlib** (RFC 1950, `78 9C` on the samples) that inflate to one whole TrueType (`00 01 00 00`) or OpenType CFF (`OTTO`) file, whose own family name is the record's family.
+- **Seen on samples:** two boards embed 8 and 6 records, commercial system faces (Arial, Arial Bold, Helvetica Bold) beside the boards' own fonts; every payload inflates whole and its checksum holds; italic is never set. A board string names its font by the record's family name (reference material).
+- **Reader limits:** a name over 1024 bytes, or a record cut short, stops the read at that record; a payload over 64 MiB is skipped unread; at most 256 records are read.
+
 ### Board text anchor
 
 What a text record's position (13, 17) is the anchor of, and which designator or comment a component shows (#160). Offsets are in the main block, as above; each field is read only when the block reaches its end.

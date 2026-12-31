@@ -779,6 +779,8 @@ pub struct PcbDoc {
     pub dimensions: Vec<crate::pcb_dimensions::Dimension>,
     /// How `Dimensions6/Data` read: not at all, or cut short.
     pub dimension_storage: crate::pcb_dimensions::DimensionStorage,
+    /// The font files the board embeds (`EmbeddedFonts6`, #168).
+    pub embedded_fonts: crate::pcb_embedded_fonts::EmbeddedFonts,
 }
 
 impl PcbDoc {
@@ -841,6 +843,11 @@ impl PcbDoc {
             ),
             dimensions,
             dimension_storage,
+            // Optional too: a fault keeps the records before it.
+            embedded_fonts: crate::pcb_embedded_fonts::embedded_fonts_read(
+                c.stream_opt("EmbeddedFonts6/Header"),
+                c.stream_opt("EmbeddedFonts6/Data"),
+            ),
         })
     }
 
