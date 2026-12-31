@@ -333,7 +333,7 @@ fn board_value(
         report.warn_detail(
             "pcb.mask_rule_tenting",
             format!(
-                "the board-wide {what} rule tents (covers with mask) the objects it applies to; pads that follow the rule take its tenting where it is the rule that covers them (pcb.rule_tenting_unused says when that is not known, pcb.pad_tenting_lost where a pad cannot hold it), other objects keep their openings"
+                "the board-wide {what} rule tents (covers with mask) the objects it applies to; pads that follow the rule take its tenting where it is the rule that covers them (pcb.rule_tenting_unused says when that is not known, pcb.pad_tenting_lost where a pad cannot hold it), and so do vias that follow it (pcb.via_mask_rule_unknown where that is not known); other objects keep their openings"
             ),
             serde_json::json!({ "rule": name }),
         );

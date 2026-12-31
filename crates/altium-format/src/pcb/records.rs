@@ -204,6 +204,7 @@ fn via(b: &[u8], s: &str) -> Result<Via> {
         start_layer,
         end_layer,
         removed_rings: ring_map(b, VIA_RING_MAP_AT),
+        mask: super::via_mask::read(b),
     })
 }
 
