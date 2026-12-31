@@ -357,6 +357,44 @@ fn a_blind_via_opens_only_the_side_it_reaches() {
     assert!(!top.tented && bottom.tented);
 }
 
+/// #4469: Signex reads a via side with no cell as covered and writes
+/// `false` only for an open side. Each side the source leaves open stays
+/// open through a save and a load, and each tented side stays covered:
+/// own bits on every combination, a rule-mode via the follows-rule byte
+/// opens, and a blind via whose bottom it does not reach.
+#[test]
+fn via_sides_keep_their_tenting_through_a_save_and_a_load() {
+    use signex_types::format::SnxPcb;
+    let pads_only = "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil";
+    let mut blind = via(0, manual(4.0, None));
+    blind.end_layer = Layer(2);
+    let mut vias: Vec<apcb::Via> = [TOP_BIT | BOTTOM_BIT, TOP_BIT, BOTTOM_BIT, 0]
+        .into_iter()
+        .map(|flags| via(flags, manual(4.0, None)))
+        .collect();
+    vias.push(via(TOP_BIT | BOTTOM_BIT, on_rule(1, 2.0, true)));
+    vias.push(blind);
+    let want = [
+        [true, true],
+        [true, false],
+        [false, true],
+        [false, false],
+        [false, false],
+        [false, true],
+    ];
+    let (board, _) = converted(&board(vias, &[pads_only]));
+    let tenting = |b: &PcbBoard| -> Vec<[bool; 2]> {
+        (b.vias.iter())
+            .map(|v| [v.attributes.top.tented, v.attributes.bottom.tented])
+            .collect()
+    };
+    assert_eq!(tenting(&board), want, "as converted");
+    let text = SnxPcb::new(board).write_string().expect("writes");
+    let back = SnxPcb::parse(&text).expect("reads back").board;
+    assert_eq!(tenting(&back), want, "read back: {text}");
+    assert!(back.vias.iter().all(|v| v.unknown_columns.is_empty()));
+}
+
 /// The corpus evidence (spec, "loz-old-man"), from the record bytes: a
 /// 330-byte Manual via with a one-row stack table and 4 mil. Byte 1 =
 /// 0x2C is top tented with the bottom open by 0.7112 mm (20 mil + 2 x
