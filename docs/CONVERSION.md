@@ -797,7 +797,7 @@ A board can carry its own copies of the TrueType and OpenType fonts its strings 
 - **Listed:** under the record's family name (its full name when the family is empty), with the record's style and the font's own embedding permission (`OS/2` `fsType`; none without the table).
 - **One line** names every font copied, with family, style and file (`pcb.embedded_fonts`).
 - **Skipped and reported** (`pcb.embedded_font_skipped`, detail `why`), the import goes on: a record with no name (`no_family`); a payload over 64 MiB (`payload_over_cap`, not read); a payload that is not a whole zlib stream (`not_zlib`) or ends before its end (`payload_cut_short`); a file over the 32 MiB a project font may be (`file_over_cap`); one that is not a single TrueType or OpenType file: no sfnt magic, a collection, a table directory past the file's end or no `head` table (`not_a_font`); a font that forbids embedding, which the project font list refuses (`restricted`, maintainer decision of 2026-12-31: skipped, and its line names the family and says the font forbids embedding, so the user can install it themselves); a font whose embedding permission does not read (an `OS/2` table too short for its version, or `fsType` flags no version defines), taken as forbidding embedding and worded so (`permission_unread`); a record that would take the project past the 64 files or 64 MiB it loads (`project_limit`); a file the project's font list refuses, which is then neither written nor carried (`not_listed`).
-- **Cheap refusals first:** once the project's 64 files or 64 MiB are used, later records are refused (`project_limit`) without being inflated, even one whose bytes an earlier record already copied; every other record first inflates only its first four bytes, and one with no sfnt magic is refused there (`not_a_font`), so a crafted board cannot make the import inflate 256 large files of zeros. The whole file is then inflated under the smaller of 32 MiB and what the project has left.
+- **Cheap refusals first:** once the project's 64 files or 64 MiB are used, later records are refused (`project_limit`) without being inflated, even one whose bytes an earlier record already copied; every other record first inflates only its first four bytes, and one with no sfnt magic is refused there (`not_a_font`), so a crafted board cannot make the import inflate 256 large files of zeros. The whole file is then inflated under the smaller of 32 MiB and the larger of what the project has left and its largest file copied: a record whose bytes an earlier record copied costs nothing, so with fewer bytes left than that file it is still listed under it (#173); a new file the bytes left cannot hold is refused (`project_limit`).
 - **Carried families:** a family counts as carried for the board's families line (`pcb.text_font_families`) when any one of its styles is copied. A string in a style that was not copied, such as Arial Bold when only Arial Regular is allowed, is drawn in the nearest copied style of the family, and the skipped style has its own line.
 - **Storage not read whole** (`pcb.embedded_fonts_unread`, once per board): a record cut short, with a name over 1024 bytes, or past the 256 records read from one board stops the read there, and the records before it are copied; bytes after the header's count of records, and a header that counts more records than the data holds, are named too. Without a header every record the data holds is read.
 
@@ -1058,6 +1058,11 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **An embedded font copied once is listed again near the byte limit
+  (#173).** A record whose bytes an earlier record copied was refused
+  (`pcb.embedded_font_skipped`, `project_limit`) when the project had
+  fewer bytes left than the file. It costs no bytes, so it is now listed
+  under the file already copied; with no bytes left it is still refused.
 - **A project import carries the fonts its boards embed (#168).** The
   font files a board embeds were not read, so board strings in a font
   the build machine lacked were drawn with the stroke font. A project
