@@ -1,10 +1,11 @@
-//! Solder mask and paste openings over copper regions and fills (#132).
-//! A region or fill opens the mask or paste over its copper only where the
-//! board's per-primitive mask records (`ExtendedPrimitiveInformation`) say
-//! so; with no record it opens nothing. Each opening is a filled drawing on
-//! the mask or paste layer: of its footprint when it has one, else of the
-//! board. Mapping: `docs/CONVERSION.md`, "Openings over copper regions and
-//! fills".
+//! Solder mask and paste openings over copper regions, fills (#132),
+//! tracks and arcs (#34). A region, fill, track or arc opens the mask or
+//! paste over its copper only where the board's per-primitive mask records
+//! (`ExtendedPrimitiveInformation`) say so; with no record it opens
+//! nothing. A region's or fill's opening is a filled drawing on the mask or
+//! paste layer, a track's or arc's a line or arc drawing at the opening's
+//! width: of its footprint when it has one, else of the board. Mapping:
+//! `docs/CONVERSION.md`, "Openings over copper regions and fills".
 
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 use altium_format::pcb_primitive_masks::{MaskMode, MaskPrimitive, PrimitiveMask};
@@ -14,12 +15,13 @@ use signex_types::pcb::{PcbBoard, Point};
 use signex_types::pcb_pad_mask::MaskValue;
 
 use super::layers::LayerNames;
+use super::line_drawings::{Drawing, arc_drawing, line_drawing};
 use super::{Frame, is_keepout, rect_corners};
 use crate::board_areas::{board_outline, component_slot, filled_poly};
 use crate::board_mask::{BoardRules, KindRule};
 use crate::board_paste::PasteSizing;
 use crate::report::Report;
-use crate::units::MM_PER_MIL;
+use crate::units::{MM_PER_MIL, mm};
 
 /// The solder mask expansion where the board has no solder mask rule.
 const SOLDER_DEFAULT_MILS: f64 = 4.0;
@@ -36,6 +38,8 @@ enum Side {
 enum Copper<'a> {
     Region(&'a apcb::Region),
     Fill(&'a apcb::Fill),
+    Track(&'a apcb::Track),
+    Arc(&'a apcb::Arc),
 }
 
 impl Copper<'_> {
@@ -43,6 +47,8 @@ impl Copper<'_> {
         match self {
             Copper::Region(r) => &r.common,
             Copper::Fill(f) => &f.common,
+            Copper::Track(t) => &t.common,
+            Copper::Arc(a) => &a.common,
         }
     }
 
@@ -51,7 +57,7 @@ impl Copper<'_> {
     fn takes_paste(&self) -> bool {
         match self {
             Copper::Region(r) => r.kind == 0 && !r.is_board_cutout(),
-            Copper::Fill(_) => true,
+            Copper::Fill(_) | Copper::Track(_) | Copper::Arc(_) => true,
         }
     }
 }
@@ -61,6 +67,8 @@ impl Copper<'_> {
 struct Tally {
     region_openings: usize,
     fill_openings: usize,
+    track_openings: usize,
+    arc_openings: usize,
     solder: usize,
     paste: usize,
     /// Approximations.
@@ -70,8 +78,6 @@ struct Tally {
     manual_unread: usize,
     holes_filled: usize,
     /// Not carried.
-    tracks: usize,
-    arcs: usize,
     no_primitive: usize,
     pad_link_unread: usize,
     outline_not_whole: usize,
@@ -101,8 +107,10 @@ pub(super) fn place_region_openings(
         if !(rec.solder.opens() || rec.paste.opens()) {
             continue;
         }
-        if matches!(rec.primitive, MaskPrimitive::Region | MaskPrimitive::Fill)
-            && rec.index.is_some()
+        if matches!(
+            rec.primitive,
+            MaskPrimitive::Region | MaskPrimitive::Fill | MaskPrimitive::Track | MaskPrimitive::Arc
+        ) && rec.index.is_some()
             && !seen.insert((rec.primitive.clone(), rec.index))
         {
             tally.repeated += 1;
@@ -122,7 +130,8 @@ pub(super) fn place_region_openings(
             tally.keepouts += 1;
             continue;
         }
-        if matches!(copper, Copper::Region(r) if r.common.polygon.is_some()) {
+        // A pour's own regions, tracks and arcs: Signex fills it again.
+        if !matches!(copper, Copper::Fill(_)) && common.polygon.is_some() {
             tally.pour_pieces += 1;
             continue;
         }
@@ -140,28 +149,54 @@ pub(super) fn place_region_openings(
             let Some(e) = expansion(side, mode, bottom, rules, &mut tally) else {
                 continue;
             };
-            let Some(pieces) = opening(&copper, e, frame, &mut tally) else {
-                tally.geometry += 1;
-                continue;
-            };
             let layer = match (side, bottom) {
                 (Side::Solder, false) => Layer::TOP_SOLDER,
                 (Side::Solder, true) => Layer::BOTTOM_SOLDER,
                 (Side::Paste, false) => Layer::TOP_PASTE,
                 (Side::Paste, true) => Layer::BOTTOM_PASTE,
             };
-            let drawn = !pieces.is_empty();
-            for piece in pieces {
-                let token = names.of(layer);
-                match slot {
-                    Some(slot) => {
-                        let fp = &mut board.footprints[slot];
-                        let g = filled_poly(fp, token, &piece);
-                        fp.graphics.push(g);
+            let token = names.of(layer);
+            let drawn = match copper {
+                // A line or arc drawing at the opening's width, round ends
+                // as the copper's.
+                Copper::Track(t) => stroke_width(t.width, e).is_some_and(|width| {
+                    let d = Drawing {
+                        slot,
+                        layer: token,
+                        width,
+                    };
+                    line_drawing(board, frame, (t.a, t.b), d);
+                    true
+                }),
+                Copper::Arc(a) => stroke_width(a.width, e).is_some_and(|width| {
+                    let d = Drawing {
+                        slot,
+                        layer: token,
+                        width,
+                    };
+                    arc_drawing(board, frame, a, d);
+                    true
+                }),
+                Copper::Region(_) | Copper::Fill(_) => {
+                    let Some(pieces) = opening(&copper, e, frame, &mut tally) else {
+                        tally.geometry += 1;
+                        continue;
+                    };
+                    let drawn = !pieces.is_empty();
+                    for piece in pieces {
+                        let token = token.clone();
+                        match slot {
+                            Some(slot) => {
+                                let fp = &mut board.footprints[slot];
+                                let g = filled_poly(fp, token, &piece);
+                                fp.graphics.push(g);
+                            }
+                            None => board_outline(token, piece, board, report),
+                        }
                     }
-                    None => board_outline(token, piece, board, report),
+                    drawn
                 }
-            }
+            };
             if drawn {
                 match side {
                     Side::Solder => tally.solder += 1,
@@ -170,6 +205,8 @@ pub(super) fn place_region_openings(
                 match copper {
                     Copper::Region(_) => tally.region_openings += 1,
                     Copper::Fill(_) => tally.fill_openings += 1,
+                    Copper::Track(_) => tally.track_openings += 1,
+                    Copper::Arc(_) => tally.arc_openings += 1,
                 }
             }
         }
@@ -207,12 +244,18 @@ fn copper_of<'a>(doc: &'a PcbDoc, rec: &PrimitiveMask, tally: &mut Tally) -> Opt
             Some(Copper::Fill(f))
         }
         MaskPrimitive::Track => {
-            tally.tracks += 1;
-            None
+            let Some(t) = rec.index.and_then(|i| p.tracks.get(i)) else {
+                tally.no_primitive += 1;
+                return None;
+            };
+            Some(Copper::Track(t))
         }
         MaskPrimitive::Arc => {
-            tally.arcs += 1;
-            None
+            let Some(a) = rec.index.and_then(|i| p.arcs.get(i)) else {
+                tally.no_primitive += 1;
+                return None;
+            };
+            Some(Copper::Arc(a))
         }
         // A polygon's record draws no opening.
         MaskPrimitive::Polygon => None,
@@ -318,7 +361,17 @@ fn opening(
             grown(&ring, e * MM_PER_MIL, tally)
         }
         Copper::Fill(f) => Some(fill_opening(f, e, frame).into_iter().collect()),
+        // Drawn as lines and arcs at their width (`stroke_width`).
+        Copper::Track(_) | Copper::Arc(_) => Some(Vec::new()),
     }
+}
+
+/// A track's or arc's opening width in mm: its width `w` plus twice the
+/// expansion `e` (both mils), the same round ends; `None` when that leaves
+/// nothing to open.
+fn stroke_width(w: f64, e: f64) -> Option<f64> {
+    let width = w + 2.0 * e;
+    (width.is_finite() && width > 0.0).then(|| mm(width))
 }
 
 /// A fill's opening: its rectangle grown by `e` mils on every side, the
@@ -363,16 +416,18 @@ fn grown(ring: &[Point], by_mm: f64, tally: &mut Tally) -> Option<Vec<Vec<Point>
 }
 
 fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
-    let drawn = t.region_openings + t.fill_openings;
+    let drawn = t.region_openings + t.fill_openings + t.track_openings + t.arc_openings;
     if drawn > 0 {
         report.warn_detail(
             "pcb.copper_openings",
             format!(
-                "{drawn} solder mask or paste opening(s) over copper regions and fills drawn as filled drawings on those layers"
+                "{drawn} solder mask or paste opening(s) over copper regions, fills, tracks and arcs drawn as drawings on those layers"
             ),
             serde_json::json!({
                 "region_openings": t.region_openings,
                 "fill_openings": t.fill_openings,
+                "track_openings": t.track_openings,
+                "arc_openings": t.arc_openings,
                 "solder": t.solder,
                 "paste": t.paste,
                 "items": drawn,
@@ -413,8 +468,6 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
         report,
     );
     let mut lost = vec![
-        ("tracks", t.tracks, "tracks that open the mask or paste"),
-        ("arcs", t.arcs, "arcs that open the mask or paste"),
         (
             "pad_link_unread",
             t.pad_link_unread,
@@ -428,12 +481,12 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
         (
             "no_primitive",
             t.no_primitive,
-            "records naming no region or fill of the board",
+            "records naming no region, fill, track or arc of the board",
         ),
         (
             "pour_pieces",
             t.pour_pieces,
-            "pour pieces, which Signex fills again",
+            "pour pieces (regions, tracks, arcs), which Signex fills again",
         ),
         ("keepouts", t.keepouts, "keepouts"),
         (
@@ -449,7 +502,7 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
         (
             "repeated",
             t.repeated,
-            "records repeating a region or fill already opened",
+            "records repeating a primitive already opened",
         ),
     ];
     if cut_short {

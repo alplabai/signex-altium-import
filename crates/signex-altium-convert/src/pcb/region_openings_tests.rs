@@ -257,7 +257,7 @@ fn a_free_bottom_fill_opens_a_grown_rectangle_on_the_board() {
 }
 
 /// Inner layers never open; a pad's custom shape is opened by its pad;
-/// tracks, arcs and records naming no primitive are reported.
+/// records naming no region, track or arc of the board are reported.
 #[test]
 fn what_opens_nothing_and_what_is_reported() {
     let rule = |kind, i| record(kind, i, MaskMode::Rule, MaskMode::Rule);
@@ -282,9 +282,9 @@ fn what_opens_nothing_and_what_is_reported() {
     assert!(drawn(&board, "TopSolderMask").is_empty());
     assert!(detail(&report, "pcb.copper_openings").is_none());
     let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
-    assert_eq!(lost["tracks"], 1);
-    assert_eq!(lost["arcs"], 1);
-    assert_eq!(lost["no_primitive"], 1);
+    // Region 9, and track 0 and arc 0 of a board with neither.
+    assert_eq!(lost["no_primitive"], 3);
+    assert!(lost.get("tracks").is_none() && lost.get("arcs").is_none());
     assert_eq!(lost["items"], 3);
 }
 
@@ -631,4 +631,124 @@ fn fills_with_unsettled_bytes_are_reported() {
     let (_, report) = converted(&doc);
     let line = detail(&report, "pcb.fill_expansion_bytes_unused").expect("reported");
     assert_eq!(line["items"], 1);
+}
+
+/// A copper track of no footprint, 10 mil wide, from (1300, 2000) to
+/// (1400, 2000) mil on `layer`.
+fn track(layer: Layer) -> apcb::Track {
+    apcb::Track {
+        common: apcb::Common {
+            layer,
+            ..Default::default()
+        },
+        a: Pt::new(1300.0, 2000.0),
+        b: Pt::new(1400.0, 2000.0),
+        width: 10.0,
+    }
+}
+
+fn with_track(t: apcb::Track, solder: MaskMode, paste: MaskMode) -> PcbDoc {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.tracks.push(t);
+    doc.primitive_masks.records = vec![record(MaskPrimitive::Track, 0, solder, paste)];
+    doc
+}
+
+/// #34: a track's Rule/Rule record with no rules opens a line on the
+/// solder mask at its width plus twice the 4 mil default and a line on
+/// the paste at its own width, both on its ends, as board drawings.
+#[test]
+fn a_track_opens_lines_at_its_width_plus_the_expansion() {
+    let doc = with_track(track(Layer::TOP), MaskMode::Rule, MaskMode::Rule);
+    let (board, report) = converted(&doc);
+    for (layer, mils) in [("TopSolderMask", 18.0), ("TopPaste", 10.0)] {
+        let lines: Vec<_> = (board.graphics.iter())
+            .filter(|g| g.layer == layer)
+            .collect();
+        assert_eq!(lines.len(), 1, "{layer}");
+        let g = lines[0];
+        assert_eq!(g.graphic_type, "line");
+        assert!(
+            (g.width - mils * 0.0254).abs() < 1e-9,
+            "{layer}: {}",
+            g.width
+        );
+        let (a, b) = (g.start.expect("start"), g.end.expect("end"));
+        let (wa, wb) = (
+            world_of(&doc, Pt::new(1300.0, 2000.0)),
+            world_of(&doc, Pt::new(1400.0, 2000.0)),
+        );
+        assert!((a.x - wa.x).abs() < 1e-9 && (a.y - wa.y).abs() < 1e-9);
+        assert!((b.x - wb.x).abs() < 1e-9 && (b.y - wb.y).abs() < 1e-9);
+    }
+    let line = detail(&report, "pcb.copper_openings").expect("reported");
+    assert_eq!(line["track_openings"], 2);
+    assert_eq!(
+        (line["solder"].clone(), line["paste"].clone()),
+        (1.into(), 1.into())
+    );
+    assert!(detail(&report, "pcb.copper_opening_not_carried").is_none());
+}
+
+/// #34: a footprint's arcs open arc drawings of the footprint: a quarter
+/// arc shrunk by its own 2 mil, a full circle as a circle; no paste where
+/// the paste mode is None.
+#[test]
+fn a_footprints_arcs_open_arc_drawings_of_the_footprint() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    for (start, end) in [(0.0, 90.0), (0.0, 360.0)] {
+        doc.primitives.arcs.push(apcb::Arc {
+            common: apcb::Common {
+                layer: Layer::TOP,
+                component: Some(0),
+                ..Default::default()
+            },
+            center: Pt::new(1300.0, 2100.0),
+            radius: 30.0,
+            start,
+            end,
+            width: 8.0,
+        });
+    }
+    let shrink = MaskMode::Manual(Some(-2.0));
+    doc.primitive_masks.records = vec![
+        record(MaskPrimitive::Arc, 0, shrink, MaskMode::None),
+        record(MaskPrimitive::Arc, 1, shrink, MaskMode::None),
+    ];
+    let (board, report) = converted(&doc);
+    let fp = &board.footprints[0];
+    let mask: Vec<_> = (fp.graphics.iter())
+        .filter(|g| g.layer == "TopSolderMask")
+        .collect();
+    let kinds: Vec<&str> = mask.iter().map(|g| g.graphic_type.as_str()).collect();
+    assert_eq!(kinds, ["arc", "circle"]);
+    for g in &mask {
+        assert!((g.width - 4.0 * 0.0254).abs() < 1e-9, "{}", g.width);
+        assert!((g.radius - 30.0 * 0.0254).abs() < 1e-9);
+    }
+    assert!(!fp.graphics.iter().any(|g| g.layer == "TopPaste"));
+    assert!(!board.graphics.iter().any(|g| g.layer == "TopSolderMask"));
+    let line = detail(&report, "pcb.copper_openings").expect("reported");
+    assert_eq!(line["arc_openings"], 2);
+}
+
+/// #34: a track shrunk to no width opens nothing, and that is no loss; a
+/// pour's own track is a pour piece, not opened.
+#[test]
+fn a_shrunk_away_track_and_a_pour_track_open_nothing() {
+    let mut thin = track(Layer::TOP);
+    thin.width = 4.0;
+    let doc = with_track(thin, MaskMode::Manual(Some(-3.0)), MaskMode::None);
+    let (board, report) = converted(&doc);
+    assert!(!board.graphics.iter().any(|g| g.layer == "TopSolderMask"));
+    assert!(detail(&report, "pcb.copper_openings").is_none());
+    assert!(detail(&report, "pcb.copper_opening_not_carried").is_none());
+
+    let mut poured = track(Layer::TOP);
+    poured.common.polygon = Some(0);
+    let doc = with_track(poured, MaskMode::Rule, MaskMode::Rule);
+    let (board, report) = converted(&doc);
+    assert!(!board.graphics.iter().any(|g| g.layer == "TopSolderMask"));
+    let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
+    assert_eq!(lost["pour_pieces"], 1);
 }
