@@ -11,9 +11,10 @@ use std::sync::Arc;
 use altium_format::pcb::{Common, Layer, PcbDoc, Text, TextFont};
 use altium_format::sch::Pt;
 use pcb_geom::{board_text_ink, draw_glyphs, nm_to_mm};
+use signex_types::image_asset::content_hash;
 use signex_types::pcb::{BoardText, PcbBoard};
 use signex_types::pcb_text_face::GlyphSource;
-use signex_types::project::{FontEmbedding, FontFace};
+use signex_types::project::{FontEmbedding, FontFace, project_font_asset_path};
 
 use super::*;
 use crate::pcb::Frame;
@@ -125,18 +126,38 @@ fn face(os2: Option<Vec<u8>>, hhea: (i16, i16), with_h: bool) -> Vec<u8> {
         (b"hmtx", hmtx),
         (b"loca", loca),
         (b"maxp", maxp),
+        (b"name", name()),
     ]);
     font_of(&tables)
+}
+
+/// A name table giving the family "Built" and the PostScript name
+/// "Built-Regular": Windows Unicode records in US English, as Signex's
+/// lookup reads a face's registered family.
+fn name() -> Vec<u8> {
+    let strings: [(u16, &str); 2] = [(1, "Built"), (6, "Built-Regular")];
+    let utf16: Vec<Vec<u8>> = (strings.iter())
+        .map(|(_, s)| s.encode_utf16().flat_map(u16::to_be_bytes).collect())
+        .collect();
+    let mut t = words(&[0, strings.len() as u16, 6 + 12 * strings.len() as u16]);
+    let mut offset = 0u16;
+    for ((id, _), bytes) in strings.iter().zip(&utf16) {
+        t.extend(words(&[3, 1, 0x409, *id, bytes.len() as u16, offset]));
+        offset += bytes.len() as u16;
+    }
+    t.extend(utf16.concat());
+    t
 }
 
 fn sans() -> Vec<u8> {
     face(Some(os2(4, 1466)), (1854, -434), true)
 }
 
+/// The file as a project lists it: named by the hash of its bytes.
 fn asset(bytes: Vec<u8>) -> FontAsset {
     FontAsset {
-        path: "assets/fonts/built.ttf".into(),
-        bytes,
+        path: project_font_asset_path(&content_hash(&bytes), "ttf"),
+        bytes: Arc::new(bytes),
         faces: vec![FontFace {
             family: "Built".into(),
             style: "Regular".into(),
@@ -279,19 +300,132 @@ fn a_string_without_its_face_keeps_its_values_and_is_reported() {
     assert_eq!(lines.len(), 1);
     assert_eq!(
         lines[0].detail,
-        serde_json::json!({"strings": 1, "families": ["Built"]})
+        serde_json::json!({
+            "strings": 1,
+            "families": ["Built"],
+            "why": {"no_face": 1},
+            "unknown_justification": 0,
+        })
+    );
+    assert!(
+        !lines[0].message.contains("project"),
+        "{}",
+        lines[0].message
     );
 }
 
-/// Without an `OS/2` table the cell is the `hhea` ascent and descent; a
-/// face stating no cap height takes its "H"'s top, and one with no "H"
-/// 0.7 of its em.
+/// A string of several lines keeps its saved height and position, even
+/// with its face at hand: Signex draws it as one line.
+#[test]
+fn a_string_of_several_lines_is_left_unmeasured() {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.text = "H\r\nH".into();
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    assert_eq!(board.texts[0].font_size, mm(HEIGHT));
+    assert_eq!(board.texts[0].position, Frame::for_doc(&doc).world(at));
+    let line = (report.items().iter()).find(|i| i.code == "pcb.text_truetype_unmeasured");
+    let detail = &line.expect("the line").detail;
+    assert_eq!(detail["why"], serde_json::json!({"multi_line": 1}));
+}
+
+/// Framed left-top, the line's box sits in the frame's top-left corner.
+#[test]
+fn a_left_top_framed_string_sits_in_the_frames_corner() {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.anchor.frame = Some((400.0, 100.0));
+    t.anchor.justification = 1;
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    let scale = HEIGHT / CELL;
+    let (half_w, half_cap) = (1479.0 * scale / 2.0, 1466.0 * scale / 2.0);
+    let centre = Pt::new(1000.0 + half_w, 2100.0 - half_cap);
+    let want = Frame::for_doc(&doc).world(centre);
+    let got = board.texts[0].position;
+    assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
+}
+
+/// A justification the format does not define is placed left-bottom in
+/// the frame and counted.
+#[test]
+fn an_unknown_justification_is_placed_left_bottom_and_counted() {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.anchor.frame = Some((400.0, 100.0));
+    t.anchor.justification = 12;
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    let scale = HEIGHT / CELL;
+    let centre = Pt::new(1000.0 + 1479.0 * scale / 2.0, 2000.0 + 1466.0 * scale / 2.0);
+    let want = Frame::for_doc(&doc).world(centre);
+    let got = board.texts[0].position;
+    assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
+    let line = (report.items().iter()).find(|i| i.code == "pcb.text_truetype_unmeasured");
+    let detail = &line.expect("the line").detail;
+    assert_eq!(detail["strings"], 0);
+    assert_eq!(detail["unknown_justification"], 1);
+}
+
+/// Mirrored and turned 90 degrees: the line runs down from the position,
+/// its cap height to the left.
+#[test]
+fn a_mirrored_and_turned_string_keeps_its_ink_in_place() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::BOTTOM_OVERLAY);
+    t.mirrored = true;
+    t.rotation = 90.0;
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let base = Frame::for_doc(&doc).world(at);
+    let cap = 1466.0 * unit_mm();
+    let (near, far) = (161.0 * unit_mm(), 1317.0 * unit_mm());
+    let want = [base.x - cap, base.y + near, base.x, base.y + far];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// An inverted string's knockout box is the line's box grown by the
+/// margin on every side: the advance width by the cap height, standing on
+/// the baseline from the position.
+#[test]
+fn an_inverted_strings_box_stands_on_its_baseline() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.inverted = true;
+    t.inverted_margin = Some(5.0);
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let base = Frame::for_doc(&doc).world(at);
+    let (cap, width, margin) = (1466.0 * unit_mm(), 1479.0 * unit_mm(), mm(5.0));
+    let want = [
+        base.x - margin,
+        base.y - cap - margin,
+        base.x + width + margin,
+        base.y + margin,
+    ];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// Without an `OS/2` table the cell is the `hhea` ascent and descent, a
+/// negative descent taken as 0; a face stating no cap height takes its
+/// "H"'s top, and one with no "H" (or one not walked) 0.7 of its em.
 #[test]
 fn the_metrics_fall_back_as_signex_reads_a_face() {
     let metrics = |bytes: &[u8]| {
         let face = Face::parse(bytes, 0).expect("a face");
-        Metrics::of(&face, "H").expect("measured")
+        Metrics::of(&face, "H", h_walkable(bytes, 0)).expect("measured")
     };
+    let clamped = face(None, (1900, 100), true);
+    assert_eq!(metrics(&clamped).cell, 1900.0);
+    let unwalked = face(Some(os2(1, 0)), (1900, -500), true);
+    let parsed = Face::parse(&unwalked, 0).expect("a face");
+    assert_eq!(
+        Metrics::of(&parsed, "H", false).expect("measured").cap,
+        2048.0 * 0.7
+    );
     let hhea_only = face(None, (1900, -500), true);
     assert_eq!(metrics(&hhea_only).cell, 2400.0);
     assert_eq!(metrics(&hhea_only).cap, 1466.0);
