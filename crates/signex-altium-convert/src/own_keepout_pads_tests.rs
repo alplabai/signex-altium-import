@@ -71,6 +71,43 @@ fn a_keepout_clear_of_its_pads_says_nothing() {
     assert!(own_pads(&with_keepout(ALL_RESTRICTIONS, away)).is_empty());
 }
 
+/// Part 0's keepout over the pad of part 1 is a finding of part 1's pad,
+/// not of part 0's own: nothing is said.
+#[test]
+fn a_keepout_over_another_parts_pad_says_nothing() {
+    let theirs = Pt::new(1600.0, 2050.0);
+    let mut doc = with_keepout(ALL_RESTRICTIONS, theirs);
+    let mut part = doc.components[0].clone();
+    part.position = Pt::new(1500.0, 2000.0);
+    part.unique_id = "BCDEFGHI".into();
+    doc.components.push(part);
+    let mut pad = doc.primitives.pads[0].clone();
+    pad.position = theirs;
+    pad.common.component = Some(1);
+    doc.primitives.pads.push(pad);
+    assert!(own_pads(&doc).is_empty());
+}
+
+/// A through-hole pad under its own keepout: said where the keepout
+/// keeps out through-hole pads (0x10), not where it keeps out SMD pads
+/// only (0x08).
+#[test]
+fn a_through_hole_pad_is_said_only_under_a_through_hole_keepout() {
+    for (mask, said) in [(0x10, 1), (0x08, 0)] {
+        let mut doc = with_keepout(mask, Pt::new(1100.0, 2050.0));
+        let pad = &mut doc.primitives.pads[0];
+        pad.common.layer = Layer::MULTI_LAYER;
+        pad.size_mid = pad.size_top;
+        pad.hole = 10.0;
+        pad.plated = true;
+        let found = own_pads(&doc);
+        assert_eq!(found.len(), said, "{mask:#x}");
+        if said == 1 {
+            assert_eq!(found[0]["pads"], serde_json::json!(["1"]), "{mask:#x}");
+        }
+    }
+}
+
 #[test]
 fn a_board_with_no_owned_keepout_says_nothing() {
     let mut report = Report::default();

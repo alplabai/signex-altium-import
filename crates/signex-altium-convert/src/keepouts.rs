@@ -778,6 +778,31 @@ mod tests {
         assert!((moved.x - first.x).abs() > 1e-3 || (moved.y - first.y).abs() > 1e-3);
     }
 
+    /// #148: a bottom part's keepout, turned 30 degrees, is placed back on
+    /// the corners the source drew, in their order: the mirror and the turn
+    /// are undone in the order they are made.
+    #[test]
+    fn a_bottom_parts_turned_keepout_lands_on_its_source_corners() {
+        let mut doc = owned_region(Layer::BOTTOM, ALL_RESTRICTIONS, 30.0);
+        doc.components[0].layer = Layer::BOTTOM;
+        let source = doc.primitives.regions[0].outline.clone();
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        let fp = &board.footprints[0];
+        assert!(fp.is_bottom_side());
+        let placed: Vec<PcbKeepout> = fp.placed_keepouts().collect();
+        assert_eq!(placed.len(), 1);
+        let ring = &placed[0].boundary;
+        assert_eq!(ring.len(), source.len());
+        for (got, p) in ring.iter().zip(&source) {
+            let want = crate::pcb::tests::world_of(&doc, *p);
+            // fp_local rounds to 1e-6 mm.
+            assert!(
+                (got.x - want.x).abs() < 1e-6 && (got.y - want.y).abs() < 1e-6,
+                "{got:?} {want:?}"
+            );
+        }
+    }
+
     /// #148: a footprint keepout keeps what its mask keeps out; all five
     /// bits are all copper; a mask of 0 is all copper, reported; bits above
     /// 0x1F are reported, not kept.
