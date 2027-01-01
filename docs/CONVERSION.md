@@ -779,7 +779,7 @@ The source can take the ring off a via or a through-hole pad on copper layers wh
 - **Where it is read.** A via's map is 32 bytes at 209..240 of its record. A pad's map is 32 bytes at 596..627 of its per-layer block. Each has one byte per legacy copper index (top, Mid 1..30, bottom), and any byte but 0 is removed. A record or block that ends before a byte keeps that ring. Layout: `docs/FORMAT_NOTES.md`.
 - **Vias.** Each removed ring on a layer of the board's copper stack, inside the via's layers, becomes a token, in stack order. Anything else is not carried and is counted (`pcb.removed_ring_off_stack`).
 - **Pads.** A plated through-hole pad carries its removed inner rings. A surface or unplated pad has no ring to remove: a byte set on one is counted with `pcb.removed_ring_off_stack`. A Signex pad keeps its outer rings, so a removed top or bottom ring stays (`pcb.removed_ring_outer_pad`). The pad of a bottom-side part carries its inner rings the same way (#176): an inner byte names an absolute board layer on either side (Mid 1 is Inner1 on a bottom-side part too), and only the top and bottom bytes swap with the side flip. **Open:** which outer byte a bottom-side pad sets is not confirmed on a sample; both are kept in any case.
-- **Planes.** The map has no bytes for plane layers: a plane keeps every ring.
+- **Planes (#181).** The map has no bytes for plane layers, and the source never lands a via or pad on an internal plane: its plane film shows only the antipad, relief or direct join around the hole. So every internal plane inside a via's layers, and every plane a plated through-hole pad passes (on either side of the board: a plane token is an absolute stack place), is added to the item's tokens, after the map's own, in stack order. Signex then draws no land there and clears the plane pour from the barrel. Once per board, how many vias and pads lost a plane land (`pcb.plane_lands_removed`, info, detail `vias`, `pads`); these are not counted in `pcb.removed_rings`. A Signex check that a ring is still used counts a pour of the item's own net on that layer as a contact, so a Signex-side recompute of unused rings would give a plane's own-net items their land back; the importer writes the tokens as the source has them.
 - **Not read:** the stack-table rows written after a via with removed rings, and the pad/via templates' `REMOVEUNUSED` key. Neither is needed for the map, and neither is confirmed.
 - Once per board, how many rings were carried (`pcb.removed_rings`, info).
 
@@ -909,7 +909,8 @@ The board's enabled `DiffPairsRouting` rules (#157), by priority, first match pe
 The board's enabled `PlaneConnect` (also `PowerPlaneConnectStyle`) and `PlaneClearance` (also `PowerPlaneClearance`) rules (#157) set the pours internal planes become (Internal plane, above). Per plane, the first rule by priority whose first scope is `All`, the plane's net (`InNet`) or a net class holding it (`InNetClass`), and whose second, when written, is `All`, decides; a rule above it for some objects on the plane only is reported (`pcb.plane_rule_scoped`), as the plane pour has one setting.
 
 - **Connect:** `PLANECONNECTSTYLE` (relief when absent) Direct turns the pour's relief off; Relief turns it on with `RELIEFAIRGAP` (10 mil) as the gap and `RELIEFCONDUCTORWIDTH` (10 mil) as the spoke width. Relief entries other than Signex's 4, and `RELIEFEXPANSION`, are not carried (`pcb.plane_relief_unheld`); `PAD.` / `VIA.` fields that differ from the rule's own are reported, the pour keeping the rule's own (`pcb.plane_connect_split`); no connect is reported, Signex joining with its relief (`pcb.plane_no_connect`); a style that does not read is reported (`pcb.rule_value_unread`).
-- **Clearance:** `CLEARANCE` (20 mil when absent) becomes the plane pour's own clearance. With no rule the pour follows the board's pour clearance, as before. The source measures it around another net's hole; Signex keeps a pour's clearance from that net's copper, so the plane clears more where the pad or via ring is wider than the hole (`pcb.plane_clearance_from_land`, approximated, once per rule).
+- **Clearance:** `CLEARANCE` (20 mil when absent) becomes the plane pour's own clearance. With no rule the pour follows the board's pour clearance, as before. The source measures it around another net's hole (drill grown by the clearance); a via or pad has no land on a plane (Removed pad and via rings, above), so Signex's pour clears from the barrel and the antipad is the same. `pcb.plane_clearance_from_land` is no longer written (#181).
+- **Left as before (#181):** a plane rule for some holes only is reported, not carried (`pcb.plane_rule_scoped`); the relief's entries and expansion likewise (`pcb.plane_relief_unheld`). The source's rule that a connected hole reaching another net's area of the plane gets an antipad is not read: only a split plane has such areas, and it keeps its plane net alone (`pcb.split_plane_nets_lost`).
 - A disabled plane rule is reported (`pcb.rule_disabled`).
 - On a board with no internal plane the rules apply to nothing (`pcb.plane_rule_no_plane`, info).
 
@@ -1084,6 +1085,15 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **No via or pad land on an internal plane (#181).** A via or plated
+  pad through an internal plane kept its ring there, so Signex flashed a
+  land on the plane and cleared the plane's pour from the land's edge,
+  where the source shows only an antipad grown from the hole (or a relief
+  or direct join). The plane's token is now added to the item's removed
+  rings ("Removed pad and via rings" under "PCB"), so Signex draws no land
+  there and clears from the barrel; boards with planes write more
+  `removed_rings` tokens and report `pcb.plane_lands_removed` in place of
+  `pcb.plane_clearance_from_land`.
 - **Removed rings of bottom-side pads (#176).** A through-hole pad of a
   part on the bottom side kept every ring, so it was drawn on each inner
   copper layer, and `pcb.removed_ring_flipped_pad` said so. Its inner
@@ -2220,7 +2230,7 @@ rule; a free pad names none.
 | `pcb.check_rule_no_project` | dropped | A board imported alone: the checks its rules turn off and the pair classes its pair rules set have no project (detail `checks_off`, `pair_classes`) |
 | `pcb.pair_rule_class` | approximated | A differential pair rule sets its pair class's width and gap, which Signex routes with but does not check; its limits, uncoupled length and impedance profile are not carried (detail `rule`, `class`, `unheld`) |
 | `pcb.pair_rule_layers_differ` | dropped | A differential pair rule's preferred width is not one value on every copper layer of the board: the pair class keeps no width (detail `rule`, `field`) |
-| `pcb.plane_clearance_from_land` | approximated | A plane clearance rule carried as the plane pour's clearance: Signex keeps it from the other net's copper, not from its hole (detail `rule`) |
+| `pcb.plane_clearance_from_land` | approximated | A plane clearance rule carried as the plane pour's clearance: Signex keeps it from the other net's copper, not from its hole (detail `rule`). No longer written since #181: a via or pad has no land on a plane, so the pour clears from the hole |
 | `pcb.plane_rule_scoped` | approximated | A plane connect or plane clearance rule for some objects on a plane only: the plane pour has one setting, from the rule for the whole plane (detail `rule`, `rule_kind`, `scope1`) |
 | `pcb.plane_no_connect` | approximated | A plane connect rule that leaves pads and vias unjoined: Signex joins them, with its relief (detail `rule`) |
 | `pcb.plane_relief_unheld` | approximated | A plane connect rule's relief entries other than Signex's or its relief expansion: not carried (detail `rule`, `entries`, `expansion_mm`) |
@@ -2343,6 +2353,7 @@ rule; a free pad names none.
 | `pcb.removed_rings` | info | Once per board: the via and pad rings removed in the source that are removed in Signex too (detail `vias`, `via_rings`, `pads`, `pad_rings`) |
 | `pcb.removed_ring_off_stack` | dropped | Removed rings on a layer the board's copper stack lacks, outside a via's layers, or on a surface or unplated pad, not carried; once per board (detail `rings`) |
 | `pcb.removed_ring_outer_pad` | approximated | Pads with a top or bottom ring removed in the source keep it, as a Signex pad keeps its outer rings; their inner rings are carried; once per board (detail `pads`) |
+| `pcb.plane_lands_removed` | info | Vias and plated pads through an internal plane have no land on it, as in the source: the plane's token is added to their removed rings (#181); once per board (detail `vias`, `pads`) |
 | `pcb.text_font_stroke` | approximated | Once per board with TrueType footprint texts or barcodes: they are drawn with Signex's stroke font, as a Signex footprint text has no TrueType face or knockout and no text has a barcode (detail `truetype` footprint texts, `fonts` each once and sorted, `inverted` of the TrueType texts, `barcodes`, `unknown_kinds`: texts of a font kind the format does not define, counted as TrueType) |
 | `pcb.text_font_families` | approximated | Once per board whose free board strings keep a TrueType face (#145) in a family the project's fonts do not hold: the families must be added to the project's fonts folder, else Signex draws those strings in the stroke font (detail `strings`, `families` each once and sorted, `unknown_kinds`: strings of a font kind the format does not define, read as TrueType; `carried`, when any: the board's families a project import copied from its embedded fonts, #168, which are not named to add). No line when every family is carried |
 | `pcb.embedded_fonts_no_project` | info | Once per board imported alone that embeds font files (#168): they are not copied, as there is no project to put them in (detail `document`, `fonts` the record count, `families` each once and sorted) |

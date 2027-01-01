@@ -976,7 +976,12 @@ fields from the rule's own. Styles: `Direct` / `DirectConnect` /
 `(e)ReliefConnectToPlane` relief, `NoConnect` / `eNoConnect` none, any
 case. A plane clearance rule (`PlaneClearance`, also
 `PowerPlaneClearance`) holds `CLEARANCE` (20 mil), the clearance round a
-hole of another net on a plane.
+hole of another net on a plane. On a plane's film a hole of another net,
+or of no net, is an antipad: the drilled hole grown by the clearance
+(a disk, a capsule for a slot, a rectangle for a square hole), not grown
+from a land; an own-net hole is joined directly, by relief gaps, or
+cleared as another net's, by the connect style. A via or pad has no land
+on a plane layer (#181).
 
 - **Open:** the width, routing via and hole size fields are from a
   reader's notes, not yet proven from a sample with such a rule and its

@@ -223,6 +223,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.removed_rings", I),
     ("pcb.removed_ring_off_stack", D),
     ("pcb.removed_ring_outer_pad", A),
+    ("pcb.plane_lands_removed", I),
     ("pcb.text_font_stroke", A),
     // Board string faces (#145).
     ("pcb.text_font_families", A),

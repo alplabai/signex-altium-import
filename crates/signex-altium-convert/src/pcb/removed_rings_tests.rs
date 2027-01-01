@@ -170,6 +170,124 @@ fn a_pads_two_inner_rings_are_carried_in_stack_order() {
     assert_eq!(line["pad_rings"].as_u64(), Some(2));
 }
 
+/// A four-layer board as #181 has it: top, Mid 1, Plane 2 on GND, bottom,
+/// over a 2000 mil square, with a plane clearance rule of 8 mil and a plane
+/// connect rule of style `style`; its pad drilled and plated, and a GND and
+/// a SIG via (10 and 20 mil, 0.254 and 0.508 mm) through the board.
+fn plane_board(style: &str) -> PcbDoc {
+    use altium_format::Params;
+    use altium_format::pcb::Vertex;
+    use altium_format::pcb_rules::{Rule, Rules};
+    let mut doc = ring_board(1, &[]);
+    doc.board.copper_stack = [Layer::TOP, Layer(2), Layer(40), Layer::BOTTOM]
+        .into_iter()
+        .map(|l| (l, String::new()))
+        .collect();
+    let corners = [(0.0, 0.0), (2000.0, 0.0), (2000.0, 2000.0), (0.0, 2000.0)];
+    doc.board.outline = (corners.iter())
+        .map(|&(x, y)| Vertex {
+            at: Pt::new(x, y),
+            arc: None,
+        })
+        .collect();
+    doc.board.params = Params::parse(b"|PLANE2NETNAME=GND|");
+    doc.nets = vec!["GND".into(), "SIG".into()];
+    let rule = |text: String| Rule {
+        number: 1,
+        params: Params::parse(text.as_bytes()),
+    };
+    let head = "|ENABLED=TRUE|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All";
+    doc.rules = Rules {
+        rules: vec![
+            rule(format!(
+                "|RULEKIND=PlaneConnect|NAME=Connect{head}|PLANECONNECTSTYLE={style}|"
+            )),
+            rule(format!(
+                "|RULEKIND=PlaneClearance|NAME=Clear{head}|CLEARANCE=8mil|"
+            )),
+        ],
+        unread: false,
+        error: None,
+    };
+    for net in [0, 1] {
+        let mut v = via(Layer::TOP, Layer::BOTTOM, &[]);
+        v.position = Pt::new(500.0 + 200.0 * f64::from(net), 500.0);
+        v.common.net = Some(net);
+        doc.primitives.vias.push(v);
+    }
+    doc
+}
+
+/// #181: a via or plated pad has no land on an internal plane it passes.
+/// Both the GND and the SIG via carry the plane's token, and so does the
+/// plated pad; the Mid 1 signal layer keeps its rings. The plane pour is
+/// Direct with the 8 mil clearance, which Signex now keeps from the barrel.
+#[test]
+fn a_via_and_a_pad_through_a_plane_have_no_land_on_it() {
+    let (board, report) = converted(&plane_board("Direct"));
+    for v in &board.vias {
+        assert_eq!(v.removed_rings, ["Inner2Copper"]);
+    }
+    assert_eq!(board.footprints[0].pads[0].removed_rings, ["Inner2Copper"]);
+    let line = detail(&report, "pcb.plane_lands_removed").expect("the board's line");
+    assert_eq!(
+        (line["vias"].as_u64(), line["pads"].as_u64()),
+        (Some(2), Some(1))
+    );
+    // Rings the source removed are counted apart: there are none.
+    assert!(detail(&report, "pcb.removed_rings").is_none());
+    let plane = (board.zones.iter())
+        .find(|z| z.layer == "Inner2Copper")
+        .expect("the plane pour");
+    assert!(!plane.thermal_relief);
+    assert!((plane.clearance - 0.2032).abs() < 1e-9);
+    let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+    assert!(
+        !codes.contains(&"pcb.plane_clearance_from_land"),
+        "{codes:?}"
+    );
+}
+
+/// #181: on a relief plane the vias lose their land there all the same,
+/// and the pour keeps its thermal relief.
+#[test]
+fn a_relief_plane_keeps_its_thermal_with_no_lands() {
+    let (board, _) = converted(&plane_board("Relief"));
+    assert!(
+        board
+            .vias
+            .iter()
+            .all(|v| v.removed_rings == ["Inner2Copper"])
+    );
+    let plane = (board.zones.iter())
+        .find(|z| z.layer == "Inner2Copper")
+        .expect("the plane pour");
+    assert!(plane.thermal_relief);
+}
+
+/// #181: a blind via that does not reach the plane keeps no plane token; a
+/// source-removed ring and the plane's are carried together, in stack
+/// order, and counted apart.
+#[test]
+fn only_a_plane_in_the_vias_span_loses_its_land() {
+    let mut doc = plane_board("Direct");
+    doc.primitives.vias.clear();
+    doc.primitives.vias.push(via(Layer::TOP, Layer(2), &[]));
+    doc.primitives
+        .vias
+        .push(via(Layer::TOP, Layer::BOTTOM, &[1]));
+    let (board, report) = converted(&doc);
+    assert!(board.vias[0].removed_rings.is_empty());
+    assert_eq!(
+        board.vias[1].removed_rings,
+        ["Inner1Copper", "Inner2Copper"]
+    );
+    let line = detail(&report, "pcb.removed_rings").expect("the source's rings");
+    assert_eq!(line["via_rings"].as_u64(), Some(1));
+    let planes = detail(&report, "pcb.plane_lands_removed").expect("the planes' line");
+    assert_eq!(planes["vias"].as_u64(), Some(1));
+}
+
 /// Review of #125: a surface pad has no ring to remove; a byte set on it
 /// is counted with the rings that land nowhere.
 #[test]
