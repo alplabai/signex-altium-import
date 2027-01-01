@@ -870,7 +870,8 @@ Corners and holes are kept as stored: the closing corner stays, and no
 hole is dropped. A record that does not read ends the stream; the
 records before it are kept (`unread`, `error`). A hole that does not
 read leaves the region's holes unknown (`holes_unread`). Records of
-other types are counted (`skipped`), and a type 0 ends the stream.
+other types are counted (`skipped`), and a type 0 ends the stream; data
+after it counts as one more skipped record.
 
 Region keys (both streams):
 
@@ -884,7 +885,7 @@ Twin records: a solid piece is usually saved in both streams. Only a
 FALSE count; a `Regions6` record saying TRUE is left out when the board
 has shape-based records. Pairs match by the primitive GUID table, else
 by layer and identity with contours equal within 100 nm; one of each
-pair is drawn. Not applied yet.
+pair is drawn (inferred, not proven). Not applied yet.
 
 Seen in `tests/samples/simple.PcbDoc`: its two shape-based records read
 to their ends with this layout. One is a piece of pour 0, of 18 straight
@@ -900,9 +901,13 @@ Pour keys (`Polygons6`):
 | `SHELVED` | `Polygon::is_shelved()`, FALSE when absent | kept in the file, not active, draws no copper; its saved pieces may still be there. Carried as Signex `Zone::shelved` |
 | `COPPERINVALIDATE` | `Polygon::copper_invalidated()`, FALSE when absent | changed since its fill was saved, needs a repour; the saved pieces are still what it last poured. Read, not used |
 
-- **Open:** the two reserved bytes at 16 and the four at 9 (a union
-  index is believed to sit there); whether a hole of a shape-based
+- **Open:** the five header bytes at 9..13 and the two at 16..17 (a
+  union index is believed to sit there); whether a hole of a shape-based
   record can ever hold arcs (the layout has no arc fields there).
+- An arc corner whose start or end angle is not a finite number is kept
+  as stored, and the region's outline is marked unknown
+  (`outline_unread`); a straight corner's angles are not checked. A
+  region whose holes do not read counts no trailing bytes.
 
 ### Primitive mask and paste openings
 

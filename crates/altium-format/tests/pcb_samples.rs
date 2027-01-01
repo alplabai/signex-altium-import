@@ -300,7 +300,7 @@ fn sample_shape_based_regions_read_to_their_ends() {
             r.outline.first().map(|c| c.at),
             r.outline.last().map(|c| c.at)
         );
-        assert!(r.holes.is_empty() && !r.holes_unread);
+        assert!(r.holes.is_empty() && !r.holes_unread && !r.outline_unread);
         assert_eq!(r.trailing_bytes, 0);
     }
 }

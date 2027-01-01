@@ -1116,7 +1116,8 @@ requires parameters the part lacks, one `info` item lists them
   was imported as an active pour, and Signex filled it, though the source
   draws no copper for it. It is now a shelved Signex pour: its outline
   and settings are kept, and it holds no copper and clears nothing until
-  it is unshelved.
+  it is unshelved. A board with a shelved pour is written as at least
+  `snxpcb/1.9`, so an older build opens it read-only.
 - **A pour's connect rule may name its net and set its style per pad
   kind (#194).** A pour took its relief from the first connect rule with
   `All` on both sides, so a rule for its own net (`InNet`) above it was

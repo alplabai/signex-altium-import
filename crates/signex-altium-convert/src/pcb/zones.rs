@@ -107,9 +107,10 @@ pub(super) const DEAD_COPPER_TOUCH: &str = "pour dead copper removal carried, bu
      overlap";
 
 /// Report once per board, when any of its polygon pours removes dead
-/// copper, the one way Signex tells live copper apart differently (#3).
+/// copper, the one way Signex tells live copper apart differently (#3). A
+/// shelved pour fills nothing, so it is not counted (#193).
 pub(super) fn report_dead_copper_touch(zones: &[Zone], report: &mut Report) {
-    let dead = |z: &&Zone| z.fill_type == POUR_FILL && z.remove_dead_islands;
+    let dead = |z: &&Zone| z.fill_type == POUR_FILL && z.remove_dead_islands && !z.shelved;
     let pours = zones.iter().filter(dead).count();
     if pours > 0 {
         let detail = serde_json::json!({ "pours": pours });
@@ -364,6 +365,10 @@ mod tests {
         );
         let (_, said) = converted(&two, "pcb.pour_dead_copper_touch");
         assert_eq!(said, [serde_json::json!({ "pours": 2 })]);
+        // #193 review: a shelved pour fills nothing and is not counted.
+        let shelved = pours_board(&["|KIND=0|", "|SHELVED=TRUE|"], Some(0));
+        let (_, said) = converted(&shelved, "pcb.pour_dead_copper_touch");
+        assert_eq!(said, [serde_json::json!({ "pours": 1 })]);
         let none = pours_board(&["|REMOVEDEAD=FALSE|"], Some(0));
         assert!(converted(&none, "pcb.pour_dead_copper_touch").1.is_empty());
         let no_net = pours_board(&["|KIND=0|"], None);

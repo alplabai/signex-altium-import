@@ -119,7 +119,7 @@ fn a_shape_based_record_reads_its_corners_arcs_and_holes_as_stored() {
     assert!(!r.outline[2].is_arc);
     assert_eq!(r.outline[2].at, Pt::new(10.0, 5.0));
     assert_eq!(r.outline[3].at, r.outline[0].at);
-    assert!(!r.holes_unread);
+    assert!(!r.holes_unread && !r.outline_unread);
     assert_eq!(
         r.holes,
         [vec![
@@ -139,8 +139,41 @@ fn other_records_are_counted_and_a_zero_ends_the_stream() {
     data.extend(record(REGION_TYPE, &piece()));
     let read = shape_regions_read(Ok(Some(data)));
     assert!(!read.unread);
-    assert_eq!(read.skipped, 1);
+    // The track record, and the region after the 0 counted as one.
+    assert_eq!(read.skipped, 2);
     assert_eq!(read.regions.len(), 1);
+    // A 0 that ends the data leaves nothing to count.
+    let mut ended = record(REGION_TYPE, &piece());
+    ended.push(0);
+    assert_eq!(shape_regions_read(Ok(Some(ended))).skipped, 0);
+}
+
+/// #193 review: an arc corner whose angle is not a finite number leaves
+/// the outline unknown; the same on a straight corner does not (its angles
+/// are not used), and the corners are kept as stored.
+#[test]
+fn an_arc_angle_that_is_no_number_leaves_the_outline_unknown() {
+    let arc = |start: f64| Stored {
+        arc: true,
+        at: (100_000, 0),
+        center: (100_000, 25_000),
+        radius: 25_000,
+        start,
+        end: 90.0,
+    };
+    let of = |corner: Stored| {
+        let corners = [line(0, 0), corner, line(0, 50_000), line(0, 0)];
+        let data = record(REGION_TYPE, &content(PIECE, &corners, &[]));
+        shape_regions_read(Ok(Some(data))).regions.remove(0)
+    };
+    let bad = of(arc(f64::NAN));
+    assert!(bad.outline_unread);
+    assert_eq!(bad.outline.len(), 4);
+    assert!(bad.outline[1].start.is_nan());
+    assert!(!of(arc(270.0)).outline_unread);
+    let mut straight = arc(f64::NAN);
+    straight.arc = false;
+    assert!(!of(straight).outline_unread);
 }
 
 #[test]
@@ -165,6 +198,8 @@ fn a_hole_that_does_not_read_leaves_the_holes_unknown() {
     assert!(read.regions[0].holes_unread);
     assert!(read.regions[0].holes.is_empty());
     assert_eq!(read.regions[0].outline.len(), 4);
+    // Where the holes end is not known: no trailing bytes are counted.
+    assert_eq!(read.regions[0].trailing_bytes, 0);
 }
 
 #[test]

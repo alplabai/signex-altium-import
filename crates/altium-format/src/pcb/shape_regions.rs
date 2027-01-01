@@ -53,13 +53,18 @@ pub struct ShapeRegion {
     /// The corners as stored: the stored count plus one, the last closing
     /// the ring.
     pub outline: Vec<ShapeCorner>,
+    /// An arc corner's start or end angle is not a finite number: the
+    /// corner is kept as stored, but the outline is not known. (Points,
+    /// centres and radii are integers, always finite.)
+    pub outline_unread: bool,
     /// The holes as stored, straight segments in the file's frame; empty
     /// when `holes_unread`.
     pub holes: Vec<Vec<Pt>>,
     /// A hole ran past the record or had a corner that is no number.
     pub holes_unread: bool,
     pub params: Params,
-    /// Bytes after the last hole, of unknown meaning, not read.
+    /// Bytes after the last hole, of unknown meaning, not read; 0 when
+    /// `holes_unread`, as where the holes end is not known.
     pub trailing_bytes: usize,
 }
 
@@ -88,7 +93,8 @@ pub struct ShapeRegions {
     /// A record did not read; the ones before it are kept.
     pub unread: bool,
     pub error: Option<String>,
-    /// Records of another type, counted, not read.
+    /// Records of another type, counted, not read, and data after a type 0
+    /// (which ends the stream), counted as one.
     pub skipped: usize,
 }
 
@@ -112,7 +118,12 @@ fn records(data: &[u8], out: &mut ShapeRegions) -> Result<()> {
     let mut r = Reader::new(data, STREAM);
     while !r.is_empty() {
         match r.u8("primitive type")? {
-            0 => break,
+            // A 0 ends the stream; data after it counts as one skipped
+            // record, so the caller can tell.
+            0 => {
+                out.skipped += usize::from(!r.is_empty());
+                break;
+            }
             REGION_TYPE => out
                 .regions
                 .push(shape_region(r.block("shape-based region")?)?),
@@ -135,16 +146,23 @@ fn shape_region(b: &[u8]) -> Result<ShapeRegion> {
     for _ in 0..count {
         outline.push(corner(&mut r)?);
     }
+    let outline_unread = outline.iter().any(|c| c.is_arc && !angles_finite(c));
     let read = region_holes(&mut r, hole_count);
+    let trailing_bytes = if read.is_some() { r.remaining() } else { 0 };
     Ok(ShapeRegion {
         common,
         kind: params.i64("KIND").unwrap_or(0),
         outline,
+        outline_unread,
         holes_unread: read.is_none(),
         holes: read.unwrap_or_default(),
         params,
-        trailing_bytes: r.remaining(),
+        trailing_bytes,
     })
+}
+
+fn angles_finite(c: &ShapeCorner) -> bool {
+    c.start.is_finite() && c.end.is_finite()
 }
 
 fn corner(r: &mut Reader) -> Result<ShapeCorner> {
