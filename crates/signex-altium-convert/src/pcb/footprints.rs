@@ -189,15 +189,23 @@ pub(super) fn lift_free_pads(board: &mut PcbBoard, report: &mut Report) {
     board.footprints = kept;
 }
 
+/// What a board pad is joined to: its net and its removed rings (from
+/// `removed_rings`), which name the layers it has no land on.
+pub(super) struct PadLink {
+    pub(super) net: Option<PadNet>,
+    pub(super) removed_rings: Vec<String>,
+}
+
 pub(super) fn convert_pad(
     pad: &apcb::Pad,
     fp: &Footprint,
     comp_rotation: f64,
     frame: &Frame,
     names: &LayerNames,
-    net: Option<PadNet>,
+    link: PadLink,
     report: &mut Report,
 ) -> Pad {
+    let PadLink { net, removed_rings } = link;
     let drilled = pad.hole > 0.0;
     let pad_type = match (drilled, pad.plated) {
         (true, true) => PadType::Thru,
@@ -258,14 +266,14 @@ pub(super) fn convert_pad(
             .zip(&names.stack_layers)
             .map(|((token, _), layer)| (token.as_str(), *layer))
             .collect();
-        pad_layer_sizes(pad, &stack, report)
+        pad_layer_sizes(pad, &stack, &removed_rings, report)
     } else {
         None
     };
     Pad {
         custom_outline,
         layer_sizes,
-        removed_rings: Vec::new(),
+        removed_rings,
         net_locked: false,
         rotation,
         trapezoid_delta: Point::new(0.0, 0.0),

@@ -218,21 +218,28 @@ fn plane_board(style: &str) -> PcbDoc {
     doc
 }
 
-/// #181: a via or plated pad has no land on an internal plane it passes.
-/// Both the GND and the SIG via carry the plane's token, and so does the
-/// plated pad; the Mid 1 signal layer keeps its rings. The plane pour is
-/// Direct with the 8 mil clearance, which Signex now keeps from the barrel.
+/// The tokens of `board`'s vias, in order, and of its first pad.
+fn tokens(board: &PcbBoard) -> (Vec<Vec<String>>, Vec<String>) {
+    let vias = board.vias.iter().map(|v| v.removed_rings.clone()).collect();
+    (vias, board.footprints[0].pads[0].removed_rings.clone())
+}
+
+/// #181: a via or plated pad of another net than the plane's has no land
+/// on it. The SIG via and the SIG pad carry the plane's token; the GND via
+/// keeps its ring there, as does every item on the Mid 1 signal layer. The
+/// plane pour is Direct with the 8 mil clearance, which Signex keeps from
+/// the barrel.
 #[test]
-fn a_via_and_a_pad_through_a_plane_have_no_land_on_it() {
-    let (board, report) = converted(&plane_board("Direct"));
-    for v in &board.vias {
-        assert_eq!(v.removed_rings, ["Inner2Copper"]);
-    }
-    assert_eq!(board.footprints[0].pads[0].removed_rings, ["Inner2Copper"]);
+fn another_nets_via_and_pad_have_no_land_on_a_plane() {
+    let mut doc = plane_board("Direct");
+    doc.primitives.pads[0].common.net = Some(1);
+    let (board, report) = converted(&doc);
+    let plane = vec!["Inner2Copper".to_string()];
+    assert_eq!(tokens(&board), (vec![vec![], plane.clone()], plane));
     let line = detail(&report, "pcb.plane_lands_removed").expect("the board's line");
     assert_eq!(
         (line["vias"].as_u64(), line["pads"].as_u64()),
-        (Some(2), Some(1))
+        (Some(1), Some(1))
     );
     // Rings the source removed are counted apart: there are none.
     assert!(detail(&report, "pcb.removed_rings").is_none());
@@ -248,21 +255,75 @@ fn a_via_and_a_pad_through_a_plane_have_no_land_on_it() {
     );
 }
 
-/// #181: on a relief plane the vias lose their land there all the same,
-/// and the pour keeps its thermal relief.
+/// #181: on a relief plane the other net's via loses its land there all
+/// the same, the own-net via keeps the ring its relief is drawn round, and
+/// the pour keeps its thermal relief.
 #[test]
-fn a_relief_plane_keeps_its_thermal_with_no_lands() {
+fn a_relief_plane_keeps_its_thermal_and_its_own_nets_rings() {
     let (board, _) = converted(&plane_board("Relief"));
-    assert!(
-        board
-            .vias
-            .iter()
-            .all(|v| v.removed_rings == ["Inner2Copper"])
-    );
+    assert!(board.vias[0].removed_rings.is_empty());
+    assert_eq!(board.vias[1].removed_rings, ["Inner2Copper"]);
     let plane = (board.zones.iter())
         .find(|z| z.layer == "Inner2Copper")
         .expect("the plane pour");
     assert!(plane.thermal_relief);
+}
+
+/// #181: a via and a plated pad of the plane's own net keep their ring on
+/// it: Signex would restore a removed one its pour meets.
+#[test]
+fn the_planes_own_net_keeps_its_rings() {
+    let mut doc = plane_board("Direct");
+    doc.primitives.vias.truncate(1);
+    doc.primitives.pads[0].common.net = Some(0);
+    let (board, report) = converted(&doc);
+    assert_eq!(tokens(&board), (vec![vec![]], vec![]));
+    assert!(detail(&report, "pcb.plane_lands_removed").is_none());
+}
+
+/// #181: a bottom-side part's plated pad of another net loses the same
+/// plane land as a top-side one: a plane token is an absolute stack place,
+/// untouched by the #176 side flip.
+#[test]
+fn a_bottom_side_pad_of_another_net_has_no_land_on_a_plane() {
+    let mut doc = plane_board("Direct");
+    doc.components[0].layer = Layer::BOTTOM;
+    doc.primitives.pads[0].common.net = Some(1);
+    let (board, _) = converted(&doc);
+    assert_eq!(board.footprints[0].pads[0].removed_rings, ["Inner2Copper"]);
+}
+
+/// #181: an unplated or surface pad has no ring to remove, so it gets no
+/// plane token.
+#[test]
+fn an_unplated_or_surface_pad_gets_no_plane_token() {
+    for (hole, plated, layer) in [(10.0, false, Layer::MULTI_LAYER), (0.0, false, Layer::TOP)] {
+        let mut doc = plane_board("Direct");
+        let pad = &mut doc.primitives.pads[0];
+        (pad.hole, pad.plated, pad.common.layer) = (hole, plated, layer);
+        pad.common.net = Some(1);
+        let (board, report) = converted(&doc);
+        assert!(board.footprints[0].pads[0].removed_rings.is_empty());
+        let line = detail(&report, "pcb.plane_lands_removed").expect("the SIG via's line");
+        assert_eq!(line["pads"].as_u64(), Some(0), "hole {hole}");
+    }
+}
+
+/// #181: a buried via ending on the plane loses its land there; one that
+/// starts below the plane does not reach it and keeps none.
+#[test]
+fn a_buried_via_loses_the_land_only_of_a_plane_it_reaches() {
+    let mut doc = plane_board("Direct");
+    doc.board.copper_stack = [Layer::TOP, Layer(2), Layer(40), Layer(3), Layer::BOTTOM]
+        .into_iter()
+        .map(|l| (l, String::new()))
+        .collect();
+    doc.primitives.vias.clear();
+    doc.primitives.vias.push(via(Layer(2), Layer(40), &[]));
+    doc.primitives.vias.push(via(Layer(3), Layer::BOTTOM, &[]));
+    let (board, _) = converted(&doc);
+    assert_eq!(board.vias[0].removed_rings, ["Inner2Copper"]);
+    assert!(board.vias[1].removed_rings.is_empty());
 }
 
 /// #181: a blind via that does not reach the plane keeps no plane token; a
