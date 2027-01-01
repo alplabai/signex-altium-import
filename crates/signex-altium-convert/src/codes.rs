@@ -16,6 +16,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("symbol.display_mode_dropped", D),
     ("symbol.pin_decoration_merged", A),
     ("symbol.text_sanitized", A),
+    ("symbol.text_placement_not_carried", A),
     ("symbol.reference_unresolved", A),
     ("symbol.pin_numbers_split", A),
     ("symbol.pin_number_duplicate", A),

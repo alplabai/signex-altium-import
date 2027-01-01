@@ -2,9 +2,9 @@
 //! record (#106 split it out of `sch`). Layout: `docs/FORMAT_NOTES.md`,
 //! "Schematic".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::params::Params;
+use crate::params::{Params, key_index, value_bool, value_f64, value_i64};
 use crate::sch::Pt;
 
 /// Page setup from the `RECORD=31` sheet record.
@@ -98,21 +98,73 @@ pub struct Font {
     pub rotation: i64,
 }
 
+/// The keys of one font of the table: `<name><n>` for font `n`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FontKey {
+    Size,
+    FontName,
+    Bold,
+    Italic,
+    Underline,
+    Rotation,
+}
+
+const FONT_KEYS: [(&str, FontKey); 6] = [
+    ("Size", FontKey::Size),
+    ("FontName", FontKey::FontName),
+    ("Bold", FontKey::Bold),
+    ("Italic", FontKey::Italic),
+    ("Underline", FontKey::Underline),
+    ("Rotation", FontKey::Rotation),
+];
+
+/// The font key `key` is and the font it names: a name of [`FONT_KEYS`]
+/// followed by the font's number, as [`key_index`] reads it.
+fn font_key(key: &str) -> Option<(FontKey, i64)> {
+    (FONT_KEYS.iter()).find_map(|&(name, field)| Some((field, key_index(key, name)?)))
+}
+
+/// The font table: fonts 1 to `FontIdCount`, each key taken where it first
+/// appears, as [`Params::get`] takes it. One pass over the record's keys,
+/// so a crafted count or a record of many keys costs no more than reading
+/// it (#174); a count past the record's keys is cut there, since each font
+/// of a real table has keys of its own.
+fn font_table(p: &Params) -> HashMap<i64, Font> {
+    let keys = i64::try_from(p.iter().count()).unwrap_or(i64::MAX);
+    let n = p.i64("FontIdCount").unwrap_or(0).min(keys);
+    let blank = || Font {
+        size: 10.0,
+        ..Font::default()
+    };
+    let mut fonts: HashMap<i64, Font> = HashMap::new();
+    let mut taken = HashSet::new();
+    for (key, value) in p.iter() {
+        let Some((field, id)) = font_key(key) else {
+            continue;
+        };
+        if !(1..=n).contains(&id) || !taken.insert((field, id)) {
+            continue;
+        }
+        let font = fonts.entry(id).or_insert_with(blank);
+        match field {
+            FontKey::Size => font.size = value_f64(value).unwrap_or(10.0),
+            FontKey::FontName => font.family = value.to_string(),
+            FontKey::Bold => font.bold = value_bool(value),
+            FontKey::Italic => font.italic = value_bool(value),
+            FontKey::Underline => font.underline = value_bool(value),
+            FontKey::Rotation => font.rotation = value_i64(value).unwrap_or(0),
+        }
+    }
+    // A font the count names with no key of its own reads as before: 10 pt,
+    // no family. At most one per key of the record.
+    for id in 1..=n {
+        fonts.entry(id).or_insert_with(blank);
+    }
+    fonts
+}
+
 pub(crate) fn sheet_setup(p: &Params) -> SheetSetup {
-    let n = p.i64("FontIdCount").unwrap_or(0);
-    let fonts = (1..=n)
-        .map(|i| {
-            let font = Font {
-                size: p.f64_or(&format!("Size{i}"), 10.0),
-                family: p.string(&format!("FontName{i}")),
-                bold: p.bool(&format!("Bold{i}")),
-                italic: p.bool(&format!("Italic{i}")),
-                underline: p.bool(&format!("Underline{i}")),
-                rotation: p.i64(&format!("Rotation{i}")).unwrap_or(0),
-            };
-            (i, font)
-        })
-        .collect();
+    let fonts = font_table(p);
     let custom = p.bool("UseCustomSheet").then(|| {
         Pt::new(
             p.i64("CustomX").unwrap_or(1150) as f64 * 10.0,
@@ -132,6 +184,64 @@ pub(crate) fn sheet_setup(p: &Params) -> SheetSetup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A crafted `FontIdCount` is cut at the record's keys: the table is
+    /// read at once, its fonts as they are.
+    #[test]
+    fn a_font_count_past_the_records_keys_is_cut() {
+        let header = format!(
+            "|RECORD=31|FontIdCount={}|Size1=9|FontName1=Arial|",
+            i64::MAX
+        );
+        let setup = sheet_setup(&Params::parse(header.as_bytes()));
+        assert_eq!(setup.fonts.len(), 4, "cut at the record's 4 keys");
+        assert_eq!(setup.font(1).unwrap().family, "Arial");
+        assert_eq!(setup.font_size(1), 9.0);
+        assert_eq!(
+            setup.font(4),
+            Some(&Font {
+                size: 10.0,
+                ..Font::default()
+            })
+        );
+    }
+
+    /// A record of many keys and a crafted count is read in one pass: each
+    /// key looked at once, not once per font (#174).
+    #[test]
+    fn a_record_of_many_keys_is_read_in_one_pass() {
+        let mut header = format!("|RECORD=31|FontIdCount={}|", i64::MAX);
+        for i in 0..200_000 {
+            header.push_str(&format!("Junk{i}=x|"));
+        }
+        header.push_str("Size7=12|FontName7=Arial|Bold7=T|size7=99|Rotation7=90|");
+        let started = std::time::Instant::now();
+        let setup = sheet_setup(&Params::parse(header.as_bytes()));
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+        let seven = setup.font(7).unwrap();
+        assert_eq!(
+            seven.size, 12.0,
+            "the first key of a name wins, case ignored"
+        );
+        assert_eq!(seven.family, "Arial");
+        assert!(seven.bold && !seven.italic);
+        assert_eq!(seven.rotation, 90);
+        assert_eq!(setup.fonts.len(), 200_007);
+    }
+
+    /// A font key is its name and the font's number written plainly.
+    #[test]
+    fn a_font_key_names_its_field_and_font() {
+        assert!(matches!(font_key("Size12"), Some((FontKey::Size, 12))));
+        assert!(matches!(
+            font_key("fontname3"),
+            Some((FontKey::FontName, 3))
+        ));
+        assert!(font_key("Size01").is_none(), "not as Size1 is written");
+        assert!(font_key("Size+1").is_none());
+        assert!(font_key("Size").is_none());
+        assert!(font_key("FontIdCount").is_none());
+    }
 
     /// #106: the font table reads each font's size, family and style, and a
     /// family other than the default font's is the only one a text carries.

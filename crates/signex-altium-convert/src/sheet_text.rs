@@ -173,11 +173,15 @@ pub(crate) enum Holds {
     StyleAndTurn,
     /// A symbol body's text frame: bold and italic, not the family.
     BoldItalic,
+    /// A library symbol's text or text frame (#174): the family, not bold
+    /// or italic.
+    Family,
 }
 
 /// Report, for one text, the style of its font that Signex cannot hold:
-/// the family (per `holds`), underline, and a font rotation. `kind` names
-/// the text (`designator`, `net label`), `words` is what it says.
+/// the family or bold and italic (per `holds`), underline, and a font
+/// rotation. `kind` names the text (`designator`, `net label`), `words` is
+/// what it says.
 pub(crate) fn report_style(
     setup: &SheetSetup,
     font_id: i64,
@@ -191,6 +195,10 @@ pub(crate) fn report_style(
     let mut lost = Vec::new();
     if matches!(holds, Holds::BoldItalic) {
         lost.extend(setup.font_family(font_id).map(|_| "family"));
+    }
+    if matches!(holds, Holds::Family) {
+        lost.extend(font.bold.then_some("bold"));
+        lost.extend(font.italic.then_some("italic"));
     }
     lost.extend(font.underline.then_some("underline"));
     let turn_kept = matches!(holds, Holds::StyleAndTurn) && font_quarters(setup, font_id).is_some();

@@ -345,18 +345,33 @@ fn the_carried_families_are_those_listed_trimmed_and_lower_case() {
     assert_eq!(carried, ["arial", "oldman"]);
 }
 
-/// Past the project's file count the next record is refused without
-/// being inflated, and its line says copying it would pass the limit.
+/// Past the project's file count the next records are refused without
+/// being inflated, and the line says copying would pass the limit: payloads
+/// that are not zlib or are cut short, which an inflate would say instead.
 #[test]
 fn a_record_past_the_projects_font_files_is_refused() {
-    let records = (0..=MAX_PROJECT_FONT_FILES)
+    let mut records: Vec<EmbeddedFont> = (0..MAX_PROJECT_FONT_FILES)
         .map(|i| font(i, &format!("F{i}"), "Regular", stored(&ttf(i as u8))))
         .collect();
+    let cut = zlib(&ttf(200));
+    let past = MAX_PROJECT_FONT_FILES;
+    records.push(font(
+        past,
+        "Bad",
+        "",
+        FontPayload::Stored(b"not zlib".to_vec()),
+    ));
+    records.push(font(
+        past + 1,
+        "Cut",
+        "",
+        FontPayload::Stored(cut[..cut.len() / 2].to_vec()),
+    ));
     let mut fonts = ProjectFonts::default();
     let mut report = Report::default();
     fonts.add_board(&board(records), "Board.PcbDoc", &mut report);
     assert_eq!(fonts.files().len(), MAX_PROJECT_FONT_FILES);
-    assert_eq!(whys(&report), ["project_limit"]);
+    assert_eq!(whys(&report), ["project_limit", "project_limit"]);
     let message = &report.items()[0].message;
     assert!(
         message.contains("would pass the 64 font files or 64 MiB"),
@@ -407,14 +422,54 @@ fn an_unreadable_embedding_permission_is_skipped_with_its_own_wording() {
     assert!(!message.contains("forbids embedding"), "{message}");
 }
 
-/// A file with no sfnt magic is refused from its first bytes.
+/// A file with no sfnt magic is refused from its first bytes: the payload
+/// here is cut short after them, which a whole inflate would say instead.
 #[test]
 fn a_payload_with_no_sfnt_magic_is_not_a_font() {
-    let doc = board(vec![font(0, "Zeros", "", stored(&vec![0u8; 1 << 20]))]);
+    let whole = zlib(&vec![0u8; 1 << 20]);
+    let cut = whole[..whole.len() / 2].to_vec();
+    assert_eq!(
+        inflate_font_prefix(&cut, 4),
+        Ok(vec![0u8; 4]),
+        "its head reads"
+    );
+    assert_eq!(
+        inflate_font(&cut, usize::MAX),
+        Err(FontInflateProblem::CutShort),
+        "the payload is cut short"
+    );
+    let doc = board(vec![font(0, "Zeros", "", FontPayload::Stored(cut))]);
     let mut fonts = ProjectFonts::default();
     let mut report = Report::default();
     fonts.add_board(&doc, "Board.PcbDoc", &mut report);
     assert_eq!(whys(&report), ["not_a_font"]);
+}
+
+/// A record whose bytes are a file already copied is listed under it when
+/// the project has bytes left, though fewer than the file: it costs none.
+#[test]
+fn a_copied_file_again_is_listed_when_fewer_bytes_are_left_than_it() {
+    let file = ttf(1);
+    let mut fonts = ProjectFonts::default();
+    let mut report = Report::default();
+    fonts.add_board(
+        &board(vec![font(0, "Fire", "Regular", stored(&file))]),
+        "A.PcbDoc",
+        &mut report,
+    );
+    // The project's other fonts, as a byte count: 10 bytes are left.
+    fonts.total_bytes = MAX_PROJECT_FONT_TOTAL_BYTES - 10;
+    assert!(file.len() > 10);
+    let doc = board(vec![
+        font(0, "Fire Copy", "Regular", stored(&file)),
+        font(1, "New", "Regular", stored(&ttf(2))),
+    ]);
+    fonts.add_board(&doc, "B.PcbDoc", &mut report);
+    assert_eq!(whys(&report), ["project_limit"], "only the new file");
+    let files = fonts.files();
+    assert_eq!(files.len(), 1);
+    let families: Vec<&str> = files[0].faces.iter().map(|f| f.family.as_str()).collect();
+    assert_eq!(families, ["Fire", "Fire Copy"]);
 }
 
 /// A header that counts more records than the data holds, with no record
