@@ -167,6 +167,128 @@ fn connect_rules_the_pour_cannot_hold_are_said() {
     );
 }
 
+/// A connect rule for the pours of net GND that joins each object kind
+/// its own way: through-hole pads and vias directly, surface pads by a
+/// relief of 10 mil, with `via` the vias' style.
+fn gnd_by_kind(via: &str) -> String {
+    let kind = |k: &str, style: &str| {
+        format!(
+            "{k}.CONNECTSTYLE={style}|{k}.RELIEFCONDUCTORWIDTH=10mil|{k}.RELIEFENTRIES=4|{k}.POLYGONRELIEFANGLE=90 Angle|{k}.AIRGAPWIDTH=10mil|"
+        )
+    };
+    format!(
+        "{CONNECT}|NAME=PolygonConnect_2|PRIORITY=1|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION=All|{}{}{}",
+        kind("THPAD", "Direct"),
+        kind("SMDPAD", "Relief"),
+        kind("VIA", via)
+    )
+}
+
+/// A board with `rules`, net GND, and pads of that net: `through` drilled
+/// ones and `surface` ones on the top layer.
+fn gnd_board(rules: &[&str], through: usize, surface: usize) -> PcbDoc {
+    let mut doc = board_with(rules);
+    doc.nets = vec!["GND".into()];
+    let pad = |hole: f64, layer: Layer| {
+        let mut pad = altium_format::pcb::Pad {
+            hole,
+            plated: hole > 0.0,
+            ..Default::default()
+        };
+        pad.common.net = Some(0);
+        pad.common.layer = layer;
+        pad
+    };
+    doc.primitives.pads = (0..through)
+        .map(|_| pad(30.0, Layer::MULTI_LAYER))
+        .chain((0..surface).map(|_| pad(0.0, Layer::TOP)))
+        .collect();
+    doc
+}
+
+/// A pour of net `net` on `layer`, the rules applied.
+fn applied_on(doc: &PcbDoc, net: &str, layer: &str) -> (Zone, Report) {
+    let mut zone = crate::pcb::zone(doc, None, layer.into(), Vec::new());
+    zone.fill_type = "pour".into();
+    zone.net_name = net.into();
+    let mut rules = PourRules::read(doc);
+    rules.apply(&mut zone);
+    let mut report = Report::default();
+    rules.report(&mut report);
+    (zone, report)
+}
+
+/// #194: a connect rule for a pour's own net covers every pad the pour
+/// joins. Set per object kind, an inner-layer pour meets through-hole
+/// pads and vias only, both joined directly here, so it joins directly,
+/// though the same net's surface pads are relieved on the top layer.
+#[test]
+fn an_inner_pour_joins_as_its_rule_joins_through_hole_pads() {
+    let rule = gnd_by_kind("Direct");
+    let doc = gnd_board(&[&rule], 2, 3);
+    let (zone, report) = applied_on(&doc, "GND", "Inner1Copper");
+    assert!(!zone.thermal_relief);
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+}
+
+/// #194: a top-layer pour that meets surface pads of its net only takes
+/// the rule's values for surface pads: a relief of 10 mil by 10 mil.
+#[test]
+fn a_pour_meeting_surface_pads_only_takes_their_relief() {
+    let rule = gnd_by_kind("Direct");
+    let doc = gnd_board(&[&rule], 0, 3);
+    let (zone, report) = applied_on(&doc, "GND", "TopCopper");
+    assert!(zone.thermal_relief);
+    assert_eq!((zone.thermal_gap, zone.thermal_width), (0.254, 0.254));
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+}
+
+/// #194: a pour meeting both kinds, which the rule joins differently,
+/// takes the kind with more pads and says so; a via style Signex does not
+/// draw (vias join directly) is said as a rule not carried.
+#[test]
+fn a_pour_meeting_both_kinds_takes_the_commoner_and_says_so() {
+    let rule = gnd_by_kind("Relief");
+    let doc = gnd_board(&[&rule], 1, 2);
+    let (zone, report) = applied_on(&doc, "GND", "TopCopper");
+    assert!(zone.thermal_relief);
+    let said = detail(&report, "pcb.pour_connect_by_kind");
+    assert_eq!(
+        (said["kept"].as_str(), said["layer"].as_str()),
+        (Some("surface"), Some("TopCopper"))
+    );
+    assert_eq!(
+        (
+            said["through_hole_pads"].as_u64(),
+            said["surface_pads"].as_u64()
+        ),
+        (Some(1), Some(2))
+    );
+    assert_eq!(
+        detail(&report, "pcb.pour_connect_scoped")["rules"],
+        serde_json::json!(["PolygonConnect_2"])
+    );
+
+    let doc = gnd_board(&[&rule], 3, 2);
+    let (zone, _) = applied_on(&doc, "GND", "TopCopper");
+    assert!(!zone.thermal_relief, "through-hole pads are the commoner");
+}
+
+/// #194: a rule for another net's pours does not cover this pour, which
+/// takes the next rule, and nothing is said.
+#[test]
+fn another_nets_connect_rule_is_passed_over() {
+    let rule = gnd_by_kind("Direct");
+    let all = format!(
+        "{CONNECT}|NAME=PolygonConnect|PRIORITY=3|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|RELIEFCONDUCTORWIDTH=10mil|AIRGAPWIDTH=5mil|RELIEFENTRIES=4|POLYGONRELIEFANGLE=90 Angle|"
+    );
+    let doc = gnd_board(&[&rule, &all], 2, 0);
+    let (zone, report) = applied_on(&doc, "+1V8", "Inner2Copper");
+    assert!(zone.thermal_relief);
+    assert_eq!((zone.thermal_gap, zone.thermal_width), (0.127, 0.254));
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+}
+
 /// #123 point 3: a board-wide outline clearance becomes the project's
 /// edge rule; a gap for pours alone (here 12 mil over 0 for all copper)
 /// writes no rule and is not said, as each pour keeps it (#128); a board
