@@ -253,8 +253,8 @@ struct Metrics {
     cap: f64,
     /// The line's advance width, the width Signex centres on the anchor.
     advance: f64,
-    /// How far the first glyph's ink starts past the pen: its outline's
-    /// left edge, 0 for a glyph with no outline.
+    /// How far the first glyph's ink starts past the pen: the left edge of
+    /// the box the glyph states, 0 for a glyph with no outline.
     lead: f64,
 }
 
@@ -273,7 +273,9 @@ impl Metrics {
             .sum();
         let lead = (content.chars().next())
             .map(|c| face.glyph_index(c).unwrap_or(GlyphId(0)))
-            .and_then(|id| face.glyph_bounding_box(id))
+            // The box the glyph states, as `cap_of` reads it: walking its
+            // outline here would skip Signex's bound on its parts.
+            .and_then(|id| face.tables().glyf?.bbox(id))
             .map_or(0.0, |ink| f64::from(ink.x_min));
         Some(Self {
             cell,
