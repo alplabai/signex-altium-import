@@ -23,6 +23,21 @@ fn region(layer: Layer) -> apcb::Region {
     }
 }
 
+/// `doc` with a pour on `layer` over the square, the board's first
+/// polygon: what a pour piece's link 0 names.
+fn with_pour(mut doc: PcbDoc, layer: Layer) -> PcbDoc {
+    let vertices = (square().into_iter())
+        .map(|at| apcb::Vertex { at, arc: None })
+        .collect();
+    doc.polygons.push(apcb::Polygon {
+        layer,
+        net: None,
+        vertices,
+        params: Params::parse(b"|POURINDEX=1|"),
+    });
+    doc
+}
+
 fn square() -> Vec<Pt> {
     [
         (1200.0, 2000.0),
@@ -431,6 +446,7 @@ fn regions_whose_copper_is_not_carried_open_nothing() {
     let mut unlinked = base;
     unlinked.params = Params::parse(b"|KIND=0|PADINDEX=x|");
     doc.primitives.regions.extend([piece, lossy, unlinked]);
+    let doc = with_pour(doc, Layer::TOP);
     let (board, report) = converted(&doc);
     assert!(drawn(&board, "TopPaste").is_empty());
     assert!(drawn(&board, "TopSolderMask").is_empty());
@@ -899,11 +915,20 @@ fn a_shrunk_away_track_and_a_pour_track_open_nothing() {
 
     let mut poured = track(Layer::TOP);
     poured.common.polygon = Some(0);
-    let doc = with_track(poured, MaskMode::Rule, MaskMode::Rule);
+    let doc = with_pour(
+        with_track(poured.clone(), MaskMode::Rule, MaskMode::Rule),
+        Layer::TOP,
+    );
     let (board, report) = converted(&doc);
     assert!(!board.graphics.iter().any(|g| g.layer == "TopSolderMask"));
     let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
     assert_eq!(lost["pour_pieces"], 1);
+
+    // #195 review: a link to no imported pour is free copper, opened.
+    let doc = with_track(poured, MaskMode::Rule, MaskMode::Rule);
+    let (board, report) = converted(&doc);
+    assert!(board.graphics.iter().any(|g| g.layer == "TopSolderMask"));
+    assert!(detail(&report, "pcb.copper_opening_not_carried").is_none());
 }
 
 /// A 20 mil square hole in the middle of the 40 mil square region.

@@ -117,6 +117,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.copper_arc_flattened", A),
     ("pcb.plane_void_keepout", A),
     ("pcb.pour_hatch_solid", A),
+    ("pcb.pour_piece_kept", A),
     ("pcb.pour_island_area_unread", A),
     ("pcb.pour_neck_width_unread", A),
     ("pcb.pour_dead_copper_touch", A),

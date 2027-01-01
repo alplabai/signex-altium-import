@@ -28,6 +28,7 @@ use crate::outline_loops::simple_loops;
 use crate::pad_openings::{
     BOARD_CODES, Openings, PASTE_OPENED, PASTE_OPENED_WHY, decide, report_removed, signex_opens,
 };
+use crate::pcb::pour_pieces::{PourLink, pour_link};
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, is_keepout, zone};
 use crate::report::Report;
 use crate::units::MM_PER_MIL;
@@ -418,7 +419,7 @@ pub(crate) enum RegionRoute {
 /// index past the board's list is no owner.
 pub(crate) fn region_route(r: &apcb::Region, doc: &PcbDoc) -> RegionRoute {
     let keepout = is_keepout(&r.common);
-    if r.common.pour().is_some() && !keepout {
+    if !keepout && pour_link(doc, &r.common) == PourLink::Piece {
         RegionRoute::Pour
     } else if r.outline.len() < 3 {
         RegionRoute::TooFewPoints
