@@ -167,22 +167,16 @@ impl TrueTypeSizes {
             trail: metrics.trail * scale,
         });
         let (along, up) = self.line_centre(t, width, cap, ink);
-        // A justified string is placed from its snap point (#190); its
-        // origin is then its first ink, or its frame's corner.
-        if let Some(origin) = snapped_origin(t, &metrics, scale) {
-            let lead = match t.anchor.frame {
-                None => metrics.lead * scale,
-                Some(_) => 0.0,
-            };
-            return Ok((turned(t, origin, along - lead, up), cap));
-        }
-        // Unframed, the first ink starts at the position, not the pen,
-        // inverted or not (#192).
+        // Unframed, the first ink starts at the origin, not the pen,
+        // inverted or not (#192); framed, the origin is the frame's corner.
         let lead = match t.anchor.frame {
             None => metrics.lead * scale,
             Some(_) => 0.0,
         };
-        Ok((turned(t, t.position, along - lead, up), cap))
+        // A justified string is placed from its snap point (#190), any
+        // other from its position.
+        let origin = snapped_origin(t, &metrics, scale).unwrap_or(t.position);
+        Ok((turned(t, origin, along - lead, up), cap))
     }
 
     /// The centre of the line's box (its advance width by its cap height)

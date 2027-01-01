@@ -666,10 +666,10 @@ fn only_the_first_glyphs_bearing_starts_the_line_at_the_position() {
     assert_near(ink(board.texts[0].clone(), &font), want);
 }
 
-/// An inverted string's knockout box is the line's box grown by the
-/// margin on every side: the advance width by the cap height, standing on
-/// the baseline, its first ink (not its pen) on the position (#192), so
-/// the box starts the first glyph's bearing left of it.
+/// An inverted string's first ink (not its pen) is on the position
+/// (#192), as the source draws it. Signex's knockout (the advance box by
+/// the cap height, grown by the margin, not the source's ink box) then
+/// starts the first glyph's bearing left of it.
 #[test]
 fn an_inverted_strings_box_stands_on_its_baseline() {
     let font = sans();
@@ -689,6 +689,16 @@ fn an_inverted_strings_box_stands_on_its_baseline() {
         base.y + margin,
     ];
     assert_near(ink(board.texts[0].clone(), &font), want);
+    let ink_w = (1317.0 - 161.0) * unit_mm();
+    let glyphs = [base.x, base.y - cap, base.x + ink_w, base.y];
+    assert_near(glyph_ink(&board.texts[0], &font), glyphs);
+}
+
+/// The ink of `text`'s glyphs alone, without its knockout.
+fn glyph_ink(text: &BoardText, font: &[u8]) -> [f64; 4] {
+    let mut plain = text.clone();
+    plain.face.inverted = false;
+    ink(plain, font)
 }
 
 /// An unframed inverted string without a snap point.
@@ -711,8 +721,9 @@ fn an_inverted_string_starts_its_ink_at_its_position() {
 }
 
 /// #192, mirrored: the first ink is still on the position, and the line
-/// runs to the left of it, so the knockout runs from the far side of the
-/// line's advance to the bearing right of the position.
+/// runs to the left of it. Signex's knockout (the advance box, not the
+/// source's ink box) runs from the far side of the line's advance to the
+/// bearing right of the position.
 #[test]
 fn a_mirrored_inverted_string_runs_left_from_its_ink() {
     let font = sans();
@@ -731,6 +742,9 @@ fn a_mirrored_inverted_string_runs_left_from_its_ink() {
         base.y + margin,
     ];
     assert_near(ink(board.texts[0].clone(), &font), want);
+    let ink_w = (1317.0 - 161.0) * unit_mm();
+    let glyphs = [base.x - ink_w, base.y - cap, base.x, base.y];
+    assert_near(glyph_ink(&board.texts[0], &font), glyphs);
 }
 
 /// #192, turned 90 degrees: the bearing turns with the text, so the
