@@ -789,7 +789,7 @@ The source can take the ring off a via or a through-hole pad on copper layers wh
 
 - **Where it is read.** A via's map is 32 bytes at 209..240 of its record. A pad's map is 32 bytes at 596..627 of its per-layer block. Each has one byte per legacy copper index (top, Mid 1..30, bottom), and any byte but 0 is removed. A record or block that ends before a byte keeps that ring. Layout: `docs/FORMAT_NOTES.md`.
 - **Vias.** Each removed ring on a layer of the board's copper stack, inside the via's layers, becomes a token, in stack order. Anything else is not carried and is counted (`pcb.removed_ring_off_stack`).
-- **Pads.** A plated through-hole pad carries its removed inner rings. A surface or unplated pad has no ring to remove: a byte set on one is counted with `pcb.removed_ring_off_stack`. A Signex pad keeps its outer rings, so a removed top or bottom ring stays (`pcb.removed_ring_outer_pad`). The pad of a bottom-side part keeps all its rings (`pcb.removed_ring_flipped_pad`). **Open:** its map follows the side flip, and which inner layer each byte then names is not confirmed on a sample.
+- **Pads.** A plated through-hole pad carries its removed inner rings. A surface or unplated pad has no ring to remove: a byte set on one is counted with `pcb.removed_ring_off_stack`. A Signex pad keeps its outer rings, so a removed top or bottom ring stays (`pcb.removed_ring_outer_pad`). The pad of a bottom-side part carries its inner rings the same way (#176): an inner byte names an absolute board layer on either side (Mid 1 is Inner1 on a bottom-side part too), and only the top and bottom bytes swap with the side flip. **Open:** which outer byte a bottom-side pad sets is not confirmed on a sample; both are kept in any case.
 - **Planes.** The map has no bytes for plane layers: a plane keeps every ring.
 - **Not read:** the stack-table rows written after a via with removed rings, and the pad/via templates' `REMOVEUNUSED` key. Neither is needed for the map, and neither is confirmed.
 - Once per board, how many rings were carried (`pcb.removed_rings`, info).
@@ -1112,6 +1112,13 @@ requires parameters the part lacks, one `info` item lists them
   (`pcb.embedded_font_skipped`, `project_limit`) when the project had
   fewer bytes left than the file. It costs no bytes, so it is now listed
   under the file already copied; with no bytes left it is still refused.
+- **Removed rings of bottom-side pads (#176).** A through-hole pad of a
+  part on the bottom side kept every ring, so it was drawn on each inner
+  copper layer, and `pcb.removed_ring_flipped_pad` said so. Its inner
+  bytes now name absolute board layers as a top-side pad's do, so its
+  removed inner rings are carried ("Removed pad and via rings"); a
+  removed outer ring still stays (`pcb.removed_ring_outer_pad`). The
+  `pcb.removed_ring_flipped_pad` code is gone.
 - **Sheet symbol fonts and body text families (#135).** A sheet symbol's
   name, file name and sheet entries were drawn at Signex's text size with
   no font, and their font's family, size, bold and italic were reported as
@@ -2364,7 +2371,6 @@ rule; a free pad names none.
 | `pcb.removed_rings` | info | Once per board: the via and pad rings removed in the source that are removed in Signex too (detail `vias`, `via_rings`, `pads`, `pad_rings`) |
 | `pcb.removed_ring_off_stack` | dropped | Removed rings on a layer the board's copper stack lacks, outside a via's layers, or on a surface or unplated pad, not carried; once per board (detail `rings`) |
 | `pcb.removed_ring_outer_pad` | approximated | Pads with a top or bottom ring removed in the source keep it, as a Signex pad keeps its outer rings; their inner rings are carried; once per board (detail `pads`) |
-| `pcb.removed_ring_flipped_pad` | dropped | Pads of bottom-side parts with rings removed in the source keep all their rings: which inner layer each byte of a flipped map names is not confirmed; once per board (detail `pads`) |
 | `pcb.text_font_stroke` | approximated | Once per board with TrueType footprint texts or barcodes: they are drawn with Signex's stroke font, as a Signex footprint text has no TrueType face or knockout and no text has a barcode (detail `truetype` footprint texts, `fonts` each once and sorted, `inverted` of the TrueType texts, `barcodes`, `unknown_kinds`: texts of a font kind the format does not define, counted as TrueType) |
 | `pcb.text_font_families` | approximated | Once per board whose free board strings keep a TrueType face (#145) in a family the project's fonts do not hold: the families must be added to the project's fonts folder, else Signex draws those strings in the stroke font (detail `strings`, `families` each once and sorted, `unknown_kinds`: strings of a font kind the format does not define, read as TrueType; `carried`, when any: the board's families a project import copied from its embedded fonts, #168, which are not named to add). No line when every family is carried |
 | `pcb.embedded_fonts_no_project` | info | Once per board imported alone that embeds font files (#168): they are not copied, as there is no project to put them in (detail `document`, `fonts` the record count, `families` each once and sorted) |
