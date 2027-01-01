@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use altium_format::sch::{Component, Font, Pt, SchLib, Shape, SheetSetup, Text};
+use altium_format::sch::{Component, Font, Justification, Pt, SchLib, Shape, SheetSetup, Text};
 use signex_altium_convert::Report;
 use signex_altium_convert::library::symbol_file;
 use signex_library::primitive::symbol::{SymbolFile, SymbolGraphicKind};
@@ -180,6 +180,38 @@ fn a_library_text_reports_what_its_font_loses() {
             line("symbol text frame", &["italic", "underline", "rotation"]),
         ],
         "a hidden text reports nothing"
+    );
+}
+
+/// #178: the library's visible texts turned or justified other than
+/// left-bottom are counted on one line; hidden ones and plain ones are not.
+#[test]
+fn a_library_counts_its_turned_and_justified_texts_once() {
+    let mut lib = library(setup());
+    let placed = |words: &str, orientation: u8, justification: u8| {
+        let t = Text {
+            orientation,
+            justification: Justification(justification),
+            ..text(words, 1)
+        };
+        (-1, 0, Shape::Label(t))
+    };
+    let shapes = &mut lib.components[0].shapes;
+    shapes.push(placed("turned", 1, 0));
+    shapes.push(placed("centred", 0, 4));
+    shapes.push(placed("both", 3, 8));
+    if let (_, _, Shape::Label(hidden)) = &mut shapes[3] {
+        hidden.orientation = 2;
+    }
+    let mut report = Report::default();
+    saved(&lib, &mut report);
+    let lines: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "symbol.text_placement_not_carried")
+        .collect();
+    assert_eq!(lines.len(), 1, "one line for the library");
+    assert_eq!(
+        lines[0].detail,
+        serde_json::json!({"texts": 3, "turned": 2, "justified": 2, "items": 3})
     );
 }
 

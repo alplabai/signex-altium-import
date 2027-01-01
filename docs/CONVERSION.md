@@ -452,7 +452,10 @@ order and names.
     text holds no bold, italic, underline or rotation of its font: each is
     reported per visible text (`sch.text_style_not_carried`, `kind` `symbol
     text` or `symbol text frame`). It keeps no orientation or
-    justification either; that is not reported yet (an issue is filed).
+    justification either, and is drawn unturned from its location: one line
+    per library counts its visible texts turned or justified other than
+    left-bottom (`symbol.text_placement_not_carried`, #178). A text frame
+    has neither to lose.
 - **Footprints** flip to the footprint editor's Y-down frame, so rotations
   negate:
   - **Pads:** each keeps its own rotation. Layers are the named
@@ -1095,6 +1098,12 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Turned and justified library texts are reported (#178).** A `.SchLib`
+  symbol text turned or justified other than left-bottom was drawn
+  unturned from its location with nothing reported. It still is, and one
+  line per library now counts such visible texts
+  (`symbol.text_placement_not_carried`), so a library with one has a
+  warning it did not have.
 - **Library symbol texts keep their font's family and size (#174).** A
   `.SchLib` symbol's texts and text frames were written at 10 pt with no
   family, and nothing was reported. They now take their font's size from
@@ -2103,6 +2112,7 @@ rule; a free pad names none.
 | `symbol.display_mode_dropped` | dropped | A pin or graphic of a display mode beyond the two Signex bodies |
 | `symbol.pin_decoration_merged` | approximated | A pin with an inner and an outer edge symbol keeps both; placement shows the outer |
 | `symbol.text_sanitized` | approximated | Control characters or a triple apostrophe in a pin text replaced |
+| `symbol.text_placement_not_carried` | approximated | Once per library with visible symbol texts turned or justified other than left-bottom (#178): Signex draws them unturned from their location (detail `texts`, `turned`, `justified`; a text may be both) |
 | `symbol.reference_unresolved` | approximated | A parameter reference in a library symbol names none of its parameters; its text is kept (detail `reference`, `owner`) |
 | `symbol.pin_numbers_split` | approximated | A library pin listing several pads written as one stacked pin per pad, the first drawn (detail `pin`, `pads`) |
 | `symbol.pin_number_duplicate` | approximated | A pad of a split library pin is also another pin's number in its unit and mode (detail `pin`, `number`) |

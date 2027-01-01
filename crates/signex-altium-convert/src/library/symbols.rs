@@ -56,6 +56,7 @@ fn symbol_file_of(
         "symbol",
         "symbols",
     );
+    merge_placement_not_carried(report, from);
     file
 }
 
@@ -109,6 +110,8 @@ pub(crate) fn symbols_scoped_with(
     );
     // The merged line is the library's, not its first symbol's.
     report.rescope_since(from, "symbol.comment_value_unset", library);
+    merge_placement_not_carried(report, from);
+    report.rescope_since(from, PLACEMENT_NOT_CARRIED, library);
     out
 }
 
@@ -374,6 +377,56 @@ fn edge_symbol(code: u8, slot: &str, report: &mut Report) -> PinSymbolKind {
     }
 }
 
+/// The code of a library text whose orientation or justification Signex
+/// does not keep (#178).
+const PLACEMENT_NOT_CARRIED: &str = "symbol.text_placement_not_carried";
+
+/// Reports visible symbol text `t` when it is turned or justified other
+/// than left-bottom: a Signex symbol text holds neither, so it is drawn
+/// unturned from its location. Merged to one line per library by
+/// [`merge_placement_not_carried`].
+fn placement_not_carried(t: &altium_format::sch::Text, report: &mut Report) {
+    if t.orientation == 0 && t.justification.0 == 0 {
+        return;
+    }
+    report.warn_detail(
+        PLACEMENT_NOT_CARRIED,
+        "a symbol text keeps no orientation or justification",
+        serde_json::json!({
+            "text": t.text,
+            "orientation": t.orientation,
+            "justification": t.justification.0,
+        }),
+    );
+}
+
+/// One line for the library's texts [`placement_not_carried`] reported
+/// after the first `from` items, counting the turned and the justified
+/// ones (a text may be both).
+fn merge_placement_not_carried(report: &mut Report, from: usize) {
+    report.collapse(
+        from,
+        PLACEMENT_NOT_CARRIED,
+        |_| Some(String::new()),
+        |group| {
+            let count = |key: &str| (group.iter()).filter(|i| i.detail[key] != 0).count();
+            let (turned, justified) = (count("orientation"), count("justification"));
+            let message = format!(
+                "{} symbol text(s) keep no orientation or justification and are drawn \
+                 unturned from their location ({turned} turned, {justified} justified \
+                 other than left-bottom)",
+                group.len()
+            );
+            let detail = serde_json::json!({
+                "texts": group.len(),
+                "turned": turned,
+                "justified": justified,
+            });
+            (message, detail)
+        },
+    );
+}
+
 fn line(a: Pt, b: Pt) -> SymbolGraphicKind {
     SymbolGraphicKind::Line {
         from: xy(a),
@@ -529,6 +582,7 @@ fn graphics(
             if !t.hidden {
                 let what = ("symbol text", t.text.as_str());
                 sheet_text::report_style(setup, t.font_id, Holds::Family, what, report);
+                placement_not_carried(t, report);
             }
             vec![g(
                 SymbolGraphicKind::Text {
