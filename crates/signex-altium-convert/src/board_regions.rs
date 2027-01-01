@@ -565,10 +565,10 @@ mod tests {
         }
     }
 
-    /// #60: a fill on the multi-layer, free or a footprint's, puts no copper
-    /// on the top layer alone: not imported, reported.
+    /// #60, #34: a fill on the multi-layer, free or a footprint's, is copper
+    /// on every signal layer, not on the top layer alone; reported.
     #[test]
-    fn a_multilayer_fill_is_dropped_not_put_on_top_copper() {
+    fn a_multilayer_fill_is_copper_on_every_signal_layer() {
         for owned in [false, true] {
             let mut doc = netted(Layer::TOP, 0.0, 4);
             doc.primitives.fills.push(apcb::Fill {
@@ -586,12 +586,70 @@ mod tests {
             let (board, report) = converted(&doc);
             assert!(board.footprints[0].graphics.is_empty(), "owned {owned}");
             assert!(board.graphics.is_empty(), "owned {owned}");
-            assert!(board.zones.is_empty(), "owned {owned}");
-            let code = "pcb.multilayer_fill_dropped";
-            let dropped: Vec<_> = report.items().iter().filter(|i| i.code == code).collect();
-            assert_eq!(dropped.len(), 1, "owned {owned}");
-            assert_eq!(dropped[0].detail["in_footprint"], owned);
+            let layers: Vec<&str> = board.zones.iter().map(|z| z.layer.as_str()).collect();
+            assert_eq!(layers, ["TopCopper", "BottomCopper"], "owned {owned}");
+            assert!(
+                board.zones.iter().all(|z| z.net_name == "N4"),
+                "owned {owned}"
+            );
+            let code = "pcb.multilayer_fill_copper";
+            let carried: Vec<_> = report.items().iter().filter(|i| i.code == code).collect();
+            assert_eq!(carried.len(), 1, "owned {owned}");
+            assert_eq!(carried[0].detail["in_footprint"], owned);
+            assert_eq!(carried[0].detail["layers"], 2);
+            let dropped = report
+                .items()
+                .iter()
+                .filter(|i| i.code == "pcb.multilayer_fill_dropped");
+            assert_eq!(dropped.count(), 0, "owned {owned}");
         }
+    }
+
+    /// #34: on a stack with a mid layer and a plane, a multi-layer fill is
+    /// copper on top, the mid layer and bottom, never on the plane; its mask
+    /// record opens nothing.
+    #[test]
+    fn a_multilayer_fill_skips_the_planes_and_opens_nothing() {
+        let mut doc = netted(Layer::TOP, 0.0, 4);
+        let (mid1, plane1) = (Layer(2), Layer(39));
+        doc.board.copper_stack = [Layer::TOP, mid1, plane1, Layer::BOTTOM]
+            .iter()
+            .map(|l| (*l, String::new()))
+            .collect();
+        doc.primitives.fills.push(apcb::Fill {
+            common: apcb::Common {
+                layer: Layer::MULTI_LAYER,
+                net: Some(4),
+                ..Default::default()
+            },
+            a: Pt::new(500.0, 500.0),
+            b: Pt::new(540.0, 520.0),
+            rotation: 0.0,
+            expansion_bytes_set: false,
+        });
+        doc.primitive_masks.records = vec![altium_format::pcb_primitive_masks::PrimitiveMask {
+            primitive: altium_format::pcb_primitive_masks::MaskPrimitive::Fill,
+            index: Some(0),
+            solder: altium_format::pcb_primitive_masks::MaskMode::Rule,
+            paste: altium_format::pcb_primitive_masks::MaskMode::Rule,
+        }];
+        let (board, report) = converted(&doc);
+        let solid: Vec<&str> = (board.zones.iter())
+            .filter(|z| z.fill_type == "solid")
+            .map(|z| z.layer.as_str())
+            .collect();
+        assert_eq!(solid, ["TopCopper", "Inner1Copper", "BottomCopper"]);
+        assert!(board.graphics.is_empty(), "no mask or paste opening");
+        let line = (report.items().iter())
+            .find(|i| i.code == "pcb.multilayer_fill_copper")
+            .expect("reported");
+        assert_eq!(line.detail["layers"], 3);
+        assert!(
+            report
+                .items()
+                .iter()
+                .all(|i| i.code != "pcb.copper_openings")
+        );
     }
 
     /// A footprint's board cutout (kind 1 or 0, flagged) is its own through

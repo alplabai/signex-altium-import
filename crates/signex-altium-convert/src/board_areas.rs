@@ -64,6 +64,7 @@ pub(crate) const BOARD_FILL_OUTLINE: &str = "a filled shape outside a footprint 
 
 const MULTILAYER_FILL: &str =
     "fill on the multi-layer not imported: which copper layers it means is not known";
+const MULTILAYER_FILL_COPPER: &str = "fill on the multi-layer imported as copper on every signal layer, none on the planes, with no solder mask or paste opening; not checked against the source's output (its plane films, its mask and paste films, substacks)";
 
 /// The source document and where each of its pads landed: footprint slot
 /// and place in that footprint's pads, by source pad index.
@@ -249,8 +250,23 @@ pub(crate) fn place_fill(
     let layer = f.common.layer;
     let token = names.of(layer);
     let slot = placed.owner(f.common.component);
-    // The multi-layer would be written as the top copper alone (#60); as a
-    // plain region there (#58), it is not imported.
+    // The multi-layer means every signal layer of the stack, never a plane
+    // (#34): the same fill on each. With no signal layer to name (no
+    // stack), it is not imported.
+    let signal = match layer {
+        Layer::MULTI_LAYER => names.signal_layers(),
+        _ => Vec::new(),
+    };
+    if !signal.is_empty() {
+        for &on in &signal {
+            let mut one = f.clone();
+            one.common.layer = on;
+            place_fill(&one, world.clone(), placed, board, names, pending, report);
+        }
+        let detail = serde_json::json!({ "in_footprint": slot.is_some(), "layers": signal.len() });
+        report.warn_detail("pcb.multilayer_fill_copper", MULTILAYER_FILL_COPPER, detail);
+        return;
+    }
     if layer == Layer::MULTI_LAYER {
         let detail = serde_json::json!({ "in_footprint": slot.is_some() });
         return report.warn_detail("pcb.multilayer_fill_dropped", MULTILAYER_FILL, detail);

@@ -318,6 +318,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.footprint_fill_zone", A),
     ("pcb.board_fill_outline", D),
     ("pcb.multilayer_fill_dropped", D),
+    ("pcb.multilayer_fill_copper", A),
     ("pcb.multilayer_item_dropped", D),
     // Projects.
     ("project.several_boards", I),
