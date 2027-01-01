@@ -622,7 +622,7 @@ fn on_one_line(ring: &[Pt]) -> bool {
 fn one_lap(ring: Vec<Pt>) -> Vec<Pt> {
     let n = ring.len();
     let lap = (3..n)
-        .filter(|p| n % p == 0)
+        .filter(|&p| n.is_multiple_of(p))
         .find(|&p| (p..n).all(|i| ring[i] == ring[i % p]));
     match lap {
         Some(p) => ring[..p].to_vec(),
