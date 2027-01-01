@@ -368,6 +368,64 @@ fn a_via_with_no_saved_value_takes_the_default() {
     );
 }
 
+const PADS_ONLY: &str = "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil";
+
+/// The `pcb.via_mask_cache_differs` lines a conversion of `vias` under
+/// `rules` reports.
+fn cache_lines(vias: Vec<apcb::Via>, rules: &[&str]) -> Vec<crate::report::Item> {
+    let (_, report) = converted(&board(vias, rules));
+    (report.items().iter())
+        .filter(|i| i.code == "pcb.via_mask_cache_differs")
+        .cloned()
+        .collect()
+}
+
+/// #197: a via that follows the rules but saved another expansion than
+/// the one it takes (its rule's, or the default where no rule covers it)
+/// is counted, once for the board, as information.
+#[test]
+fn a_saved_expansion_other_than_the_rules_is_reported_once() {
+    let lines = cache_lines(
+        vec![
+            via(0, on_rule(1, 2.0, false)),
+            via(0, on_rule(0, 4.0, false)),
+            via(0, on_rule(0, 3.0, false)),
+        ],
+        &[ALL_4MIL],
+    );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].severity, crate::report::Severity::Info);
+    assert_eq!(lines[0].detail["count"], 2);
+    assert_eq!(
+        lines[0].message,
+        "2 via(s) follow the solder mask rules but saved a different expansion; the rules' value is used"
+    );
+    let uncovered = cache_lines(vec![via(0, on_rule(0, 2.0, false))], &[PADS_ONLY]);
+    assert_eq!(uncovered.len(), 1, "against the 4 mil default");
+    assert_eq!(uncovered[0].detail["count"], 1);
+}
+
+/// A saved value equal to the one taken, a Manual via, a via with no
+/// saved value and one in a mode byte no file shows are not counted.
+#[test]
+fn a_saved_expansion_the_via_takes_is_not_reported() {
+    let unsaved = ViaMask {
+        top: None,
+        ..on_rule(0, 0.0, false)
+    };
+    let quiet = [
+        (vec![via(0, on_rule(1, 4.0, false))], ALL_4MIL),
+        (vec![via(0, on_rule(0, 4.0, true))], PADS_ONLY),
+        (vec![via(0, manual(2.0, Some(1.0)))], ALL_4MIL),
+        (vec![via(0, unsaved)], ALL_4MIL),
+        (vec![via(0, unsaved)], PADS_ONLY),
+        (vec![via(0, on_rule(7, 1.0, false))], ALL_4MIL),
+    ];
+    for (i, (vias, rule)) in quiet.into_iter().enumerate() {
+        assert!(cache_lines(vias, &[rule]).is_empty(), "case {i}");
+    }
+}
+
 /// Case 15: a blind via from the top has no bottom opening, its bottom bit
 /// clear; its top follows its bit.
 #[test]
