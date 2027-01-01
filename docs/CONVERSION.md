@@ -1104,6 +1104,11 @@ requires parameters the part lacks, one `info` item lists them
   line per library now counts such visible texts
   (`symbol.text_placement_not_carried`), so a library with one has a
   warning it did not have.
+- **Library components with no LibRef key are one entry per run (#177).**
+  Each component a `.SchLib` header counts with no `LibRef` key, past the
+  last key or between keys, was one unreadable entry with an empty name;
+  each run of them is now one entry (`no LibRef key`, with its count and
+  first index). Valid libraries read the same.
 - **Library symbol texts keep their font's family and size (#174).** A
   `.SchLib` symbol's texts and text frames were written at 10 pt with no
   family, and nothing was reported. They now take their font's size from

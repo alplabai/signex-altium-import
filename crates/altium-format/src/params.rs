@@ -347,7 +347,9 @@ mod tests {
             raw.extend_from_slice(format!("|%UTF8%k{i}=u{i}").as_bytes());
         }
         raw.push(b'|');
+        let started = std::time::Instant::now();
         let p = Params::parse(&raw);
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
         let got: Vec<_> = p.iter().collect();
         assert_eq!(got.len(), 2 * N);
         for (i, (k, v)) in got.iter().enumerate() {
