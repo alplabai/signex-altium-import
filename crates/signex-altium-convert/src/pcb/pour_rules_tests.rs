@@ -1,7 +1,9 @@
 use altium_format::Params;
 use altium_format::pcb::{Layer, PcbDoc};
 use altium_format::pcb_rules::{Rule, Rules};
+use altium_format::sch::Pt;
 use signex_types::pcb::{PCB_THERMAL_BRIDGE_MM, PCB_THERMAL_GAP_MM, Zone};
+use signex_types::schematic::Point;
 
 use super::*;
 use crate::report::Report;
@@ -184,31 +186,67 @@ fn gnd_by_kind(via: &str) -> String {
     )
 }
 
-/// A board with `rules`, net GND, and pads of that net: `through` drilled
-/// ones and `surface` ones on the top layer.
-fn gnd_board(rules: &[&str], through: usize, surface: usize) -> PcbDoc {
+/// The rt-shaped rule as the source writes it, keys and values as read
+/// from a sample board's `Rules6` record: no plain `CONNECTSTYLE`, one
+/// set of values per object kind.
+const GND_BY_KIND_AS_SAVED: &str = "|SELECTION=FALSE|LAYER=TOP|LOCKED=FALSE|POLYGONOUTLINE=FALSE|USERROUTED=TRUE|KEEPOUT=FALSE|UNIONINDEX=0|RULEKIND=PolygonConnect|NETSCOPE=AnyNet|LAYERKIND=SameLayer|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION=All|NAME=PolygonConnect_2|ENABLED=TRUE|PRIORITY=1|COMMENT=|UNIQUEID=MHWQIFQL|DEFINEDBYLOGICALDOCUMENT=FALSE|THPAD.CONNECTSTYLE=Direct|THPAD.RELIEFCONDUCTORWIDTH=10mil|THPAD.RELIEFENTRIES=4|THPAD.POLYGONRELIEFANGLE=90 Angle|THPAD.AIRGAPWIDTH=10mil|SMDPAD.CONNECTSTYLE=Relief|SMDPAD.RELIEFCONDUCTORWIDTH=10mil|SMDPAD.RELIEFENTRIES=4|SMDPAD.POLYGONRELIEFANGLE=90 Angle|SMDPAD.AIRGAPWIDTH=10mil|VIA.CONNECTSTYLE=Direct|VIA.RELIEFCONDUCTORWIDTH=10mil|VIA.RELIEFENTRIES=4|VIA.POLYGONRELIEFANGLE=90 Angle|VIA.AIRGAPWIDTH=10mil";
+
+/// Pads of net GND for [`gnd_board`].
+#[derive(Default)]
+struct GndPads {
+    /// Plated through-hole pads.
+    through: usize,
+    /// Surface pads on the top layer.
+    surface: usize,
+    /// Unplated holes.
+    unplated: usize,
+}
+
+/// A board with `rules`, net GND, and `pads` of that net, 10 mil apart
+/// along the board.
+fn gnd_board(rules: &[&str], pads: GndPads) -> PcbDoc {
     let mut doc = board_with(rules);
     doc.nets = vec!["GND".into()];
-    let pad = |hole: f64, layer: Layer| {
+    let pad = |(i, (hole, plated, layer)): (usize, (f64, bool, Layer))| {
         let mut pad = altium_format::pcb::Pad {
             hole,
-            plated: hole > 0.0,
+            plated,
+            position: Pt::new(1000.0 + 10.0 * i as f64, 2000.0),
             ..Default::default()
         };
         pad.common.net = Some(0);
         pad.common.layer = layer;
         pad
     };
-    doc.primitives.pads = (0..through)
-        .map(|_| pad(30.0, Layer::MULTI_LAYER))
-        .chain((0..surface).map(|_| pad(0.0, Layer::TOP)))
-        .collect();
+    let kinds = std::iter::repeat_n((30.0, true, Layer::MULTI_LAYER), pads.through)
+        .chain(std::iter::repeat_n((0.0, false, Layer::TOP), pads.surface))
+        .chain(std::iter::repeat_n(
+            (30.0, false, Layer::MULTI_LAYER),
+            pads.unplated,
+        ));
+    doc.primitives.pads = kinds.enumerate().map(pad).collect();
     doc
 }
 
-/// A pour of net `net` on `layer`, the rules applied.
+/// A square outline, mm, from `(lo, lo)` to `(hi, hi)`.
+fn square(lo: f64, hi: f64) -> Vec<Point> {
+    vec![
+        Point::new(lo, lo),
+        Point::new(hi, lo),
+        Point::new(hi, hi),
+        Point::new(lo, hi),
+    ]
+}
+
+/// A pour of net `net` on `layer` over every pad of the board, the rules
+/// applied.
 fn applied_on(doc: &PcbDoc, net: &str, layer: &str) -> (Zone, Report) {
-    let mut zone = crate::pcb::zone(doc, None, layer.into(), Vec::new());
+    applied_in(doc, net, layer, square(-1000.0, 1000.0))
+}
+
+/// A pour of net `net` on `layer` with `outline`, the rules applied.
+fn applied_in(doc: &PcbDoc, net: &str, layer: &str, outline: Vec<Point>) -> (Zone, Report) {
+    let mut zone = crate::pcb::zone(doc, None, layer.into(), outline);
     zone.fill_type = "pour".into();
     zone.net_name = net.into();
     let mut rules = PourRules::read(doc);
@@ -218,6 +256,14 @@ fn applied_on(doc: &PcbDoc, net: &str, layer: &str) -> (Zone, Report) {
     (zone, report)
 }
 
+fn pads(through: usize, surface: usize) -> GndPads {
+    GndPads {
+        through,
+        surface,
+        ..Default::default()
+    }
+}
+
 /// #194: a connect rule for a pour's own net covers every pad the pour
 /// joins. Set per object kind, an inner-layer pour meets through-hole
 /// pads and vias only, both joined directly here, so it joins directly,
@@ -225,7 +271,7 @@ fn applied_on(doc: &PcbDoc, net: &str, layer: &str) -> (Zone, Report) {
 #[test]
 fn an_inner_pour_joins_as_its_rule_joins_through_hole_pads() {
     let rule = gnd_by_kind("Direct");
-    let doc = gnd_board(&[&rule], 2, 3);
+    let doc = gnd_board(&[&rule], pads(2, 3));
     let (zone, report) = applied_on(&doc, "GND", "Inner1Copper");
     assert!(!zone.thermal_relief);
     assert!(report.items().is_empty(), "{:?}", codes(&report));
@@ -236,7 +282,7 @@ fn an_inner_pour_joins_as_its_rule_joins_through_hole_pads() {
 #[test]
 fn a_pour_meeting_surface_pads_only_takes_their_relief() {
     let rule = gnd_by_kind("Direct");
-    let doc = gnd_board(&[&rule], 0, 3);
+    let doc = gnd_board(&[&rule], pads(0, 3));
     let (zone, report) = applied_on(&doc, "GND", "TopCopper");
     assert!(zone.thermal_relief);
     assert_eq!((zone.thermal_gap, zone.thermal_width), (0.254, 0.254));
@@ -249,7 +295,7 @@ fn a_pour_meeting_surface_pads_only_takes_their_relief() {
 #[test]
 fn a_pour_meeting_both_kinds_takes_the_commoner_and_says_so() {
     let rule = gnd_by_kind("Relief");
-    let doc = gnd_board(&[&rule], 1, 2);
+    let doc = gnd_board(&[&rule], pads(1, 2));
     let (zone, report) = applied_on(&doc, "GND", "TopCopper");
     assert!(zone.thermal_relief);
     let said = detail(&report, "pcb.pour_connect_by_kind");
@@ -269,9 +315,88 @@ fn a_pour_meeting_both_kinds_takes_the_commoner_and_says_so() {
         serde_json::json!(["PolygonConnect_2"])
     );
 
-    let doc = gnd_board(&[&rule], 3, 2);
+    let doc = gnd_board(&[&rule], pads(3, 2));
     let (zone, _) = applied_on(&doc, "GND", "TopCopper");
     assert!(!zone.thermal_relief, "through-hole pads are the commoner");
+
+    // A tie keeps the through-hole values.
+    let doc = gnd_board(&[&rule], pads(2, 2));
+    let (zone, report) = applied_on(&doc, "GND", "TopCopper");
+    assert!(!zone.thermal_relief, "a tie");
+    let said = detail(&report, "pcb.pour_connect_by_kind");
+    assert_eq!(said["kept"].as_str(), Some("through-hole"));
+
+    // Unplated holes are never joined: 1 plated and 3 unplated against 2
+    // surface pads keeps the surface values.
+    let with_holes = GndPads {
+        unplated: 3,
+        ..pads(1, 2)
+    };
+    let doc = gnd_board(&[&rule], with_holes);
+    let (zone, _) = applied_on(&doc, "GND", "TopCopper");
+    assert!(zone.thermal_relief, "unplated holes are not counted");
+}
+
+/// #194: the rule exactly as the source saves it (no plain style beside
+/// the per-kind keys): an inner-layer pour joins directly, a top-layer
+/// pour over surface pads only is relieved by 10 mil, and nothing is said,
+/// as its via style is Direct.
+#[test]
+fn the_saved_per_kind_rule_reads_per_pad_kind() {
+    let doc = gnd_board(&[GND_BY_KIND_AS_SAVED], pads(2, 3));
+    let (zone, report) = applied_on(&doc, "GND", "Inner1Copper");
+    assert!(!zone.thermal_relief);
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+
+    let doc = gnd_board(&[GND_BY_KIND_AS_SAVED], pads(0, 3));
+    let (zone, report) = applied_on(&doc, "GND", "TopCopper");
+    assert!(zone.thermal_relief);
+    assert_eq!((zone.thermal_gap, zone.thermal_width), (0.254, 0.254));
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+}
+
+/// #194: only pads inside the pour count. A pour clear of every pad of
+/// its net, or of a net the board does not list, takes the through-hole
+/// values.
+#[test]
+fn a_pour_with_no_pads_of_its_net_in_it_takes_the_through_hole_values() {
+    let rule = gnd_by_kind("Direct");
+    let doc = gnd_board(&[&rule], pads(0, 3));
+    let far = square(500.0, 510.0);
+    let (zone, report) = applied_in(&doc, "GND", "TopCopper", far);
+    assert!(!zone.thermal_relief);
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+
+    let doc = gnd_board(&[&rule.replace("'GND'", "'AGND'")], pads(0, 3));
+    let (zone, _) = applied_on(&doc, "AGND", "TopCopper");
+    assert!(!zone.thermal_relief, "a net the board does not list");
+}
+
+/// #194: a per-kind rule with no via style set says nothing of vias.
+#[test]
+fn a_per_kind_rule_without_a_via_style_says_nothing_of_vias() {
+    let rule = gnd_by_kind("Direct");
+    let start = rule.find("VIA.").expect("via keys");
+    let doc = gnd_board(&[&rule[..start]], pads(2, 0));
+    let (zone, report) = applied_on(&doc, "GND", "Inner1Copper");
+    assert!(!zone.thermal_relief);
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+}
+
+/// #194: a plain rule for the pour's own net above a board-wide one
+/// decides for the pour.
+#[test]
+fn an_own_net_rule_above_the_board_wide_one_decides() {
+    let own = format!(
+        "{CONNECT}|NAME=Ground|PRIORITY=1|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION=All|CONNECTSTYLE=Direct|"
+    );
+    let all = format!(
+        "{CONNECT}|NAME=PolygonConnect|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|RELIEFCONDUCTORWIDTH=10mil|AIRGAPWIDTH=5mil|"
+    );
+    let doc = gnd_board(&[&own, &all], pads(2, 0));
+    let (zone, report) = applied_on(&doc, "GND", "Inner1Copper");
+    assert!(!zone.thermal_relief);
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
 }
 
 /// #194: a rule for another net's pours does not cover this pour, which
@@ -282,7 +407,7 @@ fn another_nets_connect_rule_is_passed_over() {
     let all = format!(
         "{CONNECT}|NAME=PolygonConnect|PRIORITY=3|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|RELIEFCONDUCTORWIDTH=10mil|AIRGAPWIDTH=5mil|RELIEFENTRIES=4|POLYGONRELIEFANGLE=90 Angle|"
     );
-    let doc = gnd_board(&[&rule, &all], 2, 0);
+    let doc = gnd_board(&[&rule, &all], pads(2, 0));
     let (zone, report) = applied_on(&doc, "+1V8", "Inner2Copper");
     assert!(zone.thermal_relief);
     assert_eq!((zone.thermal_gap, zone.thermal_width), (0.127, 0.254));

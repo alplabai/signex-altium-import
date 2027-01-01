@@ -6,7 +6,11 @@
 use altium_format::params::parse_length_mils;
 use altium_format::pcb::{Layer, PcbDoc};
 use altium_format::pcb_rules::Rule;
+use signex_sketch::geom::{Point2, point_in_polygon};
 use signex_types::pcb::{PcbBoard, Zone};
+use signex_types::schematic::Point;
+
+use super::Frame;
 
 use crate::report::Report;
 use crate::units::mm;
@@ -161,6 +165,8 @@ struct Notes {
 /// The board's pour rules, read once and applied to each pour.
 pub(crate) struct PourRules<'a> {
     doc: &'a PcbDoc,
+    /// The board's frame, to find its pads in its pours.
+    frame: Frame,
     clearance: Vec<&'a Rule>,
     connect: Vec<&'a Rule>,
     outline: Vec<&'a Rule>,
@@ -172,6 +178,7 @@ impl<'a> PourRules<'a> {
         let rules = &doc.rules.rules;
         Self {
             doc,
+            frame: Frame::for_doc(doc),
             clearance: of_kind(rules, CLEARANCE),
             connect: of_kind(rules, POLYGON_CONNECT),
             outline: of_kind(rules, OUTLINE_CLEARANCE),
@@ -336,18 +343,22 @@ impl<'a> PourRules<'a> {
 
     /// The key prefix of the values this pour takes from `rule` (#194):
     /// none for a rule with one style; for a rule that sets them per object
-    /// kind, those of the pad kind of the pour's net that meets its layer.
-    /// Through-hole pads meet every layer, surface pads only their own. A
-    /// pour meeting both, where the kinds differ, takes the kind with more
-    /// pads, as Signex holds one style per pour, and says so. Signex joins
-    /// vias directly: another via style is said.
+    /// kind, those of the pad kind of the pour's net inside the pour on its
+    /// layer. Plated through-hole pads meet every layer, surface pads only
+    /// their own. A pour meeting both, where the kinds differ, takes the
+    /// kind with more pads (through-hole on a tie), as Signex holds one
+    /// style per pour, and says so; a pour meeting neither takes the
+    /// through-hole values. Signex joins vias directly: a via style that is
+    /// set and is not Direct is said.
     fn pad_kind(&mut self, rule: &Rule, zone: &Zone) -> &'static str {
-        if rule.params.get("CONNECTSTYLE").is_some()
-            || rule.params.get(&format!("{THROUGH}CONNECTSTYLE")).is_none()
-        {
+        let per_kind = [THROUGH, SURFACE, VIA]
+            .iter()
+            .any(|kind| rule.params.get(&format!("{kind}CONNECTSTYLE")).is_some());
+        if rule.params.get("CONNECTSTYLE").is_some() || !per_kind {
             return "";
         }
-        if !style(rule, VIA).eq_ignore_ascii_case("Direct") {
+        let via = style(rule, VIA);
+        if !via.is_empty() && !via.eq_ignore_ascii_case("Direct") {
             push_once(&mut self.notes.connect_scoped, name(rule));
         }
         let (through, surface) = self.pads_meeting(zone);
@@ -366,8 +377,9 @@ impl<'a> PourRules<'a> {
         kept
     }
 
-    /// How many through-hole and surface pads of `zone`'s net meet its
-    /// layer.
+    /// How many plated through-hole and surface pads of `zone`'s net meet
+    /// its layer inside it: their centre inside its outline and in none of
+    /// its holes.
     fn pads_meeting(&self, zone: &Zone) -> (usize, usize) {
         let Some(net) = (self.doc.nets.iter()).position(|n| *n == zone.net_name) else {
             return (0, 0);
@@ -377,12 +389,22 @@ impl<'a> PourRules<'a> {
             "BottomCopper" => Some(Layer::BOTTOM),
             _ => None,
         };
+        let ring = |points: &[Point]| -> Vec<Point2> {
+            points.iter().map(|p| Point2::new(p.x, p.y)).collect()
+        };
+        let outline = ring(&zone.outline);
+        let holes: Vec<Vec<Point2>> = zone.holes.iter().map(|h| ring(h)).collect();
+        let inside = |p: Point| {
+            let p = Point2::new(p.x, p.y);
+            point_in_polygon(p, &outline) && !holes.iter().any(|h| point_in_polygon(p, h))
+        };
         let pads = self.doc.primitives.pads.iter();
         let of_net = pads.filter(|p| p.common.net.map(usize::from) == Some(net));
         let (mut through, mut surface) = (0, 0);
-        for pad in of_net {
+        for pad in of_net.filter(|p| inside(self.frame.world(p.position))) {
+            // An unplated hole is never joined, so it counts as neither.
             if pad.hole > 0.0 {
-                through += 1;
+                through += usize::from(pad.plated);
             } else if side == Some(pad.common.layer) {
                 surface += 1;
             }
@@ -431,69 +453,88 @@ impl<'a> PourRules<'a> {
 
     /// Say once per board what the rules held that the pours do not.
     pub(crate) fn report(self, report: &mut Report) {
-        let n = self.notes;
-        if !n.clearance_scoped.is_empty() {
-            report.warn_detail(
-                "pcb.pour_clearance_scoped",
-                CLEARANCE_SCOPED,
-                serde_json::json!({ "rules": n.clearance_scoped }),
-            );
-        }
-        for (rule, lo, hi) in n.by_kind {
-            report.warn_detail(
-                "pcb.pour_clearance_by_object",
-                CLEARANCE_BY_OBJECT,
-                serde_json::json!({ "rule": rule, "narrowest_mm": lo, "widest_mm": hi }),
-            );
-        }
-        if !n.connect_scoped.is_empty() {
-            report.warn_detail(
-                "pcb.pour_connect_scoped",
-                CONNECT_SCOPED,
-                serde_json::json!({ "rules": n.connect_scoped }),
-            );
-        }
-        for (rule, layer, kept, through, surface) in n.connect_by_kind {
-            report.warn_detail(
-                "pcb.pour_connect_by_kind",
-                CONNECT_BY_KIND,
-                serde_json::json!({
-                    "rule": rule,
-                    "layer": layer,
-                    "kept": kept,
-                    "through_hole_pads": through,
-                    "surface_pads": surface,
-                }),
-            );
-        }
-        for (rule, entries, angle) in n.spokes {
-            report.warn_detail(
-                "pcb.pour_relief_spokes",
-                RELIEF_SPOKES,
-                serde_json::json!({ "rule": rule, "entries": entries, "angle": angle }),
-            );
-        }
-        for (rule, field) in n.unread {
-            report.warn_detail(
-                "pcb.pour_rule_unread",
-                RULE_UNREAD,
-                serde_json::json!({ "rule": rule, "field": field }),
-            );
-        }
-        if !n.edge_skipped.is_empty() {
-            report.warn_detail(
-                "pcb.pour_edge_scoped",
-                EDGE_POURS_SCOPED,
-                serde_json::json!({ "rules": n.edge_skipped }),
-            );
-        }
-        for (rule, field, keeps) in n.edge_unread {
-            report.warn_detail(
-                "pcb.pour_rule_unread",
-                format!("a pour's board outline clearance does not read: the pour keeps {keeps}"),
-                serde_json::json!({ "rule": rule, "field": field, "falls_back_to": keeps }),
-            );
-        }
+        report_clearance(&self.notes, report);
+        report_connect(&self.notes, report);
+        report_edge(&self.notes, report);
+    }
+}
+
+/// One line for a once-per-board list of rules, when it has any.
+fn say_rules(report: &mut Report, code: &'static str, message: &str, rules: &[String]) {
+    if !rules.is_empty() {
+        report.warn_detail(code, message, serde_json::json!({ "rules": rules }));
+    }
+}
+
+/// What the clearance rules held that the pours do not.
+fn report_clearance(n: &Notes, report: &mut Report) {
+    say_rules(
+        report,
+        "pcb.pour_clearance_scoped",
+        CLEARANCE_SCOPED,
+        &n.clearance_scoped,
+    );
+    for (rule, lo, hi) in &n.by_kind {
+        report.warn_detail(
+            "pcb.pour_clearance_by_object",
+            CLEARANCE_BY_OBJECT,
+            serde_json::json!({ "rule": rule, "narrowest_mm": lo, "widest_mm": hi }),
+        );
+    }
+}
+
+/// What the connect rules held that the pours do not, and the pour rule
+/// values that did not read.
+fn report_connect(n: &Notes, report: &mut Report) {
+    say_rules(
+        report,
+        "pcb.pour_connect_scoped",
+        CONNECT_SCOPED,
+        &n.connect_scoped,
+    );
+    for (rule, layer, kept, through, surface) in &n.connect_by_kind {
+        report.warn_detail(
+            "pcb.pour_connect_by_kind",
+            CONNECT_BY_KIND,
+            serde_json::json!({
+                "rule": rule,
+                "layer": layer,
+                "kept": kept,
+                "through_hole_pads": through,
+                "surface_pads": surface,
+            }),
+        );
+    }
+    for (rule, entries, angle) in &n.spokes {
+        report.warn_detail(
+            "pcb.pour_relief_spokes",
+            RELIEF_SPOKES,
+            serde_json::json!({ "rule": rule, "entries": entries, "angle": angle }),
+        );
+    }
+    for (rule, field) in &n.unread {
+        report.warn_detail(
+            "pcb.pour_rule_unread",
+            RULE_UNREAD,
+            serde_json::json!({ "rule": rule, "field": field }),
+        );
+    }
+}
+
+/// What the board outline clearance rules held that the pours do not.
+fn report_edge(n: &Notes, report: &mut Report) {
+    say_rules(
+        report,
+        "pcb.pour_edge_scoped",
+        EDGE_POURS_SCOPED,
+        &n.edge_skipped,
+    );
+    for (rule, field, keeps) in &n.edge_unread {
+        report.warn_detail(
+            "pcb.pour_rule_unread",
+            format!("a pour's board outline clearance does not read: the pour keeps {keeps}"),
+            serde_json::json!({ "rule": rule, "field": field, "falls_back_to": keeps }),
+        );
     }
 }
 
@@ -556,8 +597,9 @@ pub(crate) const CLEARANCE_SCOPED: &str = "a clearance rule that covers only som
      pour is not carried: each pour keeps one clearance to all copper of other nets";
 pub(crate) const CLEARANCE_BY_OBJECT: &str = "a pour's clearance differs by object kind in the \
      source; the pour keeps the widest to all copper";
-pub(crate) const CONNECT_SCOPED: &str = "a pour connect rule for some pads or vias only is not \
-     carried: each pour joins every pad of its net one way";
+pub(crate) const CONNECT_SCOPED: &str = "a pour connect rule for some pads or vias only, or \
+     one that relieves vias, is not carried: each pour joins every pad of its net one way, and \
+     its vias directly";
 pub(crate) const CONNECT_BY_KIND: &str = "a pour meets through-hole and surface pads its \
      connect rule joins differently: the pour joins all its pads as the kind with more pads";
 pub(crate) const RELIEF_SPOKES: &str = "a pour's relief spoke count or angle is not carried: \
