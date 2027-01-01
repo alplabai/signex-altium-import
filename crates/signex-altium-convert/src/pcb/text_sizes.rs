@@ -167,6 +167,15 @@ impl TrueTypeSizes {
             trail: metrics.trail * scale,
         });
         let (along, up) = self.line_centre(t, width, cap, ink);
+        // A justified string is placed from its snap point (#190); its
+        // origin is then its first ink, or its frame's corner.
+        if let Some(origin) = snapped_origin(t, &metrics, scale) {
+            let lead = match t.anchor.frame {
+                None => metrics.lead * scale,
+                Some(_) => 0.0,
+            };
+            return Ok((turned(t, origin, along - lead, up), cap));
+        }
         // Unframed, a plain string's first ink starts at the position, not
         // its pen; an inverted one's box starts there.
         let lead = match (t.anchor.frame, t.inverted) {
@@ -196,9 +205,7 @@ impl TrueTypeSizes {
             self.unknown_justification += 1;
             (0, 2)
         });
-        let margin = (t.inverted_margin)
-            .filter(|m| m.is_finite() && *m >= 0.0 && mm(*m) <= MAX_INVERTED_MARGIN_MM);
-        let inset = ink.and(margin).unwrap_or(0.0);
+        let inset = ink.and(margin_of(t)).unwrap_or(0.0);
         let ink = ink.unwrap_or_default();
         let along = match column {
             0 => inset + width / 2.0 - ink.lead,
@@ -316,6 +323,13 @@ struct Metrics {
     trail: f64,
     /// Whether any glyph of the line states a box.
     inked: bool,
+    /// The line's box across, from the pen's start: the left and right
+    /// edges of its glyphs' boxes, widened over each glyph with no box (a
+    /// space) from its pen to its advance; (0, 0) for an empty line.
+    span: (f64, f64),
+    /// The bottom and top of its glyphs' boxes, up from the baseline; (0,
+    /// 0) when none states one.
+    rise: (f64, f64),
 }
 
 impl Metrics {
@@ -333,16 +347,26 @@ impl Metrics {
         // ink.
         let mut advance = 0.0;
         let mut inked: Option<(f64, f64)> = None;
+        let mut span: Option<(f64, f64)> = None;
+        let mut rise: Option<(f64, f64)> = None;
+        let widen = |at: Option<(f64, f64)>, low: f64, high: f64| {
+            Some(at.map_or((low, high), |(l, h)| (l.min(low), h.max(high))))
+        };
         for c in content.chars() {
             let id = glyph_of(face, c).unwrap_or(GlyphId(0));
+            let pen_advance = f64::from(face.glyph_hor_advance(id).unwrap_or(0));
             if let Some(ink) = face.tables().glyf.and_then(|glyf| glyf.bbox(id)) {
                 let (left, right) = (
                     advance + f64::from(ink.x_min),
                     advance + f64::from(ink.x_max),
                 );
                 inked = Some(inked.map_or((left, right), |(first, _)| (first, right)));
+                span = widen(span, left, right);
+                rise = widen(rise, f64::from(ink.y_min), f64::from(ink.y_max));
+            } else {
+                span = widen(span, advance, advance + pen_advance);
             }
-            advance += f64::from(face.glyph_hor_advance(id).unwrap_or(0));
+            advance += pen_advance;
         }
         // No glyph with a box: the ink is taken to fill the advances.
         let (lead, trail) = inked.map_or((0.0, 0.0), |(left, right)| (left, advance - right));
@@ -353,6 +377,8 @@ impl Metrics {
             lead,
             trail,
             inked: inked.is_some(),
+            span: span.unwrap_or_default(),
+            rise: rise.unwrap_or_default(),
         })
     }
 }
@@ -389,6 +415,50 @@ fn cap_of(face: &Face<'_>, h_walkable: bool) -> f64 {
     stated
         .or_else(of_h)
         .unwrap_or(f64::from(face.units_per_em()) * CAP_HEIGHT_EM)
+}
+
+/// The source's internal units per mil, in which it rounds a justified
+/// text's offset to its snap point.
+const UNITS_PER_MIL: f64 = 10_000.0;
+
+/// The text's margin, mils: a negative one, or one over the knockout's
+/// cap, is taken as none, as the knockout takes it.
+fn margin_of(t: &Text) -> Option<f64> {
+    (t.inverted_margin).filter(|m| m.is_finite() && *m >= 0.0 && mm(*m) <= MAX_INVERTED_MARGIN_MM)
+}
+
+/// The text's box the justification names a point on, mils, as left,
+/// bottom, width and height from its origin, before the mirror and the
+/// turn: a frame's rectangle from its corner; else the line's glyph boxes
+/// and spaces from its first ink and baseline, grown by the margin on
+/// every side, inverted or not (`docs/CONVERSION.md`, "Size and anchor").
+fn text_box(t: &Text, metrics: &Metrics, scale: f64) -> (f64, f64, f64, f64) {
+    if let Some((w, h)) = t.anchor.frame {
+        return (0.0, 0.0, w, h);
+    }
+    let m = margin_of(t).unwrap_or(0.0);
+    let left = (metrics.span.0 - metrics.lead) * scale - m;
+    let right = (metrics.span.1 - metrics.lead) * scale + m;
+    let (bottom, top) = (metrics.rise.0 * scale - m, metrics.rise.1 * scale + m);
+    (left, bottom, right - left, top - bottom)
+}
+
+/// The origin of a justified text (#190): its snap point less the offset
+/// to the point its justification names on its box ([`text_box`]), half
+/// widths and heights floored in internal units, mirrored and turned with
+/// the text, then rounded. `None` without a snap point or with a
+/// justification the format does not define: the text is placed from its
+/// position.
+fn snapped_origin(t: &Text, metrics: &Metrics, scale: f64) -> Option<Pt> {
+    let snap = t.anchor.snap?;
+    let (column, row) = justification(t.anchor.justification)?;
+    let (left, bottom, w, h) = text_box(t, metrics, scale);
+    let part = |len: f64, halves: u8| (len * UNITS_PER_MIL * f64::from(halves) / 2.0).floor();
+    let jx = left + part(w, column) / UNITS_PER_MIL;
+    let jy = bottom + part(h, 2 - row) / UNITS_PER_MIL;
+    let j = turned(t, Pt::new(0.0, 0.0), jx, jy);
+    let rounded = |v: f64| (v * UNITS_PER_MIL).round() / UNITS_PER_MIL;
+    Some(Pt::new(snap.x - rounded(j.x), snap.y - rounded(j.y)))
 }
 
 /// Where a symbol font keeps its characters in its symbol subtable.

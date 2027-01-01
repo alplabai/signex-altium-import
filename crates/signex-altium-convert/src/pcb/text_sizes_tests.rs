@@ -751,3 +751,113 @@ fn a_symbol_fonts_framed_string_sits_by_its_ink() {
         assert_at(&doc, &board, h_centre_for_ink_at(x, y));
     }
 }
+
+/// Mils of `v` mm.
+fn mils(v: f64) -> f64 {
+    v / mm(1.0)
+}
+
+/// #190, the centred, mirrored, inverted string of the spec: its box is
+/// the ink (0 .. 44.046 mm across, -0.694 .. 3.967 mm up) grown by the
+/// 0.381 mm margin, and its snap point is 2.040 mm left of its position
+/// and 2.034 mm above. It is drawn from the snap point less the mirrored
+/// offset to the box's centre: its knockout runs from 24.44 mm left of the
+/// stored x to 20.36 mm right of it, not leftwards from it.
+#[test]
+fn a_justified_mirrored_string_is_placed_from_its_snap_point() {
+    let at = Pt::new(1000.0, 2000.0);
+    let t = Text {
+        text: ".X".into(),
+        position: at,
+        rotation: 360.0,
+        mirrored: true,
+        inverted: true,
+        inverted_margin: Some(mils(0.381)),
+        anchor: altium_format::pcb::TextAnchor {
+            frame: None,
+            justification: 5,
+            snap: Some(Pt::new(at.x - mils(2.040), at.y + mils(2.034))),
+        },
+        ..Default::default()
+    };
+    // One mil per font unit, the ink starting at the pen.
+    let metrics = Metrics {
+        cell: 1.0,
+        cap: mils(3.967),
+        advance: mils(44.046),
+        lead: 0.0,
+        trail: 0.0,
+        inked: true,
+        span: (0.0, mils(44.046)),
+        rise: (mils(-0.694), mils(3.967)),
+    };
+    let (l, b, w, h) = text_box(&t, &metrics, 1.0);
+    let box_mm = [l, b, w, h].map(mm);
+    let want = [-0.381, -1.075, 44.808, 5.423];
+    assert!(
+        box_mm.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9),
+        "{box_mm:?}"
+    );
+    let origin = snapped_origin(&t, &metrics, 1.0).expect("a snap point");
+    assert!((mm(origin.x - at.x) - 19.983).abs() < 0.001, "{origin:?}");
+    assert!((mm(origin.y - at.y) - 0.397).abs() < 0.001, "{origin:?}");
+    // Mirrored: the box runs from origin - (l + w) to origin - l.
+    let (from, to) = (mm(origin.x - (l + w) - at.x), mm(origin.x - l - at.x));
+    assert!(
+        (from + 24.44).abs() < 0.01 && (to - 20.36).abs() < 0.01,
+        "{from} .. {to}"
+    );
+}
+
+/// A built "H" in the board frame, centred (5) on snap point `snap` and
+/// turned by `rotation`.
+fn snapped(snap: Pt, rotation: f64) -> Text {
+    let mut t = string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+    t.rotation = rotation;
+    t.inverted_margin = Some(5.0);
+    t.anchor.justification = 5;
+    t.anchor.snap = Some(snap);
+    t
+}
+
+fn assert_close_at(doc: &PcbDoc, board: &PcbBoard, want: Pt) {
+    let want = Frame::for_doc(doc).world(want);
+    let got = board.texts[0].position;
+    let near = (got.x - want.x).abs() < 1e-5 && (got.y - want.y).abs() < 1e-5;
+    assert!(near, "at {got:?}, expected {want:?}");
+}
+
+/// #190, unmirrored at 0 degrees: a centred string's box centre (its ink
+/// grown by the margin) sits on the snap point, not at its position, so
+/// Signex's anchor, the centre of the advance by the cap height, is half
+/// a font unit right of it (the "H"'s side bearings differ by one unit).
+#[test]
+fn a_centred_string_sits_its_box_centre_on_its_snap_point() {
+    let snap = Pt::new(1300.0, 2400.0);
+    let mut report = Report::default();
+    let (doc, board) = board_with(snapped(snap, 0.0), &[asset(sans())], &mut report);
+    let unit = HEIGHT / CELL;
+    assert_close_at(&doc, &board, Pt::new(snap.x + unit / 2.0, snap.y));
+}
+
+/// #190, turned 90 degrees: the offset to the snap point turns with the
+/// text, so the half unit is now up the board.
+#[test]
+fn a_turned_justified_string_turns_its_offset_to_the_snap_point() {
+    let snap = Pt::new(1300.0, 2400.0);
+    let mut report = Report::default();
+    let (doc, board) = board_with(snapped(snap, 90.0), &[asset(sans())], &mut report);
+    let unit = HEIGHT / CELL;
+    assert_close_at(&doc, &board, Pt::new(snap.x, snap.y + unit / 2.0));
+}
+
+/// #190: without a snap point (the justification not marked valid) a
+/// justified string is placed from its position, as before.
+#[test]
+fn a_string_without_a_snap_point_is_placed_from_its_position() {
+    let mut t = snapped(Pt::new(1300.0, 2400.0), 0.0);
+    t.anchor.snap = None;
+    let mut report = Report::default();
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    assert_at(&doc, &board, h_centre_for_ink_at(1000.0, 2000.0));
+}
