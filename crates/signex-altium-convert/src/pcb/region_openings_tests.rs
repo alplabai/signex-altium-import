@@ -1143,3 +1143,35 @@ fn a_footprint_region_with_holes_is_not_carried() {
     let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
     assert_eq!(lost["outline_not_whole"], 1);
 }
+
+/// #34: an opening with more holes times corners than one cut may work
+/// over is not cut into pieces: it opens solid over its holes, counted.
+#[test]
+fn an_opening_past_the_cut_limit_opens_solid() {
+    // 50 x 50 holes of 0.4 mil squares, 0.7 mil apart, inside the 40 mil
+    // square: 2500 holes of 4 corners, past 2^22 holes times corners.
+    let holes: Vec<Vec<Pt>> = (0..2500)
+        .map(|i| {
+            let (x, y) = (
+                1200.4 + 0.7 * (i % 50) as f64,
+                2000.4 + 0.7 * (i / 50) as f64,
+            );
+            [(x, y), (x, y + 0.4), (x + 0.4, y + 0.4), (x + 0.4, y)]
+                .iter()
+                .map(|&(x, y)| Pt::new(x, y))
+                .collect()
+        })
+        .collect();
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.regions.push(free_holed(holes));
+    doc.primitive_masks.records = vec![record(
+        MaskPrimitive::Region,
+        0,
+        MaskMode::None,
+        MaskMode::Rule,
+    )];
+    let (board, report) = converted(&doc);
+    assert_eq!(board_drawn(&board, "TopPaste").len(), 1);
+    let approx = detail(&report, "pcb.copper_opening_approximated").expect("reported");
+    assert_eq!(approx["holes_filled"], 1);
+}

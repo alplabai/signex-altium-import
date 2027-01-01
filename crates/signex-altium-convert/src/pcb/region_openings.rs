@@ -27,6 +27,12 @@ use crate::units::{MM_PER_MIL, mm};
 /// The solder mask expansion where the board has no solder mask rule.
 const SOLDER_DEFAULT_MILS: f64 = 4.0;
 
+/// The most holes times corners one opening is cut over, and all of a
+/// board's openings together; past them an opening opens solid over its
+/// holes, counted (`holes_filled`).
+const MAX_SPLIT_WORK: usize = 1 << 22;
+const MAX_BOARD_SPLIT_WORK: usize = 1 << 26;
+
 /// One side of an opening.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -80,6 +86,8 @@ struct Tally {
     holes_filled: usize,
     holes_unread: usize,
     manual_unconfirmed: usize,
+    /// Holes times corners spent cutting openings into pieces (`grown`).
+    split_work: usize,
     /// Not carried.
     no_primitive: usize,
     pad_link_unread: usize,
@@ -433,8 +441,26 @@ fn grown(
     let holes = holes.iter().map(|h| nm(h)).collect::<Option<Vec<_>>>()?;
     let areas = pcb_geom::normalised(vec![Polygon::new(nm(ring)?, holes)]);
     let pieces = if by == 0 { areas } else { offset(&areas, by) };
-    let whole = hole_free_pieces(&pieces);
-    if covered(&whole) > covered(&pieces) + covered(&pieces) / 1_000_000 + 1_000_000 {
+    // Each cut works over every corner: the holes times the corners bound
+    // it, per opening and per board, past which the opening is solid.
+    let holes: usize = pieces.iter().map(|p| p.holes.len()).sum();
+    let corners: usize = (pieces.iter())
+        .map(|p| p.outer.len() + p.holes.iter().map(Vec::len).sum::<usize>())
+        .sum();
+    let work = holes.saturating_mul(corners);
+    let before = covered(&pieces);
+    let whole = if holes == 0 {
+        pieces
+    } else if work <= MAX_SPLIT_WORK && tally.split_work + work <= MAX_BOARD_SPLIT_WORK {
+        tally.split_work += work;
+        hole_free_pieces(&pieces)
+    } else {
+        let solid = pieces
+            .iter()
+            .map(|p| Polygon::new(p.outer.clone(), Vec::new()));
+        solid.collect()
+    };
+    if covered(&whole) > before + before / 1_000_000 + 1_000_000 {
         tally.holes_filled += 1;
     }
     Some(
