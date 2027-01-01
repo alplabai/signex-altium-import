@@ -23,6 +23,7 @@ use crate::board_areas::{
     surface_layers,
 };
 use crate::board_drawn::{apply_drawn, drawn_openings};
+use crate::board_fonts::FontAsset;
 use crate::board_mask::{
     mask_rule, pad_mask, report_drilled_mask_drawn, report_modes, with_rule_cache,
 };
@@ -61,6 +62,7 @@ pub(crate) mod spacing_rules;
 mod stackup;
 mod text_faces;
 mod text_fonts;
+mod text_sizes;
 mod via_mask;
 mod vias;
 mod zones;
@@ -114,20 +116,23 @@ pub fn convert_document(
     document: &str,
     report: &mut Report,
 ) -> Result<PcbBoard, ConvertError> {
-    convert_document_carrying(doc, document, &BTreeSet::new(), report)
+    convert_document_carrying(doc, document, &BTreeSet::new(), &[], report)
 }
 
 /// [`convert_document`] in a project that carries the font families
 /// `carried` (trimmed, lower case; #168): the board's families line names
-/// only the others.
+/// only the others. `font_files` are the project's font files: a TrueType
+/// board string is sized and placed with its face's metrics from them
+/// (#180).
 pub fn convert_document_carrying(
     doc: &PcbDoc,
     document: &str,
     carried: &BTreeSet<String>,
+    font_files: &[FontAsset],
     report: &mut Report,
 ) -> Result<PcbBoard, ConvertError> {
     let mark = report.items().len();
-    let board = convert_board(doc, document, carried, report)?;
+    let board = convert_board(doc, document, carried, font_files, report)?;
     // One line per placed footprint for its pads' repeated lines (#91).
     crate::pad_lines::merge_pad_lines(report, mark, None);
     Ok(board)
@@ -137,6 +142,7 @@ fn convert_board(
     doc: &PcbDoc,
     document: &str,
     carried: &BTreeSet<String>,
+    font_files: &[FontAsset],
     report: &mut Report,
 ) -> Result<PcbBoard, ConvertError> {
     let frame = Frame::for_doc(doc);
@@ -466,6 +472,7 @@ fn convert_board(
     // string keeps its TrueType face instead (#145).
     let mut fonts = text_fonts::FontTally::default();
     let mut faces = text_faces::FaceTally::default();
+    let mut sizes = text_sizes::TrueTypeSizes::of(font_files);
     let mut fp_texts = footprint_texts::FootprintTexts::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
@@ -510,23 +517,30 @@ fn convert_board(
                 });
             }
             // Altium turns counter-clockwise with Y up; on the Y-down board
-            // the same visual turn is negative, as for footprints.
-            (None, _) if !t.text.is_empty() => board.texts.push(BoardText {
-                uuid: Uuid::new_v4(),
-                text: t.text.clone(),
-                position: frame.world(t.position),
-                layer: names.of(t.common.layer),
-                font_size: mm(t.height),
-                rotation: deg(-t.rotation),
-                locked: false,
-                face: faces.face(t),
-                drawn_glyphs: None,
-            }),
+            // the same visual turn is negative, as for footprints. A
+            // TrueType string is sized by its cap height and centred on its
+            // anchor, as Signex draws it (#180).
+            (None, _) if !t.text.is_empty() => {
+                let sized = keeps_face.then(|| sizes.place(t)).flatten();
+                let (at, height) = sized.unwrap_or((t.position, t.height));
+                board.texts.push(BoardText {
+                    uuid: Uuid::new_v4(),
+                    text: t.text.clone(),
+                    position: frame.world(at),
+                    layer: names.of(t.common.layer),
+                    font_size: mm(height),
+                    rotation: deg(-t.rotation),
+                    locked: false,
+                    face: faces.face(t),
+                    drawn_glyphs: None,
+                });
+            }
             (None, _) => {}
         }
     }
     fonts.report(report);
     faces.report(carried, report);
+    sizes.report(report);
     fp_texts.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);

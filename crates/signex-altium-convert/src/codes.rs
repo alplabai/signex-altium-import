@@ -227,6 +227,8 @@ pub const CODES: &[(&str, Severity)] = &[
     // Board string faces (#145).
     ("pcb.text_font_families", A),
     ("pcb.text_knockout_box", A),
+    // TrueType board string size and anchor (#180).
+    ("pcb.text_truetype_unmeasured", A),
     // Embedded font files (#168).
     ("pcb.embedded_fonts", I),
     ("pcb.embedded_font_skipped", D),
