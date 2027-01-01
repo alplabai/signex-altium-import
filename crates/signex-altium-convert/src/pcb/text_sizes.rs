@@ -1,6 +1,7 @@
 //! A TrueType board string's size and anchor (#180). The source sizes such
 //! a string by its face's cell height and places it by the left end of its
-//! baseline, or in its frame; Signex sizes it by its cap height and centres
+//! baseline (a plain string's first ink), or in its frame; Signex sizes it
+//! by its cap height and centres
 //! its line on the anchor. Each string is converted with the metrics of the
 //! face Signex draws it from, found by Signex's own lookup over the font
 //! files at hand. The cap height rule ([`cap_of`]) mirrors pcb-geom's
@@ -143,13 +144,20 @@ impl TrueTypeSizes {
         let scale = t.height / metrics.cell;
         let (width, cap) = (metrics.advance * scale, metrics.cap * scale);
         let (along, up) = self.line_centre(t, width, cap);
-        Ok((turned(t, t.position, along, up), cap))
+        // Unframed, a plain string's first ink starts at the position, not
+        // its pen; an inverted one's box starts there.
+        let lead = match (t.anchor.frame, t.inverted) {
+            (None, false) => metrics.lead * scale,
+            _ => 0.0,
+        };
+        Ok((turned(t, t.position, along - lead, up), cap))
     }
 
     /// The centre of the line's box (its advance width by its cap height,
     /// not its ink) in the text's own frame, mils from its position, up
-    /// positive, before the mirror and the turn. Unframed, the position is
-    /// the left end of the baseline; framed, the frame's lower-left corner,
+    /// positive, before the mirror and the turn, from the pen's start.
+    /// Unframed, the position is the left end of the baseline; framed, the
+    /// frame's lower-left corner,
     /// and the box sits in the frame by the justification
     /// (`docs/FORMAT_NOTES.md`, "Board text anchor"). A justification the
     /// format does not define is counted and taken as left-bottom.
@@ -245,6 +253,9 @@ struct Metrics {
     cap: f64,
     /// The line's advance width, the width Signex centres on the anchor.
     advance: f64,
+    /// How far the first glyph's ink starts past the pen: its outline's
+    /// left edge, 0 for a glyph with no outline.
+    lead: f64,
 }
 
 impl Metrics {
@@ -260,10 +271,15 @@ impl Metrics {
             .map(|c| face.glyph_index(c).unwrap_or(GlyphId(0)))
             .map(|id| f64::from(face.glyph_hor_advance(id).unwrap_or(0)))
             .sum();
+        let lead = (content.chars().next())
+            .map(|c| face.glyph_index(c).unwrap_or(GlyphId(0)))
+            .and_then(|id| face.glyph_bounding_box(id))
+            .map_or(0.0, |ink| f64::from(ink.x_min));
         Some(Self {
             cell,
             cap: cap_of(face, h_walkable),
             advance,
+            lead,
         })
     }
 }
