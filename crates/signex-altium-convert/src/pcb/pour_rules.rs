@@ -67,6 +67,14 @@ fn fits_pour(text: &str, net: &str) -> Fit {
     }
 }
 
+/// Whether `text`, on the objects' side of a connect rule, reaches every
+/// object a pour of `net` joins: `All`, or `InNet` of that same net, since
+/// a pour joins only its own net's objects (#198).
+fn joins_every_object(text: &str, net: &str) -> bool {
+    let t = text.trim();
+    is_all(t) || in_net(t).is_some_and(|name| !net.is_empty() && name.eq_ignore_ascii_case(net))
+}
+
 /// The net name of `InNet('<name>')`, when the text is exactly that.
 pub(super) fn in_net(text: &str) -> Option<&str> {
     let inner = text.strip_prefix("InNet(")?.strip_suffix(')')?.trim();
@@ -314,7 +322,8 @@ impl<'a> PourRules<'a> {
 
     /// Relief from the first connect rule that covers this pour against
     /// every object: `All`, `InPolygon` or `InNet` of its net on one side,
-    /// `All` on the other. A rule for another net's pour does not cover
+    /// `All` or `InNet` of its net on the other, as the pour joins only
+    /// its own net's objects (#198). A rule for another net's pour does not cover
     /// it. A rule for vias only that joins them directly is what Signex
     /// does already; any other rule for some objects only is reported.
     fn connect(&mut self, zone: &mut Zone) {
@@ -324,7 +333,10 @@ impl<'a> PourRules<'a> {
                 fits_pour(&s1, &zone.net_name),
                 fits_pour(&s2, &zone.net_name),
             );
-            if (f1 == Fit::Yes && is_all(&s2)) || (f2 == Fit::Yes && is_all(&s1)) {
+            let net = &zone.net_name;
+            if (f1 == Fit::Yes && joins_every_object(&s2, net))
+                || (f2 == Fit::Yes && joins_every_object(&s1, net))
+            {
                 let kind = self.pad_kind(rule, zone);
                 self.relief(rule, kind, zone);
                 return;
