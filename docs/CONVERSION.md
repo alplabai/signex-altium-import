@@ -857,7 +857,7 @@ A board can carry its own copies of the TrueType and OpenType fonts its strings 
 Each component's designator and comment text record becomes its footprint's `Reference` or `Value` property (#160; fields: `docs/FORMAT_NOTES.md`, "Board text anchor"). The text is the footprint's designator or comment, as before.
 - **Shown:** the component's `NAMEON` (designator) or `COMMENTON` (comment) switch, read case-insensitively; `FALSE`, `0`, `NO` and `OFF` hide it. A component with no switch shows its designator and hides its comment, as the reference material says; no sample omits the switch, so each such text is counted in the board's line (`switch_absent`). A hidden text is carried hidden, so turning it on shows the saved text.
 - **Layer, height, turn:** the record's layer; its height as the property's height (Signex's cap height); its turn made relative to the footprint, as for a footprint's other texts.
-- **Place:** Signex centres the text's cap height on the property's position. With no snap point the source's position is the start of the baseline, so the position is moved up by half the height and the line starts there (left). With the justification marked valid and a snap point set, the snap point is the point the justification names on the text's box: the line is justified by its column (left, centre, right). The box reaches past the ink by half the stroke width, and the inverted margin unless the text is inverted, so for the top or bottom row the position is moved across the line by half the height plus that, and for the left or right column along the line by that, to the start or end of the line. A framed text with no snap point is placed by the point its justification names on the frame.
+- **Place:** Signex centres the text's cap height on the property's position. With no snap point the source's position is the start of the baseline, so the position is moved up by half the height and the line starts there (left). With the justification marked valid and a snap point set, the snap point is the point the justification names on the text's box: the line is justified by its column (left, centre, right). The box reaches past the ink by half the stroke width and by the inverted margin, inverted or not, the one margin a board string's box takes ("Size and anchor"; a negative margin, or one over the knockout's cap, is none) (#191), so for the top or bottom row the position is moved across the line by half the height plus that, and for the left or right column along the line by that, to the start or end of the line. A framed text with no snap point is placed by the point its justification names on the frame.
 - **Approximated** (`pcb.footprint_text_approximated`, detail counts): a shown text mirrored other than its footprint's side, drawn mirrored by the side as Signex does (`mirror_differs`); a shown stroke text whose stroke width is not Signex's 0.15 of the height (`stroke_differs`); a framed text, drawn as one line (`framed`); a text of several lines, drawn as one line (`multi_line`); a justification byte past 9, placed by the baseline start (`unknown_justification`). A TrueType or inverted designator is drawn with Signex's stroke font and counted in `pcb.text_font_stroke`.
 - **Not carried** (`pcb.footprint_text_dropped`): a second designator or comment text of one component (`extra`); a text at a place or turn the footprint cannot hold (`unplaced`).
 - **Not done:** the auto-position keys (`NAMEAUTOPOSITION`, `COMMENTAUTOPOSITION`) are not read: they do not move the saved text. Designator and comment texts in a footprint library are not read (not described for libraries). Where the snap point is set, the text's box is not measured: the named point is taken as the box's, so a descender or a TrueType glyph's offset is not followed.
@@ -1110,6 +1110,15 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Inverted footprint texts take their margin in their box (#191).** A
+  designator or comment text placed from its snap point grew its box by
+  the inverted margin only when it was not inverted, the other way from
+  a board string. Its box now grows by the margin inverted or not, by the
+  same rule as a board string's, so an inverted text with a margin in a
+  left or right column moves along the line by the margin, and one in
+  the top or bottom row across it, toward the middle of its box. A
+  centred text does not move. A non-inverted text whose margin is
+  negative or over the knockout's cap no longer grows its box by it.
 - **A pour's connect rule may name its net and set its style per pad
   kind (#194).** A pour took its relief from the first connect rule with
   `All` on both sides, so a rule for its own net (`InNet`) above it was

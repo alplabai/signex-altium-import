@@ -13,6 +13,7 @@ use signex_types::pcb::Footprint;
 use signex_types::property::PcbProperty;
 use signex_types::schematic::HAlign;
 
+use super::text_sizes::margin_of;
 use super::{Frame, LayerNames};
 use crate::report::Report;
 use crate::units::{deg, mm};
@@ -165,15 +166,11 @@ impl FootprintTexts {
         };
         // From the named point on the box to Signex's anchor: the box is the
         // ink grown on every side by half the stroke (strokes are
-        // centrelines), and by the margin unless the text is inverted.
-        // Across the line, to the middle of the cap height; along it, to
-        // the start or end of the line for a left or right column.
-        let margin = if t.inverted {
-            0.0
-        } else {
-            t.inverted_margin.unwrap_or(0.0)
-        };
-        let grow = t.stroke_width / 2.0 + margin;
+        // centrelines), and by the margin, inverted or not, as a board
+        // string's box is (#191). Across the line, to the middle of the cap
+        // height; along it, to the start or end of the line for a left or
+        // right column.
+        let grow = t.stroke_width / 2.0 + margin_of(t).unwrap_or(0.0);
         let half = t.height / 2.0 + grow;
         let up = match row {
             0 => -half,

@@ -244,6 +244,41 @@ fn a_left_or_right_column_moves_along_the_line_by_the_boxs_growth() {
     }
 }
 
+/// #191: an inverted text's box grows by its margin (10 mil) as well as
+/// half the stroke (3.75 mil), as a board string's does, so a right column
+/// (8) ends the line 13.75 mil before the snap point: x 1186.25 mil,
+/// Signex 4.73075 (it was 4.98475, the margin left out). Mirrored on the
+/// bottom, it runs the other way: 1213.75 mil, 5.42925. A centred text
+/// (5) does not move: its anchor is the snap point. Snap (1200, 2100):
+/// Signex y -1.27.
+#[test]
+fn an_inverted_justified_text_grows_its_box_by_the_margin() {
+    let inverted = |j, layer, mirrored| {
+        let mut t = fp_text(BoardTextField::Designator, Pt::new(0.0, 0.0), layer);
+        t.mirrored = mirrored;
+        t.inverted = true;
+        t.inverted_margin = Some(10.0);
+        t.anchor = TextAnchor {
+            frame: None,
+            justification: j,
+            snap: Some(Pt::new(1200.0, 2100.0)),
+        };
+        t
+    };
+    let cases = [
+        (8, Layer::TOP, Layer::TOP_OVERLAY, false, 4.73075),
+        (8, Layer::BOTTOM, Layer::BOTTOM_OVERLAY, true, 5.42925),
+        (5, Layer::TOP, Layer::TOP_OVERLAY, false, 5.08),
+        (5, Layer::BOTTOM, Layer::BOTTOM_OVERLAY, true, 5.08),
+    ];
+    for (j, side, layer, mirrored, x) in cases {
+        let doc = board_with(side, &[], vec![inverted(j, layer, mirrored)]);
+        let (board, _) = converted(&doc);
+        let got = anchor_mm(&board, BoardTextField::Designator);
+        assert!(near(got, (x, -1.27)), "{j} mirrored {mirrored}: {got:?}");
+    }
+}
+
 /// #160: a framed text with no snap point is placed by the point its
 /// justification names on the frame (here the middle of a 200 x 100 mil
 /// frame from (1100, 2000): source (1200, 2050), Signex (5.08, 0)), and
