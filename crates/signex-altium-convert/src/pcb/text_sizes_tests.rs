@@ -207,8 +207,8 @@ fn assert_near(got: [f64; 4], want: [f64; 4]) {
 }
 
 /// The case of #180: an "H" at 1.524 mm at the origin draws 0.98 mm tall,
-/// its bottom on the baseline and its left edge at the glyph's side
-/// bearing from the position.
+/// its bottom on the baseline and its left edge on the position: the
+/// source starts a plain string's ink there, not its pen.
 #[test]
 fn an_h_at_the_source_height_draws_its_cap_height_from_the_baseline() {
     let font = sans();
@@ -225,8 +225,8 @@ fn an_h_at_the_source_height_draws_its_cap_height_from_the_baseline() {
     assert!((text.font_size - cap).abs() < 1e-9, "{}", text.font_size);
     assert!((cap - 0.9765).abs() < 0.001, "{cap}");
     let base = Frame::for_doc(&doc).world(at);
-    let (left, right) = (161.0 * unit_mm(), 1317.0 * unit_mm());
-    let want = [base.x + left, base.y - cap, base.x + right, base.y];
+    let ink_w = (1317.0 - 161.0) * unit_mm();
+    let want = [base.x, base.y - cap, base.x + ink_w, base.y];
     assert_near(ink(text, &font), want);
     assert!(
         report
@@ -247,9 +247,8 @@ fn a_turned_string_turns_about_its_position() {
     t.rotation = 90.0;
     let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
     let base = Frame::for_doc(&doc).world(at);
-    let cap = 1466.0 * unit_mm();
-    let (near, far) = (161.0 * unit_mm(), 1317.0 * unit_mm());
-    let want = [base.x - cap, base.y - far, base.x, base.y - near];
+    let (cap, ink_w) = (1466.0 * unit_mm(), (1317.0 - 161.0) * unit_mm());
+    let want = [base.x - cap, base.y - ink_w, base.x, base.y];
     assert_near(ink(board.texts[0].clone(), &font), want);
 }
 
@@ -264,9 +263,8 @@ fn a_mirrored_string_runs_the_other_way_from_its_position() {
     t.mirrored = true;
     let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
     let base = Frame::for_doc(&doc).world(at);
-    let cap = 1466.0 * unit_mm();
-    let (near, far) = (161.0 * unit_mm(), 1317.0 * unit_mm());
-    let want = [base.x - far, base.y - cap, base.x - near, base.y];
+    let (cap, ink_w) = (1466.0 * unit_mm(), (1317.0 - 161.0) * unit_mm());
+    let want = [base.x - ink_w, base.y - cap, base.x, base.y];
     assert_near(ink(board.texts[0].clone(), &font), want);
 }
 
@@ -385,15 +383,30 @@ fn a_mirrored_and_turned_string_keeps_its_ink_in_place() {
     t.rotation = 90.0;
     let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
     let base = Frame::for_doc(&doc).world(at);
-    let cap = 1466.0 * unit_mm();
-    let (near, far) = (161.0 * unit_mm(), 1317.0 * unit_mm());
-    let want = [base.x - cap, base.y + near, base.x, base.y + far];
+    let (cap, ink_w) = (1466.0 * unit_mm(), (1317.0 - 161.0) * unit_mm());
+    let want = [base.x - cap, base.y, base.x, base.y + ink_w];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// A line of two glyphs: only the first glyph's bearing is taken off, so
+/// the ink runs from the position to the second glyph's right edge.
+#[test]
+fn only_the_first_glyphs_bearing_starts_the_line_at_the_position() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.text = "HH".into();
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let base = Frame::for_doc(&doc).world(at);
+    let (cap, ink_w) = (1466.0 * unit_mm(), (1479.0 + 1317.0 - 161.0) * unit_mm());
+    let want = [base.x, base.y - cap, base.x + ink_w, base.y];
     assert_near(ink(board.texts[0].clone(), &font), want);
 }
 
 /// An inverted string's knockout box is the line's box grown by the
 /// margin on every side: the advance width by the cap height, standing on
-/// the baseline from the position.
+/// the baseline from the position, its pen (not its ink) starting there.
 #[test]
 fn an_inverted_strings_box_stands_on_its_baseline() {
     let font = sans();
@@ -437,8 +450,11 @@ fn the_metrics_fall_back_as_signex_reads_a_face() {
     let version_1 = face(Some(os2(1, 0)), (1900, -500), true);
     let m = metrics(&version_1);
     assert_eq!((m.cell, m.cap, m.advance), (CELL, 1466.0, 1479.0));
+    assert_eq!(m.lead, 161.0);
     let no_h = face(Some(os2(1, 0)), (1900, -500), false);
     assert_eq!(metrics(&no_h).cap, 2048.0 * 0.7);
+    // The first glyph has no outline: its ink starts at the pen.
+    assert_eq!(metrics(&no_h).lead, 0.0);
     let stated = face(Some(os2(4, 1500)), (1900, -500), true);
     assert_eq!(metrics(&stated).cap, 1500.0);
 }
