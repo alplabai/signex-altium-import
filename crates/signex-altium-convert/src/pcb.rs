@@ -23,6 +23,7 @@ use crate::board_areas::{
     surface_layers,
 };
 use crate::board_drawn::{apply_drawn, drawn_openings};
+use crate::board_fonts::FontAsset;
 use crate::board_mask::{
     mask_rule, pad_mask, report_drilled_mask_drawn, report_modes, with_rule_cache,
 };
@@ -39,23 +40,38 @@ use crate::pad_openings::decide;
 use crate::report::Report;
 use crate::units::{deg, mm};
 
+pub(crate) mod check_rules;
+mod clearance_rules;
 mod copper_arcs;
 mod dimensions;
+mod footprint_texts;
 mod footprints;
 mod geometry;
 mod layers;
 mod mech_pairs;
 mod opening_pads;
+pub(crate) mod pair_rules;
+pub(crate) mod plane_rules;
 mod planes;
 pub(crate) mod pour_rules;
 mod region_openings;
 mod removed_rings;
+pub(crate) mod routing_rules;
+mod rule_text;
+pub(crate) mod spacing_rules;
 mod stackup;
 mod text_faces;
 mod text_fonts;
+mod text_sizes;
+mod via_mask;
 mod vias;
 mod zones;
 
+pub use check_rules::project_drc_severity;
+pub use clearance_rules::{
+    clearance_rule_lines, project_net_classes, project_rule_text,
+    report_clearance_rules_without_project,
+};
 use copper_arcs::add_copper_arc;
 #[cfg(test)]
 use footprints::rotate;
@@ -64,6 +80,7 @@ pub(crate) use footprints::{fp_graphic_defaults, fp_local};
 pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
 pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pairs};
+pub use pair_rules::project_diff_pair_classes;
 use planes::{cut_planes, plane_pours};
 use pour_rules::PourRules;
 pub use pour_rules::{
@@ -99,8 +116,23 @@ pub fn convert_document(
     document: &str,
     report: &mut Report,
 ) -> Result<PcbBoard, ConvertError> {
+    convert_document_carrying(doc, document, &BTreeSet::new(), &[], report)
+}
+
+/// [`convert_document`] in a project that carries the font families
+/// `carried` (trimmed, lower case; #168): the board's families line names
+/// only the others. `font_files` are the project's font files: a TrueType
+/// board string is sized and placed with its face's metrics from them
+/// (#180).
+pub fn convert_document_carrying(
+    doc: &PcbDoc,
+    document: &str,
+    carried: &BTreeSet<String>,
+    font_files: &[FontAsset],
+    report: &mut Report,
+) -> Result<PcbBoard, ConvertError> {
     let mark = report.items().len();
-    let board = convert_board(doc, document, report)?;
+    let board = convert_board(doc, document, carried, font_files, report)?;
     // One line per placed footprint for its pads' repeated lines (#91).
     crate::pad_lines::merge_pad_lines(report, mark, None);
     Ok(board)
@@ -109,6 +141,8 @@ pub fn convert_document(
 fn convert_board(
     doc: &PcbDoc,
     document: &str,
+    carried: &BTreeSet<String>,
+    font_files: &[FontAsset],
     report: &mut Report,
 ) -> Result<PcbBoard, ConvertError> {
     let frame = Frame::for_doc(doc);
@@ -195,6 +229,14 @@ fn convert_board(
     board.options.mask_expansion = rules.value();
     // Matched-length rules as length groups; other rule kinds said (#107).
     board.options.length_groups = crate::board_length_groups::length_groups(doc, report);
+    // The board-wide clearance rule sets the board's clearance (#155).
+    clearance_rules::apply(doc, &mut board, report);
+    // Width, via and hole size rules: the setup, and the rule text.
+    routing_rules::apply(doc, &mut board, report);
+    // Spacing, height, check and pair rules: the project's (#155, #157).
+    rule_text::report_notes(spacing_rules::plan(doc).notes, report);
+    rule_text::report_notes(check_rules::plan(doc).notes, report);
+    rule_text::report_notes(pair_rules::plan(doc).notes, report);
     report_modes(doc, report);
     // From here the pads carry the rule cache where narrower rules apply
     // or the rules do not read.
@@ -241,7 +283,7 @@ fn convert_board(
             }
             Some(slot) => {
                 let fp = &board.footprints[slot];
-                let removed = rings.pad(pad, fp, &names);
+                let removed = rings.pad(pad, &names);
                 let mut pad =
                     convert_pad(pad, fp, comp_rotation(slot), &frame, &names, net, report);
                 pad.removed_rings = removed;
@@ -254,7 +296,7 @@ fn convert_board(
                 let mut fp = free_pad_holder(pad, &frame);
                 // By its pad's place in the file, so a re-import keeps it.
                 fp.uuid = free_ids.indexed(i);
-                let removed = rings.pad(pad, &fp, &names);
+                let removed = rings.pad(pad, &names);
                 let mut pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
                 pad.removed_rings = removed;
                 placed.at[i] = Some((board.footprints.len(), 0));
@@ -392,13 +434,14 @@ fn convert_board(
     }
 
     let mut via_spans = vias::ViaSpans::default();
-    for v in &p.vias {
+    let via_masks = via_mask::ViaMasks::new(doc, rules.solder.value);
+    for (i, v) in p.vias.iter().enumerate() {
         // A via stores bytes only: an end on a placeholder (31, 54) is
         // resolved against the drill pairs (#86).
         let (start, end) = via_spans.resolve(v, &doc.board.stack.drill_pairs, &board_copper);
         let through = start == Layer::TOP && end == Layer::BOTTOM;
         board.vias.push(Via {
-            attributes: Default::default(),
+            attributes: via_masks.attributes(doc, i, v, (start, end), report),
             layer_sizes: None,
             removed_rings: rings.via(v, start, end, &names),
             locked: false,
@@ -417,6 +460,7 @@ fn convert_board(
         });
     }
     via_spans.report(report);
+    via_masks.report(report);
     rings.report(report);
 
     // TrueType, inverted and barcode texts drawn in the stroke font (#126):
@@ -424,20 +468,36 @@ fn convert_board(
     // string keeps its TrueType face instead (#145).
     let mut fonts = text_fonts::FontTally::default();
     let mut faces = text_faces::FaceTally::default();
+    let mut sizes = text_sizes::TrueTypeSizes::of(font_files);
+    let mut fp_texts = footprint_texts::FootprintTexts::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;
         }
         let slot = owner(t.common.component);
         let keeps_face = slot.is_none() && text_faces::carried(t);
-        if !t.text.is_empty() && !keeps_face {
+        // A hidden designator or comment is not drawn, by Signex or the
+        // source (#160).
+        let fp_field = slot.and(footprint_texts::field_of(t));
+        let drawn = match (slot, fp_field) {
+            (Some(slot), Some(field)) => footprint_texts::shown(&doc.components[slot], field).0,
+            _ => true,
+        };
+        if !t.text.is_empty() && !keeps_face && drawn {
             fonts.add(t);
         }
-        match slot {
-            // The designator and comment strings are the footprint's own
-            // reference and value.
-            Some(_) if t.is_designator || t.is_comment => {}
-            Some(slot) => {
+        match (slot, fp_field) {
+            // The designator and comment become the footprint's Reference
+            // and Value properties (#160).
+            (Some(slot), Some(field)) => fp_texts.place(
+                &mut board.footprints[slot],
+                &doc.components[slot],
+                t,
+                field,
+                &frame,
+                &names,
+            ),
+            (Some(slot), None) => {
                 let fp = &mut board.footprints[slot];
                 let pos = fp_local(fp, frame.world(t.position));
                 let rotation = text_own_turn(fp, comp_rotation(slot), t.rotation);
@@ -453,23 +513,31 @@ fn convert_board(
                 });
             }
             // Altium turns counter-clockwise with Y up; on the Y-down board
-            // the same visual turn is negative, as for footprints.
-            None if !t.text.is_empty() => board.texts.push(BoardText {
-                uuid: Uuid::new_v4(),
-                text: t.text.clone(),
-                position: frame.world(t.position),
-                layer: names.of(t.common.layer),
-                font_size: mm(t.height),
-                rotation: deg(-t.rotation),
-                locked: false,
-                face: faces.face(t),
-                drawn_glyphs: None,
-            }),
-            None => {}
+            // the same visual turn is negative, as for footprints. A
+            // TrueType string is sized by its cap height and centred on its
+            // anchor, as Signex draws it (#180).
+            (None, _) if !t.text.is_empty() => {
+                let sized = keeps_face.then(|| sizes.place(t)).flatten();
+                let (at, height) = sized.unwrap_or((t.position, t.height));
+                board.texts.push(BoardText {
+                    uuid: Uuid::new_v4(),
+                    text: t.text.clone(),
+                    position: frame.world(at),
+                    layer: names.of(t.common.layer),
+                    font_size: mm(height),
+                    rotation: deg(-t.rotation),
+                    locked: false,
+                    face: faces.face(t),
+                    drawn_glyphs: None,
+                });
+            }
+            (None, _) => {}
         }
     }
     fonts.report(report);
-    faces.report(report);
+    faces.report(carried, report);
+    sizes.report(report);
+    fp_texts.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);
     // plane voids, once every cutout is known (#3).
@@ -1695,6 +1763,70 @@ pub(crate) mod tests {
         );
     }
 
+    /// #152: a board pad whose own paste expansion takes its paste away (a
+    /// value past half its 20 mil short side, or the no-paste value) opens
+    /// no paste in Signex either, by the rule the fabrication images read:
+    /// said as info, and nothing is said opened. The same pad with its
+    /// paste opens it by that rule.
+    #[test]
+    fn a_removed_paste_opening_is_none_in_signex_too() {
+        use crate::pad_openings::signex_opens;
+        use crate::report::Severity;
+        use signex_types::pcb_layer::BoardSide;
+        let faces = [
+            (Layer::TOP, BoardSide::Top),
+            (Layer::BOTTOM, BoardSide::Bottom),
+        ];
+        for (layer, side) in faces {
+            for expansion in [-15.0, -99_999.0] {
+                let mut doc = one_pad_board(layer, 0.0);
+                doc.primitives.pads[0].paste_expansion = Some(expansion);
+                let mut report = Report::default();
+                let board = convert(&doc, &mut report).expect("converts");
+                let fp = &board.footprints[0];
+                let pad = &fp.pads[0];
+                let opens = signex_opens(&board, fp, pad, MaskKind::Paste, Some(side));
+                assert!(!opens, "{side:?} {expansion}");
+                let either = signex_opens(&board, fp, pad, MaskKind::Paste, None);
+                assert!(!either, "{side:?} {expansion}");
+                let removed: Vec<_> = (report.items().iter())
+                    .filter(|i| i.code == "pcb.pad_paste_removed")
+                    .collect();
+                assert_eq!(removed.len(), 1, "{expansion}: {report}");
+                assert_eq!(removed[0].severity, Severity::Info);
+                assert!(
+                    report
+                        .items()
+                        .iter()
+                        .all(|i| i.code != "pcb.pad_paste_opened"),
+                    "{expansion}: {report}"
+                );
+            }
+        }
+        let board =
+            convert(&one_pad_board(Layer::TOP, 0.0), &mut Report::default()).expect("converts");
+        let fp = &board.footprints[0];
+        assert!(signex_opens(&board, fp, &fp.pads[0], MaskKind::Paste, None));
+    }
+
+    /// #152: the one case Signex draws differently: a surface pad that
+    /// lists no opening takes its type's mask and paste, so paste the
+    /// source does not have opens unless the pad's value closes it.
+    #[test]
+    fn a_pad_listing_no_opening_takes_paste_in_signex() {
+        use crate::pad_openings::signex_opens;
+        let paste = |board: &PcbBoard| {
+            let fp = &board.footprints[0];
+            signex_opens(board, fp, &fp.pads[0], MaskKind::Paste, None)
+        };
+        let mut board =
+            convert(&one_pad_board(Layer::TOP, 0.0), &mut Report::default()).expect("converts");
+        board.footprints[0].pads[0].layers = vec!["TopCopper".into()];
+        assert!(paste(&board));
+        board.footprints[0].pads[0].layers = vec!["TopCopper".into(), "TopSolderMask".into()];
+        assert!(!paste(&board));
+    }
+
     #[test]
     fn a_pad_with_both_openings_removed_opens_neither() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -1707,6 +1839,8 @@ pub(crate) mod tests {
         let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
         assert!(codes.contains(&"pcb.pad_paste_removed"), "{codes:?}");
         assert!(codes.contains(&"pcb.pad_mask_removed"), "{codes:?}");
+        // It takes its type's paste, but its own value closes it (#152).
+        assert!(!codes.contains(&"pcb.pad_paste_opened"), "{codes:?}");
         // Listing no opening, the pad gets both by default; its own values
         // shrink each to nothing, so it opens neither, as in the source.
         // No opening on the pad's face is `None` (signex #4298).
@@ -1715,18 +1849,8 @@ pub(crate) mod tests {
             let opening = board.pad_box_opening_on(pad, kind, top);
             assert!(opening.is_none(), "{kind:?}: {opening:?}");
         }
-        // The netlist still marks it open (signex #4298): reported once.
-        let open: Vec<_> = report
-            .items()
-            .iter()
-            .filter(|i| i.code == "pcb.pad_netlist_mask_open")
-            .collect();
-        assert_eq!(open.len(), 1, "{codes:?}");
-        assert_eq!(open[0].detail["pad"], "1");
-        assert_eq!(open[0].detail["face"], "top");
-
-        // A free pad takes the netlist's face from its holder, which is on
-        // top, even when the pad is on the bottom.
+        // A free pad on the bottom left with neither opens neither either,
+        // on either face.
         let mut doc = one_pad_board(Layer::BOTTOM, 0.0);
         let mut free = doc.primitives.pads[0].clone();
         free.common.component = None;
@@ -1734,29 +1858,22 @@ pub(crate) mod tests {
         free.paste_expansion = Some(-10.0);
         free.mask_expansion = Some(-12.0);
         doc.primitives.pads.push(free);
-        let mut report = Report::default();
-        convert(&doc, &mut report).expect("converts");
-        let faces: Vec<&serde_json::Value> = report
-            .items()
-            .iter()
-            .filter(|i| i.code == "pcb.pad_netlist_mask_open")
-            .map(|i| &i.detail)
-            .collect();
-        assert_eq!(faces.len(), 1, "{faces:?}");
-        assert_eq!(faces[0]["pad"], "F");
-        assert_eq!(faces[0]["face"], "top");
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        let (fp, free) = (board.footprints.iter())
+            .find_map(|f| Some((f, f.pads.iter().find(|p| p.number == "F")?)))
+            .expect("the free pad");
+        for kind in [MaskKind::Solder, MaskKind::Paste] {
+            let opens = crate::pad_openings::signex_opens(&board, fp, free, kind, None);
+            assert!(!opens, "{kind:?}");
+        }
+    }
 
-        // A pad that keeps its mask is not.
-        let mut doc = one_pad_board(Layer::TOP, 0.0);
-        doc.primitives.pads[0].paste_expansion = Some(-10.0);
-        let mut report = Report::default();
-        convert(&doc, &mut report).expect("converts");
-        assert!(
-            report
-                .items()
-                .iter()
-                .all(|i| i.code != "pcb.pad_netlist_mask_open")
-        );
+    /// #153: the netlist reads the openings the mask image draws (signex
+    /// #4313), so the line that said it marked them open is retired.
+    #[test]
+    fn the_netlist_mask_line_is_retired() {
+        let retired = "pcb.pad_netlist_mask_open";
+        assert!(crate::codes::CODES.iter().all(|(c, _)| *c != retired));
     }
 
     /// Gap 3 of #34: a pad's own values are carried as lengths and survive
@@ -1799,7 +1916,8 @@ pub(crate) mod tests {
 
     /// A drilled pad lists no mask layer; its own value that removes the
     /// opening is carried, so neither face opens, and each face is
-    /// reported, with the netlist that still marks it open (signex #4298).
+    /// reported; the netlist reads the same openings (signex #4313), so no
+    /// netlist line (#153).
     #[test]
     fn a_drilled_pad_with_its_mask_removed_carries_the_value() {
         let mut doc = one_pad_board(Layer::MULTI_LAYER, 0.0);
@@ -1825,7 +1943,6 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_eq!(faces("pcb.pad_mask_removed"), ["top", "bottom"]);
-        assert_eq!(faces("pcb.pad_netlist_mask_open"), ["top", "bottom"]);
     }
 
     /// Each face of a drilled pad is judged on its own copper: a value that
@@ -1857,13 +1974,7 @@ pub(crate) mod tests {
             .iter()
             .map(|i| (i.code, i.detail["face"].as_str().unwrap_or_default()))
             .collect();
-        assert_eq!(
-            got,
-            [
-                ("pcb.pad_mask_removed", "top"),
-                ("pcb.pad_netlist_mask_open", "top")
-            ]
-        );
+        assert_eq!(got, [("pcb.pad_mask_removed", "top")]);
     }
 
     /// Gap 2 of #34: the board's whole-board mask and paste rules become

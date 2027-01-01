@@ -15,9 +15,13 @@ use crate::sch::Pt;
 
 mod layer_ids;
 mod mech_pairs;
+mod pad_table;
 mod records;
 mod stack;
 mod stack_extra;
+mod via_mask;
+
+pub use via_mask::{VIA_MODE_OWN, ViaMask};
 
 pub use stack_extra::{
     CUSTOM_DATA_ORDER_NOTE, DrillPair, ViaSpan, check_custom_data, drill_pairs, resolve_via,
@@ -26,6 +30,8 @@ pub use stack_extra::{
 pub use stack::{BoardStack, Dielectric, StackFamily, StackRow, StackRowKind, read_stack};
 
 pub use mech_pairs::{MechPairs, mechanical_pairs};
+
+pub use pad_table::{PAD_TABLE_AT, PAD_TABLE_ROW_LEN, PadLayerTable, PadTableRow};
 
 pub use layer_ids::{
     LayerKind, MECH_PLACEHOLDER, MECH_SAVED_BASE, MID_PLACEHOLDER, MechRow, PLANE_PLACEHOLDER,
@@ -196,6 +202,9 @@ pub struct Via {
     /// (0 top, 1..30 Mid 1..30, 31 bottom), from [`VIA_RING_MAP_AT`]; none
     /// where the record ends before the map.
     pub removed_rings: [bool; 32],
+    /// Its solder mask settings (#169); the tent bits are
+    /// [`Common::tent_top`] and [`Common::tent_bottom`].
+    pub mask: ViaMask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -295,6 +304,44 @@ pub struct Pad {
     /// [`PAD_RING_MAP_AT`]; none where the block is shorter. On a
     /// bottom-side pad the map follows the side flip.
     pub removed_rings: [bool; 32],
+    /// How the pad's copper sizes go by layer (#161): the main block's
+    /// byte at [`PAD_STACK_MODE_AT`]; simple when the block ends before it.
+    pub stack_mode: PadStackMode,
+    /// The per-layer row table at the tail of the per-layer block (#162,
+    /// from [`PAD_TABLE_AT`]), read whether or not the block's geometry
+    /// reads whole; `None` where the block ends before it.
+    pub layer_table: Option<PadLayerTable>,
+}
+
+/// The main block's offset of a pad's stack mode byte (#161).
+pub const PAD_STACK_MODE_AT: usize = 62;
+
+/// How a pad's copper sizes go by layer (`docs/FORMAT_NOTES.md`, "Pad
+/// stack mode").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PadStackMode {
+    /// 0: the top size on every copper layer.
+    #[default]
+    Simple,
+    /// 1: the top size on top, the mid size on every inner layer, the
+    /// bottom size on bottom.
+    TopMiddleBottom,
+    /// 2: a size per layer: the mid size on Mid 1, the per-layer block's
+    /// slots on Mid 2 to Mid 30.
+    Full,
+    /// Another value, as stored.
+    Other(u8),
+}
+
+impl PadStackMode {
+    pub(crate) fn from_code(code: Option<u8>) -> Self {
+        match code {
+            None | Some(0) => Self::Simple,
+            Some(1) => Self::TopMiddleBottom,
+            Some(2) => Self::Full,
+            Some(other) => Self::Other(other),
+        }
+    }
 }
 
 /// Where the removed-ring map starts in a pad's per-layer block: right
@@ -396,6 +443,67 @@ pub struct Text {
     /// The "use inverted rectangle" byte: the knockout box is the saved
     /// text box, not the glyphs plus the margin.
     pub inverted_box: bool,
+    /// What the position is the anchor of (#160): the frame, the
+    /// justification and the snap point.
+    pub anchor: TextAnchor,
+}
+
+/// Where a text's position sits on the text (`docs/FORMAT_NOTES.md`,
+/// "Board text anchor"): unframed, the start of the baseline; framed, the
+/// frame's lower-left corner. When the snap point is set, the point the
+/// justification names on the text's box is put on it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TextAnchor {
+    /// The frame's width and height, mils, when the text is framed.
+    pub frame: Option<(f64, f64)>,
+    /// The justification as stored: 1..9 (column `(j-1)/3` left, centre,
+    /// right; row `(j-1)%3` top, middle, bottom); 0 when the block ends
+    /// before it.
+    pub justification: u8,
+    /// The snap point, mils: the justification is marked valid and the
+    /// point is set.
+    pub snap: Option<Pt>,
+}
+
+pub const TEXT_FRAME_WIDTH_AT: usize = 124;
+pub const TEXT_FRAME_HEIGHT_AT: usize = 128;
+pub const TEXT_JUSTIFICATION_AT: usize = 132;
+pub const TEXT_FRAMED_AT: usize = 230;
+pub const TEXT_JUSTIFICATION_VALID_AT: usize = 240;
+/// The snap point's x then y, i32 internal units each; `i32::MIN` = unset.
+pub const TEXT_SNAP_AT: usize = 244;
+
+/// The frame, justification and snap point of a text's `main` block: each
+/// absent when the block ends before its field.
+pub fn text_anchor_fields(main: &[u8]) -> TextAnchor {
+    let i32_at = |at: usize| {
+        main.get(at..at + 4)
+            .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let mils = |v: i32| f64::from(v) / 10_000.0;
+    let framed = main.get(TEXT_FRAMED_AT).is_some_and(|b| *b != 0);
+    let frame = framed
+        .then(|| {
+            Some((
+                mils(i32_at(TEXT_FRAME_WIDTH_AT)?),
+                mils(i32_at(TEXT_FRAME_HEIGHT_AT)?),
+            ))
+        })
+        .flatten();
+    let valid = main
+        .get(TEXT_JUSTIFICATION_VALID_AT)
+        .is_some_and(|b| *b != 0);
+    let snap = match (i32_at(TEXT_SNAP_AT), i32_at(TEXT_SNAP_AT + 4)) {
+        (Some(x), Some(y)) if valid && x != i32::MIN && y != i32::MIN => {
+            Some(Pt::new(mils(x), mils(y)))
+        }
+        _ => None,
+    };
+    TextAnchor {
+        frame,
+        justification: main.get(TEXT_JUSTIFICATION_AT).copied().unwrap_or(0),
+        snap,
+    }
 }
 
 /// How a board text is drawn, from its font kind byte.
@@ -671,6 +779,8 @@ pub struct PcbDoc {
     pub dimensions: Vec<crate::pcb_dimensions::Dimension>,
     /// How `Dimensions6/Data` read: not at all, or cut short.
     pub dimension_storage: crate::pcb_dimensions::DimensionStorage,
+    /// The font files the board embeds (`EmbeddedFonts6`, #168).
+    pub embedded_fonts: crate::pcb_embedded_fonts::EmbeddedFonts,
 }
 
 impl PcbDoc {
@@ -733,6 +843,11 @@ impl PcbDoc {
             ),
             dimensions,
             dimension_storage,
+            // Optional too: a fault keeps the records before it.
+            embedded_fonts: crate::pcb_embedded_fonts::embedded_fonts_read(
+                c.stream_opt("EmbeddedFonts6/Header"),
+                c.stream_opt("EmbeddedFonts6/Data"),
+            ),
         })
     }
 
@@ -1009,6 +1124,40 @@ mod tests {
         assert_eq!(removed, [1, 2]);
     }
 
+    /// #161: a pad's stack mode is the main block's byte at 62 (0 simple,
+    /// 1 top-middle-bottom, 2 full, another value kept); a main block that
+    /// ends before it reads simple.
+    #[test]
+    fn a_pads_stack_mode_is_read_from_its_main_block() {
+        let block = |bytes: Vec<u8>| {
+            let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
+            out.extend(bytes);
+            out
+        };
+        let read = |main: Vec<u8>| {
+            let mut data = vec![2u8];
+            data.extend(block(vec![0]));
+            for _ in 0..3 {
+                data.extend(block(Vec::new()));
+            }
+            data.extend(block(main));
+            data.extend(block(Vec::new()));
+            let mut out = Primitives::default();
+            parse_primitives(&data, "Pads6", &HashMap::new(), &mut out).expect("parses");
+            out.pads[0].stack_mode
+        };
+        let with = |code: u8| {
+            let mut main = vec![0u8; 120];
+            main[PAD_STACK_MODE_AT] = code;
+            read(main)
+        };
+        assert_eq!(with(0), PadStackMode::Simple);
+        assert_eq!(with(1), PadStackMode::TopMiddleBottom);
+        assert_eq!(with(2), PadStackMode::Full);
+        assert_eq!(with(7), PadStackMode::Other(7));
+        assert_eq!(read(vec![0u8; PAD_STACK_MODE_AT]), PadStackMode::Simple);
+    }
+
     /// #125: a pad's map sits at 596..627 of its per-layer block; a block
     /// of 596 bytes or none removes nothing, a partial one reads what it
     /// holds.
@@ -1144,6 +1293,35 @@ mod tests {
         let plain = parsed_text(text_main(252, 1, "Calibri", "", 0));
         assert!(!plain.bold && !plain.italic && !plain.inverted_box);
         assert_eq!(plain.inverted_margin, Some(0.0));
+    }
+
+    /// #160: the frame (flag at 230, width 124, height 128), the
+    /// justification (132) and the snap point (244, 248), set only when the
+    /// justification is valid (240) and neither coordinate is `i32::MIN`.
+    #[test]
+    fn a_texts_frame_justification_and_snap_point_are_read() {
+        let mut main = text_main(252, 0, "", "", 0);
+        let put = |main: &mut Vec<u8>, at: usize, v: i32| {
+            main[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        put(&mut main, TEXT_FRAME_WIDTH_AT, 1_000_000);
+        put(&mut main, TEXT_FRAME_HEIGHT_AT, 500_000);
+        main[TEXT_JUSTIFICATION_AT] = 5;
+        put(&mut main, TEXT_SNAP_AT, 20_000);
+        put(&mut main, TEXT_SNAP_AT + 4, -30_000);
+        let plain = parsed_text(main.clone()).anchor;
+        assert_eq!(plain.frame, None, "not framed");
+        assert_eq!(plain.justification, 5);
+        assert_eq!(plain.snap, None, "justification not marked valid");
+        main[TEXT_FRAMED_AT] = 1;
+        main[TEXT_JUSTIFICATION_VALID_AT] = 1;
+        let set = parsed_text(main.clone()).anchor;
+        assert_eq!(set.frame, Some((100.0, 50.0)));
+        assert_eq!(set.snap, Some(Pt::new(2.0, -3.0)));
+        put(&mut main, TEXT_SNAP_AT, i32::MIN);
+        assert_eq!(parsed_text(main.clone()).anchor.snap, None, "unset point");
+        let short = text_anchor_fields(&main[..TEXT_JUSTIFICATION_AT]);
+        assert_eq!(short, TextAnchor::default());
     }
 
     /// #145 review: a font name is trimmed, so trailing spaces name the same

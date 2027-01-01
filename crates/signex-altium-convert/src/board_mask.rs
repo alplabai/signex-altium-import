@@ -17,7 +17,7 @@ use signex_types::pcb_pad_mask::{MaskExpansionRule, MaskKind, MaskValue, PadMask
 use crate::board_bottom_mask::{
     report_drilled_bottom, report_rule_bottom_unheld, take_bottom_values,
 };
-use crate::board_drawn::{DrawnFaces, drilled_slot_held};
+use crate::board_drawn::DrawnFaces;
 use crate::board_hole_mask::report_board_held_face;
 use crate::board_paste::{
     PasteSizing, closes_any, report_paste_cache_differs, report_paste_rule_unused, take_no_paste,
@@ -94,12 +94,10 @@ pub(crate) fn report_drilled_mask_drawn(
 ) {
     let faces = drilled_faces(src, out).into_iter().zip([false, true]);
     for (DrilledFace { face, open, tented }, bottom) in faces {
+        // A face whose mask a slot replaced is said by `board_drawn`. The
+        // netlist reads the openings the mask image draws (signex #4313),
+        // so a face held closed is covered in both.
         if drawn.owns_mask(bottom) {
-            // Held closed: the Gerber covers it, the netlist still marks
-            // it open.
-            if drilled_slot_held(&drawn, open.mask) {
-                report_netlist_open(src, face, report);
-            }
             continue;
         }
         report_removed(src, open, false, Some(face), saved, &BOARD_CODES, report);
@@ -108,9 +106,7 @@ pub(crate) fn report_drilled_mask_drawn(
             let held_face = (face, bottom, tented, open.mask);
             report_board_held_face(src, out, held_face, values, report);
         }
-        if !open.mask {
-            report_netlist_open(src, face, report);
-        } else if tented {
+        if open.mask && tented {
             report_tenting_lost(src, face, DRILLED_KEEPS_OPEN, report);
         }
     }
@@ -144,20 +140,6 @@ pub(crate) fn drilled_faces(src: &apcb::Pad, out: &Pad) -> [DrilledFace; 2] {
             tented: tented_on(src, matches!(layer, CopperLayer::Bottom)),
         }
     })
-}
-
-/// Report a pad that lists no solder mask layer on `face` and opens no
-/// mask there: the mask Gerber covers it, but the IPC-356 netlist still
-/// marks it open (signex #4298).
-pub(crate) fn report_netlist_open(p: &apcb::Pad, face: &str, report: &mut Report) {
-    report.warn_detail(
-        "pcb.pad_netlist_mask_open",
-        format!(
-            "pad {}: the solder mask Gerber covers it on the {face} face, but the IPC-356 netlist still marks it open there (signex #4298)",
-            p.name
-        ),
-        serde_json::json!({ "pad": p.name, "face": face }),
-    );
 }
 
 /// The board's rules of one kind as the conversion reads them.
@@ -351,7 +333,7 @@ fn board_value(
         report.warn_detail(
             "pcb.mask_rule_tenting",
             format!(
-                "the board-wide {what} rule tents (covers with mask) the objects it applies to; pads that follow the rule take its tenting where it is the rule that covers them (pcb.rule_tenting_unused says when that is not known, pcb.pad_tenting_lost where a pad cannot hold it), other objects keep their openings"
+                "the board-wide {what} rule tents (covers with mask) the objects it applies to; pads that follow the rule take its tenting where it is the rule that covers them (pcb.rule_tenting_unused says when that is not known, pcb.pad_tenting_lost where a pad cannot hold it), and so do vias that follow it (pcb.via_mask_rule_unknown where that is not known); other objects keep their openings"
             ),
             serde_json::json!({ "rule": name }),
         );

@@ -39,7 +39,7 @@ pub(super) fn add_notes(
 ) {
     for n in notes {
         sheet.text_notes.push(text_note(n, setup, frame));
-        let holds = crate::sheet_text::Holds::Family;
+        let holds = crate::sheet_text::Holds::Style;
         let what = ("note", n.text.as_str());
         crate::sheet_text::report_style(setup, n.font_id, holds, what, report);
         if n.text.contains('\t') {
@@ -73,9 +73,10 @@ fn report_lost(n: &Note, report: &mut Report) {
     report.warn_detail("sch.note_not_carried", message, detail);
 }
 
-/// The note's own colour `bgr`, or `None` when it is the `default` (an
-/// absent key reads as 0, so the value is compared, not the key).
-fn own(bgr: u32, default: u32) -> Option<Color> {
+/// An object's own colour `bgr`, or `None` when it is the `default` (an
+/// absent key reads as 0, so the value is compared, not the key). Notes and
+/// parameter set flags (#147) read their colours with it.
+pub(super) fn own(bgr: u32, default: u32) -> Option<Color> {
     (bgr != default).then(|| colour(bgr))
 }
 
@@ -113,6 +114,7 @@ fn text_note(n: &Note, setup: &SheetSetup, frame: &Frame) -> TextNote {
         rotation: 0.0,
         font_size: setup.font_size(n.font_id) * MM_PER_PT,
         font_family: crate::sheet_text::family(setup, n.font_id),
+        style: crate::sheet_text::style(setup, n.font_id),
         justify_h,
         justify_v: VAlign::Top,
         locked: false,

@@ -6,15 +6,14 @@
 
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 use altium_format::sch::Pt;
-use signex_types::format::parse_pcb_layer;
 use signex_types::pcb::{BoardGraphic, Footprint, FpGraphic, Pad, PadShape, PcbBoard, Point};
-use signex_types::pcb_layer::BoardSide;
+use signex_types::pcb_pad_mask::MaskKind;
 use signex_types::pcb_pad_shape::outline_fault;
 use uuid::Uuid;
 
 use crate::area_geom::{fill_outline, shapes_pad};
 use crate::board_drawn::DrawnFaces;
-use crate::board_mask::{CachedPads, report_netlist_open};
+use crate::board_mask::CachedPads;
 use crate::board_paste::report_no_paste_by_rule;
 use crate::board_regions::{
     CAVITY, FLAGGED_OTHER, FootprintCopper, OUTLINE_NOT_WHOLE, RegionKind, not_drawn, place_cutout,
@@ -26,7 +25,9 @@ use crate::board_tenting::{
 use crate::footprint_areas::{open_ring, pad_frame_outline};
 use crate::octagon::is_board_octagon;
 use crate::outline_loops::simple_loops;
-use crate::pad_openings::{BOARD_CODES, Openings, decide, report_removed};
+use crate::pad_openings::{
+    BOARD_CODES, Openings, PASTE_OPENED, PASTE_OPENED_WHY, decide, report_removed, signex_opens,
+};
 use crate::pcb::{LayerNames, fp_graphic_defaults, fp_local, is_keepout, zone};
 use crate::report::Report;
 use crate::units::MM_PER_MIL;
@@ -146,7 +147,7 @@ fn opening_size(src: &apcb::Pad, pad: &Pad) -> Pt {
 /// (`board_mask::with_rule_cache`), took away. A pad left with neither
 /// lists its copper alone; fabrication then gives it both, each grown by
 /// that value, so it opens nothing, as in the source; the IPC-356 netlist
-/// still marks it open, also reported (`board_mask::report_netlist_open`).
+/// reads the same openings (signex #4313), so it is covered there too.
 pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, report: &mut Report) {
     for (i, (src, at)) in placed
         .doc
@@ -187,31 +188,34 @@ pub(crate) fn report_pad_openings(placed: &PlacedPads<'_>, board: &PcbBoard, rep
         } else {
             None
         };
-        if let Some(label) = label {
-            report.tag_since(before, "footprint", label.into());
+        if let Some(label) = &label {
+            report.tag_since(before, "footprint", label.clone().into());
         }
         report.tag_since(before, "footprint_slot", slot.into());
         if ruled {
             report_no_paste_by_rule(src, report);
         }
-        // Tenting and the netlist follow the openings the pad lists in the
-        // end (drawn openings, #45, included).
+        // Those lines are info: the pad lists no paste, so Signex opens none
+        // either. Where it still would, that is said as a loss (#152).
+        let no_paste = (!open.paste || ruled) && !paste_drawn;
+        if no_paste && signex_opens(board, fp, &fp.pads[k], MaskKind::Paste, None) {
+            let mut detail = serde_json::json!({ "pad": src.name, "why": PASTE_OPENED_WHY });
+            if let Some(label) = &label {
+                detail["footprint"] = label.clone().into();
+            }
+            report.warn_detail(
+                "pcb.pad_paste_opened",
+                format!("pad {} {PASTE_OPENED}", src.name),
+                detail,
+            );
+        }
+        // Tenting follows the openings the pad lists in the end (drawn
+        // openings, #45, included).
         let lists = |what: &str| fp.pads[k].layers.contains(&face_layer(bottom, what));
         let (paste, mask) = (lists("Paste"), lists("SolderMask"));
         if mask && !paste && surface_tented(src) {
             let face = if bottom { "bottom" } else { "top" };
             report_tenting_lost(src, face, NO_PASTE_KEEPS_OPEN, report);
-        }
-        if !paste && !mask {
-            // The face the netlist gives the pad: its footprint's side (a
-            // free pad's holder is on top).
-            let side = parse_pcb_layer(&fp.layer).and_then(|l| l.side());
-            let face = if side == Some(BoardSide::Bottom) {
-                "bottom"
-            } else {
-                "top"
-            };
-            report_netlist_open(src, face, report);
         }
     }
 }

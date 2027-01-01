@@ -10,6 +10,9 @@ repository.workspace = true
 [dependencies]
 altium-format = { workspace = true }
 pcb-geom = { workspace = true }
+# The openings the fabrication images flash (`grown_openings`), so the
+# opening reports judge a pad as Signex draws it (#152, #153).
+signex-drc = { workspace = true }
 signex-types = { workspace = true }
 signex-library = { workspace = true }
 signex-sketch = { workspace = true }
@@ -20,10 +23,17 @@ serde_json = { workspace = true }
 csv = "1.3"
 toml = { workspace = true }
 chrono = { workspace = true }
+# The table directory and embedding permission of a board's embedded
+# font files (#168); no glyph is read here.
+ttf-parser = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
+# Embedded font payloads built by the tests (#168).
+flate2 = { workspace = true }
 signex-net = { workspace = true }
+# Every DRC rule line the converter writes must compile (#155).
+signex-drc-dsl = { workspace = true }
 
 [lints]
 workspace = true

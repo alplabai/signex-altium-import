@@ -200,11 +200,46 @@ fn an_undefined_font_kind_is_carried_as_truetype() {
     let face = tally.face(&string(TextFont::Other(7), Some("Calibri"), "ODD"));
     assert_eq!(face.font.as_deref(), Some("Calibri"));
     let mut report = Report::default();
-    tally.report(&mut report);
+    tally.report(&BTreeSet::new(), &mut report);
     assert_eq!(
         details(&report, "pcb.text_font_families")[0]["unknown_kinds"],
         1
     );
     let message = &report.items()[0].message;
     assert!(message.contains("read as TrueType"), "{message}");
+}
+
+/// #168: a family the project's fonts hold (copied from the board's
+/// embedded fonts, compared without case) is not named as one to add; a
+/// board whose every family is held has no families line.
+#[test]
+fn the_families_line_names_only_the_families_not_carried() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.texts = vec![
+        string(TextFont::TrueType, Some("OldMan"), "LOGO"),
+        string(TextFont::TrueType, Some("Arial"), "NOTE"),
+    ];
+    let carried: BTreeSet<String> = ["oldman".to_string()].into();
+    let mut report = Report::default();
+    let board = crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &carried, &[], &mut report)
+        .expect("converts");
+    assert_eq!(face_of(&board, "LOGO").font.as_deref(), Some("OldMan"));
+    assert_eq!(
+        details(&report, "pcb.text_font_families"),
+        [serde_json::json!({
+            "strings": 2,
+            "families": ["Arial"],
+            "unknown_kinds": 0,
+            "carried": ["OldMan"],
+        })]
+    );
+    let item = (report.items().iter()).find(|i| i.code == "pcb.text_font_families");
+    let message = &item.expect("the line").message;
+    assert!(message.contains("(Arial)"), "{message}");
+
+    let all: BTreeSet<String> = ["oldman".to_string(), "arial".to_string()].into();
+    let mut report = Report::default();
+    crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &all, &[], &mut report)
+        .expect("converts");
+    assert!(details(&report, "pcb.text_font_families").is_empty());
 }

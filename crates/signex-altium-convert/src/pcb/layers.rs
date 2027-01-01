@@ -27,6 +27,9 @@ pub(crate) struct LayerNames {
     copper: HashMap<u32, String>,
     /// The copper stack top to bottom: token and whether it is a plane.
     pub(crate) stack: Vec<(String, bool)>,
+    /// The source layer of each [`LayerNames::stack`] entry, in the same
+    /// order (#161: a pad's per-layer size goes by its mid layer number).
+    pub(crate) stack_layers: Vec<Layer>,
     /// The internal planes in the stack: plane number and token.
     pub(crate) planes: Vec<(u16, String)>,
     /// Source layers with no Signex layer that items used, for the report.
@@ -75,6 +78,7 @@ impl LayerNames {
                 names.planes.push((n, token.clone()));
             }
             names.stack.push((token, layer.is_plane()));
+            names.stack_layers.push(*layer);
         }
         Ok(names)
     }
@@ -113,6 +117,7 @@ impl LayerNames {
             kind_conflicts,
             copper: HashMap::new(),
             stack: Vec::new(),
+            stack_layers: Vec::new(),
             planes: Vec::new(),
             unmapped: RefCell::new(BTreeSet::new()),
             beyond: RefCell::new(BTreeSet::new()),

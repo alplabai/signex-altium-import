@@ -110,16 +110,35 @@ fn a_pads_inner_rings_are_carried_and_outer_ones_said() {
     );
 }
 
-/// #125: a bottom-side part's pad keeps every ring, said: which inner
-/// layer each byte of its flipped map names is not confirmed.
+/// #176: a bottom-side part's pad carries its inner rings as a top-side
+/// pad's are; an outer ring the source removed stays, said.
 #[test]
-fn a_bottom_side_pads_rings_are_said_not_guessed() {
-    let mut doc = ring_board(2, &[1]);
+fn a_bottom_side_pads_inner_rings_are_carried_and_outer_ones_said() {
+    let mut doc = ring_board(2, &[1, 31]);
     doc.components[0].layer = Layer::BOTTOM;
     let (board, report) = converted(&doc);
-    assert!(board.footprints[0].pads[0].removed_rings.is_empty());
-    let flipped = detail(&report, "pcb.removed_ring_flipped_pad").expect("said");
-    assert_eq!(flipped["pads"].as_u64(), Some(1));
+    assert_eq!(board.footprints[0].pads[0].removed_rings, ["Inner1Copper"]);
+    let outer = detail(&report, "pcb.removed_ring_outer_pad").expect("said");
+    assert_eq!(outer["pads"].as_u64(), Some(1));
+    let line = detail(&report, "pcb.removed_rings").expect("the board's line");
+    assert_eq!(
+        (line["pads"].as_u64(), line["pad_rings"].as_u64()),
+        (Some(1), Some(1))
+    );
+}
+
+/// #176: a bottom-side pad's inner bytes name absolute board layers, not
+/// a reversed order: Mid 1 alone is Inner1, Mid 2 alone is Inner2.
+#[test]
+fn a_bottom_side_pads_inner_bytes_are_absolute_layers() {
+    for (mid, token) in [(1, "Inner1Copper"), (2, "Inner2Copper")] {
+        let mut doc = ring_board(2, &[mid]);
+        doc.components[0].layer = Layer::BOTTOM;
+        let (board, report) = converted(&doc);
+        let pad = &board.footprints[0].pads[0];
+        assert_eq!(pad.removed_rings, [token], "Mid {mid}");
+        assert!(detail(&report, "pcb.removed_ring_outer_pad").is_none());
+    }
 }
 
 /// #125: with nothing removed, nothing is written or said.

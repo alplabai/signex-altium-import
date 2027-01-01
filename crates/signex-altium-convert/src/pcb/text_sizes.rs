@@ -1,0 +1,307 @@
+//! A TrueType board string's size and anchor (#180). The source sizes such
+//! a string by its face's cell height and places it by the left end of its
+//! baseline, or in its frame; Signex sizes it by its cap height and centres
+//! its line on the anchor. Each string is converted with the metrics of the
+//! face Signex draws it from, found by Signex's own lookup over the font
+//! files at hand. The cap height rule ([`cap_of`]) mirrors pcb-geom's
+//! `cap_height_units`, which is not public, and must move in step with it.
+//! Mapping: `docs/CONVERSION.md`, "Board text fonts".
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use altium_format::pcb::Text;
+use altium_format::sch::Pt;
+use pcb_geom::{
+    FaceLookup, FaceWanted, ListedFile, ProjectFace, draw_glyphs, listed_family,
+    project_face_lookup, project_faces,
+};
+use signex_types::pcb_text_face::GlyphSource;
+use ttf_parser::{Face, GlyphId, Tag};
+
+use super::footprint_texts::{justification, turned};
+use crate::board_fonts::FontAsset;
+use crate::report::Report;
+
+/// The cap height of a face that states none and has no "H" to measure,
+/// as a share of its em: the share Signex draws such a face with.
+const CAP_HEIGHT_EM: f64 = 0.7;
+
+/// Where `usWinAscent` and `usWinDescent` sit in an `OS/2` table.
+const WIN_ASCENT_AT: usize = 74;
+
+/// Why a string was not measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Unmeasured {
+    /// No face of the font files registers its family.
+    NoFace,
+    /// The face has no TrueType outlines, so Signex draws the stroke font.
+    NoOutlines,
+    /// The face's cell height is not above 0.
+    ZeroCell,
+    /// Its height is not above 0, or its height or rotation not finite.
+    UnusableValues,
+    /// It has several lines, which Signex draws as one.
+    MultiLine,
+}
+
+impl Unmeasured {
+    fn key(self) -> &'static str {
+        match self {
+            Unmeasured::NoFace => "no_face",
+            Unmeasured::NoOutlines => "no_outlines",
+            Unmeasured::ZeroCell => "zero_cell",
+            Unmeasured::UnusableValues => "unusable_values",
+            Unmeasured::MultiLine => "multi_line",
+        }
+    }
+}
+
+/// The faces of the font files at hand, and what one board's strings
+/// could not be measured with.
+#[derive(Default)]
+pub(super) struct TrueTypeSizes {
+    /// Each file's faces and the families its records list it under.
+    files: Vec<(Vec<ProjectFace>, Vec<String>)>,
+    /// Each file's bytes, by its project path.
+    bytes: BTreeMap<String, Arc<Vec<u8>>>,
+    /// Whether each face's "H" may be walked ([`h_walkable`]), by file and
+    /// index.
+    walkable: BTreeMap<(String, u32), bool>,
+    unmeasured: BTreeMap<Unmeasured, usize>,
+    families: BTreeSet<String>,
+    unknown_justification: usize,
+}
+
+impl TrueTypeSizes {
+    /// The faces of `files`, read as Signex reads a project's font list.
+    pub(super) fn of(files: &[FontAsset]) -> Self {
+        let mut sizes = Self::default();
+        for file in files {
+            let faces = project_faces(&file.path, Arc::clone(&file.bytes));
+            let listed = (file.faces.iter()).map(|face| listed_family(&face.family));
+            sizes.files.push((faces, listed.collect()));
+            sizes
+                .bytes
+                .insert(file.path.clone(), Arc::clone(&file.bytes));
+        }
+        sizes
+    }
+
+    /// The anchor (mils, board space) and cap height (mils) Signex draws
+    /// TrueType string `t` with, so its ink falls where the source's does;
+    /// `None` when it cannot be measured, and the string keeps its saved
+    /// height and position. Those are counted for the report.
+    pub(super) fn place(&mut self, t: &Text) -> Option<(Pt, f64)> {
+        match self.measured(t) {
+            Ok(placed) => Some(placed),
+            Err(why) => {
+                // Only a missing face names a font to add.
+                if matches!(why, Unmeasured::NoFace)
+                    && let Some(family) = &t.font_name
+                {
+                    self.families.insert(family.clone());
+                }
+                *self.unmeasured.entry(why).or_default() += 1;
+                None
+            }
+        }
+    }
+
+    fn measured(&mut self, t: &Text) -> Result<(Pt, f64), Unmeasured> {
+        if t.text.contains(['\n', '\r']) {
+            return Err(Unmeasured::MultiLine);
+        }
+        let usable = t.height.is_finite() && t.height > 0.0 && t.rotation.is_finite();
+        if !usable {
+            return Err(Unmeasured::UnusableValues);
+        }
+        let wanted = FaceWanted {
+            family: listed_family(t.font_name.as_deref().ok_or(Unmeasured::NoFace)?),
+            bold: t.bold,
+            italic: t.italic,
+        };
+        let listed = (self.files.iter()).map(|(faces, listed)| ListedFile { faces, listed });
+        let FaceLookup::Ready(picked) = project_face_lookup(listed, &wanted) else {
+            return Err(Unmeasured::NoFace);
+        };
+        let (file, index) = (picked.id().file.clone(), picked.id().index);
+        let bytes = Arc::clone(self.bytes.get(&file).ok_or(Unmeasured::NoFace)?);
+        let face = Face::parse(&bytes, index).map_err(|_| Unmeasured::NoOutlines)?;
+        if face.tables().glyf.is_none() {
+            return Err(Unmeasured::NoOutlines);
+        }
+        // The "H" is drawn once per face, and only when its cap height is
+        // not stated.
+        let stated = face.capital_height().is_some_and(|h| h > 0);
+        let walkable = stated
+            || *(self.walkable)
+                .entry((file, index))
+                .or_insert_with(|| h_walkable(&bytes, index));
+        let metrics = Metrics::of(&face, &t.text, walkable).ok_or(Unmeasured::ZeroCell)?;
+        // Mils per font unit: the cell height is drawn at the text's height.
+        let scale = t.height / metrics.cell;
+        let (width, cap) = (metrics.advance * scale, metrics.cap * scale);
+        let (along, up) = self.line_centre(t, width, cap);
+        Ok((turned(t, t.position, along, up), cap))
+    }
+
+    /// The centre of the line's box (its advance width by its cap height,
+    /// not its ink) in the text's own frame, mils from its position, up
+    /// positive, before the mirror and the turn. Unframed, the position is
+    /// the left end of the baseline; framed, the frame's lower-left corner,
+    /// and the box sits in the frame by the justification
+    /// (`docs/FORMAT_NOTES.md`, "Board text anchor"). A justification the
+    /// format does not define is counted and taken as left-bottom.
+    fn line_centre(&mut self, t: &Text, width: f64, cap: f64) -> (f64, f64) {
+        let Some((frame_w, frame_h)) = t.anchor.frame else {
+            return (width / 2.0, cap / 2.0);
+        };
+        let (column, row) = justification(t.anchor.justification).unwrap_or_else(|| {
+            self.unknown_justification += 1;
+            (0, 2)
+        });
+        let along = match column {
+            0 => width / 2.0,
+            1 => frame_w / 2.0,
+            _ => frame_w - width / 2.0,
+        };
+        let up = match row {
+            0 => frame_h - cap / 2.0,
+            1 => frame_h / 2.0,
+            _ => cap / 2.0,
+        };
+        (along, up)
+    }
+
+    /// One line for the board's TrueType strings that keep their saved
+    /// height and position, and those placed with an unknown
+    /// justification.
+    pub(super) fn report(&self, report: &mut Report) {
+        let strings: usize = self.unmeasured.values().sum();
+        if strings == 0 && self.unknown_justification == 0 {
+            return;
+        }
+        let mut parts = Vec::new();
+        if strings > 0 {
+            let reasons: Vec<String> = (self.unmeasured.iter())
+                .map(|(why, n)| format!("{} {n}", why.key()))
+                .collect();
+            let mut part = format!(
+                "{strings} keep their saved height and position, so they may draw larger \
+                 than in the source and off its baseline ({})",
+                reasons.join(", ")
+            );
+            if !self.families.is_empty() {
+                let families: Vec<&str> = self.families.iter().map(String::as_str).collect();
+                part.push_str(&format!("; no face at hand for {}", families.join(", ")));
+            }
+            parts.push(part);
+        }
+        if self.unknown_justification > 0 {
+            parts.push(format!(
+                "{} have a justification the format does not define, placed from their \
+                 frame's lower-left corner",
+                self.unknown_justification
+            ));
+        }
+        let why: serde_json::Map<String, serde_json::Value> = (self.unmeasured.iter())
+            .map(|(why, n)| (why.key().to_string(), serde_json::json!(n)))
+            .collect();
+        report.warn_detail(
+            "pcb.text_truetype_unmeasured",
+            format!("TrueType board strings: {}", parts.join("; ")),
+            serde_json::json!({
+                "strings": strings,
+                "families": self.families,
+                "why": why,
+                "unknown_justification": self.unknown_justification,
+            }),
+        );
+    }
+}
+
+/// Whether Signex may walk face `index`'s "H" for its cap height: it draws
+/// within the glyph bounds, as Signex's own check of the glyph's parts
+/// asks. Signex bounds only the parts there; a glyph of more outline points
+/// than one string may give is not walked here.
+fn h_walkable(bytes: &[u8], index: u32) -> bool {
+    let source = GlyphSource {
+        content: "H".into(),
+        family: String::new(),
+        bold: false,
+        italic: false,
+        size_mm: 1.0,
+    };
+    draw_glyphs(bytes, index, source).is_ok()
+}
+
+/// What a string's size and anchor are worked out from, in font units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Metrics {
+    /// The cell height the source's text height is: ascent plus descent.
+    cell: f64,
+    /// The cap height Signex sizes the string by.
+    cap: f64,
+    /// The line's advance width, the width Signex centres on the anchor.
+    advance: f64,
+}
+
+impl Metrics {
+    /// `face`'s metrics for a line of `content`, its "H" measured only
+    /// when `h_walkable`; `None` when its cell height is not above zero.
+    fn of(face: &Face<'_>, content: &str, h_walkable: bool) -> Option<Self> {
+        let (ascent, descent) = cell_of(face);
+        let cell = ascent + descent.max(0.0);
+        if cell <= 0.0 {
+            return None;
+        }
+        let advance = (content.chars())
+            .map(|c| face.glyph_index(c).unwrap_or(GlyphId(0)))
+            .map(|id| f64::from(face.glyph_hor_advance(id).unwrap_or(0)))
+            .sum();
+        Some(Self {
+            cell,
+            cap: cap_of(face, h_walkable),
+            advance,
+        })
+    }
+}
+
+/// The face's ascent and descent: the `OS/2` table's Windows ones, else
+/// (no `OS/2` table, or one too short to hold them) the `hhea` table's,
+/// which every face has. Both are counted up from the baseline and down
+/// from it; a negative descent is taken as 0 by the caller.
+fn cell_of(face: &Face<'_>) -> (f64, f64) {
+    let os2 = face.raw_face().table(Tag::from_bytes(b"OS/2"));
+    let win = os2.and_then(|table| table.get(WIN_ASCENT_AT..WIN_ASCENT_AT + 4));
+    match win {
+        Some(b) => (
+            f64::from(u16::from_be_bytes([b[0], b[1]])),
+            f64::from(u16::from_be_bytes([b[2], b[3]])),
+        ),
+        None => {
+            let hhea = face.tables().hhea;
+            (f64::from(hhea.ascender), -f64::from(hhea.descender))
+        }
+    }
+}
+
+/// The face's cap height as Signex reads it: the one it states, else the
+/// top of its "H" as the glyph states it (when it may be walked), else a
+/// share of its em.
+fn cap_of(face: &Face<'_>, h_walkable: bool) -> f64 {
+    let stated = face.capital_height().filter(|h| *h > 0).map(f64::from);
+    let of_h = || {
+        let id = face.glyph_index('H').filter(|_| h_walkable)?;
+        let top = face.tables().glyf?.bbox(id)?.y_max;
+        (top > 0).then_some(f64::from(top))
+    };
+    stated
+        .or_else(of_h)
+        .unwrap_or(f64::from(face.units_per_em()) * CAP_HEIGHT_EM)
+}
+
+#[cfg(test)]
+#[path = "text_sizes_tests.rs"]
+mod tests;

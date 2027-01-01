@@ -6,6 +6,41 @@ ALv2 Future License (FSL-1.1-ALv2); see LICENSE. That includes the Signex
 crates vendored from https://github.com/alplabai/signex (crates/signex-types,
 crates/signex-sketch and crates/signex-library), Copyright 2026 Alp Lab AB.
 
+The vendored crates/signex-wavedrom is a Rust port of WaveDrom's renderer
+and of bit-field's register renderer, and carries test inputs of both as
+fixtures (crates/signex-wavedrom/testdata/). Each ported file names the
+upstream files it derives from in its header.
+  - WaveDrom, https://github.com/wavedrom/wavedrom, commit
+    bba370ba8d5618bc6c47da7250b3720af837ae60.
+    Copyright (c) 2011-2026 Aliaksei Chapyzhenka
+  - bit-field, https://github.com/wavedrom/bitfield, commit
+    8f5fd3ef8611841014ab34161f778a0b51047f05.
+    Copyright (c) 2015-2026 Aliaksei Chapyzhenka
+Modifications: the JavaScript was translated to Rust and restructured;
+colours and fonts come from a theme instead of skins, as inline SVG
+attributes; input is read as JSON5 data with typed errors instead of being
+evaluated; Signex additions: Signal:Cell edges, threshold levels, vscale.
+Both are under the MIT licence, with their copyright lines above:
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to permit
+  persons to whom the Software is furnished to do so, subject to the
+  following conditions:
+
+  The above copyright notice and this permission notice shall be included
+  in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+  NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+  USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 The sample design files in tests/samples/ come from the "altium" crate
 (https://github.com/pluots/altium), Copyright Trevor Gross and
 contributors, licensed under the Apache License, Version 2.0.

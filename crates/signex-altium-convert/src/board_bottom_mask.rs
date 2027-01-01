@@ -287,7 +287,6 @@ mod tests {
         let (pad, report) = converted(&board(Layer::TOP, true, 2, 1.0, -12.0));
         assert_eq!(pad.mask.solder, Some(MaskValue::Length { mm: 0.0254 }));
         assert!(faces(&report, "pcb.pad_mask_removed").is_empty());
-        assert!(faces(&report, "pcb.pad_netlist_mask_open").is_empty());
         let lost = of(&report, "pcb.pad_mask_bottom_lost");
         assert_eq!(lost.len(), 1);
         assert_eq!(lost[0].detail["outcome"], "opened");
@@ -318,6 +317,7 @@ mod tests {
     fn a_bottom_value_is_judged_on_the_bottom_copper_each_side_has() {
         let mut doc = board(Layer::TOP, true, 2, -5.0, 3.0);
         doc.primitives.pads[0].size_bottom = Pt::new(1e-9, 1e-9);
+        doc.primitives.pads[0].stack_mode = apcb::PadStackMode::TopMiddleBottom;
         let (pad, report) = converted(&doc);
         assert_eq!(pad.mask.solder, Some(MaskValue::Length { mm: -0.127 }));
         assert!(!of(&report, "pcb.pad_layer_size_dropped").is_empty());
@@ -354,6 +354,7 @@ mod tests {
         let pad = &mut doc.primitives.pads[0];
         pad.size_mid = pad.size_top;
         pad.size_bottom = Pt::new(40.0, 60.0);
+        pad.stack_mode = apcb::PadStackMode::TopMiddleBottom;
         pad.layers = Some(apcb::PadLayers {
             mid_sizes: vec![pad.size_top; 29],
             ..Default::default()

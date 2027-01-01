@@ -97,7 +97,20 @@ impl ClassMaps {
         p: &apcb::Pad,
         f: &PadFacts,
     ) -> [Option<ClassFact>; 3] {
-        let net_name = p.common.net.map(|n| doc.nets.get(usize::from(n)));
+        self.object_facts(doc, p.common.net, &p.name, f)
+    }
+
+    /// The class facts of an object on net `net` named `name` (a pad's
+    /// name; a via has none, and is in no pad class, #169), as
+    /// [`ClassMaps::facts`] reads them.
+    pub(super) fn object_facts(
+        &self,
+        doc: &PcbDoc,
+        net: Option<u16>,
+        name: &str,
+        f: &PadFacts,
+    ) -> [Option<ClassFact>; 3] {
+        let net_name = net.map(|n| doc.nets.get(usize::from(n)));
         // A net or component the board does not list: no class fact is
         // known.
         if matches!(net_name, Some(None)) || f.owner == Owner::Unknown {
@@ -116,7 +129,7 @@ impl ClassMaps {
             Owner::Free => Some(ClassFact::default()),
             _ => designator.map(|d| self.holding(ClassKind::Component, d)),
         };
-        let pad = designator.map(|d| self.holding(ClassKind::Pad, &format!("{d}-{}", p.name)));
+        let pad = designator.map(|d| self.holding(ClassKind::Pad, &format!("{d}-{name}")));
         [net, component, pad]
     }
 }

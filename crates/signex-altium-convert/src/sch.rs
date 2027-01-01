@@ -95,11 +95,6 @@ pub fn convert_with_images(
     convert_sheet(doc, opts, names, true, report)
 }
 
-/// The size Signex writes a port, a power port's net name and an
-/// off-sheet connector at, and draws a sheet symbol's texts at: a source
-/// font of another size is reported as lost (#106).
-const FIXED: Option<f64> = Some(signex_types::schematic::SCHEMATIC_TEXT_MM);
-
 /// The sheet of `doc`; images placed (and their files returned) when
 /// `place_images`.
 fn convert_sheet(
@@ -175,15 +170,17 @@ fn convert_sheet(
     {
         let mut symbol = power_port(pp, &frame, &mut libs);
         symbol.uuid = power_ids.id(&pp.unique_id, "", i);
-        // The net name keeps its fixed size; its family and style follow
-        // the port's font (#106).
+        // The net name's family, style and size follow the port's font
+        // (#106, #129).
         if let Some(text) = symbol.val_text.as_mut() {
             text.font_family = sheet_text::family(&doc.setup, pp.font_id);
+            text.style = sheet_text::style(&doc.setup, pp.font_id);
+            text.font_size = doc.setup.font_size(pp.font_id) * MM_PER_PT;
         }
         if pp.show_net_name {
             let what = ("power port", pp.text.as_str());
-            let holds = sheet_text::Holds::Family;
-            sheet_text::report_style_fixed(&doc.setup, pp.font_id, holds, FIXED, what, report);
+            let holds = sheet_text::Holds::Style;
+            sheet_text::report_style(&doc.setup, pp.font_id, holds, what, report);
         }
         sheet.symbols.push(symbol);
     }
@@ -228,16 +225,17 @@ fn convert_sheet(
             .labels
             .push(label(nl, LabelType::Net, "", &frame, &doc.setup));
         let what = ("net label", nl.text.as_str());
-        let holds = sheet_text::Holds::Family;
+        let holds = sheet_text::Holds::Style;
         sheet_text::report_style(&doc.setup, nl.font_id, holds, what, report);
     }
     for pp in doc.power_ports.iter().filter(|p| p.cross_sheet) {
         let (rotation, justify) = sheet_text::flag(pp.orientation);
         let what = ("off-sheet connector", pp.text.as_str());
-        let holds = sheet_text::Holds::Family;
-        sheet_text::report_style_fixed(&doc.setup, pp.font_id, holds, FIXED, what, report);
+        let holds = sheet_text::Holds::Style;
+        sheet_text::report_style(&doc.setup, pp.font_id, holds, what, report);
         sheet.labels.push(Label {
             font_family: sheet_text::family(&doc.setup, pp.font_id),
+            style: sheet_text::style(&doc.setup, pp.font_id),
             locked: false,
             uuid: Uuid::new_v4(),
             text: overline::name(&pp.text),
@@ -245,7 +243,7 @@ fn convert_sheet(
             rotation,
             label_type: LabelType::Global,
             shape: "passive".into(),
-            font_size: signex_types::schematic::SCHEMATIC_TEXT_MM,
+            font_size: doc.setup.font_size(pp.font_id) * MM_PER_PT,
             justify,
             justify_v: VAlign::Bottom,
             unknown_columns: Default::default(),
@@ -256,9 +254,11 @@ fn convert_sheet(
     for port in &doc.ports {
         let mut label = port_label(port, opts.port_scope, &contacts, &frame);
         label.font_family = sheet_text::family(&doc.setup, port.font_id);
+        label.style = sheet_text::style(&doc.setup, port.font_id);
+        label.font_size = doc.setup.font_size(port.font_id) * MM_PER_PT;
         let what = ("port", port.name.as_str());
-        let holds = sheet_text::Holds::Family;
-        sheet_text::report_style_fixed(&doc.setup, port.font_id, holds, FIXED, what, report);
+        let holds = sheet_text::Holds::Style;
+        sheet_text::report_style(&doc.setup, port.font_id, holds, what, report);
         crate::port_end::report_miss(port, &contacts, &frame, report);
         port_labels.push(label.uuid);
         sheet.labels.push(label);
@@ -272,13 +272,14 @@ fn convert_sheet(
     // Child sheet ids too, so the instance paths through them are kept.
     let (child_uuids, sheet_ids) = child_sheet_ids(doc, &opts.document);
     for (s, uuid) in doc.sheet_symbols.iter().zip(child_uuids) {
-        let mut child = child_sheet(s, &frame, opts);
+        let mut child = child_sheet(s, &frame, opts, &doc.setup);
         child.uuid = uuid;
         sheet.child_sheets.push(child);
-        // A sheet symbol's texts hold no font in Signex (#106).
+        // A sheet symbol's texts keep their fonts (#135), not a rotation or
+        // an underline.
         let style = |font_id: i64, what: (&str, &str), report: &mut Report| {
-            let nothing = sheet_text::Holds::Nothing;
-            sheet_text::report_style_fixed(&doc.setup, font_id, nothing, FIXED, what, report);
+            let holds = sheet_text::Holds::Style;
+            sheet_text::report_style(&doc.setup, font_id, holds, what, report);
         };
         style(s.name_font_id, ("sheet name", s.name.as_str()), report);
         style(
@@ -630,7 +631,7 @@ fn component(
     // What a shown part text's font loses in Signex, per text (#106).
     let style = |t: &Text, kind: &str, words: &str, report: &mut Report| {
         if !t.hidden {
-            let holds = sheet_text::Holds::Family;
+            let holds = sheet_text::Holds::StyleAndTurn;
             sheet_text::report_style(setup, t.font_id, holds, (kind, words), report);
         }
     };
@@ -684,15 +685,15 @@ fn component(
 }
 
 /// What the texts of a new library body lose of their fonts: a body text
-/// holds bold and italic, not the family (#106). Said once per body, not
-/// per unit or placement.
+/// holds its family, bold and italic (#135), a body text frame bold and
+/// italic, not the family (#106). Said once per body, not per unit or
+/// placement.
 fn report_body_styles(
     comp: &Component,
     params: &Params,
     setup: &altium_format::sch::SheetSetup,
     report: &mut Report,
 ) {
-    let holds = sheet_text::Holds::BoldItalic;
     for (_, mode, shape) in &comp.shapes {
         if *mode != comp.display_mode {
             continue;
@@ -702,12 +703,18 @@ fn report_body_styles(
         let shape = resolve_shape(shape, |t| {
             params.find(t, Some(comp)).unwrap_or(t).to_string()
         });
-        let (font_id, what) = match &*shape {
+        let (font_id, holds, what) = match &*shape {
             Shape::Label(t) if t.hidden => continue,
-            Shape::Label(t) => (t.font_id, ("symbol text", t.text.as_str())),
-            Shape::TextFrame { font_id, text, .. } => {
-                (*font_id, ("symbol text frame", text.as_str()))
-            }
+            Shape::Label(t) => (
+                t.font_id,
+                sheet_text::Holds::Style,
+                ("symbol text", t.text.as_str()),
+            ),
+            Shape::TextFrame { font_id, text, .. } => (
+                *font_id,
+                sheet_text::Holds::BoldItalic,
+                ("symbol text frame", text.as_str()),
+            ),
             _ => continue,
         };
         sheet_text::report_style(setup, font_id, holds, what, report);
@@ -841,6 +848,7 @@ fn power_port(pp: &PowerPort, frame: &Frame, libs: &mut LibTable) -> Symbol {
         in_bom: false,
         val_text: Some(TextProp {
             font_family: None,
+            style: Default::default(),
             position: Point::new(position.x, position.y - 2.54),
             rotation: 0.0,
             font_size: signex_types::schematic::SCHEMATIC_TEXT_MM,
@@ -867,6 +875,7 @@ fn port_label(port: &Port, scope: PortScope, contacts: &Contacts, frame: &Frame)
     let (rotation, justify) = sheet_text::flag(turns);
     Label {
         font_family: None,
+        style: Default::default(),
         locked: false,
         uuid: Uuid::new_v4(),
         text: overline::name(&port.name),
@@ -894,6 +903,7 @@ fn label(
     let (rotation, h, v) = sheet_text::free(t);
     Label {
         font_family: sheet_text::family(setup, t.font_id),
+        style: sheet_text::style(setup, t.font_id),
         locked: false,
         uuid: Uuid::new_v4(),
         text: overline::name(&t.text),

@@ -429,6 +429,8 @@ mod tests {
     fn a_bottom_of_another_size_is_reported_as_such() {
         let mut doc = board(APadShape::Round, 60.0, 60.0, 2, 2.0);
         doc.primitives.pads[0].size_bottom = Pt::new(50.0, 50.0);
+        // A simple pad has its top size everywhere (#161).
+        doc.primitives.pads[0].stack_mode = apcb::PadStackMode::TopMiddleBottom;
         let (_, report) = converted(&doc);
         let items = of(&report, "pcb.pad_mask_from_hole");
         assert_eq!(items.len(), 1);

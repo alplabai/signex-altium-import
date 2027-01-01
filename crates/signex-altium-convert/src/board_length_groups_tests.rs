@@ -345,6 +345,109 @@ fn a_rule_left_with_no_net_of_its_own_is_not_imported() {
     assert!(with_code(&report, "pcb.length_rule_net_shared").is_empty());
 }
 
+/// A matched-length rule over the net class `class` (#163).
+fn class_matched(name: &str, class: &str, extra: &str) -> Rule {
+    rule(&format!(
+        "RULEKIND=MatchedLengths|NAME={name}|ENABLED=TRUE|PRIORITY=1|\
+         SCOPE1EXPRESSION=InNetClass('{class}')|SCOPE2EXPRESSION=All|\
+         TOLERANCE=10mil{extra}"
+    ))
+}
+
+fn net_class(name: &str, members: &[&str]) -> Class {
+    Class {
+        name: name.into(),
+        kind: altium_format::pcb_classes::NET_CLASS,
+        members: members.iter().map(|m| m.to_string()).collect(),
+        superclass: false,
+    }
+}
+
+/// [`board_with`] plus the net classes EMMC (CP_D_P, CP_D_N, GHOST_NET,
+/// which the board lacks) and the built-in all-nets one.
+fn class_board(rules: Vec<Rule>) -> (Vec<LengthGroup>, Report) {
+    let mut doc = board_with(rules);
+    doc.classes
+        .classes
+        .push(net_class("EMMC", &["CP_D_P", "CP_D_N", "GHOST_NET"]));
+    doc.classes.classes.push(Class {
+        superclass: true,
+        ..net_class("All Nets", &[])
+    });
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    (board.options.length_groups, report)
+}
+
+/// #163: a rule over a net class becomes one skew group of the class's
+/// nets, in the class's order, the class name in any case; a member the
+/// board lacks is left out and said once with the rule.
+#[test]
+fn a_net_class_rule_becomes_a_group_of_the_class_nets() {
+    let (groups, report) = class_board(vec![class_matched("EMMC_MATCH", "emmc", "")]);
+    assert_eq!(groups.len(), 1);
+    let g = &groups[0];
+    assert_eq!(g.name, "EMMC_MATCH");
+    assert_eq!(g.members, ["CP_D_P", "CP_D_N"]);
+    assert_eq!(g.skew_mm, Some(0.254));
+    assert!(!g.has_target());
+    assert!(with_code(&report, "pcb.length_rule_not_carried").is_empty());
+    let missing = with_code(&report, "pcb.length_rule_class_net_missing");
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].detail["nets"], serde_json::json!(["GHOST_NET"]));
+}
+
+/// #163 review: class members match board nets in any ASCII case, as the
+/// class scopes do, and the group keeps the board's spelling.
+#[test]
+fn net_class_members_match_board_nets_in_any_case() {
+    let mut doc = board_with(vec![class_matched("CASE", "LOWER", "")]);
+    doc.classes
+        .classes
+        .push(net_class("LOWER", &["cp_d_p", "Cp_D_n"]));
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    let groups = board.options.length_groups;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].members, ["CP_D_P", "CP_D_N"]);
+    assert!(with_code(&report, "pcb.length_rule_class_net_missing").is_empty());
+}
+
+/// #163: the built-in all-nets class takes every board net; the pair
+/// flags do not split a net class rule into pairs (it has none), and a
+/// TRUE one is said as not modelled.
+#[test]
+fn a_net_class_rule_is_one_group_and_the_all_nets_class_takes_every_net() {
+    let flags = "|CHECKNETSINDIFFPAIR=TRUE";
+    let (groups, report) = class_board(vec![class_matched("ALL", "All Nets", flags)]);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].members.len(), 6);
+    assert_eq!(with_code(&report, "pcb.length_rule_flags").len(), 1);
+}
+
+/// #163: a net class the board lacks, or a second scope other than All,
+/// leaves the rule not imported, with why.
+#[test]
+fn a_net_class_rule_that_cannot_be_a_group_is_reported() {
+    let second = rule(
+        "RULEKIND=MatchedLengths|NAME=TWO|ENABLED=TRUE|\
+         SCOPE1EXPRESSION=InNetClass('EMMC')|SCOPE2EXPRESSION=InNet('X')|TOLERANCE=10mil",
+    );
+    let (groups, report) = class_board(vec![class_matched("NONE", "SDIO", ""), second]);
+    assert!(groups.is_empty());
+    let whys: Vec<&str> = with_code(&report, "pcb.length_rule_not_carried")
+        .iter()
+        .map(|i| i.detail["why"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        whys,
+        [
+            "the board has no net class SDIO",
+            "its second scope \"InNet('X')\" is not All"
+        ]
+    );
+}
+
 /// A net is in one group only: a later rule over the same pairs leaves it
 /// out and says so; a repeated rule name takes a number.
 #[test]
@@ -361,15 +464,25 @@ fn a_shared_net_stays_in_the_first_group_and_a_repeated_name_is_numbered() {
 }
 
 /// Every rule kind the importer does not read is said once, with its
-/// count; the mask, paste and matched-length kinds are not.
+/// count; the mask, paste, matched-length, clearance, width, via, hole
+/// size, spacing and height kinds are not.
 #[test]
 fn other_rule_kinds_are_reported_once_per_kind() {
     let (_, report) = run(vec![
-        rule("RULEKIND=Clearance|NAME=A|ENABLED=TRUE"),
-        rule("RULEKIND=Clearance|NAME=B|ENABLED=TRUE"),
+        rule("RULEKIND=RoutingCorners|NAME=A|ENABLED=TRUE"),
+        rule("RULEKIND=RoutingCorners|NAME=B|ENABLED=TRUE"),
         // Kinds compare in any case, as `is_kind` does.
-        rule("RULEKIND= clearance |NAME=C|ENABLED=TRUE"),
+        rule("RULEKIND= routingcorners |NAME=C|ENABLED=TRUE"),
+        // Read since #155.
+        rule("RULEKIND=Clearance|NAME=G|ENABLED=TRUE"),
         rule("RULEKIND=Width|NAME=W|ENABLED=TRUE"),
+        rule("RULEKIND=RoutingVias|NAME=V|ENABLED=TRUE"),
+        rule("RULEKIND=MaxMinHoleSize|NAME=H|ENABLED=TRUE"),
+        rule("RULEKIND=Height|NAME=T|ENABLED=TRUE"),
+        rule("RULEKIND=HoleToHoleClearance|NAME=D|ENABLED=TRUE"),
+        rule("RULEKIND=MinimumSolderMaskSliver|NAME=S|ENABLED=TRUE"),
+        rule("RULEKIND=SilkToSilkClearance|NAME=L|ENABLED=TRUE"),
+        rule("RULEKIND=ComponentClearance|NAME=P|ENABLED=TRUE"),
         // A record with no kind is said too.
         rule("NAME=K|ENABLED=TRUE"),
         rule("RULEKIND=SolderMaskExpansion|NAME=M|ENABLED=TRUE|SCOPE1EXPRESSION=All"),
@@ -383,10 +496,6 @@ fn other_rule_kinds_are_reported_once_per_kind() {
         .collect();
     assert_eq!(
         kinds,
-        [
-            ("(none)".to_owned(), 1),
-            ("Clearance".to_owned(), 3),
-            ("Width".to_owned(), 1)
-        ]
+        [("(none)".to_owned(), 1), ("RoutingCorners".to_owned(), 3)]
     );
 }

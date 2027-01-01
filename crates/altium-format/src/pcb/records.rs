@@ -204,6 +204,7 @@ fn via(b: &[u8], s: &str) -> Result<Via> {
         start_layer,
         end_layer,
         removed_rings: ring_map(b, VIA_RING_MAP_AT),
+        mask: super::via_mask::read(b),
     })
 }
 
@@ -283,6 +284,8 @@ fn pad(r: &mut Reader) -> Result<Pad> {
         // Read whether or not the block's geometry reads whole: the map
         // has its own place, and a shorter block removes nothing.
         removed_rings: ring_map(shape_block, PAD_RING_MAP_AT),
+        stack_mode: PadStackMode::from_code(main.get(PAD_STACK_MODE_AT).copied()),
+        layer_table: super::pad_table::layer_table(shape_block),
         ..Default::default()
     };
     // A short or odd block leaves the pad as the main block has it, and
@@ -452,6 +455,7 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
         italic: face.italic,
         inverted_margin: face.inverted_margin,
         inverted_box: face.inverted_box,
+        anchor: text_anchor_fields(main),
         common,
         position,
         height,
