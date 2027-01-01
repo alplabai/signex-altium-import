@@ -799,6 +799,10 @@ pub struct SchLib {
     pub unreadable: Vec<(String, String)>,
     /// The container's DIFAT had to be repaired to be read.
     pub repaired: bool,
+    /// The font table of the `FileHeader` record, which a library holds as
+    /// a document's sheet record does (#174): the fonts the symbols' texts
+    /// name by `FontID`. The page fields of a library header are unused.
+    pub setup: SheetSetup,
 }
 
 impl SchLib {
@@ -820,6 +824,7 @@ impl SchLib {
         let mut lib = SchLib {
             modified: c.modified(),
             repaired: c.repaired(),
+            setup: sheet_setup(h),
             ..SchLib::default()
         };
         for i in 0..count {

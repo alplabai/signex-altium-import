@@ -442,6 +442,14 @@ order and names.
     for the other marks are not known from any sample, so none is guessed.
   - **Shapes:** a rounded rectangle keeps its corner radius and a cubic
     Bezier is written as a Bezier (symbol format 4).
+  - **Texts:** a text and a text frame take the size of their font in the
+    library's font table (the `FileHeader` record holds one, as a sheet
+    record does; 10 pt when the table has no such font), and its family
+    when it is not the library's default font's (#174), which needs symbol
+    format 7 (`font_family`). A library text holds no bold, italic,
+    underline or rotation of its font: each is reported per visible text
+    (`sch.text_style_not_carried`, `kind` `symbol text` or `symbol text
+    frame`).
 - **Footprints** flip to the footprint editor's Y-down frame, so rotations
   negate:
   - **Pads:** each keeps its own rotation. Layers are the named
@@ -1084,6 +1092,19 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Library symbol texts keep their font's family and size (#174).** A
+  `.SchLib` symbol's texts and text frames were written at 10 pt with no
+  family, and nothing was reported. They now take their font's size from
+  the library's font table and its family when it is not the default, and
+  bold, italic, underline and a rotation they cannot hold are reported
+  (`sch.text_style_not_carried`). A library with a text in a non-default
+  family now writes `snxsym/v7` where it wrote an older token, which a
+  Signex build before signex #4403 refuses as an unsupported format. A
+  library whose
+  texts are all in the default font at 10 pt keeps its bytes and token;
+  one with texts at another size writes that size. A symbol whose texts
+  change this way gets a new fingerprint in a library set, so a library
+  imported before is seen as changed once.
 - **An embedded font copied once is listed again near the byte limit
   (#173).** A record whose bytes an earlier record copied was refused
   (`pcb.embedded_font_skipped`, `project_limit`) when the project had
@@ -2119,7 +2140,7 @@ rule; a free pad names none.
 | `sch.unit_value_replaced` | approximated | A unit's own `Value` differs from the one all units of its part get (detail `owner`, `value`, `hidden`), or its `Comment` does, visible or the only value it has (detail `owner`, `value`, `comment`) |
 | `sch.parameter_not_drawn` | approximated | A parameter visible on the source sheet is not drawn: its reference resolves to nothing, the part keeps no field of that name, Signex shows other words for that name, the field of that name holds other words, or a text of that name is drawn already; the message says which (detail `owner`, `parameter`) |
 | `sch.parameter_mirror_not_carried` | approximated | A visible parameter marked mirrored is drawn unmirrored (#105; detail `owner`, `parameter`) |
-| `sch.text_style_not_carried` | approximated | A text's font style Signex cannot hold: the family on a symbol body's text frame (once per library body), underline, a font rotation not folded into the text's orientation (#106, #129, #135; detail `kind`, `text`, `font`, `lost`) |
+| `sch.text_style_not_carried` | approximated | A text's font style Signex cannot hold: the family on a symbol body's text frame (once per library body), bold and italic on a `.SchLib` symbol's text or text frame, underline, a font rotation not folded into the text's orientation (#106, #129, #135, #174; detail `kind`, `text`, `font`, `lost`) |
 | `sch.default_font_assumed` | info | The sheet names no default font (`SystemFont` missing, or naming no font of the table): font 1 is taken as the default when families are compared, or, with no font 1, no family is carried; once per sheet (#106; detail `system_font`, `font`) |
 | `sch.additional_unreadable` | dropped | The stream that holds the sheet's harnesses is damaged; no harness imported |
 | `sch.harness_type_missing` | approximated | A harness object without a type imported as `HARNESS` |

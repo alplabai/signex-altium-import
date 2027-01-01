@@ -2,6 +2,8 @@
 //! symbols, with their pins and graphics.
 
 use super::*;
+use crate::sheet_text::{self, Holds};
+use altium_format::sch::SheetSetup;
 
 /// Fill colour for solid symbol bodies (Signex's default body fill).
 const BODY_FILL: [u8; 4] = [255, 255, 176, 255];
@@ -39,7 +41,7 @@ fn symbol_file_of(
     let mut symbols = lib
         .components
         .iter()
-        .map(|c| symbol(c, &mut *pictures, &mut *report));
+        .map(|c| symbol(c, &lib.setup, &mut *pictures, &mut *report));
     let first = symbols
         .next()
         .unwrap_or_else(|| Symbol::empty(name.to_string()));
@@ -90,7 +92,7 @@ pub(crate) fn symbols_scoped_with(
         .zip(ids)
         .map(|(c, id)| {
             report.set_scope_with_id(format!("{library}:{}", c.lib_reference), id);
-            let mut s = symbol(c, &mut *pictures, report);
+            let mut s = symbol(c, &lib.setup, &mut *pictures, report);
             s.uuid = *id;
             s
         })
@@ -134,7 +136,12 @@ fn sanitize_symbol(s: &mut Symbol, report: &mut Report) {
     }
 }
 
-fn symbol(c: &Component, pictures: &mut Pictures, report: &mut Report) -> Symbol {
+fn symbol(
+    c: &Component,
+    setup: &SheetSetup,
+    pictures: &mut Pictures,
+    report: &mut Report,
+) -> Symbol {
     let resolve = |text: &str, report: &mut Report| {
         resolve_in_library(text, c, "symbol.reference_unresolved", report)
     };
@@ -198,7 +205,7 @@ fn symbol(c: &Component, pictures: &mut Pictures, report: &mut Report) -> Symbol
         match body_style(*mode) {
             Some(style) => {
                 let shape = resolve_shape(shape, |t| resolve(t, report));
-                let mut gs = graphics(&shape, part_of(*part), report);
+                let mut gs = graphics(&shape, part_of(*part), setup, report);
                 for g in &mut gs {
                     g.body_style = style;
                 }
@@ -374,7 +381,14 @@ fn line(a: Pt, b: Pt) -> SymbolGraphicKind {
     }
 }
 
-fn graphics(shape: &Shape, part_number: u8, report: &mut Report) -> Vec<SymbolGraphic> {
+/// The graphics of one body shape; a text takes the family and size of its
+/// font in the library's font table `setup` (#174).
+fn graphics(
+    shape: &Shape,
+    part_number: u8,
+    setup: &SheetSetup,
+    report: &mut Report,
+) -> Vec<SymbolGraphic> {
     let g = |kind, width: f64, filled: bool| SymbolGraphic {
         body_style: 1,
         kind,
@@ -511,26 +525,42 @@ fn graphics(shape: &Shape, part_number: u8, report: &mut Report) -> Vec<SymbolGr
                 vec![g(SymbolGraphicKind::Polygon { vertices }, *width, *filled)]
             }
         }
-        Shape::Label(t) => vec![g(
-            SymbolGraphicKind::Text {
-                position: xy(t.location),
-                content: t.text.clone(),
-                size: 10.0 * MM_PER_PT,
-                font_family: None,
-            },
-            0.0,
-            false,
-        )],
-        Shape::TextFrame { a, b, text, .. } => vec![g(
-            SymbolGraphicKind::Text {
-                position: xy(Pt::new(a.x.min(b.x), a.y.max(b.y))),
-                content: text.clone(),
-                size: 10.0 * MM_PER_PT,
-                font_family: None,
-            },
-            0.0,
-            false,
-        )],
+        Shape::Label(t) => {
+            if !t.hidden {
+                let what = ("symbol text", t.text.as_str());
+                sheet_text::report_style(setup, t.font_id, Holds::Family, what, report);
+            }
+            vec![g(
+                SymbolGraphicKind::Text {
+                    position: xy(t.location),
+                    content: t.text.clone(),
+                    size: setup.font_size(t.font_id) * MM_PER_PT,
+                    font_family: sheet_text::family(setup, t.font_id),
+                },
+                0.0,
+                false,
+            )]
+        }
+        Shape::TextFrame {
+            a,
+            b,
+            text,
+            font_id,
+            ..
+        } => {
+            let what = ("symbol text frame", text.as_str());
+            sheet_text::report_style(setup, *font_id, Holds::Family, what, report);
+            vec![g(
+                SymbolGraphicKind::Text {
+                    position: xy(Pt::new(a.x.min(b.x), a.y.max(b.y))),
+                    content: text.clone(),
+                    size: setup.font_size(*font_id) * MM_PER_PT,
+                    font_family: sheet_text::family(setup, *font_id),
+                },
+                0.0,
+                false,
+            )]
+        }
     }
 }
 
