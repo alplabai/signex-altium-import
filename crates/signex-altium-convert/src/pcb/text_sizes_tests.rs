@@ -556,7 +556,8 @@ fn a_framed_line_with_no_ink_takes_no_margin() {
     t.text = " ".into();
     let (doc, board) = board_with(t, &[asset(sans())], &mut report);
     let (_, _, _, cap) = h_mils();
-    let space = 1024.0 * HEIGHT / CELL;
+    // The built face's space, glyph 2, advances 569 units.
+    let space = 569.0 * HEIGHT / CELL;
     assert_at(
         &doc,
         &board,
