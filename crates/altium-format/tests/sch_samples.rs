@@ -58,6 +58,18 @@ fn schlib_lists_every_symbol() {
     assert_eq!(pos.pins.len(), 27);
 }
 
+/// #174: a library keeps the font table of its `FileHeader`, as a
+/// document keeps its sheet record's, so its symbols' texts can name their
+/// fonts.
+#[test]
+fn schlib_keeps_the_font_table_of_its_header() {
+    let lib = SchLib::open(sample("simple.SchLib")).unwrap();
+    assert_eq!(lib.setup.fonts.len(), 4);
+    assert_eq!(lib.setup.font(1).unwrap().family, "Times New Roman");
+    assert_eq!(lib.setup.font_size(2), 8.0);
+    assert_eq!(lib.setup.font(4).unwrap().family, "Arial");
+}
+
 #[test]
 fn schlib_handles_long_names_and_pin_text() {
     for name in ["graphic-mixed.SchLib", "long-pindata.SchLib"] {

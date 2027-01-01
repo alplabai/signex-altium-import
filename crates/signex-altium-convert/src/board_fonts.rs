@@ -91,7 +91,13 @@ impl ProjectFonts {
         }
         let head = inflate_font_prefix(payload, 4).map_err(inflate_why)?;
         sfnt_extension(&head).ok_or("not_a_font")?;
-        let cap = MAX_PROJECT_FONT_BYTES.min(left);
+        // A file already copied costs nothing, so the cap also lets in one
+        // the size of the largest file copied: its bytes may be that file's.
+        let largest = (self.files.iter())
+            .map(|file| file.bytes.len() as u64)
+            .max()
+            .unwrap_or(0);
+        let cap = MAX_PROJECT_FONT_BYTES.min(left.max(largest));
         let bytes = inflate_font(payload, usize::try_from(cap).unwrap_or(usize::MAX)).map_err(
             |problem| match problem {
                 FontInflateProblem::TooLarge if cap < MAX_PROJECT_FONT_BYTES => "project_limit",

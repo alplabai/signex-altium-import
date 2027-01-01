@@ -38,7 +38,14 @@ Keys, length-prefixed strings and other text are not touched.
 frames are records numbered from 0, and a child names its parent with
 `OwnerIndex`. `RECORD=` is the type (see `sch::kind`).
 
-**Libraries.** `FileHeader` lists `CompCount` and `LibRef{i}`. Each
+**Libraries.** `FileHeader` lists `CompCount` and `LibRef{i}`, and the
+font table a document's sheet record holds (`FontIdCount`, `Size<n>`,
+`FontName<n>` and the style keys; every sample has one), which the
+symbols' texts name by `FontID` (#174). The reader takes every
+`LibRef<n>` in one pass and walks only the keys below `CompCount`: each
+run of counted components with no key, between keys or past the last, is
+one unreadable entry, so the work is bounded by the keys, not by the count
+or an index (#177). Each
 symbol is a storage named after its library reference (at most 31
 characters, `/` not allowed). Longer names are mapped in `SectionKeys`
 through `LibRef{i}` and `SectionKey{i}`. The symbol's `Data` stream starts
