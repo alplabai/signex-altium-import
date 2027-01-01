@@ -39,6 +39,9 @@ pub(super) fn pour(
     // width: Signex's default minimum thickness would cut copper the source
     // keeps (between the neck width and that default).
     z.min_thickness = 0.0;
+    // A shelved pour keeps its outline and settings and draws no copper,
+    // in the source as in Signex (#193).
+    z.shelved = poly.is_shelved();
     z
 }
 
@@ -245,6 +248,25 @@ mod tests {
             });
         }
         doc
+    }
+
+    /// #193: a shelved pour is a shelved Signex pour, holding no copper;
+    /// a pour that needs a repour (`COPPERINVALIDATE`) is not shelved.
+    #[test]
+    fn a_shelved_pour_is_carried_shelved() {
+        let doc = pours_board(
+            &[
+                "|POURINDEX=1|SHELVED=TRUE|",
+                "|POURINDEX=2|SHELVED=FALSE|",
+                "|POURINDEX=3|COPPERINVALIDATE=TRUE|",
+            ],
+            None,
+        );
+        let (board, _) = converted(&doc, "pcb.pour_hatch_solid");
+        let shelved: Vec<bool> = board.zones.iter().map(|z| z.shelved).collect();
+        assert_eq!(shelved, [true, false, false]);
+        assert!(board.zones[0].is_shelved_pour());
+        assert!(board.zones[1].is_filling_pour() && board.zones[2].is_filling_pour());
     }
 
     /// The board `doc` converts to, and the details of its `code` lines.

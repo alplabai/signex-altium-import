@@ -272,6 +272,39 @@ fn sample_side_ids_name_the_layers_their_bytes_do() {
     assert!(mech1.iter().all(|t| t.common.layer == Layer(57)));
 }
 
+/// #193: the sample's `ShapeBasedRegions6` holds two records, each read
+/// to its end: a piece of pour 0 of 18 straight corners that says
+/// `ISSHAPEBASED=FALSE`, and a free polygon cutout whose four sides are
+/// arcs. Each stores its count plus one corners, the last at the first.
+#[test]
+fn sample_shape_based_regions_read_to_their_ends() {
+    let doc = PcbDoc::open(sample("simple.PcbDoc")).unwrap();
+    let read = &doc.shape_regions;
+    assert!(!read.unread, "{:?}", read.error);
+    assert_eq!(read.skipped, 0);
+    let [piece, cutout] = &read.regions[..] else {
+        panic!("two regions: {}", read.regions.len());
+    };
+    let arcs = |r: &altium_format::pcb::ShapeRegion| r.outline.iter().filter(|c| c.is_arc).count();
+    assert_eq!(piece.common.polygon, Some(0));
+    assert_eq!(piece.stated_shape_based(), Some(false));
+    assert_eq!(piece.sub_polygon_index(), Some(0));
+    assert_eq!((piece.outline.len(), arcs(piece)), (19, 0));
+    assert_eq!(cutout.common.polygon, None);
+    assert_eq!(cutout.kind, 1);
+    assert_eq!(cutout.stated_shape_based(), Some(true));
+    assert_eq!(cutout.sub_polygon_index(), Some(-1));
+    assert_eq!((cutout.outline.len(), arcs(cutout)), (5, 4));
+    for r in [piece, cutout] {
+        assert_eq!(
+            r.outline.first().map(|c| c.at),
+            r.outline.last().map(|c| c.at)
+        );
+        assert!(r.holes.is_empty() && !r.holes_unread);
+        assert_eq!(r.trailing_bytes, 0);
+    }
+}
+
 #[test]
 fn prjpcb_lists_documents() {
     let prj = Project::open(sample("simple-proj.prjpcb")).unwrap();

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use altium_format::Container;
-use altium_format::pcb::{Primitives, parse_primitives, text_records};
+use altium_format::pcb::{Primitives, parse_primitives, shape_regions_read, text_records};
 use altium_format::sch::{SchDoc, parse_symbol_stream};
 
 fn sample(name: &str) -> std::path::PathBuf {
@@ -69,6 +69,10 @@ fn pcb_streams_never_panic() {
             let mut out = Primitives::default();
             let _ = parse_primitives(&v, name, &HashMap::new(), &mut out);
         }
+    }
+    let data = c.stream("ShapeBasedRegions6/Data").unwrap();
+    for v in variants(&data) {
+        shape_regions_read(Ok(Some(v)));
     }
     for name in ["Board6", "Components6", "Polygons6", "Nets6"] {
         let data = c.stream(&format!("{name}/Data")).unwrap();
