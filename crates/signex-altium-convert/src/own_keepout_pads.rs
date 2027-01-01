@@ -58,18 +58,35 @@ pub(crate) fn report_own_keepout_pads(board: &PcbBoard, report: &mut Report) {
 }
 
 /// `board` with only its footprints that own keepouts: no other copper,
-/// no other keepout.
+/// no other keepout. Built from those footprints and the board's small
+/// settings, so a board with many parts is not copied whole.
 fn owners_only(board: &PcbBoard) -> PcbBoard {
-    let mut owners = board.clone();
-    owners.footprints.retain(|fp| !fp.keepouts.is_empty());
-    owners.segments.clear();
-    owners.vias.clear();
-    owners.zones.clear();
-    owners.graphics.clear();
-    owners.texts.clear();
-    owners.free = Default::default();
-    owners.sketch = None;
-    owners
+    let footprints = (board.footprints.iter())
+        .filter(|fp| !fp.keepouts.is_empty())
+        .cloned()
+        .collect();
+    PcbBoard {
+        uuid: board.uuid,
+        version: board.version,
+        generator: board.generator.clone(),
+        thickness: board.thickness,
+        outline: board.outline.clone(),
+        layers: board.layers.clone(),
+        setup: board.setup.clone(),
+        nets: board.nets.clone(),
+        footprints,
+        segments: Vec::new(),
+        vias: Vec::new(),
+        zones: Vec::new(),
+        graphics: Vec::new(),
+        texts: Vec::new(),
+        free: Default::default(),
+        sketch: None,
+        options: board.options.clone(),
+        stackup: board.stackup.clone(),
+        rooms: board.rooms.clone(),
+        unknown: Default::default(),
+    }
 }
 
 #[cfg(test)]
