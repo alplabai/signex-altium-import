@@ -829,6 +829,8 @@ A free board text (one that belongs to no footprint) the source draws in a TrueT
 
 Once per board with such strings a line names the families to add to the project's fonts (`pcb.text_font_families`): in a project import, only those not copied from the board's embedded fonts, compared without case, and no line when every family was copied. One counts the knockouts drawn differently (`pcb.text_knockout_box`).
 
+**Mirror (#187).** Signex draws a board string mirrored exactly when its layer is on the bottom side, and keeps no mirror of its own (signex #4503). The source keeps a mirror flag per string, stroke or TrueType. A free board string whose flag differs from its layer's side, such as an unmirrored string on a bottom layer, is written as the others and drawn as the side mirrors: its line box lands where the source has it, its glyphs flipped about it. Once per board such strings are counted (`pcb.board_text_mirror_differs`, detail `strings`, `layers`).
+
 A footprint's designator, comment or other text has no face in Signex, and no text has a barcode. Those are drawn with Signex's stroke font (#126), and once per board a line says what is drawn differently (`pcb.text_font_stroke`):
 - the footprint texts in a TrueType font, and their fonts, each named once;
 - how many of those are inverted, i.e. knocked out of a solid box;
@@ -1106,6 +1108,12 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Board strings mirrored other than their side are reported (#187).** A
+  free board string whose mirror flag differs from its layer's side, such
+  as an unmirrored logo on the bottom copper or mask, was drawn as the
+  side mirrors, its glyphs flipped, with nothing reported. It is drawn the
+  same way and now counted once per board
+  (`pcb.board_text_mirror_differs`).
 - **Turned and justified library texts are reported (#178).** A `.SchLib`
   symbol text turned or justified other than left-bottom was drawn
   unturned from its location with nothing reported. It still is, and one
@@ -2453,6 +2461,7 @@ rule; a free pad names none.
 | `pcb.embedded_fonts` | info | Once per project whose boards embed font files (#168): each one copied into the project's fonts folder and listed in its font list; the line names each family, style and file written (detail `fonts`: `family`, `style`, `file`, `full_name`) |
 | `pcb.embedded_font_skipped` | dropped | An embedded font record that gives no font file is not copied, and the import goes on (#168; detail `document`, `record`, `full_name`, `family`, `style`, `why`: `no_family`, `payload_over_cap`, `not_zlib`, `payload_cut_short`, `file_over_cap`, `not_a_font`, `restricted`, `permission_unread`, `project_limit`, or `not_listed` with detail `file` for a file the project font list refused, which is not written) |
 | `pcb.embedded_fonts_unread` | dropped | Once per board whose embedded font storage does not read whole (#168): records from the one cut short on are not read; bytes past the header's count are not read (detail `document`, `error`, `cut_at_record`, `past_count_bytes`) |
+| `pcb.board_text_mirror_differs` | approximated | Once per board with free board strings mirrored other than their layer's side, drawn as the side mirrors with their glyphs flipped about their place (#187; detail `strings`, `layers`) |
 | `pcb.text_knockout_box` | approximated | Once per board with inverted board strings whose knockout is drawn differently (#145): `saved_box` strings whose source box is the saved text box, drawn as glyphs plus margin; `margin_capped` strings with a margin over 100 mm, drawn with Signex's default margin; the message names only the counts above 0 |
 | `pcb.text_truetype_unmeasured` | approximated | Once per board with free TrueType board strings that are not measured, or are placed with a justification the format does not define (#180): the first keep the source's height and position, so they draw larger than in the source and off its baseline (detail `strings`, `families` of the `no_face` strings each once and sorted, `why`: counts of `no_face`, `no_outlines`, `zero_cell`, `unusable_values`, `multi_line` above 0, `unknown_justification`) |
 | `pcb.footprint_text` | info | Once per board with designator or comment texts: carried onto their footprints as `Reference` / `Value` properties (#160; detail `designators`, `comments`, `hidden`, `switch_absent`: texts whose component has no shown switch for them, taken as designator shown, comment hidden) |
