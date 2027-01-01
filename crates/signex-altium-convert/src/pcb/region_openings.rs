@@ -142,7 +142,7 @@ pub(super) fn place_region_openings(
             continue;
         }
         // A pour's own regions, tracks and arcs: Signex fills it again.
-        if !matches!(copper, Copper::Fill(_)) && common.polygon.is_some() {
+        if !matches!(copper, Copper::Fill(_)) && common.pour().is_some() {
             tally.pour_pieces += 1;
             continue;
         }

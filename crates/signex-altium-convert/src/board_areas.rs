@@ -418,7 +418,7 @@ pub(crate) enum RegionRoute {
 /// index past the board's list is no owner.
 pub(crate) fn region_route(r: &apcb::Region, doc: &PcbDoc) -> RegionRoute {
     let keepout = is_keepout(&r.common);
-    if r.common.polygon.is_some() && !keepout {
+    if r.common.pour().is_some() && !keepout {
         RegionRoute::Pour
     } else if r.outline.len() < 3 {
         RegionRoute::TooFewPoints

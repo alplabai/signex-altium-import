@@ -327,6 +327,10 @@ fn convert_board(
             keepout_line(doc, &t.common, line, keepout_layers, &mut board, report);
             continue;
         }
+        // A pour's own track (a hatched pour's grid): Signex fills it again.
+        if t.common.pour().is_some() {
+            continue;
+        }
         if t.common.layer.is_plane() {
             report.warn("pcb.plane_split_line_dropped", SPLIT_LINE_DROPPED);
             split_planes.extend(t.common.layer.plane_number());
@@ -357,6 +361,10 @@ fn convert_board(
         if is_keepout(&a.common) {
             let to_board = |p: Pt| frame.world(p);
             keepout_arc(doc, a, &to_board, keepout_layers, &mut board, report);
+            continue;
+        }
+        // A pour's own arc: Signex fills it again.
+        if a.common.pour().is_some() {
             continue;
         }
         if a.common.layer.is_plane() {
@@ -1249,6 +1257,66 @@ pub(crate) mod tests {
                 .entries()
                 .any(|(m, n)| m == SPLIT_PLANE_NETS_LOST && n == 1)
         );
+    }
+
+    /// #195: a pour's own tracks and arcs (linked to it, as a hatched
+    /// pour's grid is) are not imported as free copper, as Signex fills the
+    /// pour again. A free track (link 0xFFFF) is imported, and so is a piece
+    /// of a plane's outline (0xFFFE), which is not a signal pour's piece.
+    #[test]
+    fn a_pours_own_tracks_and_arcs_are_not_imported() {
+        let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
+        doc.board.outline = square(1000.0);
+        doc.nets = vec!["GND".into()];
+        let corner = |x: f64, y: f64| Vertex {
+            at: Pt::new(x, y),
+            arc: None,
+        };
+        doc.polygons.push(apcb::Polygon {
+            layer: Layer::TOP,
+            net: Some(0),
+            vertices: vec![
+                corner(0.0, 0.0),
+                corner(1000.0, 0.0),
+                corner(1000.0, 1000.0),
+                corner(0.0, 1000.0),
+            ],
+            params: altium_format::Params::parse(b"|POURINDEX=1|"),
+        });
+        let linked = |polygon: Option<u16>| apcb::Common {
+            layer: Layer::TOP,
+            net: Some(0),
+            polygon,
+            ..Default::default()
+        };
+        let links = [
+            (100.0, Some(0)),
+            (200.0, None),
+            (300.0, Some(apcb::PLANE_OUTLINE_PIECE)),
+        ];
+        for (y, polygon) in links {
+            doc.primitives.tracks.push(apcb::Track {
+                common: linked(polygon),
+                a: Pt::new(100.0, y),
+                b: Pt::new(900.0, y),
+                width: 10.0,
+            });
+        }
+        doc.primitives.arcs.push(apcb::Arc {
+            common: linked(Some(0)),
+            center: Pt::new(500.0, 500.0),
+            radius: 100.0,
+            start: 0.0,
+            end: 90.0,
+            width: 10.0,
+        });
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let mut ys: Vec<f64> = board.segments.iter().map(|s| s.start.y).collect();
+        ys.sort_by(f64::total_cmp);
+        assert_eq!(ys, vec![mm(700.0), mm(800.0)], "the 0xFFFE and free tracks");
+        assert!(board.free.arcs.is_empty(), "the pour's arc is not imported");
+        assert_eq!(board.zones.len(), 1, "the pour itself");
     }
 
     #[test]

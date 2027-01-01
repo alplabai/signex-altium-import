@@ -441,6 +441,26 @@ fn regions_whose_copper_is_not_carried_open_nothing() {
     assert_eq!(lost["pad_link_unread"], 1);
 }
 
+/// #195: a region linked with 0xFFFE, a piece of a plane's outline, is not
+/// a pour piece: it opens as any other region.
+#[test]
+fn a_plane_outline_piece_opens_as_any_region() {
+    let mut doc = board_with(
+        Layer::TOP,
+        vec![record(
+            MaskPrimitive::Region,
+            0,
+            MaskMode::Rule,
+            MaskMode::Rule,
+        )],
+    );
+    doc.primitives.regions[0].common.polygon = Some(apcb::PLANE_OUTLINE_PIECE);
+    let (board, report) = converted(&doc);
+    assert_eq!(drawn(&board, "TopPaste").len(), 1);
+    assert_eq!(drawn(&board, "TopSolderMask").len(), 1);
+    assert!(detail(&report, "pcb.copper_opening_not_carried").is_none());
+}
+
 /// A region of a part on the bottom side opens on the bottom films, where
 /// its copper is.
 #[test]
