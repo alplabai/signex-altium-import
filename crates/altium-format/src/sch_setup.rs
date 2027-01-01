@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::params::{Params, value_bool, value_f64, value_i64};
+use crate::params::{Params, key_index, value_bool, value_f64, value_i64};
 use crate::sch::Pt;
 
 /// Page setup from the `RECORD=31` sheet record.
@@ -119,15 +119,9 @@ const FONT_KEYS: [(&str, FontKey); 6] = [
 ];
 
 /// The font key `key` is and the font it names: a name of [`FONT_KEYS`]
-/// (case ignored, as [`Params::get`] ignores it) followed by the font's
-/// number written plainly, as `format!("Size{n}")` writes it.
+/// followed by the font's number, as [`key_index`] reads it.
 fn font_key(key: &str) -> Option<(FontKey, i64)> {
-    FONT_KEYS.iter().find_map(|&(name, field)| {
-        let head = key.get(..name.len())?;
-        let rest = &key[name.len()..];
-        let id = rest.parse::<i64>().ok()?;
-        (head.eq_ignore_ascii_case(name) && id.to_string() == rest).then_some((field, id))
-    })
+    (FONT_KEYS.iter()).find_map(|&(name, field)| Some((field, key_index(key, name)?)))
 }
 
 /// The font table: fonts 1 to `FontIdCount`, each key taken where it first

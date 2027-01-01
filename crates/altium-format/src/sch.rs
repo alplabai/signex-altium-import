@@ -795,7 +795,8 @@ pub struct SchLib {
     pub components: Vec<Component>,
     /// The container's root-entry modified time, if it records one.
     pub modified: Option<std::time::SystemTime>,
-    /// Components whose storage could not be read: (name, why).
+    /// Components whose storage could not be read: (name, why). Those the
+    /// header counts past its last `LibRef` key are one entry (#177).
     pub unreadable: Vec<(String, String)>,
     /// The container's DIFAT had to be repaired to be read.
     pub repaired: bool,
@@ -818,7 +819,7 @@ impl SchLib {
                 "SchLib FileHeader has no header record".into(),
             ));
         };
-        let count = h.i64("CompCount").unwrap_or(0).max(0) as usize;
+        let (names, cut) = component_names(h);
         let section_keys = section_keys(c)?;
         let storages = c.root_storages();
         let mut lib = SchLib {
@@ -827,8 +828,7 @@ impl SchLib {
             setup: sheet_setup(h),
             ..SchLib::default()
         };
-        for i in 0..count {
-            let libref = h.string(&format!("LibRef{i}"));
+        for libref in names {
             let storage = section_keys
                 .get(&libref)
                 .cloned()
@@ -854,6 +854,11 @@ impl SchLib {
                 Err(e) => lib.unreadable.push((libref, e.to_string())),
             }
         }
+        if cut > 0 {
+            let why = format!("{cut} component(s) the header counts have no LibRef key");
+            lib.unreadable
+                .push(("past the last LibRef key".into(), why));
+        }
         // The symbols' embedded images' bytes (#108): one stream for the
         // library; a damaged one costs pictures only.
         let storage = c.stream_opt("Storage").ok().flatten();
@@ -861,6 +866,21 @@ impl SchLib {
         crate::sch_image::attach(images, storage.as_deref());
         Ok(lib)
     }
+}
+
+/// The names of the components a library header counts (`LibRef<n>` for
+/// `n` below `CompCount`, empty where the key is missing), and how many it
+/// counts past its last `LibRef` key. The names are read in one pass and
+/// the count is cut after the last key: a component past it has no name to
+/// find, so a crafted count costs no more than the header (#177).
+fn component_names(h: &Params) -> (Vec<String>, i64) {
+    let librefs = h.indexed("LibRef");
+    let held = (librefs.keys().max()).map_or(0, |n| n.saturating_add(1).max(0));
+    let counted = h.i64("CompCount").unwrap_or(0).max(0);
+    let names = (0..counted.min(held))
+        .map(|i| librefs.get(&i).copied().unwrap_or("").to_string())
+        .collect();
+    (names, counted - counted.min(held))
 }
 
 /// Storage names are capped at 31 characters and cannot hold `/`, `\\`, `:`
@@ -887,12 +907,18 @@ fn section_keys(c: &mut Container) -> Result<HashMap<String, String>> {
     };
     for frame in frames(&raw, "SectionKeys")? {
         if let Frame::Text(p) = frame {
+            // One pass per name, in index order so a repeated name keeps
+            // its last key, as a walk from 0 to `KeyCount` does (#177).
             let n = p.i64("KeyCount").unwrap_or(0).max(0);
-            for i in 0..n {
-                let lib = p.string(&format!("LibRef{i}"));
-                let key = p.string(&format!("SectionKey{i}"));
+            let (libs, keys) = (p.indexed("LibRef"), p.indexed("SectionKey"));
+            let mut held: Vec<(i64, &str)> = (libs.into_iter())
+                .filter(|(i, _)| (0..n).contains(i))
+                .collect();
+            held.sort_unstable_by_key(|(i, _)| *i);
+            for (i, lib) in held {
+                let key = keys.get(&i).copied().unwrap_or("");
                 if !lib.is_empty() && !key.is_empty() {
-                    map.insert(lib, key);
+                    map.insert(lib.to_string(), key.to_string());
                 }
             }
         }
@@ -1034,6 +1060,35 @@ pub(crate) fn points(p: &Params) -> Vec<Pt> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #177: the names of a library's components, `LibRef<n>` below the
+    /// count, empty where a key is missing; a count past the last key is
+    /// cut there and counted.
+    #[test]
+    fn component_names_follow_the_count_up_to_the_last_key() {
+        let h = Params::parse(b"|CompCount=4|LibRef0=R|libref2=C|LibRef01=X|LibRef0=Y|");
+        let (names, cut) = component_names(&h);
+        assert_eq!(names, ["R", "", "C"]);
+        assert_eq!(cut, 1);
+        let h = Params::parse(b"|CompCount=2|LibRef0=R|LibRef1=C|LibRef5=Z|");
+        assert_eq!(component_names(&h), (vec!["R".into(), "C".into()], 0));
+    }
+
+    /// #177: a crafted count and a header of many keys are read in one
+    /// pass, each key looked at once, not once per component.
+    #[test]
+    fn a_header_of_many_keys_and_a_crafted_count_is_read_at_once() {
+        let mut header = format!("|CompCount={}|", i64::MAX);
+        for i in 0..200_000 {
+            header.push_str(&format!("Junk{i}=x|"));
+        }
+        header.push_str("LibRef0=R|LibRef1=C|");
+        let started = std::time::Instant::now();
+        let (names, cut) = component_names(&Params::parse(header.as_bytes()));
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+        assert_eq!(names, ["R", "C"]);
+        assert_eq!(cut, i64::MAX - 2);
+    }
 
     /// #105: a parameter record's mirror flag and place are read, in either
     /// case of key, as the corpus writes some records in upper case.

@@ -41,7 +41,9 @@ frames are records numbered from 0, and a child names its parent with
 **Libraries.** `FileHeader` lists `CompCount` and `LibRef{i}`, and the
 font table a document's sheet record holds (`FontIdCount`, `Size<n>`,
 `FontName<n>` and the style keys; every sample has one), which the
-symbols' texts name by `FontID` (#174). Each
+symbols' texts name by `FontID` (#174). The reader takes every
+`LibRef<n>` in one pass and cuts `CompCount` after the last one the header
+holds; the components counted past it are one unreadable entry (#177). Each
 symbol is a storage named after its library reference (at most 31
 characters, `/` not allowed). Longer names are mapped in `SectionKeys`
 through `LibRef{i}` and `SectionKey{i}`. The symbol's `Data` stream starts

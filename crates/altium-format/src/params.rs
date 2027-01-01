@@ -1,5 +1,7 @@
 //! `|KEY=VALUE|KEY=VALUE` property lists — the text payload of most records.
 
+use std::collections::HashMap;
+
 /// One record's properties, in file order.
 ///
 /// Keys compare case-insensitively: the same property shows up as
@@ -207,6 +209,29 @@ impl Params {
     pub fn pcb_mils(&self, key: &str) -> Option<f64> {
         self.get(key).and_then(parse_length_mils)
     }
+
+    /// The value of every `<name><n>` key by `n` ([`key_index`]), the
+    /// first of a repeated key winning, as [`Params::get`] takes it. One
+    /// pass over the record, where a `get` per `n` would scan it once each.
+    pub(crate) fn indexed(&self, name: &str) -> HashMap<i64, &str> {
+        let mut values = HashMap::new();
+        for (key, value) in self.iter() {
+            if let Some(n) = key_index(key, name) {
+                values.entry(n).or_insert(value);
+            }
+        }
+        values
+    }
+}
+
+/// The number `key` gives after `name`: `name` (case ignored, as
+/// [`Params::get`] ignores it) followed by the number written plainly, as
+/// `format!("{name}{n}")` writes it, so `LibRef01` is not `LibRef1`.
+pub(crate) fn key_index(key: &str, name: &str) -> Option<i64> {
+    let head = key.get(..name.len())?;
+    let rest = &key[name.len()..];
+    let n = rest.parse::<i64>().ok()?;
+    (head.eq_ignore_ascii_case(name) && n.to_string() == rest).then_some(n)
 }
 
 /// A value read as [`Params::i64`] reads it.
