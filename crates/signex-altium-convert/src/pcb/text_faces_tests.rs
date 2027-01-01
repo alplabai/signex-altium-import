@@ -221,7 +221,7 @@ fn the_families_line_names_only_the_families_not_carried() {
     ];
     let carried: BTreeSet<String> = ["oldman".to_string()].into();
     let mut report = Report::default();
-    let board = crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &carried, &mut report)
+    let board = crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &carried, &[], &mut report)
         .expect("converts");
     assert_eq!(face_of(&board, "LOGO").font.as_deref(), Some("OldMan"));
     assert_eq!(
@@ -239,6 +239,7 @@ fn the_families_line_names_only_the_families_not_carried() {
 
     let all: BTreeSet<String> = ["oldman".to_string(), "arial".to_string()].into();
     let mut report = Report::default();
-    crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &all, &mut report).expect("converts");
+    crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &all, &[], &mut report)
+        .expect("converts");
     assert!(details(&report, "pcb.text_font_families").is_empty());
 }

@@ -1,0 +1,444 @@
+//! #180: a TrueType board string is sized by its face's cap height and
+//! centred on its anchor, so Signex draws its ink where the source does.
+//! The face is built here, table by table, with the metrics of a common
+//! sans face: 2048 units per em, a cell of 1854 + 434, a cap height of
+//! 1466, and an "H" drawn as one box from (161, 0) to (1317, 1466) with an
+//! advance of 1479. No font file is added.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use altium_format::pcb::{Common, Layer, PcbDoc, Text, TextFont};
+use altium_format::sch::Pt;
+use pcb_geom::{board_text_ink, draw_glyphs, nm_to_mm};
+use signex_types::image_asset::content_hash;
+use signex_types::pcb::{BoardText, PcbBoard};
+use signex_types::pcb_text_face::GlyphSource;
+use signex_types::project::{FontEmbedding, FontFace, project_font_asset_path};
+
+use super::*;
+use crate::pcb::Frame;
+use crate::pcb::tests::one_pad_board;
+use crate::report::Report;
+use crate::units::mm;
+
+/// The face's cell height, font units.
+const CELL: f64 = 1854.0 + 434.0;
+/// The text height of #180, mils (1.524 mm).
+const HEIGHT: f64 = 60.0;
+/// Within this of the expected, mm: a font unit at this height is 0.0007 mm.
+const NEAR: f64 = 0.002;
+
+/// A font unit at [`HEIGHT`], mm.
+fn unit_mm() -> f64 {
+    mm(HEIGHT) / CELL
+}
+
+/// A font file of `tables`, tags in sorted order, each 4-byte aligned.
+fn font_of(tables: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut font = 0x0001_0000u32.to_be_bytes().to_vec();
+    font.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+    font.extend_from_slice(&[0; 6]);
+    let start = 12 + 16 * tables.len();
+    let mut body = Vec::new();
+    for (tag, data) in tables {
+        font.extend_from_slice(*tag);
+        font.extend_from_slice(&[0; 4]);
+        font.extend_from_slice(&((start + body.len()) as u32).to_be_bytes());
+        font.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        body.extend_from_slice(data);
+        while body.len() % 4 != 0 {
+            body.push(0);
+        }
+    }
+    font.extend_from_slice(&body);
+    font
+}
+
+fn words(values: &[u16]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_be_bytes()).collect()
+}
+
+/// A regular-weight `OS/2` table of `version` (96 bytes for 2 and up, 86
+/// for 1) with the Windows ascent and descent and, from version 2, the
+/// cap height.
+fn os2(version: u16, cap: i16) -> Vec<u8> {
+    let mut t = vec![0u8; if version >= 2 { 96 } else { 86 }];
+    t[0..2].copy_from_slice(&version.to_be_bytes());
+    t[4..6].copy_from_slice(&400u16.to_be_bytes());
+    t[62..64].copy_from_slice(&0x0040u16.to_be_bytes());
+    t[74..76].copy_from_slice(&1854u16.to_be_bytes());
+    t[76..78].copy_from_slice(&434u16.to_be_bytes());
+    if version >= 2 {
+        t[88..90].copy_from_slice(&cap.to_be_bytes());
+    }
+    t
+}
+
+/// A cmap mapping 'H' to glyph 1, or nothing when `with_h` is false: one
+/// Windows Unicode BMP subtable of format 4.
+fn cmap(with_h: bool) -> Vec<u8> {
+    let code = if with_h { 0x48 } else { 0x41 };
+    let delta = 1u16.wrapping_sub(code);
+    let mut t = words(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0]);
+    t.extend(words(&[code, 0xFFFF, 0, code, 0xFFFF, delta, 1, 0, 0]));
+    t
+}
+
+/// Glyph 0 empty, glyph 1 the "H" box; the long loca for them.
+fn glyf_loca() -> (Vec<u8>, Vec<u8>) {
+    let header = [1i16, 161, 0, 1317, 1466];
+    let mut h: Vec<u8> = header.iter().flat_map(|v| v.to_be_bytes()).collect();
+    h.extend(words(&[3, 0]));
+    h.extend([1u8; 4]);
+    let deltas = [161i16, 0, 1156, 0, 0, 1466, 0, -1466];
+    h.extend(deltas.iter().flat_map(|v| v.to_be_bytes()));
+    let loca = [0u32, 0, h.len() as u32];
+    (h, loca.iter().flat_map(|v| v.to_be_bytes()).collect())
+}
+
+/// The face; `os2` is its `OS/2` table, if any, and `hhea` its ascender
+/// and descender.
+fn face(os2: Option<Vec<u8>>, hhea: (i16, i16), with_h: bool) -> Vec<u8> {
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    head[18..20].copy_from_slice(&2048u16.to_be_bytes());
+    head[50..52].copy_from_slice(&1u16.to_be_bytes());
+    let mut hhea_t = vec![0u8; 36];
+    hhea_t[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    hhea_t[4..6].copy_from_slice(&hhea.0.to_be_bytes());
+    hhea_t[6..8].copy_from_slice(&hhea.1.to_be_bytes());
+    hhea_t[34..36].copy_from_slice(&2u16.to_be_bytes());
+    let hmtx = words(&[1024, 0, 1479, 161]);
+    let mut maxp = 0x0000_5000u32.to_be_bytes().to_vec();
+    maxp.extend(2u16.to_be_bytes());
+    let (glyf, loca) = glyf_loca();
+    let mut tables: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
+    if let Some(os2) = os2 {
+        tables.push((b"OS/2", os2));
+    }
+    tables.extend([
+        (b"cmap", cmap(with_h)),
+        (b"glyf", glyf),
+        (b"head", head),
+        (b"hhea", hhea_t),
+        (b"hmtx", hmtx),
+        (b"loca", loca),
+        (b"maxp", maxp),
+        (b"name", name()),
+    ]);
+    font_of(&tables)
+}
+
+/// A name table giving the family "Built" and the PostScript name
+/// "Built-Regular": Windows Unicode records in US English, as Signex's
+/// lookup reads a face's registered family.
+fn name() -> Vec<u8> {
+    let strings: [(u16, &str); 2] = [(1, "Built"), (6, "Built-Regular")];
+    let utf16: Vec<Vec<u8>> = (strings.iter())
+        .map(|(_, s)| s.encode_utf16().flat_map(u16::to_be_bytes).collect())
+        .collect();
+    let mut t = words(&[0, strings.len() as u16, 6 + 12 * strings.len() as u16]);
+    let mut offset = 0u16;
+    for ((id, _), bytes) in strings.iter().zip(&utf16) {
+        t.extend(words(&[3, 1, 0x409, *id, bytes.len() as u16, offset]));
+        offset += bytes.len() as u16;
+    }
+    t.extend(utf16.concat());
+    t
+}
+
+fn sans() -> Vec<u8> {
+    face(Some(os2(4, 1466)), (1854, -434), true)
+}
+
+/// The file as a project lists it: named by the hash of its bytes.
+fn asset(bytes: Vec<u8>) -> FontAsset {
+    FontAsset {
+        path: project_font_asset_path(&content_hash(&bytes), "ttf"),
+        bytes: Arc::new(bytes),
+        faces: vec![FontFace {
+            family: "Built".into(),
+            style: "Regular".into(),
+        }],
+        embedding: FontEmbedding::Installable,
+    }
+}
+
+/// A TrueType "H" in the built face at [`HEIGHT`], at `at`, on `layer`.
+fn string(at: Pt, layer: Layer) -> Text {
+    Text {
+        common: Common {
+            layer,
+            ..Default::default()
+        },
+        text: "H".into(),
+        height: HEIGHT,
+        position: at,
+        font: TextFont::TrueType,
+        font_name: Some("Built".into()),
+        ..Default::default()
+    }
+}
+
+fn board_with(t: Text, files: &[FontAsset], report: &mut Report) -> (PcbDoc, PcbBoard) {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.texts = vec![t];
+    let board =
+        crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &BTreeSet::new(), files, report)
+            .expect("converts");
+    (doc, board)
+}
+
+/// The ink Signex draws `text` with, from `font`: (min x, min y, max x,
+/// max y), mm, board space (y down).
+fn ink(mut text: BoardText, font: &[u8]) -> [f64; 4] {
+    let source = GlyphSource::of(&text).expect("a TrueType string");
+    let glyphs = draw_glyphs(font, 0, source).expect("draws");
+    text.drawn_glyphs = Some(Arc::new(glyphs));
+    let bounds = (board_text_ink(&text).expect("ink").bounds()).expect("some ink");
+    [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y].map(nm_to_mm)
+}
+
+fn assert_near(got: [f64; 4], want: [f64; 4]) {
+    let off = got.iter().zip(&want).any(|(g, w)| (g - w).abs() > NEAR);
+    assert!(!off, "ink {got:?}, expected {want:?}");
+}
+
+/// The case of #180: an "H" at 1.524 mm at the origin draws 0.98 mm tall,
+/// its bottom on the baseline and its left edge at the glyph's side
+/// bearing from the position.
+#[test]
+fn an_h_at_the_source_height_draws_its_cap_height_from_the_baseline() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let (doc, board) = board_with(
+        string(at, Layer::TOP_OVERLAY),
+        &[asset(font.clone())],
+        &mut report,
+    );
+    let text = board.texts[0].clone();
+    // Rounded to the importer's 10 nm, as every length it writes.
+    let cap = mm(1466.0 * HEIGHT / CELL);
+    assert!((text.font_size - cap).abs() < 1e-9, "{}", text.font_size);
+    assert!((cap - 0.9765).abs() < 0.001, "{cap}");
+    let base = Frame::for_doc(&doc).world(at);
+    let (left, right) = (161.0 * unit_mm(), 1317.0 * unit_mm());
+    let want = [base.x + left, base.y - cap, base.x + right, base.y];
+    assert_near(ink(text, &font), want);
+    assert!(
+        report
+            .items()
+            .iter()
+            .all(|i| i.code != "pcb.text_truetype_unmeasured")
+    );
+}
+
+/// Turned 90 degrees counter-clockwise about its position, the line runs
+/// up from it and its cap height to the left.
+#[test]
+fn a_turned_string_turns_about_its_position() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.rotation = 90.0;
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let base = Frame::for_doc(&doc).world(at);
+    let cap = 1466.0 * unit_mm();
+    let (near, far) = (161.0 * unit_mm(), 1317.0 * unit_mm());
+    let want = [base.x - cap, base.y - far, base.x, base.y - near];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// A mirrored string on the bottom overlay reads from its position to the
+/// left, still standing on its baseline.
+#[test]
+fn a_mirrored_string_runs_the_other_way_from_its_position() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::BOTTOM_OVERLAY);
+    t.mirrored = true;
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let base = Frame::for_doc(&doc).world(at);
+    let cap = 1466.0 * unit_mm();
+    let (near, far) = (161.0 * unit_mm(), 1317.0 * unit_mm());
+    let want = [base.x - far, base.y - cap, base.x - near, base.y];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// A framed string sits in its frame by its justification: centred, the
+/// line's box is centred on the frame.
+#[test]
+fn a_framed_string_sits_in_its_frame_by_its_justification() {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.anchor.frame = Some((400.0, 100.0));
+    t.anchor.justification = 5;
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    let centre = Frame::for_doc(&doc).world(Pt::new(1200.0, 2050.0));
+    let got = board.texts[0].position;
+    assert!((got.x - centre.x).abs() < 1e-9 && (got.y - centre.y).abs() < 1e-9);
+}
+
+/// With no face in the project the string keeps its saved height and
+/// position, and one line counts it with its family.
+#[test]
+fn a_string_without_its_face_keeps_its_values_and_is_reported() {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let (doc, board) = board_with(string(at, Layer::TOP_OVERLAY), &[], &mut report);
+    let text = &board.texts[0];
+    assert_eq!(text.font_size, mm(HEIGHT));
+    assert_eq!(text.position, Frame::for_doc(&doc).world(at));
+    let lines: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "pcb.text_truetype_unmeasured")
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines[0].detail,
+        serde_json::json!({
+            "strings": 1,
+            "families": ["Built"],
+            "why": {"no_face": 1},
+            "unknown_justification": 0,
+        })
+    );
+    assert!(
+        !lines[0].message.contains("project"),
+        "{}",
+        lines[0].message
+    );
+}
+
+/// A string of several lines keeps its saved height and position, even
+/// with its face at hand: Signex draws it as one line.
+#[test]
+fn a_string_of_several_lines_is_left_unmeasured() {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.text = "H\r\nH".into();
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    assert_eq!(board.texts[0].font_size, mm(HEIGHT));
+    assert_eq!(board.texts[0].position, Frame::for_doc(&doc).world(at));
+    let line = (report.items().iter()).find(|i| i.code == "pcb.text_truetype_unmeasured");
+    let line = line.expect("the line");
+    assert_eq!(line.detail["why"], serde_json::json!({"multi_line": 1}));
+    // The face was at hand: no family is named as one to add.
+    assert_eq!(line.detail["families"], serde_json::json!([]));
+    assert!(line.message.contains("multi_line 1"), "{}", line.message);
+    assert!(!line.message.contains("no face"), "{}", line.message);
+}
+
+/// Framed left-top, the line's box sits in the frame's top-left corner.
+#[test]
+fn a_left_top_framed_string_sits_in_the_frames_corner() {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.anchor.frame = Some((400.0, 100.0));
+    t.anchor.justification = 1;
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    let scale = HEIGHT / CELL;
+    let (half_w, half_cap) = (1479.0 * scale / 2.0, 1466.0 * scale / 2.0);
+    let centre = Pt::new(1000.0 + half_w, 2100.0 - half_cap);
+    let want = Frame::for_doc(&doc).world(centre);
+    let got = board.texts[0].position;
+    assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
+}
+
+/// A justification the format does not define is placed left-bottom in
+/// the frame and counted.
+#[test]
+fn an_unknown_justification_is_placed_left_bottom_and_counted() {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.anchor.frame = Some((400.0, 100.0));
+    t.anchor.justification = 12;
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    let scale = HEIGHT / CELL;
+    let centre = Pt::new(1000.0 + 1479.0 * scale / 2.0, 2000.0 + 1466.0 * scale / 2.0);
+    let want = Frame::for_doc(&doc).world(centre);
+    let got = board.texts[0].position;
+    assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
+    let line = (report.items().iter()).find(|i| i.code == "pcb.text_truetype_unmeasured");
+    let detail = &line.expect("the line").detail;
+    assert_eq!(detail["strings"], 0);
+    assert_eq!(detail["unknown_justification"], 1);
+}
+
+/// Mirrored and turned 90 degrees: the line runs down from the position,
+/// its cap height to the left.
+#[test]
+fn a_mirrored_and_turned_string_keeps_its_ink_in_place() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::BOTTOM_OVERLAY);
+    t.mirrored = true;
+    t.rotation = 90.0;
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let base = Frame::for_doc(&doc).world(at);
+    let cap = 1466.0 * unit_mm();
+    let (near, far) = (161.0 * unit_mm(), 1317.0 * unit_mm());
+    let want = [base.x - cap, base.y + near, base.x, base.y + far];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// An inverted string's knockout box is the line's box grown by the
+/// margin on every side: the advance width by the cap height, standing on
+/// the baseline from the position.
+#[test]
+fn an_inverted_strings_box_stands_on_its_baseline() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.inverted = true;
+    t.inverted_margin = Some(5.0);
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let base = Frame::for_doc(&doc).world(at);
+    let (cap, width, margin) = (1466.0 * unit_mm(), 1479.0 * unit_mm(), mm(5.0));
+    let want = [
+        base.x - margin,
+        base.y - cap - margin,
+        base.x + width + margin,
+        base.y + margin,
+    ];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// Without an `OS/2` table the cell is the `hhea` ascent and descent, a
+/// negative descent taken as 0; a face stating no cap height takes its
+/// "H"'s top, and one with no "H" (or one not walked) 0.7 of its em.
+#[test]
+fn the_metrics_fall_back_as_signex_reads_a_face() {
+    let metrics = |bytes: &[u8]| {
+        let face = Face::parse(bytes, 0).expect("a face");
+        Metrics::of(&face, "H", h_walkable(bytes, 0)).expect("measured")
+    };
+    let clamped = face(None, (1900, 100), true);
+    assert_eq!(metrics(&clamped).cell, 1900.0);
+    let unwalked = face(Some(os2(1, 0)), (1900, -500), true);
+    let parsed = Face::parse(&unwalked, 0).expect("a face");
+    assert_eq!(
+        Metrics::of(&parsed, "H", false).expect("measured").cap,
+        2048.0 * 0.7
+    );
+    let hhea_only = face(None, (1900, -500), true);
+    assert_eq!(metrics(&hhea_only).cell, 2400.0);
+    assert_eq!(metrics(&hhea_only).cap, 1466.0);
+    let version_1 = face(Some(os2(1, 0)), (1900, -500), true);
+    let m = metrics(&version_1);
+    assert_eq!((m.cell, m.cap, m.advance), (CELL, 1466.0, 1479.0));
+    let no_h = face(Some(os2(1, 0)), (1900, -500), false);
+    assert_eq!(metrics(&no_h).cap, 2048.0 * 0.7);
+    let stated = face(Some(os2(4, 1500)), (1900, -500), true);
+    assert_eq!(metrics(&stated).cap, 1500.0);
+}

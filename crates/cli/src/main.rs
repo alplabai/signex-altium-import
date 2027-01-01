@@ -613,9 +613,14 @@ fn convert_project(
     let carried = fonts.carried_families();
     for ((path, doc), name) in boards.iter().zip(&board_names) {
         let document = project_path(project_dir, &prj, path);
-        let mut board =
-            signex_altium_convert::pcb::convert_document_carrying(doc, &document, &carried, report)
-                .with_context(|| format!("converting {}", path.display()))?;
+        let mut board = signex_altium_convert::pcb::convert_document_carrying(
+            doc,
+            &document,
+            &carried,
+            fonts.files(),
+            report,
+        )
+        .with_context(|| format!("converting {}", path.display()))?;
         link_parts(doc, &mut board, &parts, report);
         // The project's edge rule comes from its first board (#128).
         if let Some((_, first)) = boards.first() {
