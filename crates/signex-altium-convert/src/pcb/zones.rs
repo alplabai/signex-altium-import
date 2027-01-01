@@ -5,7 +5,7 @@ use altium_format::pcb::{self as apcb, PcbDoc};
 use signex_types::pcb::{Point, Zone};
 use uuid::Uuid;
 
-use super::{Frame, pad_net};
+use super::pad_net;
 use crate::report::Report;
 use crate::units::MM_PER_MIL;
 
@@ -124,35 +124,6 @@ fn report_unread_threshold(poly: &apcb::Polygon, report: &mut Report) {
             serde_json::json!({ "value": value }),
         );
     }
-}
-
-pub(crate) const REGION_HOLES_NOT_CUT: &str = "copper region hole(s) Signex does not cut (they cross or touch the outline, another hole or themselves) drawn as copper";
-
-/// Solid copper of free copper region `r` (`outline`, board frame) less
-/// its holes (#34). A hole Signex does not cut is drawn as copper,
-/// reported.
-pub(super) fn region_zone(
-    doc: &PcbDoc,
-    r: &apcb::Region,
-    frame: &Frame,
-    layer: String,
-    outline: Vec<Point>,
-    report: &mut Report,
-) -> Zone {
-    let mut z = zone(doc, r.common.net, layer, outline);
-    z.holes = (r.holes.iter())
-        .map(|h| h.iter().map(|p| frame.world(*p)).collect())
-        .collect();
-    let not_cut = z.hole_problems().len();
-    if not_cut > 0 {
-        let detail = serde_json::json!({
-            "layer": z.layer,
-            "holes": z.holes.len(),
-            "not_cut": not_cut,
-        });
-        report.warn_detail("pcb.region_holes_not_cut", REGION_HOLES_NOT_CUT, detail);
-    }
-    z
 }
 
 /// Solid copper exactly `outline` (a fill or a copper region).

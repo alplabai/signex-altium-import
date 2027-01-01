@@ -479,10 +479,11 @@ fn records_without_an_index_name_no_primitive() {
     assert!(lost.get("repeated").is_none());
 }
 
-/// A C-shaped region grown past its 4 mil gap closes round a hole: it
-/// opens solid over it, counted.
+/// A C-shaped region grown past its 4 mil gap closes round a hole: the
+/// opening is cut into pieces without holes that leave the hole open
+/// (#34), so nothing is approximated.
 #[test]
-fn a_grown_outline_that_closes_a_hole_is_counted() {
+fn a_grown_outline_that_closes_a_hole_keeps_it_open() {
     let mut doc = board_with(
         Layer::TOP,
         vec![record(
@@ -510,9 +511,27 @@ fn a_grown_outline_that_closes_a_hole_is_counted() {
         .map(|&(x, y)| Pt::new(1200.0 + x, 2000.0 + y))
         .collect();
     let (board, report) = converted(&doc);
-    assert_eq!(drawn(&board, "TopSolderMask").len(), 1);
-    let approx = detail(&report, "pcb.copper_opening_approximated").expect("reported");
-    assert_eq!(approx["holes_filled"], 1);
+    let pieces = drawn(&board, "TopSolderMask");
+    assert!(pieces.len() >= 2, "{pieces:?}");
+    let centre = world_of(&doc, Pt::new(1230.0, 2030.0));
+    assert!(!covers(&pieces, centre), "the hole stays open");
+    let solid = world_of(&doc, Pt::new(1205.0, 2030.0));
+    assert!(covers(&pieces, solid));
+    assert!(detail(&report, "pcb.copper_opening_approximated").is_none());
+}
+
+/// Whether point `p` lies inside any of `rings` (board frame), by the
+/// even-odd rule.
+fn covers(rings: &[Vec<Point>], p: Point) -> bool {
+    rings.iter().any(|ring| {
+        let n = ring.len();
+        (0..n).fold(false, |inside, i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            let crosses =
+                (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            inside != crosses
+        })
+    })
 }
 
 /// A region named by several records opens once; the repeats are counted.
@@ -934,9 +953,18 @@ fn a_hole_across_the_outline_is_reported() {
     );
 }
 
-/// #34: a free region's hole stays in the copper under its openings: at
-/// expansion 0 (the paste) the drawing opens solid over it, counted; grown
-/// by 11 mil (the mask) the 20 mil hole closes and the opening is solid.
+/// The board drawings on `layer` (token), each as its points.
+fn board_drawn(board: &PcbBoard, layer: &str) -> Vec<Vec<Point>> {
+    (board.graphics.iter())
+        .filter(|g| g.layer == layer)
+        .map(|g| g.points.clone())
+        .collect()
+}
+
+/// #34: a free region's hole stays open under its openings: at expansion
+/// 0 (the paste) the opening is pieces that leave the hole open; grown by
+/// 11 mil (the mask) the 20 mil hole closes and the opening is solid.
+/// Nothing is approximated.
 #[test]
 fn a_free_regions_hole_under_its_openings() {
     let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -948,13 +976,150 @@ fn a_free_regions_hole_under_its_openings() {
         MaskMode::Rule,
     )];
     let (board, report) = converted(&doc);
-    for layer in ["TopSolderMask", "TopPaste"] {
-        let n = (board.graphics.iter()).filter(|g| g.layer == layer).count();
-        assert_eq!(n, 1, "{layer}");
-    }
-    let approx = detail(&report, "pcb.copper_opening_approximated").expect("reported");
-    assert_eq!(approx["holes_filled"], 1, "the paste only");
+    let centre = world_of(&doc, Pt::new(1220.0, 2020.0));
+    let paste = board_drawn(&board, "TopPaste");
+    assert!(paste.len() >= 2, "{paste:?}");
+    assert!(!covers(&paste, centre));
+    assert!(covers(&paste, world_of(&doc, Pt::new(1205.0, 2020.0))));
+    let mask = board_drawn(&board, "TopSolderMask");
+    assert_eq!(mask.len(), 1);
+    assert!(covers(&mask, centre));
+    assert!(detail(&report, "pcb.copper_opening_approximated").is_none());
     assert!(detail(&report, "pcb.copper_opening_not_carried").is_none());
+}
+
+/// #34: a hole 30 mil wide grown by 4 mil survives as a 22 mil hole, the
+/// opening cut round it; shrunk by 4 mil it widens to 38 mil.
+#[test]
+fn a_wide_hole_survives_growth_and_widens_in_a_shrink() {
+    let wide: Vec<Pt> = [
+        (1205.0, 2005.0),
+        (1205.0, 2035.0),
+        (1235.0, 2035.0),
+        (1235.0, 2005.0),
+    ]
+    .iter()
+    .map(|&(x, y)| Pt::new(x, y))
+    .collect();
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let mut r = free_holed(vec![wide]);
+    r.outline = [
+        (1180.0, 1980.0),
+        (1260.0, 1980.0),
+        (1260.0, 2060.0),
+        (1180.0, 2060.0),
+    ]
+    .iter()
+    .map(|&(x, y)| Pt::new(x, y))
+    .collect();
+    doc.primitives.regions.push(r);
+    doc.primitive_masks.records = vec![record(
+        MaskPrimitive::Region,
+        0,
+        MaskMode::Manual(Some(4.0)),
+        MaskMode::Manual(Some(-4.0)),
+    )];
+    let (board, report) = converted(&doc);
+    let at = |x: f64| world_of(&doc, Pt::new(x, 2020.0));
+    let mask = board_drawn(&board, "TopSolderMask");
+    assert!(!covers(&mask, at(1220.0)), "the hole's middle");
+    assert!(!covers(&mask, at(1210.0)), "22 mil wide: 1209..1231");
+    assert!(covers(&mask, at(1208.0)));
+    let paste = board_drawn(&board, "TopPaste");
+    assert!(!covers(&paste, at(1202.0)), "38 mil wide: 1201..1239");
+    assert!(covers(&paste, at(1199.0)));
+    assert!(detail(&report, "pcb.copper_opening_approximated").is_none());
+}
+
+/// #34: a free region whose holes did not read is copper over its outline
+/// (reported) and opens over it, counted; it is not "copper dropped too".
+#[test]
+fn a_free_region_whose_holes_did_not_read_opens_over_its_outline() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let mut r = free_holed(Vec::new());
+    r.holes_unread = true;
+    doc.primitives.regions.push(r);
+    doc.primitive_masks.records = vec![record(
+        MaskPrimitive::Region,
+        0,
+        MaskMode::Rule,
+        MaskMode::None,
+    )];
+    let (board, report) = converted(&doc);
+    assert_eq!(board_drawn(&board, "TopSolderMask").len(), 1);
+    let approx = detail(&report, "pcb.copper_opening_approximated").expect("reported");
+    assert_eq!(approx["holes_unread"], 1);
+    assert!(detail(&report, "pcb.copper_opening_not_carried").is_none());
+    let line = detail(&report, "pcb.region_holes_not_cut").expect("reported");
+    assert_eq!(line["reasons"], serde_json::json!(["unread"]));
+}
+
+/// #34: a hole wholly outside the outline is named so, not as crossing it.
+#[test]
+fn a_hole_outside_the_outline_is_named_outside() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let outside: Vec<Pt> = [
+        (1300.0, 2010.0),
+        (1300.0, 2030.0),
+        (1320.0, 2030.0),
+        (1320.0, 2010.0),
+    ]
+    .iter()
+    .map(|&(x, y)| Pt::new(x, y))
+    .collect();
+    doc.primitives.regions.push(free_holed(vec![outside]));
+    let (_, report) = converted(&doc);
+    let line = detail(&report, "pcb.region_holes_not_cut").expect("reported");
+    assert_eq!(line["reasons"], serde_json::json!(["outside"]));
+    assert_eq!(line["kind"], "copper");
+}
+
+/// #34: a keepout region with a hole keeps copper out of its outline less
+/// the hole, on each layer.
+#[test]
+fn a_ring_keepout_lets_copper_into_its_hole() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let mut r = free_holed(vec![hole()]);
+    r.common.keepout = true;
+    doc.primitives.regions.push(r);
+    let (board, report) = converted(&doc);
+    let keepouts: Vec<_> = (board.zones.iter())
+        .filter(|z| z.layer == "TopCopper" && z.fill_type == crate::keepouts::KEEPOUT_FILL)
+        .collect();
+    assert_eq!(keepouts.len(), 1);
+    assert_eq!(keepouts[0].holes.len(), 1);
+    assert!(keepouts[0].hole_problems().is_empty());
+    assert!(detail(&report, "pcb.region_holes_not_cut").is_none());
+}
+
+/// #34: a plane void region with holes is reported: its islands of plane
+/// are not carried.
+#[test]
+fn a_plane_voids_islands_are_reported() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let mut r = free_holed(vec![hole()]);
+    // Internal plane 1.
+    r.common.layer = Layer(39);
+    doc.primitives.regions.push(r);
+    let (_, report) = converted(&doc);
+    let line = detail(&report, "pcb.plane_void_islands_dropped").expect("reported");
+    assert_eq!(line["islands"], 1);
+}
+
+/// #34: bytes after a region's holes are reported once, with their count.
+#[test]
+fn bytes_after_region_holes_are_reported() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let mut r = free_holed(vec![hole()]);
+    r.trailing_bytes = 5;
+    doc.primitives.regions.push(r.clone());
+    doc.primitives.regions.push(r);
+    let (_, report) = converted(&doc);
+    let line = detail(&report, "pcb.region_trailing_bytes").expect("reported");
+    assert_eq!(
+        (line["regions"].clone(), line["bytes"].clone()),
+        (2.into(), 10.into())
+    );
 }
 
 /// #34: a footprint's region with holes is still not carried (Signex

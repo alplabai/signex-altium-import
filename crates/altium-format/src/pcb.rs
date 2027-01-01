@@ -617,13 +617,18 @@ pub struct Region {
     pub outline: Vec<Pt>,
     pub params: Params,
     /// The outline alone is not the whole region: a corner was not a
-    /// finite number (left out), its holes or bytes after them did not
-    /// read, or it has holes (`holes` is then not empty).
+    /// finite number (left out), its holes did not read (`holes_unread`),
+    /// the record holds the shape-based twin's corner layout, or it has
+    /// holes (`holes` is then not empty).
     pub outline_lossy: bool,
-    /// The holes that cut the region (#34), in the file's frame: only when
-    /// the rest of the record read whole, so a region with holes is
-    /// otherwise whole. Holes that cut nothing are left out.
+    /// The holes that cut the region (#34), in the file's frame. Holes that
+    /// cut nothing are left out.
     pub holes: Vec<Vec<Pt>>,
+    /// A hole ran past the record or had a corner that is no number: the
+    /// region's holes are not known, and `holes` is empty.
+    pub holes_unread: bool,
+    /// Bytes after the last hole, of unknown meaning, not read.
+    pub trailing_bytes: usize,
 }
 
 impl Region {
@@ -1503,7 +1508,7 @@ mod tests {
     }
 
     #[test]
-    fn a_region_with_a_corner_that_is_no_number_or_bytes_after_it_is_lossy() {
+    fn a_region_with_a_corner_that_is_no_number_is_lossy_and_bytes_after_it_are_counted() {
         let block = |corners: &[(f64, f64)], tail: &[u8]| {
             let mut b = vec![0u8; 13 + 5];
             let params = b"|KIND=0|";
@@ -1523,11 +1528,11 @@ mod tests {
         assert_eq!(ok.outline.len(), 4);
         let nan = [(0.0, 0.0), (f64::NAN, 0.0), (10.0, 10.0), (0.0, 10.0)];
         assert!(region(&block(&nan, &[]), "t").unwrap().outline_lossy);
-        assert!(
-            region(&block(&square, &[1, 2, 3]), "t")
-                .unwrap()
-                .outline_lossy
-        );
+        // #34: bytes after the outline (no holes) are data of unknown
+        // meaning, counted; the region is whole.
+        let tail = region(&block(&square, &[1, 2, 3]), "t").unwrap();
+        assert!(!tail.outline_lossy);
+        assert_eq!(tail.trailing_bytes, 3);
     }
 
     /// A region record with `holes` after its outline, the hole count at
@@ -1571,36 +1576,77 @@ mod tests {
         assert_eq!(r.holes[1], want);
     }
 
-    /// #34: holes that cut nothing (fewer than 3 corners, or no area as
-    /// pours save some) are left out, and the region is whole.
+    /// #34: holes that cut nothing (fewer than 3 corners, or all on one
+    /// line, as the nearly coincident corners some pours save) are left
+    /// out, and the region is whole.
     #[test]
     fn holes_that_cut_nothing_leave_the_region_whole() {
-        let line: [(f64, f64); 2] = [(2.0, 2.0), (4.0, 4.0)];
+        let two: [(f64, f64); 2] = [(2.0, 2.0), (4.0, 4.0)];
+        let line = [(2.0, 2.0), (3.0, 3.0), (4.0, 4.0)];
         let tiny = 1e-9 / 10_000.0;
         let flat = [(5.0, 5.0), (5.0 + tiny, 5.0), (5.0, 5.0 + tiny)];
-        let r = region(&holed(&SQUARE, &[&line[..], &flat[..]], &[]), "t").unwrap();
+        let r = region(&holed(&SQUARE, &[&two[..], &line[..], &flat[..]], &[]), "t").unwrap();
         assert!(r.holes.is_empty());
         assert!(!r.outline_lossy);
     }
 
-    /// #34: a hole count that runs past the record, a hole corner that is
-    /// no number, or bytes after the holes: not read whole, no holes kept,
+    /// #34: a hole that crosses itself (a figure eight, whose signed area is
+    /// 0) still cuts copper: it is kept.
+    #[test]
+    fn a_figure_eight_hole_is_kept() {
+        let eight = [(2.0, 2.0), (4.0, 4.0), (4.0, 2.0), (2.0, 4.0)];
+        let r = region(&holed(&SQUARE, &[&eight[..]], &[]), "t").unwrap();
+        assert_eq!(r.holes.len(), 1);
+        assert_eq!(r.holes[0].len(), 4);
+    }
+
+    /// #34: a hole count that runs past the record or a hole corner that
+    /// is no number: the holes are not known (`holes_unread`), none kept,
     /// the outline still read.
     #[test]
-    fn holes_that_do_not_read_whole_are_not_kept() {
+    fn holes_that_do_not_read_are_marked_unread() {
         let mut short = holed(&SQUARE, &[&HOLE], &[]);
         short.truncate(short.len() - 8);
         let nan = [(2.0, 2.0), (f64::NAN, 4.0), (4.0, 4.0)];
-        for bytes in [
-            short,
-            holed(&SQUARE, &[&nan], &[]),
-            holed(&SQUARE, &[&HOLE], &[0, 1]),
-        ] {
+        for bytes in [short, holed(&SQUARE, &[&nan], &[])] {
             let r = region(&bytes, "t").unwrap();
             assert!(r.outline_lossy);
+            assert!(r.holes_unread);
             assert!(r.holes.is_empty());
             assert_eq!(r.outline.len(), 4);
         }
+    }
+
+    /// #34: bytes after the last hole are data of unknown meaning: the
+    /// holes are kept and the bytes counted.
+    #[test]
+    fn bytes_after_the_holes_are_counted_and_the_holes_kept() {
+        let r = region(&holed(&SQUARE, &[&HOLE], &[0, 1]), "t").unwrap();
+        assert_eq!(r.holes.len(), 1);
+        assert!(!r.holes_unread);
+        assert_eq!(r.trailing_bytes, 2);
+    }
+
+    /// #34: a record whose outline is the shape-based twin's C + 1 corners
+    /// of 37 bytes (met in library footprints) fits that layout to its end
+    /// and not the 16-byte one: it is not read whole.
+    #[test]
+    fn a_record_in_the_twin_corner_layout_is_not_read_whole() {
+        let mut b = vec![0u8; 13 + 5];
+        let params = b"|KIND=0|";
+        b.extend_from_slice(&(params.len() as u32).to_le_bytes());
+        b.extend_from_slice(params);
+        b.extend_from_slice(&4u32.to_le_bytes());
+        b.extend_from_slice(&[0u8; 5 * 37]);
+        let r = region(&b, "t").unwrap();
+        assert!(r.outline_lossy);
+        assert!(r.holes.is_empty());
+        assert_eq!(r.trailing_bytes, 0);
+        // The same bytes one short fit neither: only counted.
+        b.pop();
+        let r = region(&b, "t").unwrap();
+        assert!(!r.outline_lossy);
+        assert_eq!(r.trailing_bytes, 5 * 37 - 64 - 1);
     }
 
     /// A main subrecord of `len` zero bytes, its second flag byte `flag`,

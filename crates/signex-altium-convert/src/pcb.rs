@@ -55,6 +55,7 @@ pub(crate) mod pair_rules;
 pub(crate) mod plane_rules;
 mod planes;
 pub(crate) mod pour_rules;
+mod region_holes;
 mod region_openings;
 mod removed_rings;
 pub(crate) mod routing_rules;
@@ -88,8 +89,9 @@ use pour_rules::PourRules;
 pub use pour_rules::{
     follow_project_edge_rule, outline_rule_text, report_outline_rule_without_project,
 };
+use region_holes::region_zone;
 pub(crate) use zones::zone;
-use zones::{pour, region_zone, report_dead_copper_touch};
+use zones::{pour, report_dead_copper_touch};
 
 /// The footprint id of the holder a free pad (one in no component) gets.
 pub(crate) const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
@@ -557,11 +559,13 @@ fn convert_board(
             );
             continue;
         }
-        // A keepout region is a rule, also inside a footprint.
+        // A keepout region is a rule, also inside a footprint; its holes
+        // let copper in (#34).
         if route == RegionRoute::Keepout {
+            let area = keepout_area(doc, &r.common, &pts, &names, &copper, report);
             board
                 .zones
-                .extend(keepout_area(doc, &r.common, &pts, &names, &copper, report));
+                .extend(region_holes::keepout_holes(area, r, &frame, report));
             continue;
         }
         // A footprint's region, or a free one that shapes its pad (#48).
@@ -571,6 +575,7 @@ fn convert_board(
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
         if solid && r.common.layer.is_plane() {
+            region_holes::report_plane_void_islands(r, &names.of(r.common.layer), report);
             voids.push((names.of(r.common.layer), pts));
         } else if solid && r.common.layer.is_copper() {
             let layer = names.of(r.common.layer);
@@ -580,6 +585,7 @@ fn convert_board(
             place_free(r, pts, doc, &mut board, &names, report);
         }
     }
+    region_holes::report_trailing_bytes(&p.regions, report);
     for owed in pending {
         place_copper(owed, &placed, &mut board, report);
     }

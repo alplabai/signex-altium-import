@@ -484,8 +484,9 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
         Some(Ok(mask)) => mask,
         _ => unstored_mask(common.keepout),
     };
+    let body = &b[r.pos()..];
     let n = r.u32("region vertex count")? as usize;
-    let mut outline = Vec::with_capacity(n.min(1 << 16));
+    let mut outline = Vec::with_capacity(n.min(r.remaining() / 16));
     let mut outline_lossy = false;
     for _ in 0..n {
         let x = r.f64("region x")? / 10_000.0;
@@ -496,16 +497,21 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
             outline_lossy = true;
         }
     }
-    // The holes follow the outline (#34). Holes that do not read whole, or
-    // bytes after them, leave the region not read whole, with no holes.
-    let holes = match region_holes(&mut r, hole_count) {
-        Some(holes) if !outline_lossy && r.is_empty() => usable_holes(holes),
-        _ => {
-            outline_lossy = true;
-            Vec::new()
-        }
-    };
-    outline_lossy |= !holes.is_empty();
+    // The holes follow the outline (#34), then bytes of unknown meaning,
+    // kept as a count. A hole that does not read leaves no holes.
+    let read = region_holes(&mut r, hole_count);
+    let holes_unread = read.is_none();
+    let mut trailing_bytes = r.remaining();
+    let mut holes = read.map(usable_holes).unwrap_or_default();
+    // A library record may hold its outline as the 37-byte corners of the
+    // shape-based twin: the 16-byte reading does not end with the record,
+    // and that one does. It is not read whole.
+    let twin_layout = (holes_unread || trailing_bytes > 0) && fits_twin_layout(body, hole_count);
+    if twin_layout {
+        holes.clear();
+        trailing_bytes = 0;
+    }
+    outline_lossy |= holes_unread || twin_layout || !holes.is_empty();
     Ok(Region {
         common,
         kind: params.i64("KIND").unwrap_or(0),
@@ -513,17 +519,34 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
         params,
         outline_lossy,
         holes,
+        holes_unread: holes_unread && !twin_layout,
+        trailing_bytes,
     })
+}
+
+/// Whether `body` (a region record from its outline's count on) holds,
+/// exactly to its end, a count C, C + 1 corners of 37 bytes and `holes`
+/// holes of 16-byte corners: the shape-based twin's layout.
+fn fits_twin_layout(body: &[u8], holes: u16) -> bool {
+    fn corners(r: &mut Reader<'_>, size: usize, extra: usize) -> Option<()> {
+        let n = r.u32("corner count").ok()? as usize;
+        let bytes = n.checked_add(extra)?.checked_mul(size)?;
+        r.skip(bytes, "corners").ok()
+    }
+    let mut r = Reader::new(body, "region");
+    corners(&mut r, 37, 1).is_some()
+        && (0..holes).all(|_| corners(&mut r, 16, 0).is_some())
+        && r.is_empty()
 }
 
 /// `count` holes after a region's outline, each a `u32` corner count and
 /// that many (f64 x, f64 y) corners in 1/10000 mil; `None` when one runs
 /// past the record or has a corner that is no number.
 fn region_holes(r: &mut Reader, count: u16) -> Option<Vec<Vec<Pt>>> {
-    let mut holes = Vec::with_capacity(usize::from(count));
+    let mut holes = Vec::with_capacity(usize::from(count).min(r.remaining() / 4));
     for _ in 0..count {
         let n = r.u32("region hole corner count").ok()? as usize;
-        let mut hole = Vec::with_capacity(n.min(1 << 16));
+        let mut hole = Vec::with_capacity(n.min(r.remaining() / 16));
         for _ in 0..n {
             let x = r.f64("region hole x").ok()? / 10_000.0;
             let y = r.f64("region hole y").ok()? / 10_000.0;
@@ -538,11 +561,11 @@ fn region_holes(r: &mut Reader, count: u16) -> Option<Vec<Vec<Pt>>> {
 }
 
 /// The holes that cut copper: a closing corner and repeated corners
-/// dropped, a ring stored as several identical laps taken once; a hole of
-/// fewer than 3 corners or of no area (below 1 square unit of 1/10000 mil,
-/// as pours save some) cuts nothing and is left out.
+/// dropped, a ring stored as several identical laps taken once. A hole
+/// whose corners all lie on one line (within one unit of the file, as the
+/// nearly coincident corners some pours save) cuts nothing and is left
+/// out; a ring that crosses itself is kept.
 fn usable_holes(holes: Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
-    const NO_AREA_MIL2: f64 = 1e-8;
     (holes.into_iter())
         .map(|mut ring| {
             ring.dedup();
@@ -551,8 +574,36 @@ fn usable_holes(holes: Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
             }
             one_lap(ring)
         })
-        .filter(|ring| ring.len() >= 3 && ring_area(ring).abs() >= NO_AREA_MIL2)
+        .filter(|ring| !on_one_line(ring))
         .collect()
+}
+
+/// Whether every corner of `ring` lies within one unit of the file
+/// (1/10000 mil) of one line: the line from the corner furthest from the
+/// first to the corner furthest from that one (the two ends, when the
+/// corners are on a line). A ring of fewer than 3 corners always does.
+fn on_one_line(ring: &[Pt]) -> bool {
+    const TOLERANCE_MIL: f64 = 1e-4;
+    let dist = |a: Pt, b: Pt| (a.x - b.x).hypot(a.y - b.y);
+    let furthest =
+        |from: Pt| (ring.iter().copied()).max_by(|&p, &q| dist(from, p).total_cmp(&dist(from, q)));
+    if ring.len() < 3 {
+        return true;
+    }
+    let Some(a) = furthest(ring[0]) else {
+        return true;
+    };
+    let Some(b) = furthest(a) else {
+        return true;
+    };
+    let length = dist(a, b);
+    if length <= TOLERANCE_MIL {
+        return true;
+    }
+    ring.iter().all(|p| {
+        let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        (cross / length).abs() <= TOLERANCE_MIL
+    })
 }
 
 /// `ring` with a repeat of its first lap left out, when the whole ring is
@@ -566,18 +617,6 @@ fn one_lap(ring: Vec<Pt>) -> Vec<Pt> {
         Some(p) => ring[..p].to_vec(),
         None => ring,
     }
-}
-
-/// The signed area of `ring` (shoelace), in square mils.
-fn ring_area(ring: &[Pt]) -> f64 {
-    let n = ring.len();
-    (0..n)
-        .map(|i| {
-            let (a, b) = (ring[i], ring[(i + 1) % n]);
-            a.x * b.y - b.x * a.y
-        })
-        .sum::<f64>()
-        / 2.0
 }
 
 fn mils(p: &Params, key: &str) -> f64 {

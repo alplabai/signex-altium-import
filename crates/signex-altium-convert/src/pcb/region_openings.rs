@@ -10,12 +10,13 @@
 use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 use altium_format::pcb_primitive_masks::{MaskMode, MaskPrimitive, PrimitiveMask};
 use altium_format::sch::Pt;
-use pcb_geom::{PointNm, Polygon, mm_to_nm, offset};
+use pcb_geom::{PointNm, Polygon, hole_free_pieces, mm_to_nm, offset, twice_signed_area};
 use signex_types::pcb::{PcbBoard, Point};
 use signex_types::pcb_pad_mask::MaskValue;
 
 use super::layers::LayerNames;
 use super::line_drawings::{Drawing, arc_drawing, line_drawing};
+use super::region_holes::world_holes;
 use super::{Frame, is_keepout, rect_corners};
 use crate::board_areas::{board_outline, component_slot, filled_poly};
 use crate::board_mask::{BoardRules, KindRule};
@@ -77,6 +78,7 @@ struct Tally {
     paste_percent: usize,
     manual_unread: usize,
     holes_filled: usize,
+    holes_unread: usize,
     manual_unconfirmed: usize,
     /// Not carried.
     no_primitive: usize,
@@ -139,8 +141,10 @@ pub(super) fn place_region_openings(
         let slot = component_slot(doc, common.component);
         // A region whose record did not read whole, or a footprint's region
         // with holes: its copper is not carried either (OUTLINE_NOT_WHOLE).
-        // A free region's holes are carried (#34).
-        let whole = |r: &apcb::Region| !r.outline_lossy || (slot.is_none() && !r.holes.is_empty());
+        // A free region's holes are carried, and without them when they did
+        // not read (#34).
+        let holed = |r: &apcb::Region| !r.holes.is_empty() || r.holes_unread;
+        let whole = |r: &apcb::Region| !r.outline_lossy || (slot.is_none() && holed(r));
         if matches!(copper, Copper::Region(r) if !whole(r)) {
             tally.outline_not_whole += 1;
             continue;
@@ -364,14 +368,12 @@ fn opening(
             if ring.len() < 3 {
                 return Some(Vec::new());
             }
-            let holes: Vec<Vec<Point>> = (r.holes.iter())
-                .map(|h| h.iter().map(|p| frame.world(*p)).collect())
-                .collect();
-            if e == 0.0 {
-                // A drawing holds no holes: it opens solid over them.
-                if !holes.is_empty() {
-                    tally.holes_filled += 1;
-                }
+            if r.holes_unread {
+                // Its copper is the outline alone (reported there).
+                tally.holes_unread += 1;
+            }
+            let holes = world_holes(r, frame);
+            if e == 0.0 && holes.is_empty() {
                 return Some(vec![ring]);
             }
             grown(&ring, &holes, e * MM_PER_MIL, tally)
@@ -409,10 +411,12 @@ fn fill_opening(f: &apcb::Fill, e: f64, frame: &Frame) -> Option<Vec<Point>> {
 }
 
 /// `ring` less its `holes` (board frame, mm) grown by `by_mm` on every
-/// side of each ring with round corners, or shrunk for a negative value:
-/// the outer ring of each piece. A growth narrows each hole and closes one
-/// narrower than twice it. A piece the offset leaves with holes (the
-/// region's, or a self-touching outline's) opens solid over them, counted.
+/// side of each ring with round corners, or shrunk for a negative value.
+/// A growth narrows each hole and closes one narrower than twice it. A
+/// drawing holds no hole, so a piece left with holes (the region's, or a
+/// self-touching outline's) is cut into pieces without one that meet
+/// along the cuts and cover it exactly; only where that cannot be done
+/// does it open solid over them, counted.
 fn grown(
     ring: &[Point],
     holes: &[Vec<Point>],
@@ -428,16 +432,28 @@ fn grown(
     };
     let holes = holes.iter().map(|h| nm(h)).collect::<Option<Vec<_>>>()?;
     let areas = pcb_geom::normalised(vec![Polygon::new(nm(ring)?, holes)]);
-    let pieces = offset(&areas, by);
-    if pieces.iter().any(|piece| !piece.holes.is_empty()) {
+    let pieces = if by == 0 { areas } else { offset(&areas, by) };
+    let whole = hole_free_pieces(&pieces);
+    if covered(&whole) > covered(&pieces) + covered(&pieces) / 1_000_000 + 1_000_000 {
         tally.holes_filled += 1;
     }
     Some(
-        (pieces.into_iter())
+        (whole.into_iter())
             .map(|piece| piece.outer.into_iter().map(PointNm::to_mm).collect())
             .filter(|ring: &Vec<Point>| ring.len() >= 3)
             .collect(),
     )
+}
+
+/// Twice the area `pieces` cover, in square nm: each outer ring less its
+/// holes.
+fn covered(pieces: &[Polygon]) -> i128 {
+    (pieces.iter())
+        .map(|p| {
+            let holes: i128 = p.holes.iter().map(|h| twice_signed_area(h).abs()).sum();
+            twice_signed_area(&p.outer).abs() - holes
+        })
+        .sum()
 }
 
 fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
@@ -483,7 +499,12 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
         (
             "holes_filled",
             t.holes_filled,
-            "an opening left with holes (a region's, or a grown outline's) opens solid over them",
+            "an opening left with holes that could not be cut into pieces opens solid over them",
+        ),
+        (
+            "holes_unread",
+            t.holes_unread,
+            "a free region whose holes did not read opens over its outline alone, as its copper",
         ),
         (
             "manual_unconfirmed",
