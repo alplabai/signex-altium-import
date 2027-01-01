@@ -161,10 +161,10 @@ impl TrueTypeSizes {
             self.bold_drawn_regular += 1;
             self.bold_families.extend(t.font_name.clone());
         }
-        let ink = InkEnds {
+        let ink = metrics.inked.then(|| InkEnds {
             lead: metrics.lead * scale,
             trail: metrics.trail * scale,
-        };
+        });
         let (along, up) = self.line_centre(t, width, cap, ink);
         // Unframed, a plain string's first ink starts at the position, not
         // its pen; an inverted one's box starts there.
@@ -180,12 +180,13 @@ impl TrueTypeSizes {
     /// the mirror and the turn. Unframed, the position is the left end of
     /// the baseline, the pen's start here; framed, the frame's lower-left
     /// corner, and the line sits in the frame by the justification
-    /// (`docs/FORMAT_NOTES.md`, "Board text anchor"): an inverted one by its
-    /// box, any other by its ink across (`ink`, the first glyph's left edge
-    /// to the last one's right edge) and its cap height up, inset by its
-    /// margin on the justified sides. A justification the format does not
-    /// define is counted and taken as left-bottom.
-    fn line_centre(&mut self, t: &Text, width: f64, cap: f64, ink: InkEnds) -> (f64, f64) {
+    /// (`docs/FORMAT_NOTES.md`, "Board text anchor"), inverted or not: by
+    /// its ink across (`ink`, the first glyph's left edge to the last one's
+    /// right edge) and its cap height up, inset by its margin on the
+    /// justified sides (#189). A line with no ink (`None`) sits by its box,
+    /// with no margin. A justification the format does not define is
+    /// counted and taken as left-bottom.
+    fn line_centre(&mut self, t: &Text, width: f64, cap: f64, ink: Option<InkEnds>) -> (f64, f64) {
         let Some((frame_w, frame_h)) = t.anchor.frame else {
             return (width / 2.0, cap / 2.0);
         };
@@ -193,12 +194,9 @@ impl TrueTypeSizes {
             self.unknown_justification += 1;
             (0, 2)
         });
-        let (inset, ink) = if t.inverted {
-            (0.0, InkEnds::default())
-        } else {
-            let margin = t.inverted_margin.filter(|m| m.is_finite() && *m >= 0.0);
-            (margin.unwrap_or(0.0), ink)
-        };
+        let margin = (t.inverted_margin).filter(|m| m.is_finite() && *m >= 0.0);
+        let inset = ink.and(margin).unwrap_or(0.0);
+        let ink = ink.unwrap_or_default();
         let along = match column {
             0 => inset + width / 2.0 - ink.lead,
             1 => (frame_w - ink.lead + ink.trail) / 2.0,
@@ -313,6 +311,8 @@ struct Metrics {
     /// How far the line's end is past its ink: the advances past the right
     /// edge of the last glyph that states a box; 0 when none states one.
     trail: f64,
+    /// Whether any glyph of the line states a box.
+    inked: bool,
 }
 
 impl Metrics {
@@ -349,6 +349,7 @@ impl Metrics {
             advance,
             lead,
             trail,
+            inked: inked.is_some(),
         })
     }
 }

@@ -472,18 +472,105 @@ fn a_framed_strings_leading_space_does_not_move_its_ink() {
     assert_near(ink(board.texts[0].clone(), &font), want);
 }
 
-/// An inverted framed string keeps its line's box in the frame's corner:
-/// neither the margin nor the ink moves it.
+/// An inverted framed string sits in its frame as any other does (#189):
+/// left-bottom, its ink the margin in from the corner.
 #[test]
-fn an_inverted_framed_string_is_placed_as_before() {
+fn an_inverted_framed_string_sits_by_its_ink_like_any_other() {
     let mut report = Report::default();
     let at = Pt::new(1000.0, 2000.0);
     let (doc, board) = board_with(framed(at, 3, true), &[asset(sans())], &mut report);
+    assert_at(&doc, &board, h_centre_for_ink_at(1005.0, 2005.0));
+}
+
+/// The built "H" at [`HEIGHT`], mils: its ink's left and right from the
+/// line's start, the line's advance and its cap height.
+fn h_mils() -> (f64, f64, f64, f64) {
     let scale = HEIGHT / CELL;
-    let centre = Pt::new(1000.0 + 1479.0 * scale / 2.0, 2000.0 + 1466.0 * scale / 2.0);
-    let want = Frame::for_doc(&doc).world(centre);
+    (
+        161.0 * scale,
+        1317.0 * scale,
+        1479.0 * scale,
+        1466.0 * scale,
+    )
+}
+
+/// The position Signex is given for the "H" whose ink starts at `x` and
+/// whose baseline is at `y`, mils: the centre of its line's box.
+fn h_centre_for_ink_at(x: f64, y: f64) -> Pt {
+    let (left, _, advance, cap) = h_mils();
+    Pt::new(x - left + advance / 2.0, y + cap / 2.0)
+}
+
+fn assert_at(doc: &PcbDoc, board: &PcbBoard, want: Pt) {
+    let want = Frame::for_doc(doc).world(want);
     let got = board.texts[0].position;
-    assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
+    let near = (got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9;
+    assert!(near, "at {got:?}, expected {want:?}");
+}
+
+/// For each of the nine justifications, inverted or not, the ink sits the
+/// margin in from the justified sides of the frame, or centred on it
+/// (#189): across by the ink, up by the baseline and the cap height.
+#[test]
+fn a_framed_strings_ink_sits_the_margin_in_for_every_justification() {
+    let (left, right, _, cap) = h_mils();
+    let ink_w = right - left;
+    for inverted in [false, true] {
+        for justification in 1..=9u8 {
+            let mut report = Report::default();
+            let t = framed(Pt::new(1000.0, 2000.0), justification, inverted);
+            let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+            let x = match (justification - 1) / 3 {
+                0 => 1005.0,
+                1 => 1200.0 - ink_w / 2.0,
+                _ => 1395.0 - ink_w,
+            };
+            let y = match (justification - 1) % 3 {
+                0 => 2095.0 - cap,
+                1 => 2050.0 - cap / 2.0,
+                _ => 2005.0,
+            };
+            assert_at(&doc, &board, h_centre_for_ink_at(x, y));
+        }
+    }
+}
+
+/// A framed line with no ink (no glyph of it states a box) sits in the
+/// frame by its box, with no margin: left-bottom, at the frame's corner.
+#[test]
+fn a_framed_line_with_no_ink_takes_no_margin() {
+    let mut report = Report::default();
+    let mut t = framed(Pt::new(1000.0, 2000.0), 3, false);
+    t.text = " ".into();
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    let (_, _, _, cap) = h_mils();
+    let space = 1024.0 * HEIGHT / CELL;
+    assert_at(
+        &doc,
+        &board,
+        Pt::new(1000.0 + space / 2.0, 2000.0 + cap / 2.0),
+    );
+}
+
+/// Mirrored on the bottom overlay and framed left-bottom with a margin,
+/// the ink Signex draws runs to the left from the margin in from the
+/// frame's corner, its baseline the margin above it.
+#[test]
+fn a_mirrored_framed_string_draws_its_ink_the_margin_in_from_the_corner() {
+    let font = sans();
+    let mut report = Report::default();
+    let mut t = string(Pt::new(1000.0, 2000.0), Layer::BOTTOM_OVERLAY);
+    t.mirrored = true;
+    t.anchor.frame = Some((400.0, 100.0));
+    t.anchor.justification = 3;
+    t.inverted_margin = Some(25.0);
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let (left, right, _, cap) = h_mils();
+    let frame = Frame::for_doc(&doc);
+    let top_left = frame.world(Pt::new(975.0 - (right - left), 2025.0 + cap));
+    let bottom_right = frame.world(Pt::new(975.0, 2025.0));
+    let want = [top_left.x, top_left.y, bottom_right.x, bottom_right.y];
+    assert_near(ink(board.texts[0].clone(), &font), want);
 }
 
 /// A bold string whose family has no bold face in the project is drawn
