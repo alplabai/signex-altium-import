@@ -269,7 +269,8 @@ fn a_mirrored_string_runs_the_other_way_from_its_position() {
 }
 
 /// A framed string sits in its frame by its justification: centred, the
-/// line's box is centred on the frame.
+/// line's ink is centred across the frame (the "H" is 161 units in from
+/// its advance on the left and 162 on the right) and its cap height up.
 #[test]
 fn a_framed_string_sits_in_its_frame_by_its_justification() {
     let mut report = Report::default();
@@ -278,7 +279,9 @@ fn a_framed_string_sits_in_its_frame_by_its_justification() {
     t.anchor.frame = Some((400.0, 100.0));
     t.anchor.justification = 5;
     let (doc, board) = board_with(t, &[asset(sans())], &mut report);
-    let centre = Frame::for_doc(&doc).world(Pt::new(1200.0, 2050.0));
+    let scale = HEIGHT / CELL;
+    let along = 200.0 - (161.0 - 162.0) * scale / 2.0;
+    let centre = Frame::for_doc(&doc).world(Pt::new(1000.0 + along, 2050.0));
     let got = board.texts[0].position;
     assert!((got.x - centre.x).abs() < 1e-9 && (got.y - centre.y).abs() < 1e-9);
 }
@@ -333,7 +336,8 @@ fn a_string_of_several_lines_is_left_unmeasured() {
     assert!(!line.message.contains("no face"), "{}", line.message);
 }
 
-/// Framed left-top, the line's box sits in the frame's top-left corner.
+/// Framed left-top with no margin, the line's ink starts at the frame's
+/// left edge and its cap height reaches the top.
 #[test]
 fn a_left_top_framed_string_sits_in_the_frames_corner() {
     let mut report = Report::default();
@@ -344,7 +348,7 @@ fn a_left_top_framed_string_sits_in_the_frames_corner() {
     let (doc, board) = board_with(t, &[asset(sans())], &mut report);
     let scale = HEIGHT / CELL;
     let (half_w, half_cap) = (1479.0 * scale / 2.0, 1466.0 * scale / 2.0);
-    let centre = Pt::new(1000.0 + half_w, 2100.0 - half_cap);
+    let centre = Pt::new(1000.0 + half_w - 161.0 * scale, 2100.0 - half_cap);
     let want = Frame::for_doc(&doc).world(centre);
     let got = board.texts[0].position;
     assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
@@ -361,7 +365,8 @@ fn an_unknown_justification_is_placed_left_bottom_and_counted() {
     t.anchor.justification = 12;
     let (doc, board) = board_with(t, &[asset(sans())], &mut report);
     let scale = HEIGHT / CELL;
-    let centre = Pt::new(1000.0 + 1479.0 * scale / 2.0, 2000.0 + 1466.0 * scale / 2.0);
+    let along = 1479.0 * scale / 2.0 - 161.0 * scale;
+    let centre = Pt::new(1000.0 + along, 2000.0 + 1466.0 * scale / 2.0);
     let want = Frame::for_doc(&doc).world(centre);
     let got = board.texts[0].position;
     assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
@@ -369,6 +374,93 @@ fn an_unknown_justification_is_placed_left_bottom_and_counted() {
     let detail = &line.expect("the line").detail;
     assert_eq!(detail["strings"], 0);
     assert_eq!(detail["unknown_justification"], 1);
+}
+
+/// A framed string in the built face, `justification` and a 5 mil margin.
+fn framed(at: Pt, justification: u8, inverted: bool) -> Text {
+    let mut t = string(at, Layer::TOP_OVERLAY);
+    t.anchor.frame = Some((400.0, 100.0));
+    t.anchor.justification = justification;
+    t.inverted_margin = Some(5.0);
+    t.inverted = inverted;
+    t
+}
+
+/// Framed left-bottom, the line sits in the frame inset by its margin: its
+/// ink starts the margin in from the left edge and its baseline the margin
+/// up from the bottom.
+#[test]
+fn a_left_bottom_framed_string_sits_its_margin_in_from_the_corner() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let t = framed(at, 3, false);
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let corner = Frame::for_doc(&doc).world(Pt::new(1005.0, 2005.0));
+    let (cap, ink_w) = (1466.0 * unit_mm(), (1317.0 - 161.0) * unit_mm());
+    let want = [corner.x, corner.y - cap, corner.x + ink_w, corner.y];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// Framed right-top, its ink ends the margin in from the right edge and
+/// its cap height reaches the margin down from the top.
+#[test]
+fn a_right_top_framed_string_sits_its_margin_in_from_the_corner() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let t = framed(at, 7, false);
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let corner = Frame::for_doc(&doc).world(Pt::new(1395.0, 2095.0));
+    let (cap, ink_w) = (1466.0 * unit_mm(), (1317.0 - 161.0) * unit_mm());
+    let want = [corner.x - ink_w, corner.y, corner.x, corner.y + cap];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// An inverted framed string keeps its line's box in the frame's corner:
+/// neither the margin nor the ink moves it.
+#[test]
+fn an_inverted_framed_string_is_placed_as_before() {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let (doc, board) = board_with(framed(at, 3, true), &[asset(sans())], &mut report);
+    let scale = HEIGHT / CELL;
+    let centre = Pt::new(1000.0 + 1479.0 * scale / 2.0, 2000.0 + 1466.0 * scale / 2.0);
+    let want = Frame::for_doc(&doc).world(centre);
+    let got = board.texts[0].position;
+    assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
+}
+
+/// A bold string whose family has no bold face in the project is drawn
+/// regular, and one line per board counts it with its family; a string
+/// that is not bold is not counted.
+#[test]
+fn a_bold_string_without_a_bold_face_is_reported_once() {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut bold = string(at, Layer::TOP_OVERLAY);
+    bold.bold = true;
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.texts = vec![bold.clone(), bold, string(at, Layer::TOP_OVERLAY)];
+    let files = [asset(sans())];
+    crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &BTreeSet::new(), &files, &mut report)
+        .expect("converts");
+    let lines: Vec<_> = (report.items().iter())
+        .filter(|i| i.code == "pcb.text_bold_drawn_regular")
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines[0].detail,
+        serde_json::json!({"strings": 2, "families": ["Built"]})
+    );
+    let mut plain = Report::default();
+    board_with(string(at, Layer::TOP_OVERLAY), &files, &mut plain);
+    assert!(
+        plain
+            .items()
+            .iter()
+            .all(|i| i.code != "pcb.text_bold_drawn_regular")
+    );
 }
 
 /// Mirrored and turned 90 degrees: the line runs down from the position,

@@ -241,6 +241,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.board_text_mirror_differs", A),
     // TrueType board string size and anchor (#180).
     ("pcb.text_truetype_unmeasured", A),
+    ("pcb.text_bold_drawn_regular", A),
     // Embedded font files (#168).
     ("pcb.embedded_fonts", I),
     ("pcb.embedded_font_skipped", D),

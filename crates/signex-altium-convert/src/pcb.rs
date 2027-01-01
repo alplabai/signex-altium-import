@@ -484,6 +484,7 @@ fn convert_board(
     fonts.report(report);
     faces.report(carried, report);
     sizes.report(report);
+    sizes.report_bold(report);
     fp_texts.report(report);
     mirrors.report(report);
 
