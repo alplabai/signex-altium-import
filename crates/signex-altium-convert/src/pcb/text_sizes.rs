@@ -176,11 +176,11 @@ impl TrueTypeSizes {
             };
             return Ok((turned(t, origin, along - lead, up), cap));
         }
-        // Unframed, a plain string's first ink starts at the position, not
-        // its pen; an inverted one's box starts there.
-        let lead = match (t.anchor.frame, t.inverted) {
-            (None, false) => metrics.lead * scale,
-            _ => 0.0,
+        // Unframed, the first ink starts at the position, not the pen,
+        // inverted or not (#192).
+        let lead = match t.anchor.frame {
+            None => metrics.lead * scale,
+            Some(_) => 0.0,
         };
         Ok((turned(t, t.position, along - lead, up), cap))
     }

@@ -668,7 +668,8 @@ fn only_the_first_glyphs_bearing_starts_the_line_at_the_position() {
 
 /// An inverted string's knockout box is the line's box grown by the
 /// margin on every side: the advance width by the cap height, standing on
-/// the baseline from the position, its pen (not its ink) starting there.
+/// the baseline, its first ink (not its pen) on the position (#192), so
+/// the box starts the first glyph's bearing left of it.
 #[test]
 fn an_inverted_strings_box_stands_on_its_baseline() {
     let font = sans();
@@ -680,13 +681,69 @@ fn an_inverted_strings_box_stands_on_its_baseline() {
     let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
     let base = Frame::for_doc(&doc).world(at);
     let (cap, width, margin) = (1466.0 * unit_mm(), 1479.0 * unit_mm(), mm(5.0));
+    let left = 161.0 * unit_mm();
     let want = [
-        base.x - margin,
+        base.x - left - margin,
         base.y - cap - margin,
-        base.x + width + margin,
+        base.x - left + width + margin,
         base.y + margin,
     ];
     assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// An unframed inverted string without a snap point.
+fn inverted_at(at: Pt, layer: Layer) -> Text {
+    let mut t = string(at, layer);
+    t.inverted = true;
+    t.inverted_margin = Some(5.0);
+    t
+}
+
+/// #192: an inverted string with no snap point is anchored by its ink as
+/// a plain one is: its first glyph's left edge on the position, not its
+/// pen, so it sits where the same string not inverted does.
+#[test]
+fn an_inverted_string_starts_its_ink_at_its_position() {
+    let mut report = Report::default();
+    let t = inverted_at(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    assert_at(&doc, &board, h_centre_for_ink_at(1000.0, 2000.0));
+}
+
+/// #192, mirrored: the first ink is still on the position, and the line
+/// runs to the left of it, so the knockout runs from the far side of the
+/// line's advance to the bearing right of the position.
+#[test]
+fn a_mirrored_inverted_string_runs_left_from_its_ink() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = inverted_at(at, Layer::BOTTOM_OVERLAY);
+    t.mirrored = true;
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let base = Frame::for_doc(&doc).world(at);
+    let (cap, width, margin) = (1466.0 * unit_mm(), 1479.0 * unit_mm(), mm(5.0));
+    let left = 161.0 * unit_mm();
+    let want = [
+        base.x + left - width - margin,
+        base.y - cap - margin,
+        base.x + left + margin,
+        base.y + margin,
+    ];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// #192, turned 90 degrees: the bearing turns with the text, so the
+/// anchor is the ink-anchored centre turned up the board.
+#[test]
+fn a_turned_inverted_string_turns_its_ink_anchor() {
+    let mut report = Report::default();
+    let mut t = inverted_at(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+    t.rotation = 90.0;
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    let (left, _, advance, cap) = h_mils();
+    let along = advance / 2.0 - left;
+    assert_at(&doc, &board, Pt::new(1000.0 - cap / 2.0, 2000.0 + along));
 }
 
 /// Without an `OS/2` table the cell is the `hhea` ascent and descent, a
