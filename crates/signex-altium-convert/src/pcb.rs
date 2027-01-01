@@ -601,7 +601,7 @@ fn convert_board(
         if solid && r.common.layer.is_plane() {
             let layer = names.of(r.common.layer);
             if r.holes_unread {
-                plane_islands::report_dropped(&layer, r.holes.len(), &["unread"], report);
+                plane_islands::report_holes_unread(&layer, report);
             }
             region_holes::report_outline_unread(r, &layer, "plane_void", report);
             let islands = region_holes::world_holes(r, &frame);

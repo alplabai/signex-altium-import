@@ -127,7 +127,9 @@ pub(super) fn cut_planes(
         } else {
             Vec::new()
         };
-        let candidates = own.chain(grown.iter().map(|g| (g, true)));
+        let mut candidates: Vec<(&PlaneVoid, bool)> =
+            own.chain(grown.iter().map(|g| (g, true))).collect();
+        candidates.sort_by(|a, b| cut_first(a.0, b.0));
         let at = board
             .zones
             .iter()
@@ -160,6 +162,23 @@ pub(super) fn cut_planes(
         let detail = serde_json::json!({ "layer": void.layer, "kind": "void" });
         report.warn_detail("pcb.plane_void_keepout", super::PLANE_VOID, detail);
         board.zones.push(plane_void(void.layer, void.outline));
+    }
+}
+
+/// The order the voids of a plane are cut in (#185): those with islands
+/// first, the larger of them first, so no island hangs on the file's
+/// order. A void inside another's hole, cut first, would make that one a
+/// keepout and drop its islands; cut second, it is a keepout inside the
+/// island. Voids without islands keep the file's order, the board's own
+/// voids before the grown cutouts.
+fn cut_first(a: &PlaneVoid, b: &PlaneVoid) -> std::cmp::Ordering {
+    let area = |v: &PlaneVoid| {
+        let ring: Vec<Point2> = v.outline.iter().map(|p| Point2::new(p.x, p.y)).collect();
+        signed_area(&ring).abs()
+    };
+    match (a.islands.is_empty(), b.islands.is_empty()) {
+        (false, false) => area(b).total_cmp(&area(a)),
+        (a_bare, b_bare) => a_bare.cmp(&b_bare),
     }
 }
 
@@ -646,17 +665,23 @@ mod tests {
 
     /// A free void region on plane 1 over 1000..2000 mil, with `holes`.
     fn plane_void_region(doc: &mut PcbDoc, holes: Vec<Vec<Pt>>) {
-        doc.primitives.regions.push(apcb::Region {
+        let outline = square_mils((1000.0, 1000.0), (2000.0, 2000.0));
+        doc.primitives.regions.push(plane_region(outline, holes));
+    }
+
+    /// A free void region on plane 1 over `outline`, with `holes`.
+    fn plane_region(outline: Vec<Pt>, holes: Vec<Vec<Pt>>) -> apcb::Region {
+        apcb::Region {
             common: apcb::Common {
                 layer: Layer(39),
                 ..Default::default()
             },
-            outline: square_mils((1000.0, 1000.0), (2000.0, 2000.0)),
+            outline,
             outline_lossy: !holes.is_empty(),
             holes,
             params: altium_format::Params::parse(b"|KIND=0|"),
             ..Default::default()
-        });
+        }
     }
 
     /// The pours on the plane other than the plane's own.
@@ -752,5 +777,53 @@ mod tests {
         assert_eq!(plane_keepouts(&board), 1);
         let line = islands_dropped(&report).expect("reported");
         assert_eq!(line["reasons"], serde_json::json!(["void_kept_out"]));
+    }
+
+    /// #185: a void inside the hole of a void with islands gives the same
+    /// board read either way round: the holed void is the plane's hole and
+    /// keeps its island, the inner void a keepout on the plane inside it.
+    #[test]
+    fn a_void_inside_a_holed_void_is_cut_after_it_either_way() {
+        let hole = square_mils((1200.0, 1200.0), (1400.0, 1400.0));
+        let outer = plane_region(square_mils((1000.0, 1000.0), (2000.0, 2000.0)), vec![hole]);
+        let inner = plane_region(square_mils((1250.0, 1250.0), (1350.0, 1350.0)), Vec::new());
+        for regions in [vec![inner.clone(), outer.clone()], vec![outer, inner]] {
+            let mut doc = plane_board(&SQUARE, "");
+            doc.primitives.regions.extend(regions);
+            let (board, report) = converted(&doc);
+            let plane = pour(&board);
+            assert_eq!(plane.holes.len(), 1, "the holed void");
+            assert!(holds(&plane.holes[0], world(1100.0, 1100.0)));
+            let found = islands(&board);
+            assert_eq!(found.len(), 1);
+            assert!(point_in_polygon(world(1300.0, 1300.0), &ring(found[0])));
+            assert_eq!(plane_keepouts(&board), 1, "the inner void");
+            assert_eq!(void_kinds(&report), ["void"]);
+            assert!(islands_dropped(&report).is_none());
+        }
+    }
+
+    /// #185: a void whose holes did not read is a hole in the plane, with
+    /// no islands; the line says why and gives no counts, as the number of
+    /// holes is not known.
+    #[test]
+    fn a_void_whose_holes_did_not_read_says_so_without_counts() {
+        let mut doc = plane_board(&SQUARE, "");
+        let mut void = plane_region(square_mils((1000.0, 1000.0), (2000.0, 2000.0)), Vec::new());
+        void.holes_unread = true;
+        void.outline_lossy = true;
+        doc.primitives.regions.push(void);
+        let (board, report) = converted(&doc);
+        assert_eq!(pour(&board).holes.len(), 1);
+        assert!(islands(&board).is_empty());
+        let lines = (report.items().iter())
+            .filter(|i| i.code == "pcb.plane_void_islands_dropped")
+            .count();
+        assert_eq!(lines, 1);
+        let line = islands_dropped(&report).expect("reported");
+        assert_eq!(
+            *line,
+            serde_json::json!({ "layer": "Inner1Copper", "reasons": ["unread"] })
+        );
     }
 }

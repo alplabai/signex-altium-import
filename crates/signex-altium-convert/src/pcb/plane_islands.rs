@@ -58,7 +58,7 @@ pub(super) fn report_all_dropped(void: &PlaneVoid, why: &'static str, report: &m
 
 /// Report a void on `layer` with `holes` holes, of which those with
 /// `reasons` are not carried.
-pub(super) fn report_dropped(layer: &str, holes: usize, reasons: &[&str], report: &mut Report) {
+fn report_dropped(layer: &str, holes: usize, reasons: &[&str], report: &mut Report) {
     if reasons.is_empty() {
         return;
     }
@@ -68,5 +68,12 @@ pub(super) fn report_dropped(layer: &str, holes: usize, reasons: &[&str], report
         "not_carried": reasons.len(),
         "reasons": reasons,
     });
+    report.warn_detail("pcb.plane_void_islands_dropped", PLANE_VOID_ISLANDS, detail);
+}
+
+/// Report a void on `layer` whose holes did not read: how many it has is
+/// not known, so the line gives no counts, only the reason.
+pub(super) fn report_holes_unread(layer: &str, report: &mut Report) {
+    let detail = serde_json::json!({ "layer": layer, "reasons": ["unread"] });
     report.warn_detail("pcb.plane_void_islands_dropped", PLANE_VOID_ISLANDS, detail);
 }
