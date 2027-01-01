@@ -16,6 +16,7 @@ use signex_types::pcb_pad_mask::MaskValue;
 
 use super::layers::LayerNames;
 use super::line_drawings::{Drawing, arc_drawing, line_drawing};
+use super::pour_pieces::{PourLink, pour_link};
 use super::region_holes::world_holes;
 use super::{Frame, is_keepout, rect_corners};
 use crate::board_areas::{board_outline, component_slot, filled_poly};
@@ -142,7 +143,7 @@ pub(super) fn place_region_openings(
             continue;
         }
         // A pour's own regions, tracks and arcs: Signex fills it again.
-        if !matches!(copper, Copper::Fill(_)) && common.polygon.is_some() {
+        if !matches!(copper, Copper::Fill(_)) && pour_link(doc, common) == PourLink::Piece {
             tally.pour_pieces += 1;
             continue;
         }

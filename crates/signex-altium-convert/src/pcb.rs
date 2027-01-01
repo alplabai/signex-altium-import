@@ -54,6 +54,7 @@ mod opening_pads;
 pub(crate) mod pair_rules;
 pub(crate) mod plane_rules;
 mod planes;
+pub(crate) mod pour_pieces;
 pub(crate) mod pour_rules;
 mod region_holes;
 mod region_openings;
@@ -86,6 +87,7 @@ pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pair
 use line_drawings::{Drawing, arc_drawing, line_drawing};
 pub use pair_rules::project_diff_pair_classes;
 use planes::{cut_planes, plane_pours};
+use pour_pieces::{PourLink, imports_as_pour, pour_link, report_kept};
 use pour_rules::PourRules;
 pub use pour_rules::{
     follow_project_edge_rule, outline_rule_text, report_outline_rule_without_project,
@@ -332,6 +334,12 @@ fn convert_board(
             split_planes.extend(t.common.layer.plane_number());
             continue;
         }
+        // A pour's own track (a hatched pour's grid): Signex fills it again.
+        let link = pour_link(doc, &t.common);
+        if link == PourLink::Piece {
+            continue;
+        }
+        report_kept("track", link, report);
         if multilayer::dropped(doc, t.common.layer, t.common.component, "track", report) {
             continue;
         }
@@ -364,6 +372,12 @@ fn convert_board(
             split_planes.extend(a.common.layer.plane_number());
             continue;
         }
+        // A pour's own arc: Signex fills it again.
+        let link = pour_link(doc, &a.common);
+        if link == PourLink::Piece {
+            continue;
+        }
+        report_kept("arc", link, report);
         if multilayer::dropped(doc, a.common.layer, a.common.component, "arc", report) {
             continue;
         }
@@ -523,6 +537,8 @@ fn convert_board(
         if pts.len() < 3 || multilayer::dropped(doc, poly.layer, None, "pour", report) {
             continue;
         }
+        // The pour pieces are decided on the same test.
+        debug_assert!(imports_as_pour(poly));
         let hatch = poly.params.str("HATCHSTYLE");
         if !hatch.is_empty() && !hatch.eq_ignore_ascii_case("Solid") {
             report.warn(
@@ -550,6 +566,9 @@ fn convert_board(
         // Poured copper belongs to its polygon, imported above.
         if route == RegionRoute::Pour {
             continue;
+        }
+        if route != RegionRoute::Keepout {
+            report_kept("region", pour_link(doc, &r.common), report);
         }
         let pts: Vec<Point> = r.outline.iter().map(|p| frame.world(*p)).collect();
         if route == RegionRoute::TooFewPoints {
@@ -1249,6 +1268,142 @@ pub(crate) mod tests {
                 .entries()
                 .any(|(m, n)| m == SPLIT_PLANE_NETS_LOST && n == 1)
         );
+    }
+
+    /// A board with a pour on `layer` over its whole 1000 mil square, the
+    /// board's polygon 0, and net GND.
+    fn poured_board(stack: &[Layer], layer: Layer) -> PcbDoc {
+        let mut doc = stacked(stack);
+        doc.board.outline = square(1000.0);
+        doc.nets = vec!["GND".into()];
+        doc.polygons.push(apcb::Polygon {
+            layer,
+            net: Some(0),
+            vertices: square(1000.0),
+            params: altium_format::Params::parse(b"|POURINDEX=1|"),
+        });
+        doc
+    }
+
+    /// A 10 mil track of net GND across the board at `y` on `layer`, with
+    /// polygon link `polygon`.
+    fn linked_track(layer: Layer, y: f64, polygon: Option<u16>) -> apcb::Track {
+        apcb::Track {
+            common: apcb::Common {
+                layer,
+                net: Some(0),
+                polygon,
+                ..Default::default()
+            },
+            a: Pt::new(100.0, y),
+            b: Pt::new(900.0, y),
+            width: 10.0,
+        }
+    }
+
+    /// The reasons of the board's `pcb.pour_piece_kept` lines, sorted.
+    fn kept_reasons(report: &Report) -> Vec<String> {
+        let mut reasons: Vec<String> = (report.items().iter())
+            .filter(|i| i.code == "pcb.pour_piece_kept")
+            .map(|i| i.detail["reason"].as_str().unwrap_or("").to_owned())
+            .collect();
+        reasons.sort();
+        reasons
+    }
+
+    /// #195: a pour's own tracks and arcs (linked to it on its own signal
+    /// layer, as a hatched pour's grid is) are not imported, as Signex
+    /// fills the pour again. Kept as before: a free track and arc (link
+    /// 0xFFFF), a piece of a plane's outline (0xFFFE), and a keepout, which
+    /// stays a keepout though it is linked. Kept as before with a warning:
+    /// a link past the board's polygons, and one to a pour on another
+    /// layer.
+    #[test]
+    fn a_pours_own_tracks_and_arcs_are_not_imported() {
+        let mut doc = poured_board(&[Layer::TOP, Layer::BOTTOM], Layer::TOP);
+        let mut keepout = linked_track(Layer::TOP, 600.0, Some(0));
+        keepout.common.keepout = true;
+        doc.primitives.tracks = vec![
+            linked_track(Layer::TOP, 100.0, Some(0)),
+            linked_track(Layer::TOP, 200.0, None),
+            linked_track(Layer::TOP, 300.0, Some(apcb::PLANE_OUTLINE_PIECE)),
+            linked_track(Layer::TOP, 400.0, Some(5)),
+            linked_track(Layer::BOTTOM, 500.0, Some(0)),
+            keepout,
+        ];
+        let arc = |polygon: Option<u16>, radius: f64| apcb::Arc {
+            common: linked_track(Layer::TOP, 0.0, polygon).common,
+            center: Pt::new(500.0, 500.0),
+            radius,
+            start: 0.0,
+            end: 90.0,
+            width: 10.0,
+        };
+        doc.primitives.arcs = vec![arc(Some(0), 100.0), arc(None, 200.0)];
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let mut ys: Vec<f64> = board.segments.iter().map(|s| s.start.y).collect();
+        ys.sort_by(f64::total_cmp);
+        assert_eq!(
+            ys,
+            vec![mm(500.0), mm(600.0), mm(700.0), mm(800.0)],
+            "the other-layer, dangling, 0xFFFE and free tracks"
+        );
+        assert_eq!(board.free.arcs.len(), 1, "the free arc, not the pour's");
+        assert_eq!(board.zones.len(), 2, "the pour and the keepout");
+        assert_eq!(kept_reasons(&report), ["no_pour", "other_layer"]);
+    }
+
+    /// #195 review: a linked track on an internal plane is a split line,
+    /// as before: dropped, said, and the plane counted as split.
+    #[test]
+    fn a_linked_track_on_a_plane_is_a_split_line() {
+        let plane = Layer(39);
+        let mut doc = poured_board(&[Layer::TOP, plane, Layer::BOTTOM], plane);
+        doc.board.params = altium_format::Params::parse(b"|PLANE1NETNAME=GND|");
+        doc.primitives.tracks = vec![linked_track(plane, 500.0, Some(0))];
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert!(board.segments.is_empty());
+        assert!(
+            report
+                .entries()
+                .any(|(m, n)| m == SPLIT_LINE_DROPPED && n == 1)
+        );
+        assert!(kept_reasons(&report).is_empty());
+    }
+
+    /// #195 review: a link to a polygon the import leaves out (fewer than
+    /// three corners) names no pour: the track is free copper, said.
+    #[test]
+    fn a_link_to_a_pour_not_imported_keeps_the_track() {
+        let mut doc = poured_board(&[Layer::TOP, Layer::BOTTOM], Layer::TOP);
+        doc.polygons[0].vertices.truncate(2);
+        doc.primitives.tracks = vec![linked_track(Layer::TOP, 500.0, Some(0))];
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.segments.len(), 1);
+        assert_eq!(kept_reasons(&report), ["no_pour"]);
+    }
+
+    /// #195 review: a region linked past the board's polygons is free
+    /// copper, said; one linked to its pour on the pour's layer is not.
+    #[test]
+    fn a_dangling_region_link_keeps_the_region() {
+        let mut doc = poured_board(&[Layer::TOP, Layer::BOTTOM], Layer::TOP);
+        let region = |polygon: Option<u16>| apcb::Region {
+            common: linked_track(Layer::TOP, 0.0, polygon).common,
+            outline: [(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)]
+                .map(|(x, y)| Pt::new(x, y))
+                .to_vec(),
+            params: altium_format::Params::parse(b"|KIND=0|"),
+            ..Default::default()
+        };
+        doc.primitives.regions = vec![region(Some(0)), region(Some(7))];
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.zones.len(), 2, "the pour and the dangling region");
+        assert_eq!(kept_reasons(&report), ["no_pour"]);
     }
 
     #[test]

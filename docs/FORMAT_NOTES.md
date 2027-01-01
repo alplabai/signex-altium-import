@@ -343,7 +343,7 @@ The common header of every main block:
 | 1 | 1 | flags (bit 2 = *unlocked*; on a pad or a via, bits 5 and 6 = tented top, bottom) |
 | 2 | 1 | flags: on a track, arc, fill or region the value exactly 2 = keepout; on a via bit 1 (0x02) = keepout, bit 0 another flag |
 | 3 | 2 | net index into `Nets6`, `0xFFFF` = none |
-| 5 | 2 | polygon index, `0xFFFF` = none |
+| 5 | 2 | polygon index, `0xFFFF` = none, `0xFFFE` = a piece of an internal plane's outline (not a signal pour's piece; none in the tracks, arcs and fills of the eight boards checked) |
 | 7 | 2 | component index into `Components6`, `0xFFFF` = free |
 | 9 | 4 | reserved |
 

@@ -129,6 +129,18 @@ pub struct Common {
     pub layer_id: u32,
 }
 
+/// The polygon link of a piece of an internal plane's outline, not of a
+/// signal pour (the link is `0xFFFF` on a free primitive).
+pub const PLANE_OUTLINE_PIECE: u16 = 0xFFFE;
+
+impl Common {
+    /// The signal pour this primitive is a piece of, if any: its polygon
+    /// link, less the plane outline mark.
+    pub fn pour(&self) -> Option<u16> {
+        self.polygon.filter(|&i| i != PLANE_OUTLINE_PIECE)
+    }
+}
+
 /// Every keepout restriction: vias (0x01), tracks (0x02), copper such as
 /// pours, regions and fills (0x04), SMD pads (0x08), through-hole pads
 /// (0x10).
