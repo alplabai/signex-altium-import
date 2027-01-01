@@ -171,13 +171,14 @@ fn decide(v: &apcb::Via, cover: Cover, rules: &[Rule]) -> Decided {
                 ..kept(unknown.into_iter().filter(|u| u.0).map(|u| u.1).collect())
             }
         }
-        // The "tenting follows rule" byte opens a via no rule covers.
-        Cover::Default if m.follows_rule => Decided {
-            tented: [false, false],
+        // A via no rule covers takes the 4 mil default on both sides, its
+        // saved values being only a cache (#196). The "tenting follows
+        // rule" byte opens it; at 0 its own bits decide.
+        Cover::Default => Decided {
+            tented: if m.follows_rule { [false, false] } else { bits },
             mils: [Some(default_mils(MaskKind::Solder)); 2],
             ..kept(Vec::new())
         },
-        Cover::Default => kept(Vec::new()),
         // Rules that do not read whole are said once for all vias.
         Cover::Unknown("unread") => kept(Vec::new()),
         Cover::Unknown(why) => kept(vec![why]),

@@ -217,7 +217,9 @@ fn a_via_takes_the_narrower_rule_that_covers_it() {
 }
 
 /// Case 14: with no rule matched, the follows-rule byte opens both sides
-/// with the 4 mil default; byte 0 leaves the via its bits and saved value.
+/// with the 4 mil default; byte 0 leaves the via its bits, side by side,
+/// and takes the 4 mil default too, not its saved 2 mil (#196: the saved
+/// value is only a cache). A Manual via keeps its own 2 mil.
 #[test]
 fn a_via_no_rule_covers_follows_its_byte() {
     let pads_only = "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil";
@@ -226,8 +228,20 @@ fn a_via_no_rule_covers_follows_its_byte() {
         &[pads_only],
     );
     assert_eq!(sides(&open), [side(false, mils(4.0)); 2]);
-    let own = board(vec![via(TOP_BIT, on_rule(1, 2.0, false))], &[pads_only]);
-    assert_eq!(sides(&own), [side(true, mils(2.0)), side(false, mils(2.0))]);
+    for (flags, want) in [
+        (TOP_BIT, [true, false]),
+        (BOTTOM_BIT, [false, true]),
+        (TOP_BIT | BOTTOM_BIT, [true, true]),
+    ] {
+        let own = board(vec![via(flags, on_rule(1, 2.0, false))], &[pads_only]);
+        let got = sides(&own);
+        assert_eq!(got, want.map(|t| side(t, mils(4.0))), "{flags:#x}");
+    }
+    let manual = board(vec![via(TOP_BIT, manual(2.0, None))], &[pads_only]);
+    assert_eq!(
+        sides(&manual),
+        [side(true, mils(2.0)), side(false, mils(2.0))]
+    );
 }
 
 /// A via whose rule is not known keeps its bits and saved values, reported
@@ -334,16 +348,17 @@ fn a_rule_mode_via_from_its_hole_is_reported() {
 
 /// A rule-mode via whose record saves no top value (it ends before byte
 /// 58) takes no invented 0 mm: with no rule matched and byte 0, both
-/// sides stay on the board's rule.
+/// sides take the 4 mil default, as any via no rule covers (#196; they
+/// stayed on the board's rule before).
 #[test]
-fn a_via_with_no_saved_value_stays_on_the_rule() {
+fn a_via_with_no_saved_value_takes_the_default() {
     let unsaved = ViaMask {
         top: None,
         ..on_rule(0, 0.0, false)
     };
     let pads_only = "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil";
     let doc = board(vec![via(0, unsaved)], &[pads_only]);
-    assert_eq!(sides(&doc), [side(false, MaskExpansion::Rule); 2]);
+    assert_eq!(sides(&doc), [side(false, mils(4.0)); 2]);
 }
 
 /// Case 15: a blind via from the top has no bottom opening, its bottom bit
