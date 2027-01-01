@@ -330,7 +330,9 @@ fn unconfirmed(r: &apcb::Region) -> Option<&'static str> {
     } else if r.is_board_cutout() {
         Some("it is a board cutout")
     } else if r.outline_lossy {
-        Some("its outline was not read whole (holes, or data after its corners)")
+        Some(
+            "its outline was not read whole (a corner that is no number, holes, or holes that did not read)",
+        )
     } else {
         None
     }

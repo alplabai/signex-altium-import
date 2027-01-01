@@ -45,7 +45,12 @@ pub(super) fn region_zone(
 
 /// Report region `r` (on `layer`, as `kind`) whose outline lost a corner
 /// that is no number: it follows the corners that read.
-fn report_outline_unread(r: &apcb::Region, layer: &str, kind: &str, report: &mut Report) {
+pub(super) fn report_outline_unread(
+    r: &apcb::Region,
+    layer: &str,
+    kind: &str,
+    report: &mut Report,
+) {
     if !r.outline_unread {
         return;
     }

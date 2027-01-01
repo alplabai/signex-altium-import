@@ -1220,3 +1220,19 @@ fn cut_pieces_cover_the_holed_piece_exactly() {
     assert!(pieces.iter().all(|p| p.holes.is_empty()));
     assert_eq!(super::covered(&pieces), super::covered(&holed));
 }
+
+/// #34: a plane void whose outline lost a corner that is no number is
+/// reported.
+#[test]
+fn a_plane_void_with_an_unread_outline_corner_is_reported() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let mut r = free_holed(Vec::new());
+    r.outline_unread = true;
+    // Internal plane 1.
+    r.common.layer = Layer(39);
+    doc.primitives.regions.push(r);
+    let (_, report) = converted(&doc);
+    let line = detail(&report, "pcb.region_outline_unread").expect("reported");
+    assert_eq!(line["kind"], "plane_void");
+    assert!(detail(&report, "pcb.plane_void_islands_dropped").is_none());
+}

@@ -19,8 +19,7 @@ use crate::report::Report;
 use crate::units::MM_PER_MIL;
 
 /// Why a region whose outline was not read whole is not imported.
-pub(crate) const OUTLINE_NOT_WHOLE: &str =
-    "its outline was not read whole (holes, or data after its corners)";
+pub(crate) const OUTLINE_NOT_WHOLE: &str = "its outline was not read whole (a corner that is no number, holes, or holes that did not read)";
 
 /// Why a cavity region is not imported.
 pub(crate) const CAVITY: &str = "it defines a cavity, which Signex has no place for";

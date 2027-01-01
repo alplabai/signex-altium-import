@@ -575,8 +575,10 @@ fn convert_board(
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
         if solid && r.common.layer.is_plane() {
-            region_holes::report_plane_void_islands(r, &names.of(r.common.layer), report);
-            voids.push((names.of(r.common.layer), pts));
+            let layer = names.of(r.common.layer);
+            region_holes::report_plane_void_islands(r, &layer, report);
+            region_holes::report_outline_unread(r, &layer, "plane_void", report);
+            voids.push((layer, pts));
         } else if solid && r.common.layer.is_copper() {
             let layer = names.of(r.common.layer);
             let z = region_zone(doc, r, &frame, layer, pts, report);
@@ -1449,7 +1451,7 @@ pub(crate) mod tests {
             reasons,
             [
                 "it does not state kind 0 (copper or an opening)",
-                "its outline was not read whole (holes, or data after its corners)",
+                "its outline was not read whole (a corner that is no number, holes, or holes that did not read)",
             ]
         );
     }
@@ -2283,7 +2285,7 @@ pub(crate) mod tests {
         assert_eq!(why, Some("it touches no pad of its footprint".into()));
     }
 
-    /// An outline not read whole (holes, or data after its corners) is not
+    /// An outline not read whole (a corner that is no number, or holes) is not
     /// taken as a solid opening: reported, as the library refuses it.
     #[test]
     fn a_paste_region_with_holes_is_reported_not_filled() {
