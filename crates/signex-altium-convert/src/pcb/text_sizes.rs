@@ -96,10 +96,13 @@ impl TrueTypeSizes {
         match self.measured(t) {
             Ok(placed) => Some(placed),
             Err(why) => {
-                *self.unmeasured.entry(why).or_default() += 1;
-                if let Some(family) = &t.font_name {
+                // Only a missing face names a font to add.
+                if matches!(why, Unmeasured::NoFace)
+                    && let Some(family) = &t.font_name
+                {
                     self.families.insert(family.clone());
                 }
+                *self.unmeasured.entry(why).or_default() += 1;
                 None
             }
         }
@@ -181,13 +184,19 @@ impl TrueTypeSizes {
         }
         let mut parts = Vec::new();
         if strings > 0 {
-            let families: Vec<&str> = self.families.iter().map(String::as_str).collect();
-            parts.push(format!(
-                "{strings} keep their saved height and position, as no face of their font \
-                 ({}) was at hand to measure them, so they may draw larger than in the \
-                 source and off its baseline",
-                families.join(", ")
-            ));
+            let reasons: Vec<String> = (self.unmeasured.iter())
+                .map(|(why, n)| format!("{} {n}", why.key()))
+                .collect();
+            let mut part = format!(
+                "{strings} keep their saved height and position, so they may draw larger \
+                 than in the source and off its baseline ({})",
+                reasons.join(", ")
+            );
+            if !self.families.is_empty() {
+                let families: Vec<&str> = self.families.iter().map(String::as_str).collect();
+                part.push_str(&format!("; no face at hand for {}", families.join(", ")));
+            }
+            parts.push(part);
         }
         if self.unknown_justification > 0 {
             parts.push(format!(

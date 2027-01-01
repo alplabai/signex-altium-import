@@ -326,8 +326,12 @@ fn a_string_of_several_lines_is_left_unmeasured() {
     assert_eq!(board.texts[0].font_size, mm(HEIGHT));
     assert_eq!(board.texts[0].position, Frame::for_doc(&doc).world(at));
     let line = (report.items().iter()).find(|i| i.code == "pcb.text_truetype_unmeasured");
-    let detail = &line.expect("the line").detail;
-    assert_eq!(detail["why"], serde_json::json!({"multi_line": 1}));
+    let line = line.expect("the line");
+    assert_eq!(line.detail["why"], serde_json::json!({"multi_line": 1}));
+    // The face was at hand: no family is named as one to add.
+    assert_eq!(line.detail["families"], serde_json::json!([]));
+    assert!(line.message.contains("multi_line 1"), "{}", line.message);
+    assert!(!line.message.contains("no face"), "{}", line.message);
 }
 
 /// Framed left-top, the line's box sits in the frame's top-left corner.
