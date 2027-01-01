@@ -77,6 +77,7 @@ struct Tally {
     paste_percent: usize,
     manual_unread: usize,
     holes_filled: usize,
+    manual_unconfirmed: usize,
     /// Not carried.
     no_primitive: usize,
     pad_link_unread: usize,
@@ -89,7 +90,7 @@ struct Tally {
 }
 
 /// Draw every opening the board's mask records give its top and bottom
-/// copper regions and fills, and report what is not carried.
+/// copper regions, fills, tracks and arcs, and report what is not carried.
 pub(super) fn place_region_openings(
     doc: &PcbDoc,
     frame: &Frame,
@@ -208,6 +209,12 @@ pub(super) fn place_region_openings(
                     Copper::Track(_) => tally.track_openings += 1,
                     Copper::Arc(_) => tally.arc_openings += 1,
                 }
+                // A track's or arc's own length: the same model as a rule
+                // one, not checked against the source's output.
+                let stroke = matches!(copper, Copper::Track(_) | Copper::Arc(_));
+                if stroke && matches!(mode, MaskMode::Manual(_)) {
+                    tally.manual_unconfirmed += 1;
+                }
             }
         }
     }
@@ -215,7 +222,7 @@ pub(super) fn place_region_openings(
     report_fill_bytes(doc, report);
 }
 
-/// The region or fill record `rec` names, or `None` (counted) when it
+/// The region, fill, track or arc record `rec` names, or `None` (counted) when it
 /// names another kind or no primitive. A region that is a pad's custom
 /// shape is opened by its pad and draws nothing here.
 fn copper_of<'a>(doc: &'a PcbDoc, rec: &PrimitiveMask, tally: &mut Tally) -> Option<Copper<'a>> {
@@ -459,6 +466,11 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
             "holes_filled",
             t.holes_filled,
             "a grown outline that leaves holes opens solid over them",
+        ),
+        (
+            "manual_unconfirmed",
+            t.manual_unconfirmed,
+            "a track or arc opens by its own manual expansion, not checked against the source",
         ),
     ];
     report_counts(

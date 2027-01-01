@@ -730,6 +730,116 @@ fn a_footprints_arcs_open_arc_drawings_of_the_footprint() {
     assert!(!board.graphics.iter().any(|g| g.layer == "TopSolderMask"));
     let line = detail(&report, "pcb.copper_openings").expect("reported");
     assert_eq!(line["arc_openings"], 2);
+    let approx = detail(&report, "pcb.copper_opening_approximated").expect("reported");
+    assert_eq!(approx["manual_unconfirmed"], 2);
+}
+
+/// #34: a track in Manual mode on both sides opens both at its own widths,
+/// each side counted as approximated.
+#[test]
+fn a_manual_track_opens_and_is_counted_per_side() {
+    let doc = with_track(
+        track(Layer::TOP),
+        MaskMode::Manual(Some(3.0)),
+        MaskMode::Manual(Some(-1.0)),
+    );
+    let (board, report) = converted(&doc);
+    for (layer, mils) in [("TopSolderMask", 16.0), ("TopPaste", 8.0)] {
+        let widths: Vec<f64> = (board.graphics.iter())
+            .filter(|g| g.layer == layer)
+            .map(|g| g.width)
+            .collect();
+        assert_eq!(widths.len(), 1, "{layer}");
+        assert!(
+            (widths[0] - mils * 0.0254).abs() < 1e-9,
+            "{layer}: {widths:?}"
+        );
+    }
+    let approx = detail(&report, "pcb.copper_opening_approximated").expect("reported");
+    assert_eq!(approx["manual_unconfirmed"], 2);
+}
+
+/// #34: a bottom part's arc on bottom copper under a Rule record takes the
+/// rule's separate bottom value, on the bottom solder mask, its centre and
+/// mid point placed where the source has them.
+#[test]
+fn a_bottom_parts_arc_opens_by_the_rules_bottom_value() {
+    let mut doc = one_pad_board(Layer::BOTTOM, 30.0);
+    let arc = apcb::Arc {
+        common: apcb::Common {
+            layer: Layer::BOTTOM,
+            component: Some(0),
+            ..Default::default()
+        },
+        center: Pt::new(1300.0, 2100.0),
+        radius: 30.0,
+        start: 0.0,
+        end: 90.0,
+        width: 8.0,
+    };
+    let (_, mid, _) = super::super::geometry::arc_points(arc.center, arc.radius, 0.0, 90.0);
+    let centre = arc.center;
+    doc.primitives.arcs.push(arc);
+    doc.primitive_masks.records = vec![record(
+        MaskPrimitive::Arc,
+        0,
+        MaskMode::Rule,
+        MaskMode::None,
+    )];
+    let doc = with_rules(
+        doc,
+        &[
+            "|RULEKIND=SolderMaskExpansion|EXPANSION=4mil|USESEPARATEEXPANSIONS=TRUE|EXPANSIONBOTTOM=1mil",
+        ],
+    );
+    let (board, _) = converted(&doc);
+    let fp = &board.footprints[0];
+    assert!(fp.is_bottom_side());
+    let mask: Vec<_> = (fp.graphics.iter())
+        .filter(|g| g.layer == "BottomSolderMask")
+        .collect();
+    assert_eq!(mask.len(), 1);
+    assert!(!fp.graphics.iter().any(|g| g.layer == "TopSolderMask"));
+    let g = mask[0];
+    assert!((g.width - 10.0 * 0.0254).abs() < 1e-9, "{}", g.width);
+    for (got, source) in [(g.center, centre), (g.mid, mid)] {
+        let got = crate::check::signex_world(fp, got.expect("set"));
+        let want = world_of(&doc, source);
+        assert!(
+            (got.x - want.x).abs() < 1e-6 && (got.y - want.y).abs() < 1e-6,
+            "{got:?} {want:?}"
+        );
+    }
+}
+
+/// A board arc drawn off copper runs from the source's end to its start:
+/// the Y flip turns the sweep around (the helper shared with openings).
+#[test]
+fn a_board_arc_off_copper_swaps_its_ends() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let arc = apcb::Arc {
+        common: apcb::Common {
+            layer: Layer::TOP_OVERLAY,
+            ..Default::default()
+        },
+        center: Pt::new(1300.0, 2100.0),
+        radius: 30.0,
+        start: 0.0,
+        end: 90.0,
+        width: 8.0,
+    };
+    let (s, _, e) = super::super::geometry::arc_points(arc.center, arc.radius, 0.0, 90.0);
+    doc.primitives.arcs.push(arc);
+    let (board, _) = converted(&doc);
+    let arcs: Vec<_> = (board.graphics.iter())
+        .filter(|g| g.layer == "TopSilkscreen")
+        .collect();
+    assert_eq!(arcs.len(), 1);
+    assert_eq!(arcs[0].graphic_type, "arc");
+    for (got, source) in [(arcs[0].start, e), (arcs[0].end, s)] {
+        let (got, want) = (got.expect("set"), world_of(&doc, source));
+        assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
+    }
 }
 
 /// #34: a track shrunk to no width opens nothing, and that is no loss; a
@@ -743,6 +853,10 @@ fn a_shrunk_away_track_and_a_pour_track_open_nothing() {
     assert!(!board.graphics.iter().any(|g| g.layer == "TopSolderMask"));
     assert!(detail(&report, "pcb.copper_openings").is_none());
     assert!(detail(&report, "pcb.copper_opening_not_carried").is_none());
+    assert!(
+        detail(&report, "pcb.copper_opening_approximated").is_none(),
+        "nothing drawn, nothing counted"
+    );
 
     let mut poured = track(Layer::TOP);
     poured.common.polygon = Some(0);
