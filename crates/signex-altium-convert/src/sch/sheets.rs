@@ -4,7 +4,14 @@
 use super::graphics::{arc_points, closed, ellipse_points, fill, is_full_circle};
 use super::*;
 
-pub(super) fn child_sheet(s: &SheetSymbol, frame: &Frame, opts: &SchOptions) -> ChildSheet {
+/// The child sheet of sheet symbol `s`; its name, file name and entries keep
+/// their fonts from `setup` (#135).
+pub(super) fn child_sheet(
+    s: &SheetSymbol,
+    frame: &Frame,
+    opts: &SchOptions,
+    setup: &altium_format::sch::SheetSetup,
+) -> ChildSheet {
     let top_left = frame.world(s.location);
     let size = (mm(s.size.x), mm(s.size.y));
     let filename = opts
@@ -31,6 +38,7 @@ pub(super) fn child_sheet(s: &SheetSymbol, frame: &Frame, opts: &SchOptions) -> 
                 rotation,
                 auto_generated: false,
                 user_moved: true,
+                font: sheet_text::sheet_font(setup, e.font_id),
             }
         })
         .collect();
@@ -48,6 +56,8 @@ pub(super) fn child_sheet(s: &SheetSymbol, frame: &Frame, opts: &SchOptions) -> 
         pins,
         instances: Vec::new(),
         library_sheet: None,
+        name_font: sheet_text::sheet_font(setup, s.name_font_id),
+        filename_font: sheet_text::sheet_font(setup, s.file_name_font_id),
     }
 }
 
@@ -213,12 +223,13 @@ pub(super) fn sheet_shape(
             }
         }
         Shape::Label(t) => {
-            let (rotation, h, v) = sheet_text::free(t);
-            let holds = sheet_text::Holds::Family;
+            let (rotation, h, v) = sheet_text::free(&sheet_text::turned_by_font(t, setup));
+            let holds = sheet_text::Holds::StyleAndTurn;
             let what = ("text", t.text.as_str());
             sheet_text::report_style(setup, t.font_id, holds, what, report);
             sheet.text_notes.push(TextNote {
                 font_family: sheet_text::family(setup, t.font_id),
+                style: sheet_text::style(setup, t.font_id),
                 locked: false,
                 uuid: id(),
                 text: t.text.clone(),
@@ -244,11 +255,12 @@ pub(super) fn sheet_shape(
             ..
         } => {
             let top_left = Pt::new(a.x.min(b.x), a.y.max(b.y));
-            let holds = sheet_text::Holds::Family;
+            let holds = sheet_text::Holds::Style;
             let what = ("text frame", text.as_str());
             sheet_text::report_style(setup, *font_id, holds, what, report);
             sheet.text_notes.push(TextNote {
                 font_family: sheet_text::family(setup, *font_id),
+                style: sheet_text::style(setup, *font_id),
                 locked: false,
                 uuid: id(),
                 text: text.clone(),

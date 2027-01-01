@@ -8,9 +8,9 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::path::Path;
 
-/// A sheet with two fonts: 1 is bold, 2 is plain.
+/// A sheet with two fonts: 1 is underlined, 2 is plain.
 const SHEET: &str = "|RECORD=31|UseCustomSheet=T|CustomX=1000|CustomY=1000|FontIdCount=2|\
-    Size1=10|FontName1=Arial|Bold1=T|Size2=10|FontName2=Arial|";
+    Size1=10|FontName1=Arial|Underline1=T|Size2=10|FontName2=Arial|";
 
 /// A schematic file at `path` holding `records` after the sheet's own.
 fn sheet_file(path: &Path, records: &[&str]) {
@@ -48,9 +48,9 @@ fn warnings(records: &[&str]) -> Vec<serde_json::Value> {
     summary["warnings"].as_array().unwrap().clone()
 }
 
-/// A bold net label and a bold port each lose their bold: the text style
-/// lines name those kinds, and each line's kinds add up to its count. The
-/// note's line, whose item names no kind, has no `kinds`.
+/// An underlined net label and port each lose their underline: the text
+/// style lines name those kinds, and each line's kinds add up to its count.
+/// The note's line, whose item names no kind, has no `kinds`.
 #[test]
 fn a_loss_count_is_split_by_object_kind() {
     let all = warnings(&[
