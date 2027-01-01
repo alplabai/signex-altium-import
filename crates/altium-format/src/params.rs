@@ -88,10 +88,18 @@ impl Params {
                 });
             }
         }
+        // The first entry of each key, keys folded as `eq_ignore_ascii_case`
+        // folds them: a `%UTF8%` form finds its entry in one lookup, not a
+        // scan of the record (#179).
+        let mut first: HashMap<String, usize> = HashMap::new();
+        for (at, e) in entries.iter().enumerate() {
+            first.entry(e.key.to_ascii_lowercase()).or_insert(at);
+        }
         let mut ansi_forms = Vec::new();
         for (k, v) in utf8 {
             let text = String::from_utf8_lossy(v);
-            match entries.iter_mut().find(|e| e.key.eq_ignore_ascii_case(&k)) {
+            let folded = k.to_ascii_lowercase();
+            match first.get(&folded).map(|&at| &mut entries[at]) {
                 Some(e) => {
                     if !e.utf8
                         && let Some(a) = e.ansi
@@ -104,12 +112,15 @@ impl Params {
                     };
                     e.utf8 = true;
                 }
-                None => entries.push(Entry {
-                    key: k,
-                    value: text.into_owned(),
-                    ansi: None,
-                    utf8: true,
-                }),
+                None => {
+                    first.insert(folded, entries.len());
+                    entries.push(Entry {
+                        key: k,
+                        value: text.into_owned(),
+                        ansi: None,
+                        utf8: true,
+                    });
+                }
             }
         }
         let ansi_pipe_assumed = entries
@@ -309,6 +320,45 @@ mod tests {
         assert_eq!(p.str("New"), "n2");
         assert_eq!(p.str("Other"), "o");
         assert_eq!(p.str("B"), "c\u{A6}d");
+    }
+
+    /// A `%UTF8%` form replaces the first entry of its key, the key's case
+    /// aside; a later entry of the same key keeps its value (#179).
+    #[test]
+    fn a_utf8_form_replaces_the_first_entry_of_its_key_in_any_case() {
+        let p = Params::parse(b"|Name=a|NAME=b|%UTF8%name=c|%UTF8%Fresh=f|%UTF8%FRESH=g|");
+        let got: Vec<_> = p.iter().collect();
+        assert_eq!(got, [("Name", "c"), ("NAME", "b"), ("Fresh", "g")]);
+        assert_eq!(p.ansi_form("NAME"), Some("a"));
+    }
+
+    /// A record of many `%UTF8%` keys is read in one pass: 200,000 forms,
+    /// half replacing an ANSI entry and half new, keep their entries and
+    /// order. Matched one by one against the record's entries, as before
+    /// #179, this was some 10^10 key compares.
+    #[test]
+    fn a_record_of_many_utf8_keys_is_read_at_once() {
+        const N: usize = 100_000;
+        let mut raw = Vec::new();
+        for i in 0..N {
+            raw.extend_from_slice(format!("|K{i}=a{i}").as_bytes());
+        }
+        for i in 0..2 * N {
+            raw.extend_from_slice(format!("|%UTF8%k{i}=u{i}").as_bytes());
+        }
+        raw.push(b'|');
+        let p = Params::parse(&raw);
+        let got: Vec<_> = p.iter().collect();
+        assert_eq!(got.len(), 2 * N);
+        for (i, (k, v)) in got.iter().enumerate() {
+            let want_key = if i < N {
+                format!("K{i}")
+            } else {
+                format!("k{i}")
+            };
+            assert_eq!((*k, *v), (want_key.as_str(), format!("u{i}").as_str()));
+        }
+        assert_eq!(p.ansi_form("K7"), Some("a7"));
     }
 
     #[test]
