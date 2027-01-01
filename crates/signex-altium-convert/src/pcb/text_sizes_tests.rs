@@ -552,6 +552,22 @@ fn a_framed_line_with_no_ink_takes_no_margin() {
     );
 }
 
+/// A margin over the knockout's cap is taken as 0 for the placement too,
+/// so a crafted margin cannot throw the string far out of its frame; one
+/// under the cap is kept.
+#[test]
+fn a_margin_over_the_cap_places_the_ink_at_the_frames_corner() {
+    let cap_mils = signex_types::pcb_text_face::MAX_INVERTED_MARGIN_MM / mm(1.0);
+    for (margin, inset) in [(cap_mils * 2.0, 0.0), (cap_mils / 2.0, cap_mils / 2.0)] {
+        let mut report = Report::default();
+        let mut t = framed(Pt::new(1000.0, 2000.0), 3, false);
+        t.inverted_margin = Some(margin);
+        let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+        let want = h_centre_for_ink_at(1000.0 + inset, 2000.0 + inset);
+        assert_at(&doc, &board, want);
+    }
+}
+
 /// Mirrored on the bottom overlay and framed left-bottom with a margin,
 /// the ink Signex draws runs to the left from the margin in from the
 /// frame's corner, its baseline the margin above it.

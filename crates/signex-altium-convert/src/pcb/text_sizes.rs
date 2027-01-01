@@ -17,12 +17,13 @@ use pcb_geom::{
     FaceLookup, FaceWanted, ListedFile, ProjectFace, draw_glyphs, listed_family,
     project_face_lookup, project_faces,
 };
-use signex_types::pcb_text_face::GlyphSource;
+use signex_types::pcb_text_face::{GlyphSource, MAX_INVERTED_MARGIN_MM};
 use ttf_parser::{Face, GlyphId, Tag};
 
 use super::footprint_texts::{justification, turned};
 use crate::board_fonts::FontAsset;
 use crate::report::Report;
+use crate::units::mm;
 
 /// The cap height of a face that states none and has no "H" to measure,
 /// as a share of its em: the share Signex draws such a face with.
@@ -184,8 +185,9 @@ impl TrueTypeSizes {
     /// its ink across (`ink`, the first glyph's left edge to the last one's
     /// right edge) and its cap height up, inset by its margin on the
     /// justified sides (#189). A line with no ink (`None`) sits by its box,
-    /// with no margin. A justification the format does not define is
-    /// counted and taken as left-bottom.
+    /// with no margin, and a margin over the knockout's cap is taken as 0,
+    /// as the knockout takes it. A justification the format does not define
+    /// is counted and taken as left-bottom.
     fn line_centre(&mut self, t: &Text, width: f64, cap: f64, ink: Option<InkEnds>) -> (f64, f64) {
         let Some((frame_w, frame_h)) = t.anchor.frame else {
             return (width / 2.0, cap / 2.0);
@@ -194,7 +196,8 @@ impl TrueTypeSizes {
             self.unknown_justification += 1;
             (0, 2)
         });
-        let margin = (t.inverted_margin).filter(|m| m.is_finite() && *m >= 0.0);
+        let margin = (t.inverted_margin)
+            .filter(|m| m.is_finite() && *m >= 0.0 && mm(*m) <= MAX_INVERTED_MARGIN_MM);
         let inset = ink.and(margin).unwrap_or(0.0);
         let ink = ink.unwrap_or_default();
         let along = match column {
