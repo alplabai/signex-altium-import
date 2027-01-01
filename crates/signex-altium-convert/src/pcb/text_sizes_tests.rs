@@ -220,7 +220,8 @@ fn an_h_at_the_source_height_draws_its_cap_height_from_the_baseline() {
         &mut report,
     );
     let text = board.texts[0].clone();
-    let cap = 1466.0 * unit_mm();
+    // Rounded to the importer's 10 nm, as every length it writes.
+    let cap = mm(1466.0 * HEIGHT / CELL);
     assert!((text.font_size - cap).abs() < 1e-9, "{}", text.font_size);
     assert!((cap - 0.9765).abs() < 0.001, "{cap}");
     let base = Frame::for_doc(&doc).world(at);
