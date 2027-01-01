@@ -649,6 +649,9 @@ fn convert_board(
     // Openings the board's mask records give copper regions and fills
     // (#132).
     region_openings::place_region_openings(doc, &frame, &rules, &names, &mut board, report);
+    // Once every pad has its final shape: a part whose own keepout keeps
+    // out its own pads (#151).
+    crate::own_keepout_pads::report_own_keepout_pads(&board, report);
 
     for (ty, n) in &p.skipped {
         let (code, what) = match ty {
