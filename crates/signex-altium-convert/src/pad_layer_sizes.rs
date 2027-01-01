@@ -26,6 +26,7 @@ const DROPPED: &str = "pcb.pad_layer_size_dropped";
 pub(crate) fn pad_layer_sizes(
     pad: &apcb::Pad,
     stack: &[(&str, apcb::Layer)],
+    removed_rings: &[String],
     report: &mut Report,
 ) -> Option<LayerSizes<Point>> {
     let inner = stack.len() > 2;
@@ -42,7 +43,7 @@ pub(crate) fn pad_layer_sizes(
             return None;
         }
         PadStackMode::Full if inner && !pad.size_and_shape_unread => match &pad.layers {
-            Some(layers) => return full_stack_sizes(pad, layers, stack, report),
+            Some(layers) => return full_stack_sizes(pad, layers, stack, removed_rings, report),
             None => report_no_slots(pad, report),
         },
         _ => {}
@@ -189,11 +190,15 @@ fn full_stack_sizes(
     pad: &apcb::Pad,
     layers: &apcb::PadLayers,
     stack: &[(&str, apcb::Layer)],
+    removed_rings: &[String],
     report: &mut Report,
 ) -> Option<LayerSizes<Point>> {
     let point = |s: Pt| Point::new(mm(s.x), mm(s.y));
     let top = point(pad.size_top);
     let mid = point(pad.size_mid);
+    // A layer whose ring is removed has no land (a plane of another net,
+    // #181): its size is not reported.
+    let lands = |token: &str| !removed_rings.iter().any(|t| t == token);
     let mut took_mid = TookMid::default();
     let last = stack.len() - 1;
     let sizes: Vec<(&str, String, Point)> = (stack.iter().enumerate())
@@ -201,7 +206,10 @@ fn full_stack_sizes(
             let (label, size) = match i {
                 0 => ("top".to_string(), top),
                 i if i == last => ("bottom".to_string(), point(pad.size_bottom)),
-                _ => inner_size(layer, layers, mid, &point, &mut took_mid),
+                _ => {
+                    let landed = lands(token);
+                    inner_size(layer, layers, mid, &point, landed, &mut took_mid)
+                }
             };
             (token, label, size)
         })
@@ -232,12 +240,14 @@ fn full_stack_sizes(
 
 /// The size of a full-stack pad on inner copper layer `layer`, with the
 /// layer's name for a report: by its mid number, or the mid size (counted
-/// in `took_mid`) where no slot holds one.
+/// in `took_mid`) where no slot holds one. A plane the pad has no land on
+/// (`lands` false, #181) is not counted.
 fn inner_size(
     layer: apcb::Layer,
     layers: &apcb::PadLayers,
     mid: Point,
     point: &impl Fn(Pt) -> Point,
+    lands: bool,
     took_mid: &mut TookMid,
 ) -> (String, Point) {
     if let Some(n) = layer.mid() {
@@ -264,7 +274,9 @@ fn inner_size(
     let label = layer
         .plane_number()
         .map_or_else(|| "inner".to_string(), |n| format!("Plane {n}"));
-    took_mid.planes.push(label.clone());
+    if lands {
+        took_mid.planes.push(label.clone());
+    }
     (label, mid)
 }
 
@@ -689,11 +701,9 @@ mod tests {
         assert!(layer_size_drops(&report).is_empty());
     }
 
-    /// #161: a zero slot on a present mid layer, a plane and a mid layer
-    /// past Mid 30 have no known size: each takes the mid size, reported
-    /// by why with its layers.
-    #[test]
-    fn a_layer_with_no_known_size_takes_the_mid_size_and_says_so() {
+    /// [`stacked_pad_board`] through Plane 1 (on net GND) with its pad on
+    /// net `net` (0 GND, 1 SIG).
+    fn plane_pad_board(net: u16) -> PcbDoc {
         let mid_31 = Layer(0x0100_0000 + 32);
         let stack = [
             Layer::TOP,
@@ -703,7 +713,20 @@ mod tests {
             mid_31,
             Layer::BOTTOM,
         ];
-        let doc = stacked_pad_board(&stack, PadStackMode::Full, &[(0, 0.0)]);
+        let mut doc = stacked_pad_board(&stack, PadStackMode::Full, &[(0, 0.0)]);
+        doc.board.params = altium_format::Params::parse(b"|PLANE1NETNAME=GND|");
+        doc.nets = vec!["GND".into(), "SIG".into()];
+        doc.primitives.pads[0].common.net = Some(net);
+        doc
+    }
+
+    /// #161: a zero slot on a present mid layer, a plane and a mid layer
+    /// past Mid 30 have no known size: each takes the mid size, reported
+    /// by why with its layers. The pad is on the plane's net, so it has a
+    /// land there (#181).
+    #[test]
+    fn a_layer_with_no_known_size_takes_the_mid_size_and_says_so() {
+        let doc = plane_pad_board(0);
         let mut report = Report::default();
         let sizes = full_sizes(&doc, &mut report);
         assert!(sizes[1..5].iter().all(|(_, s)| *s == 30.0), "{sizes:?}");
@@ -724,6 +747,17 @@ mod tests {
                 ("plane".to_string(), serde_json::json!(["Plane 1"])),
             ]
         );
+    }
+
+    /// #181: a pad of another net has no land on the plane, so the plane's
+    /// size is not said; the other layers are, as before.
+    #[test]
+    fn a_plane_with_no_land_is_not_said() {
+        let mut report = Report::default();
+        let board = convert(&plane_pad_board(1), &mut report).expect("converts");
+        // Plane 1 is the third inner layer of the stack.
+        assert_eq!(board.footprints[0].pads[0].removed_rings, ["Inner3Copper"]);
+        assert_eq!(layer_size_drops(&report), ["zero_slot", "past_slots"]);
     }
 
     /// #161: a top-middle-bottom pad does not use the slots: the main

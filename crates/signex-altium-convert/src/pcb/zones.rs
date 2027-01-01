@@ -157,6 +157,7 @@ pub(crate) fn zone(doc: &PcbDoc, net: Option<u16>, layer: String, outline: Vec<P
         hatch_width: 0.0,
         hatch_gap: 0.0,
         blanket: None,
+        keepout_forbids: None,
         locked: false,
         unknown: Default::default(),
     }

@@ -31,7 +31,7 @@ use crate::board_paste::apply_paste_percent;
 use crate::board_regions::{place_copper, place_free};
 use crate::board_tenting::surface_openings;
 use crate::keepouts::{
-    keepout_arc, keepout_area, keepout_line, report_odd_flag, report_unread_mask,
+    BoardLayers, keepout_arc, keepout_area, keepout_line, report_odd_flag, report_unread_mask,
 };
 use crate::multilayer;
 use crate::octagon::{board_shape, report_board_octagons};
@@ -75,7 +75,7 @@ pub use clearance_rules::{
 use copper_arcs::add_copper_arc;
 #[cfg(test)]
 use footprints::rotate;
-use footprints::{convert_pad, footprint, free_pad_holder, lift_free_pads};
+use footprints::{PadLink, convert_pad, footprint, free_pad_holder, lift_free_pads};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
 pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
@@ -148,6 +148,10 @@ fn convert_board(
     let frame = Frame::for_doc(doc);
     let names = LayerNames::for_doc(doc)?;
     let copper = names.copper_tokens();
+    let keepout_layers = BoardLayers {
+        names: &names,
+        copper: &copper,
+    };
     crate::overline::report_board(doc, report);
     // The source's physical stack, where its rows give thickness (#86).
     let board_copper: Vec<Layer> = doc.board.copper_stack.iter().map(|(l, _)| *l).collect();
@@ -258,7 +262,7 @@ fn convert_board(
 
     let p = &doc.primitives;
     // Removed pad and via rings (#125), said once for the board.
-    let mut rings = removed_rings::Rings::default();
+    let mut rings = removed_rings::Rings::of(doc, &names);
     let mut placed = PlacedPads {
         doc,
         at: vec![None; p.pads.len()],
@@ -279,10 +283,9 @@ fn convert_board(
             }
             Some(slot) => {
                 let fp = &board.footprints[slot];
-                let removed = rings.pad(pad, &names);
-                let mut pad =
-                    convert_pad(pad, fp, comp_rotation(slot), &frame, &names, net, report);
-                pad.removed_rings = removed;
+                let removed_rings = rings.pad(pad, &names);
+                let link = PadLink { net, removed_rings };
+                let pad = convert_pad(pad, fp, comp_rotation(slot), &frame, &names, link, report);
                 placed.at[i] = Some((slot, board.footprints[slot].pads.len()));
                 board.footprints[slot].pads.push(pad);
             }
@@ -292,9 +295,9 @@ fn convert_board(
                 let mut fp = free_pad_holder(pad, &frame);
                 // By its pad's place in the file, so a re-import keeps it.
                 fp.uuid = free_ids.indexed(i);
-                let removed = rings.pad(pad, &names);
-                let mut pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
-                pad.removed_rings = removed;
+                let removed_rings = rings.pad(pad, &names);
+                let link = PadLink { net, removed_rings };
+                let pad = convert_pad(pad, &fp, 0.0, &frame, &names, link, report);
                 placed.at[i] = Some((board.footprints.len(), 0));
                 fp.pads.push(pad);
                 board.footprints.push(fp);
@@ -315,15 +318,8 @@ fn convert_board(
         report_odd_flag(ODD_FLAG, "track", &t.common, report);
         if is_keepout(&t.common) {
             let line = [frame.world(t.a), frame.world(t.b)];
-            board.zones.extend(keepout_line(
-                doc,
-                &t.common,
-                &line,
-                mm(t.width),
-                &names,
-                &copper,
-                report,
-            ));
+            let line = (line.as_slice(), mm(t.width));
+            keepout_line(doc, &t.common, line, keepout_layers, &mut board, report);
             continue;
         }
         if t.common.layer.is_plane() {
@@ -377,8 +373,7 @@ fn convert_board(
         report_odd_flag(ODD_FLAG, "arc", &a.common, report);
         if is_keepout(&a.common) {
             let to_board = |p: Pt| frame.world(p);
-            let zones = keepout_arc(doc, a, &to_board, &names, &copper, report);
-            board.zones.extend(zones);
+            keepout_arc(doc, a, &to_board, keepout_layers, &mut board, report);
             continue;
         }
         if a.common.layer.is_plane() {
@@ -553,9 +548,7 @@ fn convert_board(
             .map(|p| frame.world(p))
             .collect();
         if is_keepout(&f.common) {
-            board
-                .zones
-                .extend(keepout_area(doc, &f.common, &pts, &names, &copper, report));
+            keepout_area(doc, &f.common, &pts, keepout_layers, &mut board, report);
         } else if f.common.layer.is_plane() {
             voids.push((names.of(f.common.layer), pts));
         } else {
@@ -617,9 +610,7 @@ fn convert_board(
         }
         // A keepout region is a rule, also inside a footprint.
         if route == RegionRoute::Keepout {
-            board
-                .zones
-                .extend(keepout_area(doc, &r.common, &pts, &names, &copper, report));
+            keepout_area(doc, &r.common, &pts, keepout_layers, &mut board, report);
             continue;
         }
         // A footprint's region, or a free one that shapes its pad (#48).
@@ -657,6 +648,9 @@ fn convert_board(
     // Openings the board's mask records give copper regions and fills
     // (#132).
     region_openings::place_region_openings(doc, &frame, &rules, &names, &mut board, report);
+    // Once every pad has its final shape: a part whose own keepout keeps
+    // out its own pads (#151).
+    crate::own_keepout_pads::report_own_keepout_pads(&board, report);
 
     for (ty, n) in &p.skipped {
         let (code, what) = match ty {
@@ -2482,7 +2476,9 @@ pub(crate) mod tests {
             ..Default::default()
         });
         let board = convert(&doc, &mut Report::default()).expect("converts");
-        assert!(board.zones.iter().any(|z| z.fill_type == KEEPOUT_FILL));
+        // #148: the part's own keepout, not a board keepout zone.
+        assert_eq!(board.footprints[0].keepouts.len(), 1);
+        assert!(board.zones.iter().all(|z| z.fill_type != KEEPOUT_FILL));
     }
 
     #[test]

@@ -37,6 +37,7 @@ mod multilayer;
 mod octagon;
 mod outline_loops;
 mod overline;
+mod own_keepout_pads;
 mod pad_arc;
 pub mod pad_joins;
 mod pad_layer_sizes;
