@@ -99,7 +99,11 @@ pub struct Font {
 }
 
 pub(crate) fn sheet_setup(p: &Params) -> SheetSetup {
-    let n = p.i64("FontIdCount").unwrap_or(0);
+    // Each font of a real table has keys of its own, so a count past the
+    // record's keys is a damaged or crafted file: it is cut there rather
+    // than walked to `i64::MAX`.
+    let keys = i64::try_from(p.iter().count()).unwrap_or(i64::MAX);
+    let n = p.i64("FontIdCount").unwrap_or(0).min(keys);
     let fonts = (1..=n)
         .map(|i| {
             let font = Font {
@@ -132,6 +136,20 @@ pub(crate) fn sheet_setup(p: &Params) -> SheetSetup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A crafted `FontIdCount` is cut at the record's keys: the table is
+    /// read at once, its fonts as they are.
+    #[test]
+    fn a_font_count_past_the_records_keys_is_cut() {
+        let header = format!(
+            "|RECORD=31|FontIdCount={}|Size1=9|FontName1=Arial|",
+            i64::MAX
+        );
+        let setup = sheet_setup(&Params::parse(header.as_bytes()));
+        assert!(setup.fonts.len() <= 4, "{}", setup.fonts.len());
+        assert_eq!(setup.font(1).unwrap().family, "Arial");
+        assert_eq!(setup.font_size(1), 9.0);
+    }
 
     /// #106: the font table reads each font's size, family and style, and a
     /// family other than the default font's is the only one a text carries.
