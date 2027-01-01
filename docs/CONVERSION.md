@@ -858,10 +858,10 @@ A board can carry its own copies of the TrueType and OpenType fonts its strings 
 Each component's designator and comment text record becomes its footprint's `Reference` or `Value` property (#160; fields: `docs/FORMAT_NOTES.md`, "Board text anchor"). The text is the footprint's designator or comment, as before.
 - **Shown:** the component's `NAMEON` (designator) or `COMMENTON` (comment) switch, read case-insensitively; `FALSE`, `0`, `NO` and `OFF` hide it. A component with no switch shows its designator and hides its comment, as the reference material says; no sample omits the switch, so each such text is counted in the board's line (`switch_absent`). A hidden text is carried hidden, so turning it on shows the saved text.
 - **Layer, height, turn:** the record's layer; its height as the property's height (Signex's cap height); its turn made relative to the footprint, as for a footprint's other texts.
-- **Place:** Signex centres the text's cap height on the property's position. With no snap point the source's position is the start of the baseline, so the position is moved up by half the height and the line starts there (left). With the justification marked valid and a snap point set, the snap point is the point the justification names on the text's box: the line is justified by its column (left, centre, right). The box reaches past the ink by half the stroke width, and the inverted margin unless the text is inverted, so for the top or bottom row the position is moved across the line by half the height plus that, and for the left or right column along the line by that, to the start or end of the line. A framed text with no snap point is placed by the point its justification names on the frame.
+- **Place:** Signex centres the text's cap height on the property's position. With no snap point the source's position is the start of the baseline, so the position is moved up by half the height and the line starts there (left). With the justification marked valid and a snap point set, the snap point is the point the justification names on the text's box: the line is justified by its column (left, centre, right). The box is the stroke box: the height, reaching past the ink by half the stroke width and by a margin. A TrueType text takes the inverted margin, inverted or not, by the one margin rule a board string's box takes ("Size and anchor"; a negative margin, or one over the knockout's cap, is none) (#191); a stroke text takes it only when it is not inverted, as no margin is known for a stroke box. So for the top or bottom row the position is moved across the line by half the height plus that, and for the left or right column along the line by that, to the start or end of the line. A framed text with no snap point is placed by the point its justification names on the frame.
 - **Approximated** (`pcb.footprint_text_approximated`, detail counts): a shown text mirrored other than its footprint's side, drawn mirrored by the side as Signex does (`mirror_differs`); a shown stroke text whose stroke width is not Signex's 0.15 of the height (`stroke_differs`); a framed text, drawn as one line (`framed`); a text of several lines, drawn as one line (`multi_line`); a justification byte past 9, placed by the baseline start (`unknown_justification`). A TrueType or inverted designator is drawn with Signex's stroke font and counted in `pcb.text_font_stroke`.
 - **Not carried** (`pcb.footprint_text_dropped`): a second designator or comment text of one component (`extra`); a text at a place or turn the footprint cannot hold (`unplaced`).
-- **Not done:** the auto-position keys (`NAMEAUTOPOSITION`, `COMMENTAUTOPOSITION`) are not read: they do not move the saved text. Designator and comment texts in a footprint library are not read (not described for libraries). Where the snap point is set, the text's box is not measured: the named point is taken as the box's, so a descender or a TrueType glyph's offset is not followed.
+- **Not done:** an inverted TrueType text's box is not measured from its glyphs, as a board string's is: it is the stroke box above, grown by the margin (#191). The auto-position keys (`NAMEAUTOPOSITION`, `COMMENTAUTOPOSITION`) are not read: they do not move the saved text. Designator and comment texts in a footprint library are not read (not described for libraries). Where the snap point is set, the text's box is not measured: the named point is taken as the box's, so a descender or a TrueType glyph's offset is not followed.
 
 Once per board with such texts a line counts the designators and comments carried and how many are hidden (`pcb.footprint_text`, info).
 
@@ -1111,6 +1111,18 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Inverted TrueType footprint texts take their margin in their box
+  (#191).** A designator or comment text in a TrueType font grew its box
+  by the inverted margin only when it was not inverted, the other way
+  from a board string. Its box now grows by the margin inverted or not,
+  by the same margin rule as a board string's. So an inverted one placed
+  from its snap point, with a margin, moves along the line by the margin
+  in a left or right column, and across it in the top or bottom row,
+  toward the middle of its box; a framed one is inset from its frame by
+  the margin on the justified sides, as a board string is (#189). A
+  centred text does not move. A non-inverted TrueType text whose margin
+  is negative or over the knockout's cap no longer grows its box by it.
+  Stroke texts do not move.
 - **A pour's connect rule may name its net and set its style per pad
   kind (#194).** A pour took its relief from the first connect rule with
   `All` on both sides, so a rule for its own net (`InNet`) above it was

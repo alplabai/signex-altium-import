@@ -416,8 +416,10 @@ fn cap_of(face: &Face<'_>, h_walkable: bool) -> f64 {
 const UNITS_PER_MIL: f64 = 10_000.0;
 
 /// The text's margin, mils: a negative one, or one over the knockout's
-/// cap, is taken as none, as the knockout takes it.
-fn margin_of(t: &Text) -> Option<f64> {
+/// cap, is taken as none, as the knockout takes it. The one margin every
+/// justified text's box grows by, board strings and footprint texts alike
+/// (#191).
+pub(super) fn margin_of(t: &Text) -> Option<f64> {
     (t.inverted_margin).filter(|m| m.is_finite() && *m >= 0.0 && mm(*m) <= MAX_INVERTED_MARGIN_MM)
 }
 
