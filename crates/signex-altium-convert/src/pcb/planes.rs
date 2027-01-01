@@ -50,12 +50,7 @@ pub(super) fn plane_pours(
             report.warn("pcb.split_plane_nets_lost", SPLIT_PLANE_NETS_LOST);
         }
         let pullback = pullback(doc, *n);
-        let net_name = doc.board.params.string(&format!("PLANE{n}NETNAME"));
-        let net = doc
-            .nets
-            .iter()
-            .position(|name| *name == net_name)
-            .and_then(|i| u16::try_from(i).ok());
+        let net = plane_net(doc, *n);
         if net.is_none() {
             report.warn(
                 "pcb.plane_no_net",
@@ -72,6 +67,15 @@ pub(super) fn plane_pours(
     }
     rules.report(report);
     pours
+}
+
+/// Plane `n`'s net (`PLANEnNETNAME`), by its index in the board's nets;
+/// `None` when it names none of them.
+pub(super) fn plane_net(doc: &PcbDoc, n: u16) -> Option<u16> {
+    let net_name = doc.board.params.string(&format!("PLANE{n}NETNAME"));
+    (doc.nets.iter())
+        .position(|name| *name == net_name)
+        .and_then(|i| u16::try_from(i).ok())
 }
 
 /// Plane `n`'s pullback from the board edge, mm (`PLANEnPULLBACK`).

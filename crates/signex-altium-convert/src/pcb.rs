@@ -75,7 +75,7 @@ pub use clearance_rules::{
 use copper_arcs::add_copper_arc;
 #[cfg(test)]
 use footprints::rotate;
-use footprints::{convert_pad, footprint, free_pad_holder, lift_free_pads};
+use footprints::{PadLink, convert_pad, footprint, free_pad_holder, lift_free_pads};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
 pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 use geometry::{arc_points, outline};
@@ -258,7 +258,7 @@ fn convert_board(
 
     let p = &doc.primitives;
     // Removed pad and via rings (#125), said once for the board.
-    let mut rings = removed_rings::Rings::default();
+    let mut rings = removed_rings::Rings::of(doc, &names);
     let mut placed = PlacedPads {
         doc,
         at: vec![None; p.pads.len()],
@@ -279,10 +279,9 @@ fn convert_board(
             }
             Some(slot) => {
                 let fp = &board.footprints[slot];
-                let removed = rings.pad(pad, &names);
-                let mut pad =
-                    convert_pad(pad, fp, comp_rotation(slot), &frame, &names, net, report);
-                pad.removed_rings = removed;
+                let removed_rings = rings.pad(pad, &names);
+                let link = PadLink { net, removed_rings };
+                let pad = convert_pad(pad, fp, comp_rotation(slot), &frame, &names, link, report);
                 placed.at[i] = Some((slot, board.footprints[slot].pads.len()));
                 board.footprints[slot].pads.push(pad);
             }
@@ -292,9 +291,9 @@ fn convert_board(
                 let mut fp = free_pad_holder(pad, &frame);
                 // By its pad's place in the file, so a re-import keeps it.
                 fp.uuid = free_ids.indexed(i);
-                let removed = rings.pad(pad, &names);
-                let mut pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
-                pad.removed_rings = removed;
+                let removed_rings = rings.pad(pad, &names);
+                let link = PadLink { net, removed_rings };
+                let pad = convert_pad(pad, &fp, 0.0, &frame, &names, link, report);
                 placed.at[i] = Some((board.footprints.len(), 0));
                 fp.pads.push(pad);
                 board.footprints.push(fp);
