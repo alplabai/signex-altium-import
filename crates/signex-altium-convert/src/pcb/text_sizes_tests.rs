@@ -75,17 +75,20 @@ fn os2(version: u16, cap: i16) -> Vec<u8> {
     t
 }
 
-/// A cmap mapping 'H' to glyph 1, or nothing when `with_h` is false: one
-/// Windows Unicode BMP subtable of format 4.
+/// A cmap mapping the space to glyph 2 and 'H' to glyph 1, or 'A' in its
+/// place when `with_h` is false: one Windows Unicode BMP subtable of
+/// format 4.
 fn cmap(with_h: bool) -> Vec<u8> {
     let code = if with_h { 0x48 } else { 0x41 };
-    let delta = 1u16.wrapping_sub(code);
-    let mut t = words(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0]);
-    t.extend(words(&[code, 0xFFFF, 0, code, 0xFFFF, delta, 1, 0, 0]));
+    let (space, delta) = (2u16.wrapping_sub(0x20), 1u16.wrapping_sub(code));
+    let mut t = words(&[0, 1, 3, 1, 0, 12, 4, 40, 0, 6, 4, 1, 2]);
+    t.extend(words(&[0x20, code, 0xFFFF, 0, 0x20, code, 0xFFFF]));
+    t.extend(words(&[space, delta, 1, 0, 0, 0]));
     t
 }
 
-/// Glyph 0 empty, glyph 1 the "H" box; the long loca for them.
+/// Glyph 0 empty, glyph 1 the "H" box, glyph 2 (the space) empty; the
+/// long loca for them.
 fn glyf_loca() -> (Vec<u8>, Vec<u8>) {
     let header = [1i16, 161, 0, 1317, 1466];
     let mut h: Vec<u8> = header.iter().flat_map(|v| v.to_be_bytes()).collect();
@@ -93,7 +96,7 @@ fn glyf_loca() -> (Vec<u8>, Vec<u8>) {
     h.extend([1u8; 4]);
     let deltas = [161i16, 0, 1156, 0, 0, 1466, 0, -1466];
     h.extend(deltas.iter().flat_map(|v| v.to_be_bytes()));
-    let loca = [0u32, 0, h.len() as u32];
+    let loca = [0u32, 0, h.len() as u32, h.len() as u32];
     (h, loca.iter().flat_map(|v| v.to_be_bytes()).collect())
 }
 
@@ -109,10 +112,10 @@ fn face(os2: Option<Vec<u8>>, hhea: (i16, i16), with_h: bool) -> Vec<u8> {
     hhea_t[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
     hhea_t[4..6].copy_from_slice(&hhea.0.to_be_bytes());
     hhea_t[6..8].copy_from_slice(&hhea.1.to_be_bytes());
-    hhea_t[34..36].copy_from_slice(&2u16.to_be_bytes());
-    let hmtx = words(&[1024, 0, 1479, 161]);
+    hhea_t[34..36].copy_from_slice(&3u16.to_be_bytes());
+    let hmtx = words(&[1024, 0, 1479, 161, 569, 0]);
     let mut maxp = 0x0000_5000u32.to_be_bytes().to_vec();
-    maxp.extend(2u16.to_be_bytes());
+    maxp.extend(3u16.to_be_bytes());
     let (glyf, loca) = glyf_loca();
     let mut tables: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
     if let Some(os2) = os2 {
@@ -414,6 +417,58 @@ fn a_right_top_framed_string_sits_its_margin_in_from_the_corner() {
     let corner = Frame::for_doc(&doc).world(Pt::new(1395.0, 2095.0));
     let (cap, ink_w) = (1466.0 * unit_mm(), (1317.0 - 161.0) * unit_mm());
     let want = [corner.x - ink_w, corner.y, corner.x, corner.y + cap];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// Framed centre-middle, the ink is centred across the frame and the cap
+/// height up it: a centred column or row is not inset by the margin.
+#[test]
+fn a_centred_framed_string_is_not_inset() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let (doc, board) = board_with(framed(at, 5, false), &[asset(font.clone())], &mut report);
+    let centre = Frame::for_doc(&doc).world(Pt::new(1200.0, 2050.0));
+    let (cap, ink_w) = (1466.0 * unit_mm(), (1317.0 - 161.0) * unit_mm());
+    let want = [
+        centre.x - ink_w / 2.0,
+        centre.y - cap / 2.0,
+        centre.x + ink_w / 2.0,
+        centre.y + cap / 2.0,
+    ];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// Turned 90 degrees, a framed left-bottom string keeps its inset in the
+/// text's own frame: its ink runs up from the margin above the position and
+/// its baseline is the margin left of it.
+#[test]
+fn a_turned_framed_string_keeps_its_margin_in_its_own_frame() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = framed(at, 3, false);
+    t.rotation = 90.0;
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let corner = Frame::for_doc(&doc).world(Pt::new(995.0, 2005.0));
+    let (cap, ink_w) = (1466.0 * unit_mm(), (1317.0 - 161.0) * unit_mm());
+    let want = [corner.x - cap, corner.y - ink_w, corner.x, corner.y];
+    assert_near(ink(board.texts[0].clone(), &font), want);
+}
+
+/// A leading space has no ink: a framed left-bottom " H" starts its ink,
+/// the "H", the margin in from the frame's left edge, not a space later.
+#[test]
+fn a_framed_strings_leading_space_does_not_move_its_ink() {
+    let font = sans();
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let mut t = framed(at, 3, false);
+    t.text = " H".into();
+    let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
+    let corner = Frame::for_doc(&doc).world(Pt::new(1005.0, 2005.0));
+    let (cap, ink_w) = (1466.0 * unit_mm(), (1317.0 - 161.0) * unit_mm());
+    let want = [corner.x, corner.y - cap, corner.x + ink_w, corner.y];
     assert_near(ink(board.texts[0].clone(), &font), want);
 }
 

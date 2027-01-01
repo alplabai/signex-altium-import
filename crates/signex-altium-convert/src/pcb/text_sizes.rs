@@ -306,11 +306,12 @@ struct Metrics {
     cap: f64,
     /// The line's advance width, the width Signex centres on the anchor.
     advance: f64,
-    /// How far the first glyph's ink starts past the pen: the left edge of
-    /// the box the glyph states, 0 for a glyph with no outline.
+    /// How far the line's ink starts past the pen: the left edge of the
+    /// first glyph that states a box, past the advances before it; 0 when
+    /// no glyph states one.
     lead: f64,
-    /// How far the line's end is past the last glyph's ink: its advance
-    /// less the right edge of its stated box, 0 for one with no outline.
+    /// How far the line's end is past its ink: the advances past the right
+    /// edge of the last glyph that states a box; 0 when none states one.
     trail: f64,
 }
 
@@ -323,24 +324,25 @@ impl Metrics {
         if cell <= 0.0 {
             return None;
         }
-        let advance = (content.chars())
-            .map(|c| face.glyph_index(c).unwrap_or(GlyphId(0)))
-            .map(|id| f64::from(face.glyph_hor_advance(id).unwrap_or(0)))
-            .sum();
-        let lead = (content.chars().next())
-            .map(|c| face.glyph_index(c).unwrap_or(GlyphId(0)))
-            // The box the glyph states, as `cap_of` reads it: walking its
-            // outline here would skip Signex's bound on its parts.
-            .and_then(|id| face.tables().glyf?.bbox(id))
-            .map_or(0.0, |ink| f64::from(ink.x_min));
-        let trail = (content.chars().last())
-            .map(|c| face.glyph_index(c).unwrap_or(GlyphId(0)))
-            .and_then(|id| {
-                let ink = face.tables().glyf?.bbox(id)?;
-                let advance = face.glyph_hor_advance(id).unwrap_or(0);
-                Some(f64::from(advance) - f64::from(ink.x_max))
-            })
-            .unwrap_or(0.0);
+        // Each glyph's pen start and the left and right edges of the box it
+        // states, as `cap_of` reads it: walking its outline here would skip
+        // Signex's bound on its parts. A glyph with no box (a space) has no
+        // ink.
+        let mut advance = 0.0;
+        let mut inked: Option<(f64, f64)> = None;
+        for c in content.chars() {
+            let id = face.glyph_index(c).unwrap_or(GlyphId(0));
+            if let Some(ink) = face.tables().glyf.and_then(|glyf| glyf.bbox(id)) {
+                let (left, right) = (
+                    advance + f64::from(ink.x_min),
+                    advance + f64::from(ink.x_max),
+                );
+                inked = Some(inked.map_or((left, right), |(first, _)| (first, right)));
+            }
+            advance += f64::from(face.glyph_hor_advance(id).unwrap_or(0));
+        }
+        // No glyph with a box: the ink is taken to fill the advances.
+        let (lead, trail) = inked.map_or((0.0, 0.0), |(left, right)| (left, advance - right));
         Some(Self {
             cell,
             cap: cap_of(face, h_walkable),
