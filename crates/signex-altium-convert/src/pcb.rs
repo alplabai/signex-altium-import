@@ -12,8 +12,8 @@ use std::collections::{BTreeSet, HashMap};
 use altium_format::pcb::{self as apcb, Layer, LayerKind, PadShape as APadShape, PcbDoc};
 use altium_format::sch::Pt;
 use signex_types::pcb::{
-    BoardGraphic, BoardText, DrillDef, Footprint, FpGraphic, LayerDef, NetDef, Pad, PadNet,
-    PadShape, PadType, PcbBoard, PcbSetup, Point, Segment, Via, ViaType,
+    BoardText, DrillDef, Footprint, FpGraphic, LayerDef, NetDef, Pad, PadNet, PadShape, PadType,
+    PcbBoard, PcbSetup, Point, Segment, Via, ViaType,
 };
 use signex_types::property::PcbProperty;
 use uuid::Uuid;
@@ -48,6 +48,7 @@ mod footprint_texts;
 mod footprints;
 mod geometry;
 mod layers;
+mod line_drawings;
 mod mech_pairs;
 mod opening_pads;
 pub(crate) mod pair_rules;
@@ -77,9 +78,10 @@ use copper_arcs::add_copper_arc;
 use footprints::rotate;
 use footprints::{convert_pad, footprint, free_pad_holder, lift_free_pads};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
+use geometry::outline;
 pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
-use geometry::{arc_points, outline};
 pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pairs};
+use line_drawings::{Drawing, arc_drawing, line_drawing};
 pub use pair_rules::project_diff_pair_classes;
 use planes::{cut_planes, plane_pours};
 use pour_rules::PourRules;
@@ -339,37 +341,15 @@ fn convert_board(
             board
                 .segments
                 .push(segment(&frame, t.a, t.b, t.width, layer, t.common.net));
-        } else if let Some(slot) = owner(t.common.component) {
-            let fp = &mut board.footprints[slot];
-            let (a, b) = (
-                fp_local(fp, frame.world(t.a)),
-                fp_local(fp, frame.world(t.b)),
-            );
-            fp.graphics.push(FpGraphic {
-                graphic_type: "line".into(),
-                layer,
-                width: mm(t.width),
-                start: Some(a),
-                end: Some(b),
-                ..fp_graphic_defaults()
-            });
         } else {
-            board.graphics.push(BoardGraphic {
-                uuid: Uuid::new_v4(),
-                text: String::new(),
-                font_size: 0.0,
-                graphic_type: "line".into(),
-                layer,
-                width: mm(t.width),
-                start: Some(frame.world(t.a)),
-                end: Some(frame.world(t.b)),
-                center: None,
-                radius: 0.0,
-                points: Vec::new(),
-                locked: false,
-                end_cap: Default::default(),
-                filled: false,
-            });
+            let slot = owner(t.common.component);
+            let width = mm(t.width);
+            line_drawing(
+                &mut board,
+                &frame,
+                (t.a, t.b),
+                Drawing { slot, layer, width },
+            );
         }
     }
 
@@ -394,47 +374,9 @@ fn convert_board(
             add_copper_arc(&mut board, &frame, a, layer, report);
             continue;
         }
-        let full = is_full(a.start, a.end);
-        let (s, m, e) = arc_points(a.center, a.radius, a.start, a.end);
-        let kind = if full { "circle" } else { "arc" };
-        if let Some(slot) = owner(a.common.component) {
-            let fp = &mut board.footprints[slot];
-            let l = |p: Pt| fp_local(fp, frame.world(p));
-            let g = FpGraphic {
-                graphic_type: kind.into(),
-                layer,
-                width: mm(a.width),
-                start: Some(l(s)),
-                end: (!full).then(|| l(e)),
-                center: Some(l(a.center)),
-                mid: (!full).then(|| l(m)),
-                radius: mm(a.radius),
-                ..fp_graphic_defaults()
-            };
-            fp.graphics.push(g);
-        } else {
-            // A board arc has no mid point: it runs from start to end with
-            // the angle rising in the board's Y-down frame. The source
-            // sweeps counter-clockwise with Y up, which the Y flip turns
-            // around, so start and end swap.
-            let (first, last) = if full { (s, e) } else { (e, s) };
-            board.graphics.push(BoardGraphic {
-                uuid: Uuid::new_v4(),
-                text: String::new(),
-                font_size: 0.0,
-                graphic_type: kind.into(),
-                layer,
-                width: mm(a.width),
-                start: Some(frame.world(first)),
-                end: (!full).then(|| frame.world(last)),
-                center: Some(frame.world(a.center)),
-                radius: mm(a.radius),
-                points: Vec::new(),
-                locked: false,
-                end_cap: Default::default(),
-                filled: false,
-            });
-        }
+        let slot = owner(a.common.component);
+        let width = mm(a.width);
+        arc_drawing(&mut board, &frame, a, Drawing { slot, layer, width });
     }
 
     let mut via_spans = vias::ViaSpans::default();
