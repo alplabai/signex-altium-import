@@ -5,7 +5,7 @@
 
 use altium_format::pcb as apcb;
 use pcb_geom::{PointNm, Polygon};
-use signex_types::pcb::{Point, Zone};
+use signex_types::pcb::{PcbBoard, Point, Zone};
 use signex_types::zone_holes::HoleProblem;
 
 use super::Frame;
@@ -76,6 +76,66 @@ pub(super) fn keepout_holes(
         report_outline_unread(r, &z.layer, "keepout", report);
     }
     zones
+}
+
+/// How many keepouts a board held before a keepout region was placed: its
+/// zones, and its owning footprint's own keepouts (#148).
+pub(super) struct KeepoutsBefore {
+    zones: usize,
+    owned: Option<(usize, usize)>,
+}
+
+impl KeepoutsBefore {
+    /// The counts for keepout item `c` on `board`.
+    pub(super) fn of(doc: &apcb::PcbDoc, c: &apcb::Common, board: &PcbBoard) -> Self {
+        let owned = crate::board_areas::component_slot(doc, c.component)
+            .filter(|slot| *slot < board.footprints.len())
+            .map(|slot| (slot, board.footprints[slot].keepouts.len()));
+        Self {
+            zones: board.zones.len(),
+            owned,
+        }
+    }
+}
+
+/// Cut keepout region `r`'s holes from the keepout zones placed since
+/// `before`. A footprint's own keepout holds no holes: where `r` became
+/// one, its holes keep copper out, reported.
+pub(super) fn hole_keepouts(
+    before: KeepoutsBefore,
+    r: &apcb::Region,
+    frame: &Frame,
+    board: &mut PcbBoard,
+    report: &mut Report,
+) {
+    let placed = board.zones.split_off(before.zones);
+    board.zones.extend(keepout_holes(placed, r, frame, report));
+    let owned = (before.owned).is_some_and(|(slot, n)| board.footprints[slot].keepouts.len() > n);
+    if owned {
+        report_owned_holes(r, report);
+    }
+}
+
+/// Report the holes of keepout region `r`, a footprint's own keepout,
+/// which keep copper out: the footprint keepout has none.
+fn report_owned_holes(r: &apcb::Region, report: &mut Report) {
+    report_outline_unread(r, "footprint", "footprint_keepout", report);
+    let holes = r.holes.len();
+    if holes == 0 && !r.holes_unread {
+        return;
+    }
+    let reasons = match r.holes_unread {
+        true => vec!["unread"],
+        false => vec!["footprint_keepout"; holes],
+    };
+    let detail = serde_json::json!({
+        "layer": "footprint",
+        "kind": "footprint_keepout",
+        "holes": holes,
+        "not_cut": reasons.len(),
+        "reasons": reasons,
+    });
+    report.warn_detail("pcb.region_holes_not_cut", REGION_HOLES_NOT_CUT, detail);
 }
 
 /// Report the holes of `z` (a region's copper or keepout, `kind`) that

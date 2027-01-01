@@ -1,20 +1,32 @@
-//! Keepouts as Signex keepout zones (`fill_type = "keepout"`).
+//! Keepouts as Signex keepout zones (`fill_type = "keepout"`), or as a
+//! placed footprint's own keepouts (#148).
 //!
 //! A keepout fill or region keeps its whole area clear. A keepout track or
 //! arc keeps copper clear only along the line itself, so each of its
 //! segments becomes a thin keepout at the line's width: a closed loop of
 //! keepout lines fences nothing inside it.
+//!
+//! A keepout of a component is the footprint's own keepout, in the
+//! footprint's frame, so it moves, turns and flips with the part; it keeps
+//! its layers. One that cannot be owned stays a board keepout and is
+//! reported. Board and owned keepouts alike keep what the source's
+//! restriction mask keeps out (#148, #151).
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use altium_format::pcb::{ALL_RESTRICTIONS, Arc, Common, Layer, PcbDoc};
 use altium_format::sch::Pt;
-use signex_types::pcb::{Point, Zone};
+use signex_types::format::parse_pcb_layer;
+use signex_types::pcb::{PcbBoard, Point, Zone};
+use signex_types::pcb_layer::PcbLayer;
 use signex_types::pcb_pad_shape::outline_fault;
+use signex_types::pcb_sketch::PcbKeepout;
+use signex_types::sketch::attr::KeepoutKinds;
+use signex_types::zone_keepout::keepout_kind_names;
 use uuid::Uuid;
 
 use crate::board_areas::component_slot;
-use crate::pcb::{ARC_STEP_DEG, LayerNames, arc_polyline, is_full};
+use crate::pcb::{ARC_STEP_DEG, LayerNames, arc_polyline, fp_local, is_full};
 use crate::report::Report;
 use crate::units::mm;
 
@@ -31,23 +43,46 @@ pub(crate) const KEEPOUT_NON_COPPER: &str = "keepout on a non-copper layer not i
 pub(crate) const FOOTPRINT_KEEPOUT: &str =
     "footprint keepout imported as a board keepout: it does not move with the footprint";
 
-pub(crate) const KEEPOUT_RESTRICTIONS: &str =
-    "keepout imported as a keepout of all copper: per-object keepout restrictions not kept";
+pub(crate) const KEEPOUT_RESTRICTIONS: &str = "keepout with no known restriction bits, whose meaning is not known, imported as a keepout of all copper";
+
+pub(crate) const KEEPOUT_BITS_UNKNOWN: &str =
+    "footprint keepout restriction bits Signex does not know are not kept";
+pub(crate) const BOARD_KEEPOUT_BITS_UNKNOWN: &str =
+    "keepout restriction bits Signex does not know are not kept";
+pub(crate) const FOOTPRINT_KEEPOUT_OWNED: &str =
+    "keepout inside a placed footprint written as the footprint's own keepout";
+
+/// The board's layer names and its copper layers, which every keepout
+/// reads.
+#[derive(Clone, Copy)]
+pub(crate) struct BoardLayers<'a> {
+    pub(crate) names: &'a LayerNames,
+    pub(crate) copper: &'a [String],
+}
+
+/// Where a keepout's outlines go, on which copper, and what it keeps out.
+struct Target {
+    layers: Vec<String>,
+    forbids: KeepoutKinds,
+    /// The footprint slot that owns it, with its layers; `None` for a
+    /// board keepout zone.
+    owner: Option<(usize, Vec<PcbLayer>)>,
+}
 
 /// A keepout area (fill or region) as keepout zones on the copper it keeps
-/// clear.
+/// clear, or as its footprint's own keepout.
 pub(crate) fn keepout_area(
     doc: &PcbDoc,
     c: &Common,
     outline: &[Point],
-    names: &LayerNames,
-    copper: &[String],
+    layers: BoardLayers<'_>,
+    board: &mut PcbBoard,
     report: &mut Report,
-) -> Vec<Zone> {
-    let Some(layers) = keepout_layers(doc, c, names, copper, report) else {
-        return Vec::new();
+) {
+    let Some(target) = keepout_target(doc, c, layers, board, report) else {
+        return;
     };
-    zones_on(&layers, outline)
+    place(&target, std::iter::once(outline.to_vec()), board, report);
 }
 
 /// A keepout track or arc (as a polyline) as one thin keepout per segment,
@@ -55,23 +90,20 @@ pub(crate) fn keepout_area(
 pub(crate) fn keepout_line(
     doc: &PcbDoc,
     c: &Common,
-    points: &[Point],
-    width: f64,
-    names: &LayerNames,
-    copper: &[String],
+    (points, width): (&[Point], f64),
+    layers: BoardLayers<'_>,
+    board: &mut PcbBoard,
     report: &mut Report,
-) -> Vec<Zone> {
+) {
     if points.len() < 2 || !width.is_finite() || width <= 0.0 {
         report.warn("pcb.keepout_line_no_width", KEEPOUT_LINE_NO_WIDTH);
-        return Vec::new();
+        return;
     }
-    let Some(layers) = keepout_layers(doc, c, names, copper, report) else {
-        return Vec::new();
+    let Some(target) = keepout_target(doc, c, layers, board, report) else {
+        return;
     };
-    points
-        .windows(2)
-        .flat_map(|w| zones_on(&layers, &capsule(w[0], w[1], width / 2.0)))
-        .collect()
+    let capsules = points.windows(2).map(|w| capsule(w[0], w[1], width / 2.0));
+    place(&target, capsules, board, report);
 }
 
 /// A keepout arc as one keepout per layer (#3): the band `width` wide about
@@ -86,24 +118,23 @@ pub(crate) fn keepout_arc(
     doc: &PcbDoc,
     a: &Arc,
     to_board: &dyn Fn(Pt) -> Point,
-    names: &LayerNames,
-    copper: &[String],
+    layers: BoardLayers<'_>,
+    board: &mut PcbBoard,
     report: &mut Report,
-) -> Vec<Zone> {
-    let chords = |report: &mut Report| {
+) {
+    let Some(outlines) = band(a, to_board) else {
         let line: Vec<Point> = arc_polyline(a.center, a.radius, a.start, a.end)
             .into_iter()
             .map(to_board)
             .collect();
-        keepout_line(doc, &a.common, &line, mm(a.width), names, copper, report)
+        let line = (line.as_slice(), mm(a.width));
+        keepout_line(doc, &a.common, line, layers, board, report);
+        return;
     };
-    let Some(outlines) = band(a, to_board) else {
-        return chords(report);
+    let Some(target) = keepout_target(doc, &a.common, layers, board, report) else {
+        return;
     };
-    let Some(layers) = keepout_layers(doc, &a.common, names, copper, report) else {
-        return Vec::new();
-    };
-    outlines.iter().flat_map(|o| zones_on(&layers, o)).collect()
+    place(&target, outlines, board, report);
 }
 
 /// `sweep` degrees in chords of at most [`ARC_STEP_DEG`]: their count,
@@ -218,52 +249,145 @@ pub(crate) fn plane_void(layer: String, outline: Vec<Point>) -> Zone {
     keepout_zone(layer, outline)
 }
 
-/// The copper layers a keepout keeps clear: every copper layer for the
-/// keep-out layer and for the multi-layer (#73), which the source keeps
-/// clear on all copper, the item's own layer for a keepout on copper, none
-/// (reported) for any other layer. Also reports what Signex cannot carry.
-fn keepout_layers(
+/// Where a keepout goes. Its copper: every copper layer for the keep-out
+/// layer and for the multi-layer (#73), which the source keeps clear on all
+/// copper, the item's own layer for a keepout on copper, none (reported)
+/// for any other layer. A component's keepout is its footprint's own when
+/// each of those layers is a board layer (#148); one that cannot be owned
+/// is a board keepout, reported. Either keeps out what its mask keeps out
+/// (#151). Also reports what Signex cannot carry.
+fn keepout_target(
     doc: &PcbDoc,
     c: &Common,
-    names: &LayerNames,
-    copper: &[String],
+    board_layers: BoardLayers<'_>,
+    board: &PcbBoard,
     report: &mut Report,
-) -> Option<Vec<String>> {
+) -> Option<Target> {
     let layers = if c.layer == Layer::KEEP_OUT || c.layer == Layer::MULTI_LAYER {
-        copper.to_vec()
+        board_layers.copper.to_vec()
     } else if c.layer.is_copper() {
-        vec![names.of(c.layer)]
+        vec![board_layers.names.of(c.layer)]
     } else {
         report.warn("pcb.keepout_non_copper", KEEPOUT_NON_COPPER);
         return None;
     };
     // A component index past the board's list is no owner.
-    if component_slot(doc, c.component).is_some() {
-        report.warn("pcb.footprint_keepout_moved", FOOTPRINT_KEEPOUT);
-    }
-    // A Signex keepout keeps all copper clear: say so only where the
-    // source keeps less, or bits no one reads (#3). An item on the
-    // keep-out layer that is not flagged a keepout has no mask to merge.
-    let (known, unknown) = (
-        c.restrictions & ALL_RESTRICTIONS,
-        c.restrictions & !ALL_RESTRICTIONS,
-    );
+    let owner = component_slot(doc, c.component).and_then(|slot| {
+        let parsed: Option<Vec<PcbLayer>> = layers.iter().map(|l| parse_pcb_layer(l)).collect();
+        let owned = parsed.filter(|_| slot < board.footprints.len());
+        if owned.is_none() {
+            report.warn("pcb.footprint_keepout_moved", FOOTPRINT_KEEPOUT);
+        }
+        owned.map(|owned| (slot, owned))
+    });
+    // An item on the keep-out layer that is not flagged a keepout has no
+    // mask: it keeps everything clear.
     let unflagged = !c.keepout && c.layer == Layer::KEEP_OUT;
-    if !unflagged && (known != ALL_RESTRICTIONS || unknown != 0) {
-        let detail = serde_json::json!({ "restrictions": c.restrictions, "unknown_bits": unknown });
+    let forbids = if unflagged {
+        KeepoutKinds::ALL_COPPER
+    } else {
+        mask_kinds(c.restrictions, owner.is_some(), report)
+    };
+    Some(Target {
+        layers,
+        forbids,
+        owner,
+    })
+}
+
+/// What a keepout keeps out, from the source's restriction `mask` (#148,
+/// #151): vias, tracks, copper areas (pours, regions and fills), SMD pads
+/// and through-hole pads. All five bits are a keepout of all copper; no
+/// known bit (a mask of 0, or of unknown bits only), whose meaning is not
+/// known, is taken as all copper and reported. Bits
+/// Signex does not know are not kept, and are reported, for a footprint's
+/// own keepout (`owned`) or a board keepout.
+fn mask_kinds(mask: u32, owned: bool, report: &mut Report) -> KeepoutKinds {
+    let (known, unknown) = (mask & ALL_RESTRICTIONS, mask & !ALL_RESTRICTIONS);
+    let detail = serde_json::json!({ "restrictions": mask, "unknown_bits": unknown });
+    if unknown != 0 {
+        let (code, message) = if owned {
+            ("pcb.footprint_keepout_bits_unknown", KEEPOUT_BITS_UNKNOWN)
+        } else {
+            ("pcb.keepout_bits_unknown", BOARD_KEEPOUT_BITS_UNKNOWN)
+        };
+        report.warn_detail(code, message, detail.clone());
+    }
+    if known == ALL_RESTRICTIONS {
+        return KeepoutKinds::ALL_COPPER;
+    }
+    if known == 0 {
         report.warn_detail(
             "pcb.keepout_restrictions_merged",
             KEEPOUT_RESTRICTIONS,
             detail,
         );
+        return KeepoutKinds::ALL_COPPER;
     }
-    Some(layers)
+    KeepoutKinds {
+        no_vias: known & 0x01 != 0,
+        no_routing: known & 0x02 != 0,
+        no_pours: known & 0x04 != 0,
+        no_smd_pads: known & 0x08 != 0,
+        no_th_pads: known & 0x10 != 0,
+        ..KeepoutKinds::default()
+    }
 }
 
-fn zones_on(layers: &[String], outline: &[Point]) -> Vec<Zone> {
+/// `outlines` (board frame) as keepout zones on `target`'s copper, or as
+/// its owner's keepouts in the footprint frame. A bottom part's boundary
+/// is stored reversed, as `Footprint::placed_keepouts` reverses it back.
+fn place(
+    target: &Target,
+    outlines: impl IntoIterator<Item = Vec<Point>>,
+    board: &mut PcbBoard,
+    report: &mut Report,
+) {
+    let forbids = &target.forbids;
+    let Some((slot, layers)) = &target.owner else {
+        for outline in outlines {
+            board
+                .zones
+                .extend(zones_on(&target.layers, &outline, *forbids));
+        }
+        return;
+    };
+    let fp = &mut board.footprints[*slot];
+    let bottom = fp.is_bottom_side();
+    for outline in outlines {
+        let mut boundary: Vec<Point> = outline.iter().map(|p| fp_local(fp, *p)).collect();
+        if bottom {
+            boundary.reverse();
+        }
+        fp.keepouts.push(PcbKeepout {
+            uuid: Uuid::new_v4(),
+            boundary,
+            layers: layers.clone(),
+            forbids: *forbids,
+        });
+    }
+    // Once per source item, as a footprint's own cutout is (#148).
+    report.warn_detail(
+        "pcb.footprint_keepout",
+        FOOTPRINT_KEEPOUT_OWNED,
+        serde_json::json!({
+            "footprint": fp.reference,
+            "layers": target.layers,
+            "restrictions": keepout_kind_names(*forbids),
+        }),
+    );
+}
+
+/// One keepout zone per layer. What it keeps out is stored only when it is
+/// not all copper, so such a board keeps its older token (#151).
+fn zones_on(layers: &[String], outline: &[Point], forbids: KeepoutKinds) -> Vec<Zone> {
     layers
         .iter()
-        .map(|layer| keepout_zone(layer.clone(), outline.to_vec()))
+        .map(|layer| {
+            let mut zone = keepout_zone(layer.clone(), outline.to_vec());
+            zone.set_keepout_kinds(forbids);
+            zone
+        })
         .collect()
 }
 
@@ -294,6 +418,7 @@ fn keepout_zone(layer: String, outline: Vec<Point>) -> Zone {
         hatch_width: 0.0,
         hatch_gap: 0.0,
         blanket: None,
+        keepout_forbids: None,
         locked: false,
         unknown: Default::default(),
     }
@@ -539,27 +664,238 @@ mod tests {
         assert_eq!(keepout_arcs((50.0, 0.0, 355.0, 20.0)).len(), 36);
     }
 
-    /// #3: a keepout arc of a bottom-side part is one band on the board.
+    /// #3: a keepout arc of a bottom-side part is one band on the board;
+    /// #148: the part's own, placed where the same arc as a board keepout
+    /// lies, in the same corner order.
     #[test]
     fn a_bottom_parts_keepout_arc_is_one_band() {
-        let mut doc = crate::pcb::tests::one_pad_board(Layer::BOTTOM, 0.0);
-        doc.primitives.arcs.push(apcb::Arc {
+        let board_of = |component| {
+            let mut doc = crate::pcb::tests::one_pad_board(Layer::BOTTOM, 0.0);
+            doc.primitives.arcs.push(apcb::Arc {
+                common: apcb::Common {
+                    layer: Layer::KEEP_OUT,
+                    component,
+                    ..Default::default()
+                },
+                center: Pt::new(1000.0, 2000.0),
+                radius: 50.0,
+                start: 0.0,
+                end: 90.0,
+                width: 10.0,
+            });
+            convert(&doc, &mut Report::default()).expect("converts")
+        };
+        let free = board_of(None);
+        let top = free.zones.iter().filter(|z| z.layer == "TopCopper");
+        let top: Vec<Zone> = top.cloned().collect();
+        assert_eq!(top.len(), 1);
+        assert!(top[0].as_keepout().is_some());
+
+        let owned = board_of(Some(0));
+        assert!(owned.zones.iter().all(|z| z.fill_type != KEEPOUT_FILL));
+        let placed: Vec<PcbKeepout> = owned.footprints[0].placed_keepouts().collect();
+        assert_eq!(placed.len(), 1);
+        let ring = &placed[0].boundary;
+        assert_eq!(ring.len(), top[0].outline.len());
+        // fp_local rounds to 1e-6 mm.
+        for (a, b) in ring.iter().zip(&top[0].outline) {
+            assert!((a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6);
+        }
+    }
+
+    /// One keepout region of component 0 of a two-layer board, on `layer`,
+    /// with restriction `mask`.
+    fn owned_region(layer: Layer, mask: u32, rotation: f64) -> PcbDoc {
+        let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
+        doc.components.push(apcb::Component {
+            position: Pt::new(200.0, 300.0),
+            rotation,
+            ..Default::default()
+        });
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer,
+                keepout: true,
+                restrictions: mask,
+                component: Some(0),
+                ..Default::default()
+            },
+            outline: vec![
+                Pt::new(0.0, 0.0),
+                Pt::new(100.0, 0.0),
+                Pt::new(100.0, 100.0),
+            ],
+            ..Default::default()
+        });
+        doc
+    }
+
+    /// #148: a part's keepout is its own, in its frame: it lies where the
+    /// source drew it, and moves and turns with the part.
+    #[test]
+    fn a_footprint_keepout_moves_and_turns_with_its_part() {
+        let doc = owned_region(Layer::TOP, ALL_RESTRICTIONS, 30.0);
+        let mut report = Report::default();
+        let mut board = convert(&doc, &mut report).expect("converts");
+        assert!(board.zones.iter().all(|z| z.fill_type != KEEPOUT_FILL));
+        let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+        assert!(!messages.contains(&FOOTPRINT_KEEPOUT), "{messages:?}");
+        assert!(!messages.contains(&KEEPOUT_RESTRICTIONS), "{messages:?}");
+        // Said once, as an owned cutout is.
+        let said: Vec<_> = (report.items().iter())
+            .filter(|i| i.code == "pcb.footprint_keepout")
+            .collect();
+        assert_eq!(said.len(), 1, "{report}");
+        assert_eq!(said[0].detail["layers"], serde_json::json!(["TopCopper"]));
+        assert_eq!(
+            said[0].detail["restrictions"],
+            serde_json::json!(keepout_kind_names(KeepoutKinds::ALL_COPPER))
+        );
+
+        let fp = &board.footprints[0];
+        let keepout = &fp.keepouts[0];
+        assert_eq!(fp.keepouts.len(), 1);
+        assert_eq!(keepout.layers, [parse_pcb_layer("TopCopper").unwrap()]);
+        assert_eq!(keepout.forbids, KeepoutKinds::ALL_COPPER);
+        // Where the source drew it: its first corner, at the board origin.
+        let first = fp.placed_keepouts().next().unwrap().boundary[0];
+        let want = crate::pcb::tests::world_of(&doc, Pt::new(0.0, 0.0));
+        // fp_local rounds to 1e-6 mm.
+        assert!((first.x - want.x).abs() < 1e-6 && (first.y - want.y).abs() < 1e-6);
+        // Moved 10 mm right and turned a further 90 degrees about its
+        // origin: that corner, by hand, is the origin plus its offset
+        // (dx, dy) turned to (-dy, dx), plus 10 mm in x.
+        let fp = &mut board.footprints[0];
+        let origin = fp.position;
+        let (dx, dy) = (first.x - origin.x, first.y - origin.y);
+        fp.position.x += 10.0;
+        fp.rotation += 90.0;
+        let moved = fp.placed_keepouts().next().unwrap().boundary[0];
+        let want = Point::new(origin.x + 10.0 - dy, origin.y + dx);
+        assert!(
+            (moved.x - want.x).abs() < 1e-6 && (moved.y - want.y).abs() < 1e-6,
+            "{moved:?} {want:?}"
+        );
+        assert!((moved.x - first.x).abs() > 1e-3 || (moved.y - first.y).abs() > 1e-3);
+    }
+
+    /// #148: a bottom part's keepout, turned 30 degrees, is placed back on
+    /// the corners the source drew, in their order: the mirror and the turn
+    /// are undone in the order they are made.
+    #[test]
+    fn a_bottom_parts_turned_keepout_lands_on_its_source_corners() {
+        let mut doc = owned_region(Layer::BOTTOM, ALL_RESTRICTIONS, 30.0);
+        doc.components[0].layer = Layer::BOTTOM;
+        let source = doc.primitives.regions[0].outline.clone();
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        let fp = &board.footprints[0];
+        assert!(fp.is_bottom_side());
+        let placed: Vec<PcbKeepout> = fp.placed_keepouts().collect();
+        assert_eq!(placed.len(), 1);
+        let ring = &placed[0].boundary;
+        assert_eq!(ring.len(), source.len());
+        for (got, p) in ring.iter().zip(&source) {
+            let want = crate::pcb::tests::world_of(&doc, *p);
+            // fp_local rounds to 1e-6 mm.
+            assert!(
+                (got.x - want.x).abs() < 1e-6 && (got.y - want.y).abs() < 1e-6,
+                "{got:?} {want:?}"
+            );
+        }
+    }
+
+    /// #148: a footprint keepout keeps what its mask keeps out; all five
+    /// bits are all copper; a mask of 0 is all copper, reported; bits above
+    /// 0x1F are reported, not kept.
+    #[test]
+    fn a_footprint_keepout_keeps_its_restrictions() {
+        let kinds = |mask| {
+            let mut report = Report::default();
+            let doc = owned_region(Layer::TOP, mask, 0.0);
+            let board = convert(&doc, &mut report).expect("converts");
+            let codes: Vec<&str> = report.items().iter().map(|i| i.code).collect();
+            (board.footprints[0].keepouts[0].forbids, codes)
+        };
+        let (vias_and_copper, codes) = kinds(0x05);
+        assert_eq!(
+            vias_and_copper,
+            KeepoutKinds {
+                no_vias: true,
+                no_pours: true,
+                ..KeepoutKinds::default()
+            }
+        );
+        assert!(!codes.contains(&"pcb.keepout_restrictions_merged"));
+        let (pads, _) = kinds(0x1A);
+        assert!(pads.no_routing && pads.no_smd_pads && pads.no_th_pads);
+        assert!(!pads.no_vias && !pads.no_pours && !pads.no_copper);
+        let (all, codes) = kinds(ALL_RESTRICTIONS);
+        assert_eq!(all, KeepoutKinds::ALL_COPPER);
+        // Only the owned keepout's own info line, nothing lost.
+        let keepout_codes: Vec<_> = codes.iter().filter(|c| c.contains("keepout")).collect();
+        assert_eq!(keepout_codes, [&"pcb.footprint_keepout"], "{codes:?}");
+        let (zero, codes) = kinds(0);
+        assert_eq!(zero, KeepoutKinds::ALL_COPPER);
+        assert!(codes.contains(&"pcb.keepout_restrictions_merged"));
+        let (high, codes) = kinds(0x02 | 0x40);
+        assert_eq!(
+            high,
+            KeepoutKinds {
+                no_routing: true,
+                ..KeepoutKinds::default()
+            }
+        );
+        assert!(codes.contains(&"pcb.footprint_keepout_bits_unknown"));
+        assert!(!codes.contains(&"pcb.keepout_restrictions_merged"));
+    }
+
+    /// #148: a keepout on the keep-out layer of a part is its own on every
+    /// copper layer, and a keepout line of a part is its own capsule.
+    #[test]
+    fn a_parts_keep_out_layer_keepout_covers_all_its_copper() {
+        let doc = owned_region(Layer::KEEP_OUT, ALL_RESTRICTIONS, 0.0);
+        let board = convert(&doc, &mut Report::default()).expect("converts");
+        let layers: Vec<PcbLayer> = ["TopCopper", "BottomCopper"]
+            .map(|l| parse_pcb_layer(l).unwrap())
+            .to_vec();
+        assert_eq!(board.footprints[0].keepouts[0].layers, layers);
+
+        let mut doc = owned_region(Layer::TOP, ALL_RESTRICTIONS, 0.0);
+        doc.primitives.regions.clear();
+        doc.primitives.tracks.push(apcb::Track {
             common: apcb::Common {
                 layer: Layer::KEEP_OUT,
                 component: Some(0),
                 ..Default::default()
             },
-            center: Pt::new(1000.0, 2000.0),
-            radius: 50.0,
-            start: 0.0,
-            end: 90.0,
+            a: Pt::new(0.0, 0.0),
+            b: Pt::new(100.0, 0.0),
             width: 10.0,
         });
         let board = convert(&doc, &mut Report::default()).expect("converts");
-        let top = board.zones.iter().filter(|z| z.layer == "TopCopper");
-        let top: Vec<Zone> = top.cloned().collect();
-        assert_eq!(top.len(), 1);
-        assert!(top[0].as_keepout().is_some());
+        let keepouts = &board.footprints[0].keepouts;
+        assert_eq!(keepouts.len(), 1);
+        assert_eq!(keepouts[0].boundary.len(), 2 * (CAP_STEPS + 1));
+        assert!(board.zones.iter().all(|z| z.fill_type != KEEPOUT_FILL));
+    }
+
+    /// #148: a part's keepout on a copper layer the board does not have
+    /// cannot be the part's own: a board keepout, reported.
+    #[test]
+    fn a_footprint_keepout_off_the_stack_stays_a_board_keepout() {
+        let doc = owned_region(Layer(2), ALL_RESTRICTIONS, 0.0);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert!(board.footprints[0].keepouts.is_empty());
+        let keepouts = board.zones.iter().filter(|z| z.fill_type == KEEPOUT_FILL);
+        assert_eq!(keepouts.count(), 1);
+        let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
+        assert!(messages.contains(&FOOTPRINT_KEEPOUT), "{messages:?}");
+        // No footprint owns a keepout: the board keeps its older token.
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        assert!(!text.contains(signex_types::format::SNXPCB_FORMAT_KEEPOUT_KINDS));
     }
 
     /// An arc wider than its radius has no inner edge: one thin keepout
@@ -591,8 +927,10 @@ mod tests {
         );
     }
 
+    /// #148: a footprint's keepout is its own, not a board keepout; its
+    /// mask of 0, whose meaning is not known, is all copper, reported.
     #[test]
-    fn a_footprint_keepout_and_its_restrictions_are_reported() {
+    fn a_footprint_keepout_is_its_own_and_a_zero_mask_is_reported() {
         let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
         doc.components.push(apcb::Component::default());
         doc.primitives.regions.push(apcb::Region {
@@ -617,49 +955,168 @@ mod tests {
                 .iter()
                 .filter(|z| z.fill_type == KEEPOUT_FILL)
                 .count(),
-            1
+            0
         );
+        let keepouts = &board.footprints[0].keepouts;
+        assert_eq!(keepouts.len(), 1);
+        assert_eq!(keepouts[0].forbids, KeepoutKinds::ALL_COPPER);
         let messages: Vec<&str> = report.entries().map(|(m, _)| m).collect();
-        assert!(messages.contains(&FOOTPRINT_KEEPOUT));
+        assert!(!messages.contains(&FOOTPRINT_KEEPOUT));
         assert!(messages.contains(&KEEPOUT_RESTRICTIONS));
     }
 
-    /// #3: the restrictions report is said only where the source's mask
-    /// keeps less than everything clear, or carries bits no one reads.
-    #[test]
-    fn restrictions_are_reported_only_when_the_mask_is_not_everything() {
-        for (mask, reported) in [
-            (ALL_RESTRICTIONS, false),
-            (0x03, true),
-            (ALL_RESTRICTIONS | 0x20, true),
-        ] {
-            let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
-            doc.primitives.regions.push(apcb::Region {
-                common: apcb::Common {
-                    layer: Layer::KEEP_OUT,
-                    keepout: true,
-                    restrictions: mask,
-                    ..Default::default()
-                },
-                outline: vec![
-                    Pt::new(0.0, 0.0),
-                    Pt::new(100.0, 0.0),
-                    Pt::new(100.0, 100.0),
-                ],
+    /// A board keepout region on the keep-out layer with restriction `mask`:
+    /// its zones, the codes said, and the board's written text.
+    fn board_keepout(mask: u32) -> (Vec<Zone>, Vec<&'static str>, String) {
+        let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer::KEEP_OUT,
+                keepout: true,
+                restrictions: mask,
                 ..Default::default()
-            });
-            let mut report = Report::default();
-            convert(&doc, &mut report).expect("converts");
-            let items = report.items().iter();
-            let found: Vec<_> = items
-                .filter(|i| i.code == "pcb.keepout_restrictions_merged")
-                .collect();
-            assert_eq!(found.len(), usize::from(reported), "{mask:#x}");
-            if let Some(i) = found.first() {
-                assert_eq!(i.detail["restrictions"], mask, "{mask:#x}");
-                assert_eq!(i.detail["unknown_bits"], mask & !ALL_RESTRICTIONS);
+            },
+            outline: vec![
+                Pt::new(0.0, 0.0),
+                Pt::new(100.0, 0.0),
+                Pt::new(100.0, 100.0),
+            ],
+            ..Default::default()
+        });
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let codes = report.items().iter().map(|i| i.code).collect();
+        let zones: Vec<Zone> = (board.zones.iter())
+            .filter(|z| z.fill_type == KEEPOUT_FILL)
+            .cloned()
+            .collect();
+        let text = signex_types::format::SnxPcb::new(board)
+            .write_string()
+            .expect("writes");
+        (zones, codes, text)
+    }
+
+    /// #151: each restriction bit of a board keepout is the kind it keeps
+    /// out, on every zone it makes; a partial set is written with the
+    /// keepout-kinds token, nothing lost.
+    #[test]
+    fn a_board_keepout_keeps_what_each_bit_keeps_out() {
+        let none = KeepoutKinds::default();
+        for (mask, want) in [
+            (
+                0x01,
+                KeepoutKinds {
+                    no_vias: true,
+                    ..none
+                },
+            ),
+            (
+                0x02,
+                KeepoutKinds {
+                    no_routing: true,
+                    ..none
+                },
+            ),
+            (
+                0x04,
+                KeepoutKinds {
+                    no_pours: true,
+                    ..none
+                },
+            ),
+            (
+                0x08,
+                KeepoutKinds {
+                    no_smd_pads: true,
+                    ..none
+                },
+            ),
+            (
+                0x10,
+                KeepoutKinds {
+                    no_th_pads: true,
+                    ..none
+                },
+            ),
+        ] {
+            let (zones, codes, text) = board_keepout(mask);
+            // One zone per copper layer, each keeping out the same kinds.
+            assert_eq!(zones.len(), 2, "{mask:#x}");
+            for zone in &zones {
+                assert_eq!(zone.keepout_kinds(), want, "{mask:#x}");
             }
+            let lost: Vec<_> = codes.iter().filter(|c| c.contains("keepout")).collect();
+            assert!(lost.is_empty(), "{mask:#x}: {lost:?}");
+            let token = signex_types::format::SNXPCB_FORMAT_KEEPOUT_KINDS;
+            assert!(text.contains(token), "{mask:#x}");
         }
+    }
+
+    /// #151: all five bits, as a keepout with no restriction field reads,
+    /// keep out all copper: stored as no set, so the board keeps its older
+    /// token, and nothing is said.
+    #[test]
+    fn a_board_keepout_of_every_bit_is_all_copper_on_the_older_token() {
+        let (zones, codes, text) = board_keepout(ALL_RESTRICTIONS);
+        assert!(zones.iter().all(|z| z.keepout_forbids.is_none()));
+        assert!(
+            zones
+                .iter()
+                .all(|z| z.keepout_kinds() == KeepoutKinds::ALL_COPPER)
+        );
+        assert!(!codes.iter().any(|c| c.contains("keepout")), "{codes:?}");
+        assert!(!text.contains(signex_types::format::SNXPCB_FORMAT_KEEPOUT_KINDS));
+    }
+
+    /// #151: a board keepout with no bit, whose meaning is not known, is
+    /// all copper and said; bits Signex does not know are said as not kept,
+    /// the known ones kept.
+    #[test]
+    fn a_board_keepouts_empty_or_unknown_bits_are_reported() {
+        let (zones, codes, _) = board_keepout(0);
+        assert!(
+            zones
+                .iter()
+                .all(|z| z.keepout_kinds() == KeepoutKinds::ALL_COPPER)
+        );
+        assert!(
+            codes.contains(&"pcb.keepout_restrictions_merged"),
+            "{codes:?}"
+        );
+        assert!(!codes.contains(&"pcb.keepout_bits_unknown"));
+
+        let mut report = Report::default();
+        let mut doc = stacked(&[Layer::TOP, Layer::BOTTOM]);
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer::TOP,
+                keepout: true,
+                restrictions: 0x02 | 0x20,
+                ..Default::default()
+            },
+            outline: vec![
+                Pt::new(0.0, 0.0),
+                Pt::new(100.0, 0.0),
+                Pt::new(100.0, 100.0),
+            ],
+            ..Default::default()
+        });
+        let board = convert(&doc, &mut report).expect("converts");
+        let zones: Vec<&Zone> = (board.zones.iter())
+            .filter(|z| z.fill_type == KEEPOUT_FILL)
+            .collect();
+        assert_eq!(zones.len(), 1);
+        let routing = KeepoutKinds {
+            no_routing: true,
+            ..KeepoutKinds::default()
+        };
+        assert_eq!(zones[0].keepout_kinds(), routing);
+        let said = codes_of(&report, "pcb.keepout_bits_unknown");
+        assert_eq!(said.len(), 1, "{report}");
+        assert_eq!(said[0]["restrictions"], 0x22);
+        assert_eq!(said[0]["unknown_bits"], 0x20);
+        assert!(codes_of(&report, "pcb.keepout_restrictions_merged").is_empty());
+        assert!(codes_of(&report, "pcb.footprint_keepout_bits_unknown").is_empty());
     }
 
     fn codes_of(report: &Report, code: &str) -> Vec<serde_json::Value> {

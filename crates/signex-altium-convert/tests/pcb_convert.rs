@@ -86,6 +86,13 @@ fn converted_board_round_trips_and_matches_the_object_list() {
     let board = signex_altium_convert::pcb::convert(&doc, &mut report).expect("converts");
 
     let text = SnxPcb::new(board).write_string().unwrap();
+    // The fiducial owns its keepout ring (#148), content the keepout token
+    // holds.
+    assert!(
+        text.contains(signex_types::format::SNXPCB_FORMAT_KEEPOUT_KINDS),
+        "{}",
+        text.lines().next().unwrap_or_default()
+    );
     let board = SnxPcb::parse(&text).unwrap().board;
 
     assert_eq!(board.footprints.len(), 3);
@@ -94,12 +101,10 @@ fn converted_board_round_trips_and_matches_the_object_list() {
     // Top Layer: 2 tracks, Bottom Layer: 1 track (Net1 everywhere).
     assert_eq!(board.segments.len(), 3);
     assert!(board.segments.iter().all(|s| s.net == 4));
-    // The Net1 pour, plus the fiducial's keepout ring on the top layer: a
-    // keepout arc keeps copper clear along its line only, the full circle
-    // two overlapping half rings (#3: a keepout zone has no holes), plus
-    // the pour cutout of a polygon cutout inside a placed footprint, the
-    // fiducial's (#58).
-    assert_eq!(board.zones.len(), 4);
+    // The Net1 pour, plus the pour cutout of a polygon cutout inside a
+    // placed footprint, the fiducial's (#58). The fiducial's keepout ring
+    // on the top layer is the fiducial's own (#148), below.
+    assert_eq!(board.zones.len(), 2);
     assert_eq!(
         board.zones.iter().filter(|z| z.fill_type == "pour").count(),
         1
@@ -123,10 +128,27 @@ fn converted_board_round_trips_and_matches_the_object_list() {
         board
             .zones
             .iter()
-            .filter(|z| z.fill_type == "keepout" && z.layer == "TopCopper")
+            .filter(|z| z.fill_type == "keepout")
             .count(),
-        2
+        0
     );
+    // The ring: a keepout arc keeps copper clear along its line only, the
+    // full circle two overlapping half rings (#3: a keepout has no holes),
+    // on the top copper, a keepout of all copper, owned by the one part and
+    // read back from the file.
+    let owners: Vec<_> = (board.footprints.iter())
+        .filter(|fp| !fp.keepouts.is_empty())
+        .collect();
+    assert_eq!(owners.len(), 1);
+    let top = signex_types::format::parse_pcb_layer("TopCopper").unwrap();
+    assert_eq!(owners[0].keepouts.len(), 2);
+    for keepout in &owners[0].keepouts {
+        assert_eq!(keepout.layers, [top]);
+        assert_eq!(
+            keepout.forbids,
+            signex_types::sketch::attr::KeepoutKinds::ALL_COPPER
+        );
+    }
 
     // Outline: 60 x 40 mm with its top-left at the origin.
     let xs: Vec<f64> = board.outline.iter().map(|p| p.x).collect();

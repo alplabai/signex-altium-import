@@ -1092,6 +1092,22 @@ fn a_ring_keepout_lets_copper_into_its_hole() {
     assert!(detail(&report, "pcb.region_holes_not_cut").is_none());
 }
 
+/// #34, #148: a placed part's keepout region is the footprint's own
+/// keepout, which holds no holes: its hole keeps copper out, reported.
+#[test]
+fn a_footprint_keepouts_hole_is_reported_not_cut() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let mut r = free_holed(vec![hole()]);
+    (r.common.keepout, r.common.component) = (true, Some(0));
+    doc.primitives.regions.push(r);
+    let (board, report) = converted(&doc);
+    assert_eq!(board.footprints[0].keepouts.len(), 1);
+    let d = detail(&report, "pcb.region_holes_not_cut").expect("reported");
+    assert_eq!(d["kind"], "footprint_keepout");
+    assert_eq!(d["holes"], 1);
+    assert_eq!(d["reasons"], serde_json::json!(["footprint_keepout"]));
+}
+
 /// #34: a plane void region with holes is reported: its islands of plane
 /// are not carried.
 #[test]

@@ -71,9 +71,9 @@ fn relief_and_clearance_rules_set_the_plane_pour() {
     assert!((z.thermal_gap - 0.3048).abs() < 1e-9);
     assert!((z.thermal_width - 0.381).abs() < 1e-9);
     assert!((z.clearance - 0.635).abs() < 1e-9);
-    // Signex keeps the clearance from the other net's copper, not its hole.
-    assert_eq!(codes(&report), ["pcb.plane_clearance_from_land"]);
-    assert_eq!(report.items()[0].detail["rule"], "Clear");
+    // With no land on the plane (#181) the pour clears from the hole, as
+    // the source measures it: nothing to report.
+    assert!(codes(&report).is_empty(), "{:?}", codes(&report));
 }
 
 /// A rule for a net class holding the plane's net covers the plane; one

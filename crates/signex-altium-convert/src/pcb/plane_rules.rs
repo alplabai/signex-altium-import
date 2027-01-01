@@ -140,18 +140,11 @@ impl<'a> PlaneRules<'a> {
         }
         let clearance = self.first(&self.clearance.clone(), &net, CLEARANCE[0]);
         if let Some(rule) = clearance {
+            // Measured from the other net's hole, as the source does: a via
+            // or pad has no ring on a plane (#181), so Signex's pour clears
+            // from its barrel.
             match length(rule, "CLEARANCE", PLANE_CLEARANCE_MILS) {
-                Some(v) if v > 0.0 => {
-                    zone.clearance = mm(v);
-                    let rname = name(rule);
-                    self.note(
-                        "pcb.plane_clearance_from_land",
-                        format!(
-                            "plane clearance rule {rname} is kept from the other net's copper in Signex, not from its hole, so the plane clears more where that copper is wider than the hole"
-                        ),
-                        json!({ "rule": rname }),
-                    );
-                }
+                Some(v) if v > 0.0 => zone.clearance = mm(v),
                 Some(_) => {}
                 None => self.unread(rule, CLEARANCE[0], "CLEARANCE"),
             }

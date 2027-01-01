@@ -1,9 +1,13 @@
 //! Removed pad and via rings (#125): the copper layers on which the source
 //! took the ring off a via or a through-hole pad (unused pad shapes). They
-//! become the item's `removed_rings` copper tokens. Mapping and limits:
-//! `docs/CONVERSION.md`, "Removed pad and via rings".
+//! become the item's `removed_rings` copper tokens, with every internal
+//! plane of another net the item passes, on which the source has no land
+//! (#181). Mapping
+//! and limits: `docs/CONVERSION.md`, "Removed pad and via rings".
 
-use altium_format::pcb::{self as apcb, Layer};
+use std::collections::BTreeMap;
+
+use altium_format::pcb::{self as apcb, Layer, PcbDoc};
 
 use super::layers::LayerNames;
 use crate::report::Report;
@@ -29,9 +33,50 @@ pub(super) struct Rings {
     /// Plated top-middle-bottom pads with a 0 x 0 mid size: no inner
     /// copper, so every inner ring is removed (#161).
     no_inner_pads: usize,
+    /// Vias and pads given the ring of an internal plane of another net
+    /// they pass, which the source never lands on (#181).
+    plane_vias: usize,
+    plane_pads: usize,
+    /// Each internal plane's token and net.
+    plane_nets: BTreeMap<String, Option<u16>>,
 }
 
 impl Rings {
+    /// The board's rings, its planes' nets read from `doc`.
+    pub(super) fn of(doc: &PcbDoc, names: &LayerNames) -> Self {
+        let plane_nets = (names.planes.iter())
+            .map(|(n, token)| (token.clone(), super::planes::plane_net(doc, *n)))
+            .collect();
+        Self {
+            plane_nets,
+            ..Self::default()
+        }
+    }
+
+    /// Adds to `out` the token of every internal plane at a stack place in
+    /// `span` that `out` lacks and whose net is not `net`, the item's: an
+    /// item of another net, or of none, has no land on a plane (#181). The
+    /// plane's own net keeps its ring: Signex restores a removed ring its
+    /// net's copper meets, the plane's pour included, and a relief is
+    /// drawn round the ring. True when one was added.
+    fn with_planes(
+        &self,
+        out: &mut Vec<String>,
+        names: &LayerNames,
+        span: std::ops::RangeInclusive<usize>,
+        net: Option<u16>,
+    ) -> bool {
+        let before = out.len();
+        for (p, (token, is_plane)) in names.stack.iter().enumerate() {
+            let plane_net = self.plane_nets.get(token).copied().flatten();
+            let own = net.is_some() && plane_net == net;
+            if *is_plane && !own && span.contains(&p) && !out.contains(token) {
+                out.push(token.clone());
+            }
+        }
+        out.len() > before
+    }
+
     /// The removed rings of via `v` spanning `start` to `end`, as copper
     /// tokens in stack order.
     pub(super) fn via(
@@ -61,11 +106,16 @@ impl Rings {
                 _ => self.off_stack += 1,
             }
         }
-        out.sort_by_key(|t| tokens.iter().position(|s| s == t));
         if !out.is_empty() {
             self.vias += 1;
             self.via_rings += out.len();
         }
+        if let Some(span) = span
+            && self.with_planes(&mut out, names, span, v.common.net)
+        {
+            self.plane_vias += 1;
+        }
+        out.sort_by_key(|t| tokens.iter().position(|s| s == t));
         out
     }
 
@@ -86,9 +136,6 @@ impl Rings {
                 .map(|(t, _)| t.clone())
                 .collect();
         }
-        if removed.is_empty() {
-            return Vec::new();
-        }
         // A surface or unplated pad has no ring to remove: counted with the
         // rings that land nowhere.
         if pad.hole <= 0.0 || !pad.plated {
@@ -106,11 +153,16 @@ impl Rings {
                 None => self.off_stack += 1,
             }
         }
-        out.sort_by_key(|t| tokens.iter().position(|s| s == t));
         if !out.is_empty() {
             self.pads += 1;
             self.pad_rings += out.len();
         }
+        // A plated pad passes every layer, so every plane, on either side
+        // of the board: plane tokens are absolute stack places.
+        if self.with_planes(&mut out, names, 0..=last, pad.common.net) {
+            self.plane_pads += 1;
+        }
+        out.sort_by_key(|t| tokens.iter().position(|s| s == t));
         out
     }
 
@@ -147,6 +199,16 @@ impl Rings {
                     self.outer_pads
                 ),
                 serde_json::json!({ "pads": self.outer_pads }),
+            );
+        }
+        if self.plane_vias + self.plane_pads > 0 {
+            report.warn_detail(
+                "pcb.plane_lands_removed",
+                format!(
+                    "{} via(s) and {} pad(s) through an internal plane of another net have no land on it, as in the source: their ring there is removed, so the plane clears from the barrel",
+                    self.plane_vias, self.plane_pads
+                ),
+                serde_json::json!({ "vias": self.plane_vias, "pads": self.plane_pads }),
             );
         }
         if self.no_inner_pads > 0 {
