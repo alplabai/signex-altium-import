@@ -7,13 +7,14 @@
 
 use altium_format::pcb::{Common, Layer, PcbDoc, Polygon};
 
-use super::geometry::outline;
+use super::geometry::outline_has_three_points;
 use crate::report::Report;
 
 /// Whether `poly` becomes a Signex pour: not on the multi-layer, with at
-/// least three corners. The pour loop decides with it.
+/// least three corners. The pour loop decides with it. Asked once per
+/// linked primitive, so it flattens no more of the outline than it needs.
 pub(crate) fn imports_as_pour(poly: &Polygon) -> bool {
-    poly.layer != Layer::MULTI_LAYER && outline(&poly.vertices).len() >= 3
+    poly.layer != Layer::MULTI_LAYER && outline_has_three_points(&poly.vertices)
 }
 
 /// What a primitive's polygon link makes of it.

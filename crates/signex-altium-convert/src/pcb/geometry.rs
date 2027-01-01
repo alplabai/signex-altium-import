@@ -9,25 +9,52 @@ pub(crate) const ARC_STEP_DEG: f64 = 10.0;
 
 /// Text-record outline -> points, with arc edges flattened.
 pub(super) fn outline(vertices: &[Vertex]) -> Vec<Pt> {
-    let mut out = Vec::new();
-    for v in vertices {
-        match v.arc {
-            Some(a) if a.radius > 0.0 => {
-                // Walk the arc from whichever end the vertex sits on.
-                let mut pts = arc_polyline(a.center, a.radius, a.start, a.end);
-                let d = |p: &Pt| (p.x - v.at.x).hypot(p.y - v.at.y);
-                if let (Some(first), Some(last)) = (pts.first(), pts.last())
-                    && d(last) < d(first)
-                {
-                    pts.reverse();
-                }
-                out.extend(pts);
+    let mut out: Vec<Pt> = vertices.iter().flat_map(vertex_points).collect();
+    out.dedup_by(|a, b| same_point(a, b));
+    out
+}
+
+/// Whether [`outline`] of `vertices` has at least three points, found
+/// without flattening more of it than that takes.
+pub(super) fn outline_has_three_points(vertices: &[Vertex]) -> bool {
+    let mut points = vertices.iter().flat_map(vertex_points);
+    let Some(mut last) = points.next() else {
+        return false;
+    };
+    let mut count = 1;
+    for p in points {
+        if !same_point(&p, &last) {
+            count += 1;
+            if count == 3 {
+                return true;
             }
-            _ => out.push(v.at),
+            last = p;
         }
     }
-    out.dedup_by(|a, b| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6);
-    out
+    false
+}
+
+/// Consecutive outline points this close are one.
+fn same_point(a: &Pt, b: &Pt) -> bool {
+    (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6
+}
+
+/// The points vertex `v` adds to an outline: its own, or its arc edge
+/// flattened, walked from whichever end the vertex sits on.
+fn vertex_points(v: &Vertex) -> Vec<Pt> {
+    match v.arc {
+        Some(a) if a.radius > 0.0 => {
+            let mut pts = arc_polyline(a.center, a.radius, a.start, a.end);
+            let d = |p: &Pt| (p.x - v.at.x).hypot(p.y - v.at.y);
+            if let (Some(first), Some(last)) = (pts.first(), pts.last())
+                && d(last) < d(first)
+            {
+                pts.reverse();
+            }
+            pts
+        }
+        _ => vec![v.at],
+    }
 }
 
 pub(crate) fn is_full(start: f64, end: f64) -> bool {
@@ -81,5 +108,39 @@ mod tests {
         let pts = arc_polyline(Pt::new(0.0, 0.0), 10.0, 350.0, 10.0);
         assert_eq!(pts.len(), 3);
         assert!((pts[1].x - 10.0).abs() < 1e-9 && pts[1].y.abs() < 1e-9);
+    }
+
+    /// The early three-point test agrees with the outline's length, with
+    /// repeated corners and an arc edge among them.
+    #[test]
+    fn the_three_point_test_agrees_with_the_outline() {
+        let at = |x: f64, y: f64| Vertex {
+            at: Pt::new(x, y),
+            arc: None,
+        };
+        let arc = Vertex {
+            at: Pt::new(10.0, 0.0),
+            arc: Some(altium_format::pcb::VertexArc {
+                center: Pt::new(0.0, 0.0),
+                radius: 10.0,
+                start: 0.0,
+                end: 20.0,
+            }),
+        };
+        let cases = [
+            vec![],
+            vec![at(0.0, 0.0)],
+            vec![at(0.0, 0.0), at(0.0, 0.0), at(1.0, 0.0)],
+            vec![at(0.0, 0.0), at(1.0, 0.0), at(1.0, 0.0), at(0.0, 0.0)],
+            vec![at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0)],
+            vec![arc],
+        ];
+        for vertices in cases {
+            assert_eq!(
+                outline_has_three_points(&vertices),
+                outline(&vertices).len() >= 3,
+                "{vertices:?}"
+            );
+        }
     }
 }

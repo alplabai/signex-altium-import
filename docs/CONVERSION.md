@@ -1120,15 +1120,21 @@ requires parameters the part lacks, one `info` item lists them
   - A track or arc on an internal plane is a split line, as before,
     linked or not.
   - A region linked past the board's polygons, or to one not imported
-    as a pour, was left out without a word. It is now imported as free
-    copper and reported (`pcb.pour_piece_kept`, `no_pour`); a track or
-    arc so linked is imported, as before, and now reported.
+    as a pour, was left out without a word. It is now reported
+    (`pcb.pour_piece_kept`, `no_pour`) and handled as a free region:
+    imported as free copper, except on the multi-layer, where a free
+    region stays dropped and reported. A track or arc so linked is
+    imported, as before, and now reported.
   - A region linked to a pour on another layer was left out. It is now
     imported where it was saved and reported (`other_layer`); a track
     or arc so linked is imported, as before, and now reported.
-  - A region linked with `0xFFFE` (a piece of a plane's outline) was
-    left out, and its mask opening counted as a pour piece. It is now
-    imported and opened as any other region.
+  - In both cases above, the piece's paste and mask opening, which was
+    counted as a pour piece and stayed closed, now opens as any free
+    copper's.
+  - A region, track or arc linked with `0xFFFE` (a piece of a plane's
+    outline) had its mask opening counted as a pour piece. It now opens
+    as any other copper's, and the region, which was left out, is now
+    imported as any other region.
   - A region on a layer that is not copper, linked to a pour on that
     layer, was left out. It is now imported as any region on that layer,
     without a report; a track or arc there stays a drawing, as before.
