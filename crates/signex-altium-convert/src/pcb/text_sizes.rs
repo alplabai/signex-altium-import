@@ -162,7 +162,7 @@ impl TrueTypeSizes {
             self.bold_drawn_regular += 1;
             self.bold_families.extend(t.font_name.clone());
         }
-        let ink = metrics.inked.then(|| InkEnds {
+        let ink = metrics.inked.then_some(InkEnds {
             lead: metrics.lead * scale,
             trail: metrics.trail * scale,
         });
