@@ -273,7 +273,7 @@ impl FootprintTexts {
 
 /// The column (0 left, 1 centre, 2 right) and row (0 top, 1 middle,
 /// 2 bottom) of justification byte `j`: 0 is left-bottom, past 9 none.
-fn justification(j: u8) -> Option<(u8, u8)> {
+pub(super) fn justification(j: u8) -> Option<(u8, u8)> {
     match j {
         0 => Some((0, 2)),
         1..=9 => Some(((j - 1) / 3, (j - 1) % 3)),
@@ -283,7 +283,7 @@ fn justification(j: u8) -> Option<(u8, u8)> {
 
 /// `from` moved `along` the text's line and `up` across it, in the
 /// source's frame (Y up, turned counter-clockwise, mirrored along the line).
-fn turned(t: &Text, from: Pt, along: f64, up: f64) -> Pt {
+pub(super) fn turned(t: &Text, from: Pt, along: f64, up: f64) -> Pt {
     let along = if t.mirrored { -along } else { along };
     let (sin, cos) = t.rotation.to_radians().sin_cos();
     Pt::new(

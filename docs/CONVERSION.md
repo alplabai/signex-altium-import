@@ -779,7 +779,9 @@ The source can take the ring off a via or a through-hole pad on copper layers wh
 - **Where it is read.** A via's map is 32 bytes at 209..240 of its record. A pad's map is 32 bytes at 596..627 of its per-layer block. Each has one byte per legacy copper index (top, Mid 1..30, bottom), and any byte but 0 is removed. A record or block that ends before a byte keeps that ring. Layout: `docs/FORMAT_NOTES.md`.
 - **Vias.** Each removed ring on a layer of the board's copper stack, inside the via's layers, becomes a token, in stack order. Anything else is not carried and is counted (`pcb.removed_ring_off_stack`).
 - **Pads.** A plated through-hole pad carries its removed inner rings. A surface or unplated pad has no ring to remove: a byte set on one is counted with `pcb.removed_ring_off_stack`. A Signex pad keeps its outer rings, so a removed top or bottom ring stays (`pcb.removed_ring_outer_pad`). The pad of a bottom-side part carries its inner rings the same way (#176): an inner byte names an absolute board layer on either side (Mid 1 is Inner1 on a bottom-side part too), and only the top and bottom bytes swap with the side flip. **Open:** which outer byte a bottom-side pad sets is not confirmed on a sample; both are kept in any case.
-- **Planes (#181).** The map has no bytes for plane layers, and the source never lands a via or pad on an internal plane: its plane film shows only the antipad, relief or direct join around the hole. So every internal plane inside a via's layers, and every plane a plated through-hole pad passes (on either side of the board: a plane token is an absolute stack place), is added to the item's tokens, after the map's own, in stack order. Signex then draws no land there and clears the plane pour from the barrel. Once per board, how many vias and pads lost a plane land (`pcb.plane_lands_removed`, info, detail `vias`, `pads`); these are not counted in `pcb.removed_rings`. A Signex check that a ring is still used counts a pour of the item's own net on that layer as a contact, so a Signex-side recompute of unused rings would give a plane's own-net items their land back; the importer writes the tokens as the source has them.
+- **Planes (#181).** The map has no bytes for plane layers, and the source never lands a via or pad on an internal plane: another net's hole (or one of no net) shows only an antipad grown from the hole. So every internal plane of another net than the item's (or any plane, for an item of no net) inside a via's layers, or passed by a plated through-hole pad (on either side of the board: a plane token is an absolute stack place), is added to the item's tokens, after the map's own, in stack order. Signex then draws no land there and clears the plane pour from the barrel, which is the antipad. Once per board, how many vias and pads lost a plane land (`pcb.plane_lands_removed`, info, detail `vias`, `pads`); these are not counted in `pcb.removed_rings`.
+  - **Own net keeps its ring.** A via or pad of the plane's net keeps its ring there. Signex restores a removed ring live, on the first edit, where copper of the item's net meets it, and a plane pour of the item's net over the ring counts, so a removed own-net ring would come back silently. On a relief plane a pad with no ring would also take its relief gap from the hole wall, losing the copper ring the source keeps. With the ring kept, a Direct plane is still full copper (the land lies inside the pour) and a relief plane is as before.
+  - **Left:** an unplated pad with a copper land still clears the plane from the land's edge, not the hole (signex #4425). A plane rule for some holes only, and the source's antipad for a connected hole reaching another net's area, are as under "Plane rules".
 - **Not read:** the stack-table rows written after a via with removed rings, and the pad/via templates' `REMOVEUNUSED` key. Neither is needed for the map, and neither is confirmed.
 - Once per board, how many rings were carried (`pcb.removed_rings`, info).
 
@@ -805,6 +807,11 @@ A free board text (one that belongs to no footprint) the source draws in a TrueT
 - **Inverted stroke text:** stays plain, as the source draws it; Signex would knock out a stroke string with the flag set, so the flag is not carried.
 - **Font files:** a project import copies the font files the board embeds into the project's fonts (#168, "Embedded fonts" below). Signex reads a board string's font only from the project's own fonts folder, and draws it in the stroke font with a Messages line while the family is not there. A board imported alone has no project, so nothing is copied, and one line says so (`pcb.embedded_fonts_no_project`).
 - **Format:** a board with such a string is written as `snxpcb/1.27`, which a Signex build before board string faces opens read-only. A board with none keeps its token and bytes.
+- **Size and anchor (#180):** the source's height is the face's cell height and its position the left end of the baseline (framed: the frame's lower-left corner); Signex's size is the cap height and its position the centre of the line's box, the advance width by the cap height. So each string is converted with the metrics of the face Signex draws it in, found by Signex's own lookup over the project's font files: a file listed under the family whose face registers the family itself, chosen by slant and weight, between equals the first by file and face index (so of two versions of one family, the one Signex draws is measured):
+  - **Scale:** font units per text height are the cell height: the `OS/2` table's Windows ascent plus descent, else (no `OS/2` table, or one too short for them) the `hhea` ascent plus descent, which every face has; a negative descent is taken as 0.
+  - **Size:** the cap height at that scale: the one the face states (`OS/2` version 2 and up), else the top of its "H" as the glyph states it, when Signex may walk the glyph (an "H" past its bounds on parts or points is not), else 0.7 of its em, the order Signex reads it in.
+  - **Anchor:** the centre of the line's box in the text's own frame, moved from the position by half the line's advance width (the advances of its characters, no kerning) and half the cap height. Framed, the line's box sits in the frame by the justification; the box is the advance width by the cap height, not the ink, so a line whose ink overhangs its advances or drops below the baseline sits slightly off the source's placement. A justification the format does not define is taken as left-bottom and counted (`unknown_justification`). The text's own x is then mirrored for a mirrored text and turned by the rotation, about the position (`docs/FORMAT_NOTES.md`, "Board text anchor"). The snap point is not read.
+  - **Not measured:** the string keeps the source's height and position, and one line per board counts such strings by why (`pcb.text_truetype_unmeasured`, detail `why`) and names the families of those with no face at hand (detail `families`): no face of its family among the font files (`no_face`; a board imported alone has none), a face with no TrueType outlines (`no_outlines`), a cell height not above 0 (`zero_cell`), a height not above 0 or a height or rotation that is not a finite number (`unusable_values`), or several lines (`multi_line`: Signex draws one line, and the source's line spacing is not read).
 
 Once per board with such strings a line names the families to add to the project's fonts (`pcb.text_font_families`): in a project import, only those not copied from the board's embedded fonts, compared without case, and no line when every family was copied. One counts the knockouts drawn differently (`pcb.text_knockout_box`).
 
@@ -1085,15 +1092,30 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
-- **No via or pad land on an internal plane (#181).** A via or plated
-  pad through an internal plane kept its ring there, so Signex flashed a
-  land on the plane and cleared the plane's pour from the land's edge,
-  where the source shows only an antipad grown from the hole (or a relief
-  or direct join). The plane's token is now added to the item's removed
-  rings ("Removed pad and via rings" under "PCB"), so Signex draws no land
-  there and clears from the barrel; boards with planes write more
-  `removed_rings` tokens and report `pcb.plane_lands_removed` in place of
+- **No land for another net's via or pad on an internal plane (#181).**
+  A via or plated pad of another net than the plane's (or of no net)
+  kept its ring on the plane, so Signex flashed a land there and cleared
+  the plane's pour from the land's edge, where the source shows only an
+  antipad grown from the hole. The plane's token is now added to such an
+  item's removed rings ("Removed pad and via rings" under "PCB"), so
+  Signex draws no land there and clears from the barrel; the plane's own
+  net keeps its rings. Such boards write more `removed_rings` tokens, so
+  a board that had none now saves as `snxpcb/1.21` or later (a 1.20 build
+  opens it read-only), and reports `pcb.plane_lands_removed` in place of
   `pcb.plane_clearance_from_land`.
+- **TrueType board strings keep the source's size and place (#180).** A
+  free TrueType board string was written with the source's height as its
+  size and the source's position as its anchor, so Signex drew it about
+  1.5 times too large (the height is the face's cell height, Signex's size
+  its cap height) and shifted left and down (the position is the left end
+  of the baseline, Signex's anchor the centre of the line). Each such
+  string is now sized and placed with the metrics of the project's copy of
+  its face ("Board text fonts" under "PCB"), so a board whose strings'
+  faces are in the project writes other sizes and positions for them. A
+  string whose face is not there, or one of several lines, keeps the old
+  values and is counted in a new line (`pcb.text_truetype_unmeasured`); a
+  board imported alone has no project fonts, so every TrueType string it
+  has is counted. Footprint texts are not changed.
 - **Removed rings of bottom-side pads (#176).** A through-hole pad of a
   part on the bottom side kept every ring, so it was drawn on each inner
   copper layer, and `pcb.removed_ring_flipped_pad` said so. Its inner
@@ -2353,7 +2375,7 @@ rule; a free pad names none.
 | `pcb.removed_rings` | info | Once per board: the via and pad rings removed in the source that are removed in Signex too (detail `vias`, `via_rings`, `pads`, `pad_rings`) |
 | `pcb.removed_ring_off_stack` | dropped | Removed rings on a layer the board's copper stack lacks, outside a via's layers, or on a surface or unplated pad, not carried; once per board (detail `rings`) |
 | `pcb.removed_ring_outer_pad` | approximated | Pads with a top or bottom ring removed in the source keep it, as a Signex pad keeps its outer rings; their inner rings are carried; once per board (detail `pads`) |
-| `pcb.plane_lands_removed` | info | Vias and plated pads through an internal plane have no land on it, as in the source: the plane's token is added to their removed rings (#181); once per board (detail `vias`, `pads`) |
+| `pcb.plane_lands_removed` | info | Vias and plated pads through an internal plane of another net (or of no net) have no land on it, as in the source: the plane's token is added to their removed rings (#181); own-net items keep their ring; once per board (detail `vias`, `pads`) |
 | `pcb.text_font_stroke` | approximated | Once per board with TrueType footprint texts or barcodes: they are drawn with Signex's stroke font, as a Signex footprint text has no TrueType face or knockout and no text has a barcode (detail `truetype` footprint texts, `fonts` each once and sorted, `inverted` of the TrueType texts, `barcodes`, `unknown_kinds`: texts of a font kind the format does not define, counted as TrueType) |
 | `pcb.text_font_families` | approximated | Once per board whose free board strings keep a TrueType face (#145) in a family the project's fonts do not hold: the families must be added to the project's fonts folder, else Signex draws those strings in the stroke font (detail `strings`, `families` each once and sorted, `unknown_kinds`: strings of a font kind the format does not define, read as TrueType; `carried`, when any: the board's families a project import copied from its embedded fonts, #168, which are not named to add). No line when every family is carried |
 | `pcb.embedded_fonts_no_project` | info | Once per board imported alone that embeds font files (#168): they are not copied, as there is no project to put them in (detail `document`, `fonts` the record count, `families` each once and sorted) |
@@ -2361,6 +2383,7 @@ rule; a free pad names none.
 | `pcb.embedded_font_skipped` | dropped | An embedded font record that gives no font file is not copied, and the import goes on (#168; detail `document`, `record`, `full_name`, `family`, `style`, `why`: `no_family`, `payload_over_cap`, `not_zlib`, `payload_cut_short`, `file_over_cap`, `not_a_font`, `restricted`, `permission_unread`, `project_limit`, or `not_listed` with detail `file` for a file the project font list refused, which is not written) |
 | `pcb.embedded_fonts_unread` | dropped | Once per board whose embedded font storage does not read whole (#168): records from the one cut short on are not read; bytes past the header's count are not read (detail `document`, `error`, `cut_at_record`, `past_count_bytes`) |
 | `pcb.text_knockout_box` | approximated | Once per board with inverted board strings whose knockout is drawn differently (#145): `saved_box` strings whose source box is the saved text box, drawn as glyphs plus margin; `margin_capped` strings with a margin over 100 mm, drawn with Signex's default margin; the message names only the counts above 0 |
+| `pcb.text_truetype_unmeasured` | approximated | Once per board with free TrueType board strings that are not measured, or are placed with a justification the format does not define (#180): the first keep the source's height and position, so they draw larger than in the source and off its baseline (detail `strings`, `families` of the `no_face` strings each once and sorted, `why`: counts of `no_face`, `no_outlines`, `zero_cell`, `unusable_values`, `multi_line` above 0, `unknown_justification`) |
 | `pcb.footprint_text` | info | Once per board with designator or comment texts: carried onto their footprints as `Reference` / `Value` properties (#160; detail `designators`, `comments`, `hidden`, `switch_absent`: texts whose component has no shown switch for them, taken as designator shown, comment hidden) |
 | `pcb.footprint_text_approximated` | approximated | Once per board: designator and comment texts drawn otherwise (#160; detail `mirror_differs`, `stroke_differs`, `framed`, `multi_line`, `unknown_justification`); the message names only the counts above 0 |
 | `pcb.footprint_text_dropped` | dropped | Once per board: designator or comment texts not carried (#160; detail `extra`: a second one of the same component, `unplaced`: a place or turn the footprint cannot hold) |

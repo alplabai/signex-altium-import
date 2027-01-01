@@ -8,6 +8,7 @@
 //! `docs/CONVERSION.md`, "Embedded fonts".
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use altium_format::pcb::PcbDoc;
 use altium_format::pcb_embedded_fonts::{
@@ -28,7 +29,8 @@ use crate::report::Report;
 pub struct FontAsset {
     /// `assets/fonts/<sha256>.<ext>`.
     pub path: String,
-    pub bytes: Vec<u8>,
+    /// Shared, so each board's strings read the file without a copy (#180).
+    pub bytes: Arc<Vec<u8>>,
     /// The family and style of each record that gave these bytes.
     pub faces: Vec<FontFace>,
     pub embedding: FontEmbedding,
@@ -117,7 +119,7 @@ impl ProjectFonts {
                 self.total_bytes += size;
                 self.files.push(FontAsset {
                     path: path.clone(),
-                    bytes,
+                    bytes: Arc::new(bytes),
                     faces: Vec::new(),
                     embedding,
                 });
