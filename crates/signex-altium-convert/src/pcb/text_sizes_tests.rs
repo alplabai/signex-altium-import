@@ -861,3 +861,127 @@ fn a_string_without_a_snap_point_is_placed_from_its_position() {
     let (doc, board) = board_with(t, &[asset(sans())], &mut report);
     assert_at(&doc, &board, h_centre_for_ink_at(1000.0, 2000.0));
 }
+
+/// A line one mil per font unit, its ink from the pen to 100.00005 mils
+/// across and -10 to 50 up, with a 5 mil margin, turned and mirrored as
+/// given and justified `j` on snap point (1000, 2000): its box is -5, -15,
+/// 110.00005 by 70, so half its width floors to 55 in internal units and
+/// the whole width to 110.
+fn snapped_line(j: u8, rotation: f64, mirrored: bool) -> (Text, Metrics) {
+    let t = Text {
+        text: "X".into(),
+        rotation,
+        mirrored,
+        inverted_margin: Some(5.0),
+        anchor: altium_format::pcb::TextAnchor {
+            frame: None,
+            justification: j,
+            snap: Some(Pt::new(1000.0, 2000.0)),
+        },
+        ..Default::default()
+    };
+    let metrics = Metrics {
+        cell: 1.0,
+        cap: 50.0,
+        advance: 100.00005,
+        lead: 0.0,
+        trail: 0.0,
+        inked: true,
+        span: (0.0, 100.00005),
+        rise: (-10.0, 50.0),
+    };
+    (t, metrics)
+}
+
+fn assert_origin(j: u8, rotation: f64, mirrored: bool, want: Pt) {
+    let (t, metrics) = snapped_line(j, rotation, mirrored);
+    let got = snapped_origin(&t, &metrics, 1.0).expect("a snap point");
+    let near = (got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9;
+    assert!(
+        near,
+        "j {j} at {rotation} mirrored {mirrored}: {got:?}, expected {want:?}"
+    );
+}
+
+/// #190: the offset J to the justification's point is (l + floor(w a /
+/// 2), b + floor(h u / 2)), a across and u up in halves: left-bottom (3)
+/// is the box's own corner, right-top (7) its far corner, with the width
+/// floored in internal units.
+#[test]
+fn the_snap_offset_is_the_justifications_point_on_the_box() {
+    let (t, metrics) = snapped_line(3, 0.0, false);
+    let (l, b, w, h) = text_box(&t, &metrics, 1.0);
+    let near = |g: f64, w: f64| (g - w).abs() < 1e-9;
+    assert!(near(l, -5.0) && near(b, -15.0) && near(w, 110.00005) && near(h, 70.0));
+    // Left-bottom: J = (-5, -15).
+    assert_origin(3, 0.0, false, Pt::new(1005.0, 2015.0));
+    // Right-top: J = (-5 + 110, -15 + 70).
+    assert_origin(7, 0.0, false, Pt::new(895.0, 1945.0));
+    // Left-top and right-bottom, so a row taken the wrong way up shows.
+    assert_origin(1, 0.0, false, Pt::new(1005.0, 1945.0));
+    assert_origin(9, 0.0, false, Pt::new(895.0, 2015.0));
+    // Centre: half the width floors to 55.
+    assert_origin(5, 0.0, false, Pt::new(950.0, 1980.0));
+}
+
+/// #190, turned 90 degrees: J turns with the text. Right-middle (8), J =
+/// (105, 20) turns to (-20, 105); mirrored, right-top (7), J = (105, 55)
+/// goes to (-55, -105), local (x, y) to (-y, -x).
+#[test]
+fn the_snap_offset_turns_and_mirrors_with_the_text() {
+    assert_origin(8, 90.0, false, Pt::new(1020.0, 1895.0));
+    assert_origin(7, 90.0, true, Pt::new(1055.0, 2105.0));
+    // Mirrored at 0 degrees, left-bottom: J = (-5, -15) goes to (5, -15).
+    assert_origin(3, 0.0, true, Pt::new(995.0, 2015.0));
+}
+
+/// #190, a mirrored built "H" justified left-bottom on its snap point: the
+/// box's corner (the first ink less the margin, the baseline less the
+/// margin) sits on the snap point, and the line runs to the left of it, so
+/// Signex's anchor is the centre of the advance box that far left and up.
+#[test]
+fn a_mirrored_justified_string_runs_left_from_its_snap_point() {
+    let snap = Pt::new(1300.0, 2400.0);
+    let mut t = snapped(snap, 0.0);
+    t.mirrored = true;
+    t.anchor.justification = 3;
+    let mut report = Report::default();
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    let (left, _, advance, cap) = h_mils();
+    let along = advance / 2.0 - left;
+    let want = Pt::new(snap.x - 5.0 - along, snap.y + 5.0 + cap / 2.0);
+    assert_close_at(&doc, &board, want);
+}
+
+/// #190: a justification the format does not define is not placed from
+/// the snap point: it sits where the same string with no snap point does.
+#[test]
+fn an_undefined_justification_keeps_the_stored_position() {
+    let place = |snap: Option<Pt>| {
+        let mut t = snapped(Pt::new(1300.0, 2400.0), 0.0);
+        t.anchor.justification = 10;
+        t.anchor.snap = snap;
+        let mut report = Report::default();
+        let (_, board) = board_with(t, &[asset(sans())], &mut report);
+        let at = board.texts[0].position;
+        (at.x, at.y)
+    };
+    assert_eq!(place(Some(Pt::new(1300.0, 2400.0))), place(None));
+}
+
+/// #190, framed right-top on its snap point: the box is the frame from its
+/// corner, so the corner is the snap point less the frame's size, and the
+/// line sits in the frame from there as any framed line does.
+#[test]
+fn a_framed_justified_string_sits_in_its_frame_from_its_snap_point() {
+    let mut t = framed(Pt::new(1000.0, 2000.0), 7, false);
+    t.anchor.snap = Some(Pt::new(1300.0, 2400.0));
+    let mut report = Report::default();
+    let (doc, board) = board_with(t, &[asset(sans())], &mut report);
+    // The corner is (1300 - 400, 2400 - 100); right-top, the ink ends the
+    // margin in from the frame's right and the cap height reaches the
+    // margin down from its top.
+    let (left, right, _, cap) = h_mils();
+    let (x, y) = (900.0 + 395.0 - (right - left), 2300.0 + 95.0 - cap);
+    assert_close_at(&doc, &board, h_centre_for_ink_at(x, y));
+}
