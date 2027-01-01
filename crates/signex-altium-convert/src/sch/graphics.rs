@@ -158,7 +158,7 @@ pub(super) fn lib_graphic(
         Shape::Label(t) => {
             let turn = placement(place.quarter_turns, place.mirrored);
             let (rotation, h, v) = sheet_text::on_part(t, turn);
-            // A body text holds bold and italic, not the family; what it
+            // A body text holds its family, bold and italic (#135); what it
             // loses is reported once per library body (#106, sch.rs).
             let font = setup.font(t.font_id);
             Graphic::Text {
@@ -168,6 +168,7 @@ pub(super) fn lib_graphic(
                 font_size: setup.font_size(t.font_id) * MM_PER_PT,
                 bold: font.is_some_and(|f| f.bold),
                 italic: font.is_some_and(|f| f.italic),
+                font_family: sheet_text::family(setup, t.font_id),
                 justify_h: h,
                 justify_v: v,
             }
