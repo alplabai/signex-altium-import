@@ -805,6 +805,11 @@ A free board text (one that belongs to no footprint) the source draws in a TrueT
 - **Inverted stroke text:** stays plain, as the source draws it; Signex would knock out a stroke string with the flag set, so the flag is not carried.
 - **Font files:** a project import copies the font files the board embeds into the project's fonts (#168, "Embedded fonts" below). Signex reads a board string's font only from the project's own fonts folder, and draws it in the stroke font with a Messages line while the family is not there. A board imported alone has no project, so nothing is copied, and one line says so (`pcb.embedded_fonts_no_project`).
 - **Format:** a board with such a string is written as `snxpcb/1.27`, which a Signex build before board string faces opens read-only. A board with none keeps its token and bytes.
+- **Size and anchor (#180):** the source's height is the face's cell height and its position the left end of the baseline (framed: the frame's lower-left corner); Signex's size is the cap height and its position the centre of the line's box, the advance width by the cap height. So each string is converted with the metrics of the project's copy of its face, the face Signex picks for its family, bold and italic:
+  - **Scale:** font units per text height are the cell height: the `OS/2` table's Windows ascent plus descent, else (no `OS/2` table, or one too short for them) the `hhea` ascent plus descent, a negative descent taken as 0.
+  - **Size:** the cap height at that scale: the one the face states (`OS/2` version 2 and up), else the top of its "H" as the glyph states it, else 0.7 of its em, the order Signex reads it in.
+  - **Anchor:** the centre of the line's box in the text's own frame, moved from the position by half the line's advance width (the advances of its characters, no kerning) and half the cap height; framed, the line's box sits in the frame by the justification (0 or a value past 9 is left-bottom). The text's own x is then mirrored for a mirrored text and turned by the rotation, about the position (`docs/FORMAT_NOTES.md`, "Board text anchor"). The snap point is not read.
+  - **Not measured:** with no face of the family in the project's fonts (a board imported alone has none), one with no TrueType outlines, or a cell height not above 0, the string keeps the source's height and position, and one line per board counts such strings with their families (`pcb.text_truetype_unmeasured`).
 
 Once per board with such strings a line names the families to add to the project's fonts (`pcb.text_font_families`): in a project import, only those not copied from the board's embedded fonts, compared without case, and no line when every family was copied. One counts the knockouts drawn differently (`pcb.text_knockout_box`).
 
@@ -1084,6 +1089,19 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **TrueType board strings keep the source's size and place (#180).** A
+  free TrueType board string was written with the source's height as its
+  size and the source's position as its anchor, so Signex drew it about
+  1.5 times too large (the height is the face's cell height, Signex's size
+  its cap height) and shifted left and down (the position is the left end
+  of the baseline, Signex's anchor the centre of the line). Each such
+  string is now sized and placed with the metrics of the project's copy of
+  its face ("Board text fonts" under "PCB"), so a board whose strings'
+  faces are in the project writes other sizes and positions for them. A
+  string whose face is not there keeps the old values and is counted in a
+  new line (`pcb.text_truetype_unmeasured`); a board imported alone has no
+  project fonts, so every TrueType string it has is counted. Footprint
+  texts are not changed.
 - **Sheet symbol fonts and body text families (#135).** A sheet symbol's
   name, file name and sheet entries were drawn at Signex's text size with
   no font, and their font's family, size, bold and italic were reported as
@@ -2344,6 +2362,7 @@ rule; a free pad names none.
 | `pcb.embedded_font_skipped` | dropped | An embedded font record that gives no font file is not copied, and the import goes on (#168; detail `document`, `record`, `full_name`, `family`, `style`, `why`: `no_family`, `payload_over_cap`, `not_zlib`, `payload_cut_short`, `file_over_cap`, `not_a_font`, `restricted`, `permission_unread`, `project_limit`, or `not_listed` with detail `file` for a file the project font list refused, which is not written) |
 | `pcb.embedded_fonts_unread` | dropped | Once per board whose embedded font storage does not read whole (#168): records from the one cut short on are not read; bytes past the header's count are not read (detail `document`, `error`, `cut_at_record`, `past_count_bytes`) |
 | `pcb.text_knockout_box` | approximated | Once per board with inverted board strings whose knockout is drawn differently (#145): `saved_box` strings whose source box is the saved text box, drawn as glyphs plus margin; `margin_capped` strings with a margin over 100 mm, drawn with Signex's default margin; the message names only the counts above 0 |
+| `pcb.text_truetype_unmeasured` | approximated | Once per board with TrueType board strings that no face of the project's fonts measures (#180): they keep the source's height and position, so they draw larger than in the source and off its baseline (detail `strings`, `families` each once and sorted) |
 | `pcb.footprint_text` | info | Once per board with designator or comment texts: carried onto their footprints as `Reference` / `Value` properties (#160; detail `designators`, `comments`, `hidden`, `switch_absent`: texts whose component has no shown switch for them, taken as designator shown, comment hidden) |
 | `pcb.footprint_text_approximated` | approximated | Once per board: designator and comment texts drawn otherwise (#160; detail `mirror_differs`, `stroke_differs`, `framed`, `multi_line`, `unknown_justification`); the message names only the counts above 0 |
 | `pcb.footprint_text_dropped` | dropped | Once per board: designator or comment texts not carried (#160; detail `extra`: a second one of the same component, `unplaced`: a place or turn the footprint cannot hold) |

@@ -742,6 +742,7 @@ In the main block of a text record (`Texts6/Data`, type 5), offsets are from the
 - **Inverted margin**, a u32 at 111..115 in internal units (1/10000 mil, #145): how far the knockout box reaches past the glyphs on every side. It is stale on a text that is not inverted, and a block that ends before its last byte has none.
 - **Use inverted rectangle**, a u8 at 123 (#145): when set, the knockout box is the saved text box (an i32 width at 124 and height at 128) instead of the glyphs plus the margin. On the samples it is set on every inverted text.
 - **Seen on samples:** every sample record has a 252-byte block and none is a barcode. Barcodes and the shorter blocks come from the reference material only.
+- **TrueType height** (#180): a TrueType text's height is its face's cell height, the `OS/2` Windows ascent plus descent in font units scaled to the height, not its cap height: one em is height x units per em / (ascent + descent). For Arial that is 0.895 of the height, and its cap height about 0.64 of it. With no `OS/2` table the `hhea` ascent and descent are used; with no metrics readable the descent is 0. Where the text sits: "Board text anchor" below.
 
 ### Embedded fonts
 
