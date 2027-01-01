@@ -10,8 +10,8 @@ use signex_altium_convert::Report;
 use signex_altium_convert::library::symbol_file;
 use signex_library::primitive::symbol::{SymbolFile, SymbolGraphicKind};
 
-/// Millimetres per point.
-const MM_PER_PT: f64 = 25.4 / 72.0;
+/// Millimetres per point of a schematic text, as every imported text.
+const MM_PER_PT: f64 = signex_types::schematic::SCHEMATIC_PT_TO_MM;
 
 /// Font 1 Times New Roman 10 pt (the default), font 2 Arial 8 pt bold,
 /// font 3 Courier New 12 pt italic, underlined and turned.
