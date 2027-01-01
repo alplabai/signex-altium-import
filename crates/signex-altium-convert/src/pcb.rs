@@ -273,7 +273,7 @@ fn convert_board(
             }
             Some(slot) => {
                 let fp = &board.footprints[slot];
-                let removed = rings.pad(pad, fp, &names);
+                let removed = rings.pad(pad, &names);
                 let mut pad =
                     convert_pad(pad, fp, comp_rotation(slot), &frame, &names, net, report);
                 pad.removed_rings = removed;
@@ -286,7 +286,7 @@ fn convert_board(
                 let mut fp = free_pad_holder(pad, &frame);
                 // By its pad's place in the file, so a re-import keeps it.
                 fp.uuid = free_ids.indexed(i);
-                let removed = rings.pad(pad, &fp, &names);
+                let removed = rings.pad(pad, &names);
                 let mut pad = convert_pad(pad, &fp, 0.0, &frame, &names, net, report);
                 pad.removed_rings = removed;
                 placed.at[i] = Some((board.footprints.len(), 0));

@@ -4,7 +4,6 @@
 //! `docs/CONVERSION.md`, "Removed pad and via rings".
 
 use altium_format::pcb::{self as apcb, Layer};
-use signex_types::pcb::Footprint;
 
 use super::layers::LayerNames;
 use crate::report::Report;
@@ -27,8 +26,6 @@ pub(super) struct Rings {
     off_stack: usize,
     /// Pads whose outer ring the source removed: a Signex pad keeps both.
     outer_pads: usize,
-    /// Bottom-side pads with any ring removed, not carried.
-    flipped_pads: usize,
     /// Plated top-middle-bottom pads with a 0 x 0 mid size: no inner
     /// copper, so every inner ring is removed (#161).
     no_inner_pads: usize,
@@ -72,16 +69,10 @@ impl Rings {
         out
     }
 
-    /// The removed inner rings of plated through-hole pad `pad` of
-    /// footprint `fp`. A pad keeps its outer rings in Signex, and a
-    /// bottom-side pad's map follows the side flip in an order not
-    /// confirmed for inner layers: both are counted, not carried.
-    pub(super) fn pad(
-        &mut self,
-        pad: &apcb::Pad,
-        fp: &Footprint,
-        names: &LayerNames,
-    ) -> Vec<String> {
+    /// The removed inner rings of plated through-hole pad `pad`. Inner
+    /// bytes name absolute board layers on either side of the board (#176);
+    /// a pad keeps its outer rings in Signex, so those are counted.
+    pub(super) fn pad(&mut self, pad: &apcb::Pad, names: &LayerNames) -> Vec<String> {
         let removed: Vec<usize> = (0..32).filter(|i| pad.removed_rings[*i]).collect();
         // A pad with no inner copper (#161) has every inner ring removed,
         // on either side, whatever its own map says of inner layers.
@@ -102,10 +93,6 @@ impl Rings {
         // rings that land nowhere.
         if pad.hole <= 0.0 || !pad.plated {
             self.off_stack += removed.len();
-            return Vec::new();
-        }
-        if fp.layer == "BottomCopper" {
-            self.flipped_pads += 1;
             return Vec::new();
         }
         if removed.iter().any(|i| *i == 0 || *i == 31) {
@@ -170,16 +157,6 @@ impl Rings {
                     self.no_inner_pads
                 ),
                 serde_json::json!({ "pads": self.no_inner_pads }),
-            );
-        }
-        if self.flipped_pads > 0 {
-            report.warn_detail(
-                "pcb.removed_ring_flipped_pad",
-                format!(
-                    "{} pad(s) of bottom-side parts with rings removed in the source keep all their rings: which inner layer each of their bytes names is not confirmed",
-                    self.flipped_pads
-                ),
-                serde_json::json!({ "pads": self.flipped_pads }),
             );
         }
     }
