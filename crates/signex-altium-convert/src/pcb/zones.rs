@@ -39,6 +39,9 @@ pub(super) fn pour(
     // width: Signex's default minimum thickness would cut copper the source
     // keeps (between the neck width and that default).
     z.min_thickness = 0.0;
+    // A shelved pour keeps its outline and settings and draws no copper,
+    // in the source as in Signex (#193).
+    z.shelved = poly.is_shelved();
     z
 }
 
@@ -104,9 +107,10 @@ pub(super) const DEAD_COPPER_TOUCH: &str = "pour dead copper removal carried, bu
      overlap";
 
 /// Report once per board, when any of its polygon pours removes dead
-/// copper, the one way Signex tells live copper apart differently (#3).
+/// copper, the one way Signex tells live copper apart differently (#3). A
+/// shelved pour fills nothing, so it is not counted (#193).
 pub(super) fn report_dead_copper_touch(zones: &[Zone], report: &mut Report) {
-    let dead = |z: &&Zone| z.fill_type == POUR_FILL && z.remove_dead_islands;
+    let dead = |z: &&Zone| z.fill_type == POUR_FILL && z.remove_dead_islands && !z.shelved;
     let pours = zones.iter().filter(dead).count();
     if pours > 0 {
         let detail = serde_json::json!({ "pours": pours });
@@ -247,6 +251,25 @@ mod tests {
         doc
     }
 
+    /// #193: a shelved pour is a shelved Signex pour, holding no copper;
+    /// a pour that needs a repour (`COPPERINVALIDATE`) is not shelved.
+    #[test]
+    fn a_shelved_pour_is_carried_shelved() {
+        let doc = pours_board(
+            &[
+                "|POURINDEX=1|SHELVED=TRUE|",
+                "|POURINDEX=2|SHELVED=FALSE|",
+                "|POURINDEX=3|COPPERINVALIDATE=TRUE|",
+            ],
+            None,
+        );
+        let (board, _) = converted(&doc, "pcb.pour_hatch_solid");
+        let shelved: Vec<bool> = board.zones.iter().map(|z| z.shelved).collect();
+        assert_eq!(shelved, [true, false, false]);
+        assert!(board.zones[0].is_shelved_pour());
+        assert!(board.zones[1].is_filling_pour() && board.zones[2].is_filling_pour());
+    }
+
     /// The board `doc` converts to, and the details of its `code` lines.
     fn converted(
         doc: &PcbDoc,
@@ -342,6 +365,10 @@ mod tests {
         );
         let (_, said) = converted(&two, "pcb.pour_dead_copper_touch");
         assert_eq!(said, [serde_json::json!({ "pours": 2 })]);
+        // #193 review: a shelved pour fills nothing and is not counted.
+        let shelved = pours_board(&["|KIND=0|", "|SHELVED=TRUE|"], Some(0));
+        let (_, said) = converted(&shelved, "pcb.pour_dead_copper_touch");
+        assert_eq!(said, [serde_json::json!({ "pours": 1 })]);
         let none = pours_board(&["|REMOVEDEAD=FALSE|"], Some(0));
         assert!(converted(&none, "pcb.pour_dead_copper_touch").1.is_empty());
         let no_net = pours_board(&["|KIND=0|"], None);

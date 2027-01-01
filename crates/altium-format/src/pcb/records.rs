@@ -468,9 +468,12 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
     })
 }
 
-pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
-    let mut r = Reader::new(b, s);
-    let mut common = common(&mut r)?;
+/// The head every region record starts with, straight-segment or
+/// shape-based (`b` the record, read by `r` from its start): the common
+/// header, its hole count and its parameters, the layer `V7_LAYER` names
+/// and the keepout's restrictions applied.
+pub(super) fn region_head(b: &[u8], r: &mut Reader) -> Result<(Common, u16, Params)> {
+    let mut common = common(r)?;
     r.skip(1, "region reserved")?;
     let hole_count = r.u16("region hole count")?;
     r.skip(2, "region reserved")?;
@@ -484,6 +487,12 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
         Some(Ok(mask)) => mask,
         _ => unstored_mask(common.keepout),
     };
+    Ok((common, hole_count, params))
+}
+
+pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
+    let mut r = Reader::new(b, s);
+    let (common, hole_count, params) = region_head(b, &mut r)?;
     let body = &b[r.pos()..];
     let n = r.u32("region vertex count")? as usize;
     let mut outline = Vec::with_capacity(n.min(r.remaining() / 16));
@@ -544,7 +553,7 @@ fn fits_twin_layout(body: &[u8], holes: u16) -> bool {
 /// `count` holes after a region's outline, each a `u32` corner count and
 /// that many (f64 x, f64 y) corners in 1/10000 mil; `None` when one runs
 /// past the record or has a corner that is no number.
-fn region_holes(r: &mut Reader, count: u16) -> Option<Vec<Vec<Pt>>> {
+pub(super) fn region_holes(r: &mut Reader, count: u16) -> Option<Vec<Vec<Pt>>> {
     let mut holes = Vec::with_capacity(usize::from(count).min(r.remaining() / 4));
     for _ in 0..count {
         let n = r.u32("region hole corner count").ok()? as usize;

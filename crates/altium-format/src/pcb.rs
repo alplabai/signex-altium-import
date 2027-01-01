@@ -17,11 +17,14 @@ mod layer_ids;
 mod mech_pairs;
 mod pad_table;
 mod records;
+mod shape_regions;
 mod stack;
 mod stack_extra;
 mod via_mask;
 
 pub use via_mask::{VIA_MODE_OWN, ViaMask};
+
+pub use shape_regions::{ShapeCorner, ShapeRegion, ShapeRegions, shape_regions_read};
 
 pub use stack_extra::{
     CUSTOM_DATA_ORDER_NOTE, DrillPair, ViaSpan, check_custom_data, drill_pairs, resolve_via,
@@ -677,6 +680,19 @@ impl Region {
     pub fn is_board_cutout(&self) -> bool {
         self.params.bool("ISBOARDCUTOUT")
     }
+
+    /// `ISSHAPEBASED` as stored: FALSE on a straight-segment pour piece,
+    /// TRUE on one saved here as its shape-based twin's copy; `None` when
+    /// the record states none. The twin rule: [`ShapeRegion`].
+    pub fn stated_shape_based(&self) -> Option<bool> {
+        shape_regions::stated_shape_based(&self.params)
+    }
+
+    /// `SUBPOLYINDEX` as stored: the sub-polygon number within its pour,
+    /// -1 off a pour; its exact meaning is not known.
+    pub fn sub_polygon_index(&self) -> Option<i64> {
+        self.params.i64("SUBPOLYINDEX")
+    }
 }
 
 /// One vertex of a text-record outline (board shape, polygon).
@@ -701,6 +717,20 @@ pub struct Polygon {
     pub net: Option<u16>,
     pub vertices: Vec<Vertex>,
     pub params: Params,
+}
+
+impl Polygon {
+    /// `SHELVED`: the pour is kept in the file but not active, and draws
+    /// no copper; its saved pieces may still be in the file.
+    pub fn is_shelved(&self) -> bool {
+        self.params.bool("SHELVED")
+    }
+
+    /// `COPPERINVALIDATE`: the pour changed after its fill was saved, and
+    /// needs a repour. Its saved pieces are still what it last poured.
+    pub fn copper_invalidated(&self) -> bool {
+        self.params.bool("COPPERINVALIDATE")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -807,6 +837,10 @@ pub struct PcbDoc {
     pub dimension_storage: crate::pcb_dimensions::DimensionStorage,
     /// The font files the board embeds (`EmbeddedFonts6`, #168).
     pub embedded_fonts: crate::pcb_embedded_fonts::EmbeddedFonts,
+    /// The shape-based regions (`ShapeBasedRegions6/Data`, #193): read,
+    /// not imported. Kept apart from `primitives.regions`, which the board
+    /// imports.
+    pub shape_regions: ShapeRegions,
 }
 
 impl PcbDoc {
@@ -874,6 +908,8 @@ impl PcbDoc {
                 c.stream_opt("EmbeddedFonts6/Header"),
                 c.stream_opt("EmbeddedFonts6/Data"),
             ),
+            // Optional too: a fault keeps the records before it.
+            shape_regions: shape_regions_read(c.stream_opt("ShapeBasedRegions6/Data")),
         })
     }
 
