@@ -43,7 +43,7 @@ pub(crate) const KEEPOUT_NON_COPPER: &str = "keepout on a non-copper layer not i
 pub(crate) const FOOTPRINT_KEEPOUT: &str =
     "footprint keepout imported as a board keepout: it does not move with the footprint";
 
-pub(crate) const KEEPOUT_RESTRICTIONS: &str = "keepout with an empty restriction mask, whose meaning is not known, imported as a keepout of all copper";
+pub(crate) const KEEPOUT_RESTRICTIONS: &str = "keepout with no known restriction bits, whose meaning is not known, imported as a keepout of all copper";
 
 pub(crate) const KEEPOUT_BITS_UNKNOWN: &str =
     "footprint keepout restriction bits Signex does not know are not kept";
@@ -296,8 +296,9 @@ fn keepout_target(
 
 /// What a keepout keeps out, from the source's restriction `mask` (#148,
 /// #151): vias, tracks, copper areas (pours, regions and fills), SMD pads
-/// and through-hole pads. Every bit is a keepout of all copper; no bit,
-/// whose meaning is not known, is taken as all copper and reported. Bits
+/// and through-hole pads. All five bits are a keepout of all copper; no
+/// known bit (a mask of 0, or of unknown bits only), whose meaning is not
+/// known, is taken as all copper and reported. Bits
 /// Signex does not know are not kept, and are reported, for a footprint's
 /// own keepout (`owned`) or a board keepout.
 fn mask_kinds(mask: u32, owned: bool, report: &mut Report) -> KeepoutKinds {
