@@ -10,6 +10,7 @@ use signex_types::pcb::{Footprint, PcbBoard, Point, Zone};
 use uuid::Uuid;
 
 use super::LayerNames;
+use super::plane_islands::{PlaneVoid, island_pours, report_all_dropped};
 use super::plane_rules::PlaneRules;
 use super::zones::{POUR_FILL, zone};
 use crate::keepouts::plane_void;
@@ -97,11 +98,12 @@ fn pullback(doc: &PcbDoc, n: u16) -> f64 {
 /// the plane's pour when it is one there (strictly inside, apart from the
 /// other holes: `Zone::usable_holes`). Else it is a keepout zone on the
 /// plane, reported. `plane_ids` are the plane pours' own zones: a polygon
-/// pour on the plane layer is not the plane and gets no hole.
+/// pour on the plane layer is not the plane and gets no hole. A void that
+/// is a hole keeps plane copper in its own holes (#185).
 pub(super) fn cut_planes(
     doc: &PcbDoc,
     names: &LayerNames,
-    voids: Vec<(String, Vec<Point>)>,
+    voids: Vec<PlaneVoid>,
     plane_ids: &[Uuid],
     board: &mut PcbBoard,
     report: &mut Report,
@@ -111,12 +113,16 @@ pub(super) fn cut_planes(
         let pullback = pullback(doc, *n);
         let own = voids
             .iter()
-            .filter(|(l, _)| l == token)
-            .map(|v| (&v.1, false));
-        let grown: Vec<Vec<Point>> = if pullback > 0.0 {
-            cutouts
-                .iter()
+            .filter(|v| v.layer == *token)
+            .map(|v| (v, false));
+        let grown: Vec<PlaneVoid> = if pullback > 0.0 {
+            (cutouts.iter())
                 .filter_map(|c| grown_by(c, pullback))
+                .map(|outline| PlaneVoid {
+                    layer: token.clone(),
+                    outline,
+                    islands: Vec::new(),
+                })
                 .collect()
         } else {
             Vec::new()
@@ -127,9 +133,13 @@ pub(super) fn cut_planes(
             .iter()
             .position(|z| z.layer == *token && plane_ids.contains(&z.uuid));
         let mut kept = Vec::new();
-        for (outline, cutout) in candidates {
+        for (void, cutout) in candidates {
+            let outline = &void.outline;
             let hole = at.is_some_and(|i| try_hole(&mut board.zones[i], outline));
-            if !hole {
+            if let Some(i) = at.filter(|_| hole) {
+                kept.extend(island_pours(&board.zones[i], void, report));
+            } else {
+                report_all_dropped(void, "void_kept_out", report);
                 kept.push(plane_void(token.clone(), outline.clone()));
                 let (kind, message) = if cutout {
                     ("cutout", PLANE_CUTOUT)
@@ -145,10 +155,11 @@ pub(super) fn cut_planes(
     // A void on a plane outside the stack (`Unmapped<n>`) has no pour:
     // a keepout there, as before.
     let planes: Vec<&String> = names.planes.iter().map(|(_, t)| t).collect();
-    for (token, outline) in voids.into_iter().filter(|(t, _)| !planes.contains(&t)) {
-        let detail = serde_json::json!({ "layer": token, "kind": "void" });
+    for void in voids.into_iter().filter(|v| !planes.contains(&&v.layer)) {
+        report_all_dropped(&void, "no_plane", report);
+        let detail = serde_json::json!({ "layer": void.layer, "kind": "void" });
         report.warn_detail("pcb.plane_void_keepout", super::PLANE_VOID, detail);
-        board.zones.push(plane_void(token, outline));
+        board.zones.push(plane_void(void.layer, void.outline));
     }
 }
 
@@ -623,5 +634,123 @@ mod tests {
         assert!(point_in_polygon(world(1055.0, 2000.0), &hole));
         assert!(!point_in_polygon(world(1105.0, 2000.0), &hole));
         assert!(void_kinds(&report).is_empty());
+    }
+
+    /// The square from `a` to `b` (mils), in the file's frame.
+    fn square_mils(a: (f64, f64), b: (f64, f64)) -> Vec<Pt> {
+        [(a.0, a.1), (b.0, a.1), (b.0, b.1), (a.0, b.1)]
+            .iter()
+            .map(|&(x, y)| Pt::new(x, y))
+            .collect()
+    }
+
+    /// A free void region on plane 1 over 1000..2000 mil, with `holes`.
+    fn plane_void_region(doc: &mut PcbDoc, holes: Vec<Vec<Pt>>) {
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer(39),
+                ..Default::default()
+            },
+            outline: square_mils((1000.0, 1000.0), (2000.0, 2000.0)),
+            outline_lossy: !holes.is_empty(),
+            holes,
+            params: altium_format::Params::parse(b"|KIND=0|"),
+            ..Default::default()
+        });
+    }
+
+    /// The pours on the plane other than the plane's own.
+    fn islands(board: &PcbBoard) -> Vec<&Zone> {
+        let plane = pour(board).uuid;
+        let on =
+            |z: &&Zone| z.layer == "Inner1Copper" && z.fill_type == POUR_FILL && z.uuid != plane;
+        board.zones.iter().filter(on).collect()
+    }
+
+    fn ring(z: &Zone) -> Vec<Point2> {
+        z.outline.iter().map(|p| Point2::new(p.x, p.y)).collect()
+    }
+
+    fn islands_dropped(report: &Report) -> Option<&serde_json::Value> {
+        let item = (report.items().iter()).find(|i| i.code == "pcb.plane_void_islands_dropped");
+        item.map(|i| &i.detail)
+    }
+
+    /// #185: each hole of a plane void keeps plane copper: a pour on the
+    /// plane over the hole, on the plane's net, with the plane pour's
+    /// clearance and relief; the void itself is a hole in the plane.
+    #[test]
+    fn each_hole_of_a_plane_void_is_an_island_of_plane() {
+        let first = square_mils((1200.0, 1200.0), (1400.0, 1400.0));
+        let second = square_mils((1600.0, 1600.0), (1800.0, 1800.0));
+        for (holes, count) in [(vec![first.clone()], 1), (vec![first, second], 2)] {
+            let mut doc = plane_board(&SQUARE, "");
+            plane_void_region(&mut doc, holes);
+            let (board, report) = converted(&doc);
+            let plane = pour(&board);
+            assert_eq!(plane.holes.len(), 1, "the void");
+            let found = islands(&board);
+            assert_eq!(found.len(), count);
+            for island in &found {
+                assert_eq!(island.net_name, "GND");
+                assert_eq!(island.clearance, plane.clearance);
+                assert_eq!(island.thermal_relief, plane.thermal_relief);
+                assert!(island.holes.is_empty());
+            }
+            assert!(point_in_polygon(world(1300.0, 1300.0), &ring(found[0])));
+            assert!(!point_in_polygon(world(1500.0, 1500.0), &ring(found[0])));
+            if count == 2 {
+                assert!(point_in_polygon(world(1700.0, 1700.0), &ring(found[1])));
+            }
+            assert!(islands_dropped(&report).is_none(), "{count}");
+        }
+    }
+
+    /// #185: a hole crossing the void's outline is reported and not
+    /// drawn; the others are carried. A void without holes is a hole in
+    /// the plane alone, as before.
+    #[test]
+    fn a_hole_crossing_the_void_is_reported_not_drawn() {
+        let inside = square_mils((1200.0, 1200.0), (1400.0, 1400.0));
+        let crossing = square_mils((1900.0, 1500.0), (2100.0, 1700.0));
+        let mut doc = plane_board(&SQUARE, "");
+        plane_void_region(&mut doc, vec![inside, crossing]);
+        let (board, report) = converted(&doc);
+        assert_eq!(islands(&board).len(), 1);
+        let line = islands_dropped(&report).expect("reported");
+        assert_eq!(line["holes"], 2);
+        assert_eq!(line["not_carried"], 1);
+        assert_eq!(line["reasons"], serde_json::json!(["crosses_outline"]));
+
+        let mut doc = plane_board(&SQUARE, "");
+        plane_void_region(&mut doc, Vec::new());
+        let (board, report) = converted(&doc);
+        assert_eq!(pour(&board).holes.len(), 1);
+        assert!(islands(&board).is_empty());
+        assert!(islands_dropped(&report).is_none());
+        assert!(void_kinds(&report).is_empty());
+    }
+
+    /// #185: a void that is no hole in the plane (here past its edge) is
+    /// a keepout; its islands are reported, not drawn.
+    #[test]
+    fn the_islands_of_a_void_kept_out_are_reported() {
+        let mut doc = plane_board(&SQUARE, "");
+        doc.primitives.regions.push(apcb::Region {
+            common: apcb::Common {
+                layer: Layer(39),
+                ..Default::default()
+            },
+            outline: square_mils((2900.0, 1000.0), (3100.0, 2000.0)),
+            outline_lossy: true,
+            holes: vec![square_mils((2950.0, 1200.0), (2980.0, 1400.0))],
+            params: altium_format::Params::parse(b"|KIND=0|"),
+            ..Default::default()
+        });
+        let (board, report) = converted(&doc);
+        assert!(islands(&board).is_empty());
+        assert_eq!(plane_keepouts(&board), 1);
+        let line = islands_dropped(&report).expect("reported");
+        assert_eq!(line["reasons"], serde_json::json!(["void_kept_out"]));
     }
 }

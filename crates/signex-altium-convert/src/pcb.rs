@@ -52,6 +52,7 @@ mod line_drawings;
 mod mech_pairs;
 mod opening_pads;
 pub(crate) mod pair_rules;
+mod plane_islands;
 pub(crate) mod plane_rules;
 mod planes;
 pub(crate) mod pour_pieces;
@@ -86,6 +87,7 @@ pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
 pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pairs};
 use line_drawings::{Drawing, arc_drawing, line_drawing};
 pub use pair_rules::project_diff_pair_classes;
+use plane_islands::PlaneVoid;
 use planes::{cut_planes, plane_pours};
 use pour_pieces::{PourLink, imports_as_pour, pour_link, report_kept};
 use pour_rules::PourRules;
@@ -514,7 +516,11 @@ fn convert_board(
         if is_keepout(&f.common) {
             keepout_area(doc, &f.common, &pts, keepout_layers, &mut board, report);
         } else if f.common.layer.is_plane() {
-            voids.push((names.of(f.common.layer), pts));
+            voids.push(PlaneVoid {
+                layer: names.of(f.common.layer),
+                outline: pts,
+                islands: Vec::new(),
+            });
         } else {
             place_fill(f, pts, &placed, &mut board, &names, &mut pending, report);
         }
@@ -594,9 +600,16 @@ fn convert_board(
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
         if solid && r.common.layer.is_plane() {
             let layer = names.of(r.common.layer);
-            region_holes::report_plane_void_islands(r, &layer, report);
+            if r.holes_unread {
+                plane_islands::report_dropped(&layer, r.holes.len(), &["unread"], report);
+            }
             region_holes::report_outline_unread(r, &layer, "plane_void", report);
-            voids.push((layer, pts));
+            let islands = region_holes::world_holes(r, &frame);
+            voids.push(PlaneVoid {
+                layer,
+                outline: pts,
+                islands,
+            });
         } else if solid && r.common.layer.is_copper() {
             let layer = names.of(r.common.layer);
             let z = region_zone(doc, r, &frame, layer, pts, report);
