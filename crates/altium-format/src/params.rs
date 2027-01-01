@@ -172,7 +172,7 @@ impl Params {
     }
 
     pub fn i64(&self, key: &str) -> Option<i64> {
-        self.get(key).and_then(|v| v.trim().parse().ok())
+        self.get(key).and_then(value_i64)
     }
 
     pub fn i32_or(&self, key: &str, default: i32) -> i32 {
@@ -182,9 +182,7 @@ impl Params {
     }
 
     pub fn f64(&self, key: &str) -> Option<f64> {
-        self.get(key)
-            .and_then(|v| v.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite())
+        self.get(key).and_then(value_f64)
     }
 
     pub fn f64_or(&self, key: &str, default: f64) -> f64 {
@@ -193,12 +191,7 @@ impl Params {
 
     /// Altium booleans are `T` / `F`; older files also use `TRUE` / `1`.
     pub fn bool(&self, key: &str) -> bool {
-        matches!(
-            self.get(key)
-                .map(|v| v.trim().to_ascii_uppercase())
-                .as_deref(),
-            Some("T" | "TRUE" | "1")
-        )
+        self.get(key).is_some_and(value_bool)
     }
 
     /// A length in a schematic file, in mils: the integer part counts
@@ -214,6 +207,21 @@ impl Params {
     pub fn pcb_mils(&self, key: &str) -> Option<f64> {
         self.get(key).and_then(parse_length_mils)
     }
+}
+
+/// A value read as [`Params::i64`] reads it.
+pub(crate) fn value_i64(v: &str) -> Option<i64> {
+    v.trim().parse().ok()
+}
+
+/// A value read as [`Params::f64`] reads it: finite only.
+pub(crate) fn value_f64(v: &str) -> Option<f64> {
+    v.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// A value read as [`Params::bool`] reads it: `T`, `TRUE` or `1`.
+pub(crate) fn value_bool(v: &str) -> bool {
+    matches!(v.trim().to_ascii_uppercase().as_str(), "T" | "TRUE" | "1")
 }
 
 /// Parse `"12.5mil"`, `"0.3mm"`, `"35um"`, `"0.1in"` or a bare number

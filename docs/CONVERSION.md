@@ -446,10 +446,13 @@ order and names.
     library's font table (the `FileHeader` record holds one, as a sheet
     record does; 10 pt when the table has no such font), and its family
     when it is not the library's default font's (#174), which needs symbol
-    format 7 (`font_family`). A library text holds no bold, italic,
-    underline or rotation of its font: each is reported per visible text
-    (`sch.text_style_not_carried`, `kind` `symbol text` or `symbol text
-    frame`).
+    format 7 (`font_family`). The library's default font is the one its
+    header names as `SystemFont`, else font 1; unlike a sheet's
+    (`sch.default_font_assumed`), taking font 1 is not reported. A library
+    text holds no bold, italic, underline or rotation of its font: each is
+    reported per visible text (`sch.text_style_not_carried`, `kind` `symbol
+    text` or `symbol text frame`). It keeps no orientation or
+    justification either; that is not reported yet (an issue is filed).
 - **Footprints** flip to the footprint editor's Y-down frame, so rotations
   negate:
   - **Pads:** each keeps its own rotation. Layers are the named
@@ -1100,11 +1103,10 @@ requires parameters the part lacks, one `info` item lists them
   (`sch.text_style_not_carried`). A library with a text in a non-default
   family now writes `snxsym/v7` where it wrote an older token, which a
   Signex build before signex #4403 refuses as an unsupported format. A
-  library whose
-  texts are all in the default font at 10 pt keeps its bytes and token;
-  one with texts at another size writes that size. A symbol whose texts
-  change this way gets a new fingerprint in a library set, so a library
-  imported before is seen as changed once.
+  library whose texts are all in the default font at 10 pt keeps its
+  bytes and token; one with texts at another size writes that size. A
+  symbol whose texts change this way gets a new fingerprint in a library
+  set, so a library imported before is seen as changed once.
 - **An embedded font copied once is listed again near the byte limit
   (#173).** A record whose bytes an earlier record copied was refused
   (`pcb.embedded_font_skipped`, `project_limit`) when the project had
