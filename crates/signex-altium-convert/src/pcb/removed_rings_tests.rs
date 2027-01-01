@@ -281,6 +281,22 @@ fn the_planes_own_net_keeps_its_rings() {
     assert!(detail(&report, "pcb.plane_lands_removed").is_none());
 }
 
+/// #181: an item of no net is no plane's own, and a plane of no net is no
+/// item's own, so both lose the land there (no net is not a shared net).
+#[test]
+fn no_net_is_no_planes_own_net() {
+    let mut doc = plane_board("Direct");
+    doc.primitives.vias[0].common.net = None;
+    let (board, _) = converted(&doc);
+    let plane = vec!["Inner2Copper".to_string()];
+    assert_eq!(tokens(&board).0, [plane.clone(), plane.clone()]);
+
+    doc.board.params = altium_format::Params::parse(b"");
+    let (board, report) = converted(&doc);
+    assert_eq!(tokens(&board).0, [plane.clone(), plane]);
+    assert!(detail(&report, "pcb.plane_no_net").is_some());
+}
+
 /// #181: a bottom-side part's plated pad of another net loses the same
 /// plane land as a top-side one: a plane token is an absolute stack place,
 /// untouched by the #176 side flip.
