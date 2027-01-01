@@ -6,7 +6,7 @@
 //! it on shows the saved text. Mapping: `docs/CONVERSION.md`, "Designator
 //! and comment texts".
 
-use altium_format::pcb::{Component, Text};
+use altium_format::pcb::{Component, Text, TextFont};
 use altium_format::sch::Pt;
 use pcb_geom::{BoardTextField, local_text_position, local_text_rotation, text_stroke_width_mm};
 use signex_types::pcb::Footprint;
@@ -166,11 +166,10 @@ impl FootprintTexts {
         };
         // From the named point on the box to Signex's anchor: the box is the
         // ink grown on every side by half the stroke (strokes are
-        // centrelines), and by the margin, inverted or not, as a board
-        // string's box is (#191). Across the line, to the middle of the cap
-        // height; along it, to the start or end of the line for a left or
-        // right column.
-        let grow = t.stroke_width / 2.0 + margin_of(t).unwrap_or(0.0);
+        // centrelines), and by the margin (`box_margin`). Across the line,
+        // to the middle of the cap height; along it, to the start or end of
+        // the line for a left or right column.
+        let grow = t.stroke_width / 2.0 + box_margin(t);
         let half = t.height / 2.0 + grow;
         let up = match row {
             0 => -half,
@@ -265,6 +264,19 @@ impl FootprintTexts {
                 }),
             );
         }
+    }
+}
+
+/// The margin `t`'s box grows by, mils, past half the stroke. A TrueType
+/// text takes a board string's margin, inverted or not (#191,
+/// [`margin_of`]). A stroke text keeps the rule it had, as no margin fact
+/// is known for a stroke box: the margin when it is not inverted, none
+/// when it is.
+fn box_margin(t: &Text) -> f64 {
+    match t.font {
+        TextFont::TrueType => margin_of(t).unwrap_or(0.0),
+        _ if t.inverted => 0.0,
+        _ => t.inverted_margin.unwrap_or(0.0),
     }
 }
 
