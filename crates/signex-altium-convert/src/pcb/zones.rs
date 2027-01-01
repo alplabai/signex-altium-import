@@ -35,6 +35,10 @@ pub(super) fn pour(
     z.clearance = 0.0;
     (z.remove_dead_islands, z.min_island_area) = islands(poly);
     z.neck_width = neck_width(poly, report);
+    // The source states no minimum copper width for a pour, only its neck
+    // width: Signex's default minimum thickness would cut copper the source
+    // keeps (between the neck width and that default).
+    z.min_thickness = 0.0;
     z
 }
 
@@ -294,6 +298,19 @@ mod tests {
         let necks: Vec<f64> = board.zones.iter().map(|z| z.neck_width).collect();
         assert!(near(necks[0], 0.254) && necks[1] == 0.0, "{necks:?}");
         assert!(lost.is_empty());
+    }
+
+    /// A pour sets no minimum thickness: the source states none, and its
+    /// neck width alone says how thin its copper may be. Signex's default
+    /// (10 mil) would drop slivers between 5 and 10 mil the source keeps.
+    #[test]
+    fn a_pour_keeps_copper_down_to_its_neck_width() {
+        let board = pours_board(&["|KIND=0|", "|REMOVENECKS=FALSE|"], None);
+        let (board, _) = converted(&board, "pcb.pour_neck_width_unread");
+        let pours: Vec<_> = board.zones.iter().filter(|z| z.is_pour()).collect();
+        let thickness: Vec<f64> = pours.iter().map(|z| z.min_thickness).collect();
+        assert_eq!(thickness, vec![0.0, 0.0]);
+        assert!(near(pours[0].neck_width, 0.127));
     }
 
     /// #110: a neck width limit that is no length, or below 0, takes the

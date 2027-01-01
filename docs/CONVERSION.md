@@ -1106,6 +1106,14 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **Pours keep copper down to their neck width.** A pour took Signex's
+  default minimum thickness of 10 mil, so Signex cut copper narrower than
+  that, such as slivers between two track clearances, where the source
+  cuts only what is narrower than the pour's neck width (5 mil unless the
+  pour sets another). A pour now sets a minimum thickness of 0, so its
+  neck width alone decides. Boards whose pours keep necks under 10 mil
+  fill with more copper than before; a pour with a neck width of 10 mil or
+  more fills as before.
 - **Turned and justified library texts are reported (#178).** A `.SchLib`
   symbol text turned or justified other than left-bottom was drawn
   unturned from its location with nothing reported. It still is, and one
