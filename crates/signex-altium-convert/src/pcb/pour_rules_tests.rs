@@ -427,6 +427,8 @@ fn an_own_net_rule_on_both_sides_decides_unsaid() {
     let doc = gnd_board(&[&by_kind, &all], pads(0, 2));
     let (zone, report) = applied_on(&doc, "GND", "TopCopper");
     assert!(zone.thermal_relief, "surface pads take the SMD relief");
+    // The rule's 10/10 mil, not the next rule's 5/10 mil.
+    assert_eq!((zone.thermal_gap, zone.thermal_width), (0.254, 0.254));
     assert!(report.items().is_empty(), "{:?}", codes(&report));
 
     let other = both("InNet('VCC')");

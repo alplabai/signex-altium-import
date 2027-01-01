@@ -323,9 +323,10 @@ impl<'a> PourRules<'a> {
     /// Relief from the first connect rule that covers this pour against
     /// every object: `All`, `InPolygon` or `InNet` of its net on one side,
     /// `All` or `InNet` of its net on the other, as the pour joins only
-    /// its own net's objects (#198). A rule for another net's pour does not cover
-    /// it. A rule for vias only that joins them directly is what Signex
-    /// does already; any other rule for some objects only is reported.
+    /// its own net's objects (#198). A rule for another net's pour does
+    /// not cover it. A rule for vias only that joins them directly is what
+    /// Signex does already; any other rule for some objects only is
+    /// reported.
     fn connect(&mut self, zone: &mut Zone) {
         for rule in self.connect.clone() {
             let (s1, s2) = (scope(rule, 1), scope(rule, 2));
