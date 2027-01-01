@@ -64,7 +64,7 @@ pub(crate) const BOARD_FILL_OUTLINE: &str = "a filled shape outside a footprint 
 
 const MULTILAYER_FILL: &str =
     "fill on the multi-layer not imported: which copper layers it means is not known";
-const MULTILAYER_FILL_COPPER: &str = "fill on the multi-layer imported as copper on every signal layer, none on the planes, with no solder mask or paste opening; not checked against the source's output (its plane films, its mask and paste films, substacks)";
+const MULTILAYER_FILL_COPPER: &str = "fill(s) on the multi-layer imported as copper on every signal layer, none on the planes, with no solder mask or paste opening; not checked against the source's output (its plane films, its mask and paste films, substacks)";
 
 /// The source document and where each of its pads landed: footprint slot
 /// and place in that footprint's pads, by source pad index.
@@ -251,8 +251,12 @@ pub(crate) fn place_fill(
     let token = names.of(layer);
     let slot = placed.owner(f.common.component);
     // The multi-layer means every signal layer of the stack, never a plane
-    // (#34): the same fill on each. With no signal layer to name (no
-    // stack), it is not imported.
+    // (#34): the same fill on each, each its own zone or drawing (reported
+    // once per board, `report_multilayer_fills`). One with no area draws
+    // nothing. With no signal layer to name (no stack), it is not imported.
+    if layer == Layer::MULTI_LAYER && !has_area(f) {
+        return;
+    }
     let signal = match layer {
         Layer::MULTI_LAYER => names.signal_layers(),
         _ => Vec::new(),
@@ -263,8 +267,6 @@ pub(crate) fn place_fill(
             one.common.layer = on;
             place_fill(&one, world.clone(), placed, board, names, pending, report);
         }
-        let detail = serde_json::json!({ "in_footprint": slot.is_some(), "layers": signal.len() });
-        report.warn_detail("pcb.multilayer_fill_copper", MULTILAYER_FILL_COPPER, detail);
         return;
     }
     if layer == Layer::MULTI_LAYER {
@@ -298,6 +300,39 @@ pub(crate) fn place_fill(
         return;
     }
     board_outline(token, world, board, report);
+}
+
+/// Whether fill `f`'s rectangle has area.
+fn has_area(f: &apcb::Fill) -> bool {
+    (f.b.x - f.a.x).abs() > 0.0 && (f.b.y - f.a.y).abs() > 0.0
+}
+
+/// Report once for the board the multi-layer fills [`place_fill`] put on
+/// every signal layer: those that are no keepout and have area, when the
+/// board names a signal layer.
+pub(crate) fn report_multilayer_fills(
+    fills: &[apcb::Fill],
+    placed: &PlacedPads<'_>,
+    names: &LayerNames,
+    report: &mut Report,
+) {
+    let layers = names.signal_layers().len();
+    let carried: Vec<&apcb::Fill> = (fills.iter())
+        .filter(|f| f.common.layer == Layer::MULTI_LAYER)
+        .filter(|f| !is_keepout(&f.common) && has_area(f))
+        .collect();
+    if layers == 0 || carried.is_empty() {
+        return;
+    }
+    let owned = (carried.iter())
+        .filter(|f| placed.owner(f.common.component).is_some())
+        .count();
+    let detail = serde_json::json!({
+        "fills": carried.len(),
+        "in_footprint": owned,
+        "layers": layers,
+    });
+    report.warn_detail("pcb.multilayer_fill_copper", MULTILAYER_FILL_COPPER, detail);
 }
 
 /// A filled shape outside a footprint on a layer that is not copper,

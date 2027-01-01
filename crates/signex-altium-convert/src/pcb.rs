@@ -19,8 +19,8 @@ use signex_types::property::PcbProperty;
 use uuid::Uuid;
 
 use crate::board_areas::{
-    PlacedPads, RegionRoute, place_fill, place_linked, region_route, report_pad_openings,
-    surface_layers,
+    PlacedPads, RegionRoute, place_fill, place_linked, region_route, report_multilayer_fills,
+    report_pad_openings, surface_layers,
 };
 use crate::board_drawn::{apply_drawn, drawn_openings};
 use crate::board_fonts::FontAsset;
@@ -506,6 +506,7 @@ fn convert_board(
             place_fill(f, pts, &placed, &mut board, &names, &mut pending, report);
         }
     }
+    report_multilayer_fills(&p.fills, &placed, &names, report);
 
     let last_pour = doc
         .polygons
