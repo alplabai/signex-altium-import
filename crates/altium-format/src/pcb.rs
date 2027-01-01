@@ -17,11 +17,14 @@ mod layer_ids;
 mod mech_pairs;
 mod pad_table;
 mod records;
+mod shape_regions;
 mod stack;
 mod stack_extra;
 mod via_mask;
 
 pub use via_mask::{VIA_MODE_OWN, ViaMask};
+
+pub use shape_regions::{ShapeCorner, ShapeRegion, ShapeRegions, shape_regions_read};
 
 pub use stack_extra::{
     CUSTOM_DATA_ORDER_NOTE, DrillPair, ViaSpan, check_custom_data, drill_pairs, resolve_via,
@@ -127,6 +130,18 @@ pub struct Common {
     /// The saved layer id of the record's side field, 0 when it has none
     /// (#80; `layer_ids::apply_side_id`).
     pub layer_id: u32,
+}
+
+/// The polygon link of a piece of an internal plane's outline, not of a
+/// signal pour (the link is `0xFFFF` on a free primitive).
+pub const PLANE_OUTLINE_PIECE: u16 = 0xFFFE;
+
+impl Common {
+    /// The signal pour this primitive is a piece of, if any: its polygon
+    /// link, less the plane outline mark.
+    pub fn pour(&self) -> Option<u16> {
+        self.polygon.filter(|&i| i != PLANE_OUTLINE_PIECE)
+    }
 }
 
 /// Every keepout restriction: vias (0x01), tracks (0x02), copper such as
@@ -616,9 +631,23 @@ pub struct Region {
     pub kind: i64,
     pub outline: Vec<Pt>,
     pub params: Params,
-    /// The outline as read is not the whole of it: a corner was not a
-    /// finite number (left out), or bytes follow the corners.
+    /// The outline alone is not the whole region: a corner was not a
+    /// finite number (left out, `outline_unread`), its holes did not read
+    /// (`holes_unread`),
+    /// the record holds the shape-based twin's corner layout, or it has
+    /// holes (`holes` is then not empty).
     pub outline_lossy: bool,
+    /// The holes that cut the region (#34), in the file's frame. Holes that
+    /// cut nothing are left out.
+    pub holes: Vec<Vec<Pt>>,
+    /// A hole ran past the record or had a corner that is no number: the
+    /// region's holes are not known, and `holes` is empty.
+    pub holes_unread: bool,
+    /// An outline corner was not a finite number and is left out of
+    /// `outline`: the outline is not the source's.
+    pub outline_unread: bool,
+    /// Bytes after the last hole, of unknown meaning, not read.
+    pub trailing_bytes: usize,
 }
 
 impl Region {
@@ -651,6 +680,19 @@ impl Region {
     pub fn is_board_cutout(&self) -> bool {
         self.params.bool("ISBOARDCUTOUT")
     }
+
+    /// `ISSHAPEBASED` as stored: FALSE on a straight-segment pour piece,
+    /// TRUE on one saved here as its shape-based twin's copy; `None` when
+    /// the record states none. The twin rule: [`ShapeRegion`].
+    pub fn stated_shape_based(&self) -> Option<bool> {
+        shape_regions::stated_shape_based(&self.params)
+    }
+
+    /// `SUBPOLYINDEX` as stored: the sub-polygon number within its pour,
+    /// -1 off a pour; its exact meaning is not known.
+    pub fn sub_polygon_index(&self) -> Option<i64> {
+        self.params.i64("SUBPOLYINDEX")
+    }
 }
 
 /// One vertex of a text-record outline (board shape, polygon).
@@ -675,6 +717,20 @@ pub struct Polygon {
     pub net: Option<u16>,
     pub vertices: Vec<Vertex>,
     pub params: Params,
+}
+
+impl Polygon {
+    /// `SHELVED`: the pour is kept in the file but not active, and draws
+    /// no copper; its saved pieces may still be in the file.
+    pub fn is_shelved(&self) -> bool {
+        self.params.bool("SHELVED")
+    }
+
+    /// `COPPERINVALIDATE`: the pour changed after its fill was saved, and
+    /// needs a repour. Its saved pieces are still what it last poured.
+    pub fn copper_invalidated(&self) -> bool {
+        self.params.bool("COPPERINVALIDATE")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -781,6 +837,10 @@ pub struct PcbDoc {
     pub dimension_storage: crate::pcb_dimensions::DimensionStorage,
     /// The font files the board embeds (`EmbeddedFonts6`, #168).
     pub embedded_fonts: crate::pcb_embedded_fonts::EmbeddedFonts,
+    /// The shape-based regions (`ShapeBasedRegions6/Data`, #193): read,
+    /// not imported. Kept apart from `primitives.regions`, which the board
+    /// imports.
+    pub shape_regions: ShapeRegions,
 }
 
 impl PcbDoc {
@@ -848,6 +908,8 @@ impl PcbDoc {
                 c.stream_opt("EmbeddedFonts6/Header"),
                 c.stream_opt("EmbeddedFonts6/Data"),
             ),
+            // Optional too: a fault keeps the records before it.
+            shape_regions: shape_regions_read(c.stream_opt("ShapeBasedRegions6/Data")),
         })
     }
 
@@ -1498,7 +1560,7 @@ mod tests {
     }
 
     #[test]
-    fn a_region_with_a_corner_that_is_no_number_or_bytes_after_it_is_lossy() {
+    fn a_region_with_a_corner_that_is_no_number_is_lossy_and_bytes_after_it_are_counted() {
         let block = |corners: &[(f64, f64)], tail: &[u8]| {
             let mut b = vec![0u8; 13 + 5];
             let params = b"|KIND=0|";
@@ -1517,12 +1579,139 @@ mod tests {
         assert!(!ok.outline_lossy);
         assert_eq!(ok.outline.len(), 4);
         let nan = [(0.0, 0.0), (f64::NAN, 0.0), (10.0, 10.0), (0.0, 10.0)];
-        assert!(region(&block(&nan, &[]), "t").unwrap().outline_lossy);
-        assert!(
-            region(&block(&square, &[1, 2, 3]), "t")
-                .unwrap()
-                .outline_lossy
-        );
+        let lossy = region(&block(&nan, &[]), "t").unwrap();
+        assert!(lossy.outline_lossy && lossy.outline_unread);
+        assert!(!ok.outline_unread);
+        // #34: bytes after the outline (no holes) are data of unknown
+        // meaning, counted; the region is whole.
+        let tail = region(&block(&square, &[1, 2, 3]), "t").unwrap();
+        assert!(!tail.outline_lossy);
+        assert_eq!(tail.trailing_bytes, 3);
+    }
+
+    /// A region record with `holes` after its outline, the hole count at
+    /// byte 14 as the file stores it, and `tail` after them.
+    fn holed(outline: &[(f64, f64)], holes: &[&[(f64, f64)]], tail: &[u8]) -> Vec<u8> {
+        let ring = |b: &mut Vec<u8>, corners: &[(f64, f64)]| {
+            b.extend_from_slice(&(corners.len() as u32).to_le_bytes());
+            for (x, y) in corners {
+                b.extend_from_slice(&(x * 10_000.0).to_le_bytes());
+                b.extend_from_slice(&(y * 10_000.0).to_le_bytes());
+            }
+        };
+        let mut b = vec![0u8; 13 + 5];
+        b[14..16].copy_from_slice(&(holes.len() as u16).to_le_bytes());
+        let params = b"|KIND=0|";
+        b.extend_from_slice(&(params.len() as u32).to_le_bytes());
+        b.extend_from_slice(params);
+        ring(&mut b, outline);
+        for hole in holes {
+            ring(&mut b, hole);
+        }
+        b.extend_from_slice(tail);
+        b
+    }
+
+    const SQUARE: [(f64, f64); 4] = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+    const HOLE: [(f64, f64); 4] = [(2.0, 2.0), (2.0, 4.0), (4.0, 4.0), (4.0, 2.0)];
+
+    /// #34: the holes after the outline are read; a closing corner and a
+    /// second lap are dropped. A region with holes is otherwise whole.
+    #[test]
+    fn a_regions_holes_follow_its_outline() {
+        let closed = [HOLE[0], HOLE[1], HOLE[2], HOLE[3], HOLE[0]];
+        let twice = [HOLE, HOLE].concat();
+        let r = region(&holed(&SQUARE, &[&closed[..], &twice[..]], &[]), "t").unwrap();
+        assert_eq!(r.outline.len(), 4);
+        assert!(r.outline_lossy, "the outline alone is not the region");
+        assert_eq!(r.holes.len(), 2);
+        let want: Vec<Pt> = HOLE.iter().map(|&(x, y)| Pt::new(x, y)).collect();
+        assert_eq!(r.holes[0], want);
+        assert_eq!(r.holes[1], want);
+    }
+
+    /// #34: holes that cut nothing (fewer than 3 corners, or all on one
+    /// line, as the nearly coincident corners some pours save) are left
+    /// out, and the region is whole.
+    #[test]
+    fn holes_that_cut_nothing_leave_the_region_whole() {
+        let two: [(f64, f64); 2] = [(2.0, 2.0), (4.0, 4.0)];
+        let line = [(2.0, 2.0), (3.0, 3.0), (4.0, 4.0)];
+        let tiny = 1e-9 / 10_000.0;
+        let flat = [(5.0, 5.0), (5.0 + tiny, 5.0), (5.0, 5.0 + tiny)];
+        let r = region(&holed(&SQUARE, &[&two[..], &line[..], &flat[..]], &[]), "t").unwrap();
+        assert!(r.holes.is_empty());
+        assert!(!r.outline_lossy);
+    }
+
+    /// #34: an outline corner that is no number is left out and marked
+    /// (`outline_unread`); the holes are still read.
+    #[test]
+    fn an_outline_corner_that_is_no_number_is_marked_with_holes_kept() {
+        let nan = [SQUARE[0], (f64::NAN, 0.0), SQUARE[1], SQUARE[2], SQUARE[3]];
+        let r = region(&holed(&nan, &[&HOLE], &[]), "t").unwrap();
+        assert!(r.outline_unread && r.outline_lossy);
+        assert_eq!(r.outline.len(), 4);
+        assert_eq!(r.holes.len(), 1);
+    }
+
+    /// #34: a hole that crosses itself (a figure eight, whose signed area is
+    /// 0) still cuts copper: it is kept.
+    #[test]
+    fn a_figure_eight_hole_is_kept() {
+        let eight = [(2.0, 2.0), (4.0, 4.0), (4.0, 2.0), (2.0, 4.0)];
+        let r = region(&holed(&SQUARE, &[&eight[..]], &[]), "t").unwrap();
+        assert_eq!(r.holes.len(), 1);
+        assert_eq!(r.holes[0].len(), 4);
+    }
+
+    /// #34: a hole count that runs past the record or a hole corner that
+    /// is no number: the holes are not known (`holes_unread`), none kept,
+    /// the outline still read.
+    #[test]
+    fn holes_that_do_not_read_are_marked_unread() {
+        let mut short = holed(&SQUARE, &[&HOLE], &[]);
+        short.truncate(short.len() - 8);
+        let nan = [(2.0, 2.0), (f64::NAN, 4.0), (4.0, 4.0)];
+        for bytes in [short, holed(&SQUARE, &[&nan], &[])] {
+            let r = region(&bytes, "t").unwrap();
+            assert!(r.outline_lossy);
+            assert!(r.holes_unread);
+            assert!(r.holes.is_empty());
+            assert_eq!(r.outline.len(), 4);
+        }
+    }
+
+    /// #34: bytes after the last hole are data of unknown meaning: the
+    /// holes are kept and the bytes counted.
+    #[test]
+    fn bytes_after_the_holes_are_counted_and_the_holes_kept() {
+        let r = region(&holed(&SQUARE, &[&HOLE], &[0, 1]), "t").unwrap();
+        assert_eq!(r.holes.len(), 1);
+        assert!(!r.holes_unread);
+        assert_eq!(r.trailing_bytes, 2);
+    }
+
+    /// #34: a record whose outline is the shape-based twin's C + 1 corners
+    /// of 37 bytes (met in library footprints) fits that layout to its end
+    /// and not the 16-byte one: it is not read whole.
+    #[test]
+    fn a_record_in_the_twin_corner_layout_is_not_read_whole() {
+        let mut b = vec![0u8; 13 + 5];
+        let params = b"|KIND=0|";
+        b.extend_from_slice(&(params.len() as u32).to_le_bytes());
+        b.extend_from_slice(params);
+        b.extend_from_slice(&4u32.to_le_bytes());
+        b.extend_from_slice(&[0u8; 5 * 37]);
+        let r = region(&b, "t").unwrap();
+        assert!(r.outline_lossy);
+        assert!(r.holes.is_empty());
+        assert_eq!(r.trailing_bytes, 0);
+        // The same bytes one short fit neither: only counted.
+        b.pop();
+        let r = region(&b, "t").unwrap();
+        assert!(!r.outline_lossy);
+        assert_eq!(r.trailing_bytes, 5 * 37 - 64 - 1);
     }
 
     /// A main subrecord of `len` zero bytes, its second flag byte `flag`,

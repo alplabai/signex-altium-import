@@ -468,10 +468,15 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
     })
 }
 
-pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
-    let mut r = Reader::new(b, s);
-    let mut common = common(&mut r)?;
-    r.skip(5, "region reserved")?;
+/// The head every region record starts with, straight-segment or
+/// shape-based (`b` the record, read by `r` from its start): the common
+/// header, its hole count and its parameters, the layer `V7_LAYER` names
+/// and the keepout's restrictions applied.
+pub(super) fn region_head(b: &[u8], r: &mut Reader) -> Result<(Common, u16, Params)> {
+    let mut common = common(r)?;
+    r.skip(1, "region reserved")?;
+    let hole_count = r.u16("region hole count")?;
+    r.skip(2, "region reserved")?;
     let params = Params::parse(r.block("region params")?);
     // A region on Mechanical 17 and up by `V7_LAYER` (#80; not seen: Medium).
     if let Some(layer) = super::layer_ids::token_layer(&params, &["V7_LAYER"]) {
@@ -482,27 +487,147 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
         Some(Ok(mask)) => mask,
         _ => unstored_mask(common.keepout),
     };
+    Ok((common, hole_count, params))
+}
+
+pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
+    let mut r = Reader::new(b, s);
+    let (common, hole_count, params) = region_head(b, &mut r)?;
+    let body = &b[r.pos()..];
     let n = r.u32("region vertex count")? as usize;
-    let mut outline = Vec::with_capacity(n.min(1 << 16));
-    let mut outline_lossy = false;
+    let mut outline = Vec::with_capacity(n.min(r.remaining() / 16));
+    let mut outline_unread = false;
     for _ in 0..n {
         let x = r.f64("region x")? / 10_000.0;
         let y = r.f64("region y")? / 10_000.0;
         if x.is_finite() && y.is_finite() {
             outline.push(Pt::new(x, y));
         } else {
-            outline_lossy = true;
+            outline_unread = true;
         }
     }
-    // Bytes after the outline (holes, in a layout not read) are not read.
-    outline_lossy |= !r.is_empty();
+    let mut outline_lossy = outline_unread;
+    // The holes follow the outline (#34), then bytes of unknown meaning,
+    // kept as a count. A hole that does not read leaves no holes.
+    let read = region_holes(&mut r, hole_count);
+    let holes_unread = read.is_none();
+    let mut trailing_bytes = r.remaining();
+    let mut holes = read.map(usable_holes).unwrap_or_default();
+    // A library record may hold its outline as the 37-byte corners of the
+    // shape-based twin: the 16-byte reading does not end with the record,
+    // and that one does. It is not read whole.
+    let twin_layout = (holes_unread || trailing_bytes > 0) && fits_twin_layout(body, hole_count);
+    if twin_layout {
+        holes.clear();
+        trailing_bytes = 0;
+    }
+    outline_lossy |= holes_unread || twin_layout || !holes.is_empty();
     Ok(Region {
         common,
         kind: params.i64("KIND").unwrap_or(0),
         outline,
         params,
         outline_lossy,
+        holes,
+        holes_unread: holes_unread && !twin_layout,
+        outline_unread: outline_unread && !twin_layout,
+        trailing_bytes,
     })
+}
+
+/// Whether `body` (a region record from its outline's count on) holds,
+/// exactly to its end, a count C, C + 1 corners of 37 bytes and `holes`
+/// holes of 16-byte corners: the shape-based twin's layout.
+fn fits_twin_layout(body: &[u8], holes: u16) -> bool {
+    fn corners(r: &mut Reader<'_>, size: usize, extra: usize) -> Option<()> {
+        let n = r.u32("corner count").ok()? as usize;
+        let bytes = n.checked_add(extra)?.checked_mul(size)?;
+        r.skip(bytes, "corners").ok()
+    }
+    let mut r = Reader::new(body, "region");
+    corners(&mut r, 37, 1).is_some()
+        && (0..holes).all(|_| corners(&mut r, 16, 0).is_some())
+        && r.is_empty()
+}
+
+/// `count` holes after a region's outline, each a `u32` corner count and
+/// that many (f64 x, f64 y) corners in 1/10000 mil; `None` when one runs
+/// past the record or has a corner that is no number.
+pub(super) fn region_holes(r: &mut Reader, count: u16) -> Option<Vec<Vec<Pt>>> {
+    let mut holes = Vec::with_capacity(usize::from(count).min(r.remaining() / 4));
+    for _ in 0..count {
+        let n = r.u32("region hole corner count").ok()? as usize;
+        let mut hole = Vec::with_capacity(n.min(r.remaining() / 16));
+        for _ in 0..n {
+            let x = r.f64("region hole x").ok()? / 10_000.0;
+            let y = r.f64("region hole y").ok()? / 10_000.0;
+            if !(x.is_finite() && y.is_finite()) {
+                return None;
+            }
+            hole.push(Pt::new(x, y));
+        }
+        holes.push(hole);
+    }
+    Some(holes)
+}
+
+/// The holes that cut copper: a closing corner and repeated corners
+/// dropped, a ring stored as several identical laps taken once. A hole
+/// whose corners all lie on one line (within one unit of the file, as the
+/// nearly coincident corners some pours save) cuts nothing and is left
+/// out; a ring that crosses itself is kept.
+fn usable_holes(holes: Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
+    (holes.into_iter())
+        .map(|mut ring| {
+            ring.dedup();
+            if ring.len() > 1 && ring.first() == ring.last() {
+                ring.pop();
+            }
+            one_lap(ring)
+        })
+        .filter(|ring| !on_one_line(ring))
+        .collect()
+}
+
+/// Whether every corner of `ring` lies within one unit of the file
+/// (1/10000 mil) of one line: the line from the corner furthest from the
+/// first to the corner furthest from that one (the two ends, when the
+/// corners are on a line). A ring of fewer than 3 corners always does.
+fn on_one_line(ring: &[Pt]) -> bool {
+    const TOLERANCE_MIL: f64 = 1e-4;
+    let dist = |a: Pt, b: Pt| (a.x - b.x).hypot(a.y - b.y);
+    let furthest =
+        |from: Pt| (ring.iter().copied()).max_by(|&p, &q| dist(from, p).total_cmp(&dist(from, q)));
+    if ring.len() < 3 {
+        return true;
+    }
+    let Some(a) = furthest(ring[0]) else {
+        return true;
+    };
+    let Some(b) = furthest(a) else {
+        return true;
+    };
+    let length = dist(a, b);
+    if length <= TOLERANCE_MIL {
+        return true;
+    }
+    ring.iter().all(|p| {
+        let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        (cross / length).abs() <= TOLERANCE_MIL
+    })
+}
+
+/// `ring` with a repeat of its first lap left out, when the whole ring is
+/// that lap stored several times.
+fn one_lap(ring: Vec<Pt>) -> Vec<Pt> {
+    let n = ring.len();
+    let lap = (3..n)
+        .filter(|&p| n.is_multiple_of(p))
+        .find(|&p| (p..n).all(|i| ring[i] == ring[i % p]));
+    match lap {
+        Some(p) => ring[..p].to_vec(),
+        None => ring,
+    }
 }
 
 fn mils(p: &Params, key: &str) -> f64 {

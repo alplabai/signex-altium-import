@@ -1,6 +1,7 @@
 //! A TrueType board string's size and anchor (#180). The source sizes such
 //! a string by its face's cell height and places it by the left end of its
-//! baseline, or in its frame; Signex sizes it by its cap height and centres
+//! baseline (a plain string's first ink), or in its frame; Signex sizes it
+//! by its cap height and centres
 //! its line on the anchor. Each string is converted with the metrics of the
 //! face Signex draws it from, found by Signex's own lookup over the font
 //! files at hand. The cap height rule ([`cap_of`]) mirrors pcb-geom's
@@ -16,12 +17,13 @@ use pcb_geom::{
     FaceLookup, FaceWanted, ListedFile, ProjectFace, draw_glyphs, listed_family,
     project_face_lookup, project_faces,
 };
-use signex_types::pcb_text_face::GlyphSource;
-use ttf_parser::{Face, GlyphId, Tag};
+use signex_types::pcb_text_face::{GlyphSource, MAX_INVERTED_MARGIN_MM};
+use ttf_parser::{Face, GlyphId, PlatformId, Tag};
 
 use super::footprint_texts::{justification, turned};
 use crate::board_fonts::FontAsset;
 use crate::report::Report;
+use crate::units::mm;
 
 /// The cap height of a face that states none and has no "H" to measure,
 /// as a share of its em: the share Signex draws such a face with.
@@ -71,6 +73,18 @@ pub(super) struct TrueTypeSizes {
     unmeasured: BTreeMap<Unmeasured, usize>,
     families: BTreeSet<String>,
     unknown_justification: usize,
+    /// Bold strings drawn from a face that is not bold, and their families.
+    bold_drawn_regular: usize,
+    bold_families: BTreeSet<String>,
+}
+
+/// How far a line's ink is in from its advance box at each end, mils.
+#[derive(Debug, Clone, Copy, Default)]
+struct InkEnds {
+    /// From the pen's start to the first glyph's left edge.
+    lead: f64,
+    /// From the last glyph's right edge to the line's end.
+    trail: f64,
 }
 
 impl TrueTypeSizes {
@@ -142,18 +156,42 @@ impl TrueTypeSizes {
         // Mils per font unit: the cell height is drawn at the text's height.
         let scale = t.height / metrics.cell;
         let (width, cap) = (metrics.advance * scale, metrics.cap * scale);
-        let (along, up) = self.line_centre(t, width, cap);
-        Ok((turned(t, t.position, along, up), cap))
+        // Signex draws the face as it is; the source emboldens one that is
+        // not bold.
+        if t.bold && !picked.is_bold() {
+            self.bold_drawn_regular += 1;
+            self.bold_families.extend(t.font_name.clone());
+        }
+        let ink = metrics.inked.then_some(InkEnds {
+            lead: metrics.lead * scale,
+            trail: metrics.trail * scale,
+        });
+        let (along, up) = self.line_centre(t, width, cap, ink);
+        // Unframed, the first ink starts at the origin, not the pen,
+        // inverted or not (#192); framed, the origin is the frame's corner.
+        let lead = match t.anchor.frame {
+            None => metrics.lead * scale,
+            Some(_) => 0.0,
+        };
+        // A justified string is placed from its snap point (#190), any
+        // other from its position.
+        let origin = snapped_origin(t, &metrics, scale).unwrap_or(t.position);
+        Ok((turned(t, origin, along - lead, up), cap))
     }
 
-    /// The centre of the line's box (its advance width by its cap height,
-    /// not its ink) in the text's own frame, mils from its position, up
-    /// positive, before the mirror and the turn. Unframed, the position is
-    /// the left end of the baseline; framed, the frame's lower-left corner,
-    /// and the box sits in the frame by the justification
-    /// (`docs/FORMAT_NOTES.md`, "Board text anchor"). A justification the
-    /// format does not define is counted and taken as left-bottom.
-    fn line_centre(&mut self, t: &Text, width: f64, cap: f64) -> (f64, f64) {
+    /// The centre of the line's box (its advance width by its cap height)
+    /// in the text's own frame, mils from its position, up positive, before
+    /// the mirror and the turn. Unframed, the position is the left end of
+    /// the baseline, the pen's start here; framed, the frame's lower-left
+    /// corner, and the line sits in the frame by the justification
+    /// (`docs/FORMAT_NOTES.md`, "Board text anchor"), inverted or not: by
+    /// its ink across (`ink`, the first glyph's left edge to the last one's
+    /// right edge) and its cap height up, inset by its margin on the
+    /// justified sides (#189). A line with no ink (`None`) sits by its box,
+    /// with no margin, and a margin over the knockout's cap is taken as 0,
+    /// as the knockout takes it. A justification the format does not define
+    /// is counted and taken as left-bottom.
+    fn line_centre(&mut self, t: &Text, width: f64, cap: f64, ink: Option<InkEnds>) -> (f64, f64) {
         let Some((frame_w, frame_h)) = t.anchor.frame else {
             return (width / 2.0, cap / 2.0);
         };
@@ -161,15 +199,17 @@ impl TrueTypeSizes {
             self.unknown_justification += 1;
             (0, 2)
         });
+        let inset = ink.and(margin_of(t)).unwrap_or(0.0);
+        let ink = ink.unwrap_or_default();
         let along = match column {
-            0 => width / 2.0,
-            1 => frame_w / 2.0,
-            _ => frame_w - width / 2.0,
+            0 => inset + width / 2.0 - ink.lead,
+            1 => (frame_w - ink.lead + ink.trail) / 2.0,
+            _ => frame_w - inset - width / 2.0 + ink.trail,
         };
         let up = match row {
-            0 => frame_h - cap / 2.0,
+            0 => frame_h - inset - cap / 2.0,
             1 => frame_h / 2.0,
-            _ => cap / 2.0,
+            _ => inset + cap / 2.0,
         };
         (along, up)
     }
@@ -219,6 +259,29 @@ impl TrueTypeSizes {
             }),
         );
     }
+
+    /// One line for the board's bold TrueType strings drawn from a face
+    /// that is not bold: the project has no bold face of their family, so
+    /// Signex draws them regular where the source draws them emboldened.
+    pub(super) fn report_bold(&self, report: &mut Report) {
+        if self.bold_drawn_regular == 0 {
+            return;
+        }
+        let families: Vec<&str> = self.bold_families.iter().map(String::as_str).collect();
+        report.warn_detail(
+            "pcb.text_bold_drawn_regular",
+            format!(
+                "{} bold TrueType board string(s) are drawn regular: no bold face of {} \
+                 is in the project's fonts, and Signex does not embolden a face",
+                self.bold_drawn_regular,
+                families.join(", ")
+            ),
+            serde_json::json!({
+                "strings": self.bold_drawn_regular,
+                "families": self.bold_families,
+            }),
+        );
+    }
 }
 
 /// Whether Signex may walk face `index`'s "H" for its cap height: it draws
@@ -245,6 +308,22 @@ struct Metrics {
     cap: f64,
     /// The line's advance width, the width Signex centres on the anchor.
     advance: f64,
+    /// How far the line's ink starts past the pen: the left edge of the
+    /// first glyph that states a box, past the advances before it; 0 when
+    /// no glyph states one.
+    lead: f64,
+    /// How far the line's end is past its ink: the advances past the right
+    /// edge of the last glyph that states a box; 0 when none states one.
+    trail: f64,
+    /// Whether any glyph of the line states a box.
+    inked: bool,
+    /// The line's box across, from the pen's start: the left and right
+    /// edges of its glyphs' boxes, widened over each glyph with no box (a
+    /// space) from its pen to its advance; (0, 0) for an empty line.
+    span: (f64, f64),
+    /// The bottom and top of its glyphs' boxes, up from the baseline; (0,
+    /// 0) when none states one.
+    rise: (f64, f64),
 }
 
 impl Metrics {
@@ -256,14 +335,44 @@ impl Metrics {
         if cell <= 0.0 {
             return None;
         }
-        let advance = (content.chars())
-            .map(|c| face.glyph_index(c).unwrap_or(GlyphId(0)))
-            .map(|id| f64::from(face.glyph_hor_advance(id).unwrap_or(0)))
-            .sum();
+        // Each glyph's pen start and the left and right edges of the box it
+        // states, as `cap_of` reads it: walking its outline here would skip
+        // Signex's bound on its parts. A glyph with no box (a space) has no
+        // ink.
+        let mut advance = 0.0;
+        let mut inked: Option<(f64, f64)> = None;
+        let mut span: Option<(f64, f64)> = None;
+        let mut rise: Option<(f64, f64)> = None;
+        let widen = |at: Option<(f64, f64)>, low: f64, high: f64| {
+            Some(at.map_or((low, high), |(l, h)| (l.min(low), h.max(high))))
+        };
+        for c in content.chars() {
+            let id = glyph_of(face, c).unwrap_or(GlyphId(0));
+            let pen_advance = f64::from(face.glyph_hor_advance(id).unwrap_or(0));
+            if let Some(ink) = face.tables().glyf.and_then(|glyf| glyf.bbox(id)) {
+                let (left, right) = (
+                    advance + f64::from(ink.x_min),
+                    advance + f64::from(ink.x_max),
+                );
+                inked = Some(inked.map_or((left, right), |(first, _)| (first, right)));
+                span = widen(span, left, right);
+                rise = widen(rise, f64::from(ink.y_min), f64::from(ink.y_max));
+            } else {
+                span = widen(span, advance, advance + pen_advance);
+            }
+            advance += pen_advance;
+        }
+        // No glyph with a box: the ink is taken to fill the advances.
+        let (lead, trail) = inked.map_or((0.0, 0.0), |(left, right)| (left, advance - right));
         Some(Self {
             cell,
             cap: cap_of(face, h_walkable),
             advance,
+            lead,
+            trail,
+            inked: inked.is_some(),
+            span: span.unwrap_or_default(),
+            rise: rise.unwrap_or_default(),
         })
     }
 }
@@ -293,13 +402,80 @@ fn cell_of(face: &Face<'_>) -> (f64, f64) {
 fn cap_of(face: &Face<'_>, h_walkable: bool) -> f64 {
     let stated = face.capital_height().filter(|h| *h > 0).map(f64::from);
     let of_h = || {
-        let id = face.glyph_index('H').filter(|_| h_walkable)?;
+        let id = glyph_of(face, 'H').filter(|_| h_walkable)?;
         let top = face.tables().glyf?.bbox(id)?.y_max;
         (top > 0).then_some(f64::from(top))
     };
     stated
         .or_else(of_h)
         .unwrap_or(f64::from(face.units_per_em()) * CAP_HEIGHT_EM)
+}
+
+/// The source's internal units per mil, in which it rounds a justified
+/// text's offset to its snap point.
+const UNITS_PER_MIL: f64 = 10_000.0;
+
+/// The text's margin, mils: a negative one, or one over the knockout's
+/// cap, is taken as none, as the knockout takes it. The one margin every
+/// justified text's box grows by, board strings and footprint texts alike
+/// (#191).
+pub(super) fn margin_of(t: &Text) -> Option<f64> {
+    (t.inverted_margin).filter(|m| m.is_finite() && *m >= 0.0 && mm(*m) <= MAX_INVERTED_MARGIN_MM)
+}
+
+/// The text's box the justification names a point on, mils, as left,
+/// bottom, width and height from its origin, before the mirror and the
+/// turn: a frame's rectangle from its corner; else the line's glyph boxes
+/// and spaces from its first ink and baseline, grown by the margin on
+/// every side, inverted or not (`docs/CONVERSION.md`, "Size and anchor").
+fn text_box(t: &Text, metrics: &Metrics, scale: f64) -> (f64, f64, f64, f64) {
+    if let Some((w, h)) = t.anchor.frame {
+        return (0.0, 0.0, w, h);
+    }
+    let m = margin_of(t).unwrap_or(0.0);
+    let left = (metrics.span.0 - metrics.lead) * scale - m;
+    let right = (metrics.span.1 - metrics.lead) * scale + m;
+    let (bottom, top) = (metrics.rise.0 * scale - m, metrics.rise.1 * scale + m);
+    (left, bottom, right - left, top - bottom)
+}
+
+/// The origin of a justified text (#190): its snap point less the offset
+/// to the point its justification names on its box ([`text_box`]), half
+/// widths and heights floored in internal units, mirrored and turned with
+/// the text, then rounded. `None` without a snap point or with a
+/// justification the format does not define: the text is placed from its
+/// position.
+fn snapped_origin(t: &Text, metrics: &Metrics, scale: f64) -> Option<Pt> {
+    let snap = t.anchor.snap?;
+    let (column, row) = justification(t.anchor.justification)?;
+    let (left, bottom, w, h) = text_box(t, metrics, scale);
+    let part = |len: f64, halves: u8| (len * UNITS_PER_MIL * f64::from(halves) / 2.0).floor();
+    let jx = left + part(w, column) / UNITS_PER_MIL;
+    let jy = bottom + part(h, 2 - row) / UNITS_PER_MIL;
+    let j = turned(t, Pt::new(0.0, 0.0), jx, jy);
+    let rounded = |v: f64| (v * UNITS_PER_MIL).round() / UNITS_PER_MIL;
+    Some(Pt::new(snap.x - rounded(j.x), snap.y - rounded(j.y)))
+}
+
+/// Where a symbol font keeps its characters in its symbol subtable.
+const SYMBOL_BASE: u32 = 0xF000;
+
+/// `c`'s glyph in `face` as Signex looks it up (Signex #4535): through the
+/// face's Unicode subtables when it has one; else, for a code below
+/// U+0100, at U+F000 plus the code in its Windows symbol subtable
+/// (platform 3, encoding 0), where a symbol font keeps it.
+fn glyph_of(face: &Face<'_>, c: char) -> Option<GlyphId> {
+    let subtables = face.tables().cmap?.subtables;
+    if subtables.into_iter().any(|s| s.is_unicode()) {
+        return face.glyph_index(c);
+    }
+    let code = u32::from(c);
+    if code >= 0x100 {
+        return None;
+    }
+    (subtables.into_iter())
+        .filter(|s| s.platform_id == PlatformId::Windows && s.encoding_id == 0)
+        .find_map(|s| s.glyph_index(SYMBOL_BASE + code))
 }
 
 #[cfg(test)]

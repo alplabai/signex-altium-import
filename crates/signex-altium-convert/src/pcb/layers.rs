@@ -88,6 +88,14 @@ impl LayerNames {
         self.stack.iter().map(|(token, _)| token.clone()).collect()
     }
 
+    /// The board's signal layers (copper that is not a plane), top to
+    /// bottom; empty for a library.
+    pub(crate) fn signal_layers(&self) -> Vec<Layer> {
+        (self.stack_layers.iter().copied())
+            .filter(|l| !l.is_plane())
+            .collect()
+    }
+
     /// From a header carrying the mechanical layer rows (`Board6`, or a
     /// PcbLib's `Library/Data`) and the file's layer-kind table. A row's
     /// kind text fills in a layer the table leaves out; where both name a

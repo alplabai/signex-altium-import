@@ -117,6 +117,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.copper_arc_flattened", A),
     ("pcb.plane_void_keepout", A),
     ("pcb.pour_hatch_solid", A),
+    ("pcb.pour_piece_kept", A),
     ("pcb.pour_island_area_unread", A),
     ("pcb.pour_neck_width_unread", A),
     ("pcb.pour_dead_copper_touch", A),
@@ -124,6 +125,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pour_edge_scoped", A),
     ("pcb.pour_clearance_by_object", A),
     ("pcb.pour_connect_scoped", A),
+    ("pcb.pour_connect_by_kind", A),
     ("pcb.pour_relief_spokes", A),
     ("pcb.pour_rule_unread", A),
     ("pcb.edge_clearance_scoped", D),
@@ -186,6 +188,10 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.footprint_region_split", I),
     ("pcb.footprint_region_dropped", D),
     ("pcb.region_cutout_dropped", D),
+    ("pcb.region_holes_not_cut", D),
+    ("pcb.region_trailing_bytes", I),
+    ("pcb.region_outline_unread", D),
+    ("pcb.plane_void_islands_dropped", D),
     ("pcb.footprint_cutout", I),
     ("pcb.footprint_keepout", I),
     ("pcb.footprint_keepout_own_pads", I),
@@ -233,8 +239,11 @@ pub const CODES: &[(&str, Severity)] = &[
     // Board string faces (#145).
     ("pcb.text_font_families", A),
     ("pcb.text_knockout_box", A),
+    // Board string mirror (#187).
+    ("pcb.board_text_mirror_differs", A),
     // TrueType board string size and anchor (#180).
     ("pcb.text_truetype_unmeasured", A),
+    ("pcb.text_bold_drawn_regular", A),
     // Embedded font files (#168).
     ("pcb.embedded_fonts", I),
     ("pcb.embedded_font_skipped", D),
@@ -319,6 +328,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.footprint_fill_zone", A),
     ("pcb.board_fill_outline", D),
     ("pcb.multilayer_fill_dropped", D),
+    ("pcb.multilayer_fill_copper", A),
     ("pcb.multilayer_item_dropped", D),
     // Projects.
     ("project.several_boards", I),

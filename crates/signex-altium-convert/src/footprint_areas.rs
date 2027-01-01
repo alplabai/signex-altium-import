@@ -290,7 +290,7 @@ fn confirmed(r: &apcb::Region) -> Result<Option<usize>, String> {
     }
     if r.outline_lossy {
         return Err(
-            "its outline was not read whole (a corner that is no number, or data after it)".into(),
+            "its outline was not read whole (a corner that is no number, holes, or holes that did not read)".into(),
         );
     }
     r.pad_record()

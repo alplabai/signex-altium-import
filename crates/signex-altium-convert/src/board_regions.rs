@@ -19,8 +19,7 @@ use crate::report::Report;
 use crate::units::MM_PER_MIL;
 
 /// Why a region whose outline was not read whole is not imported.
-pub(crate) const OUTLINE_NOT_WHOLE: &str =
-    "its outline was not read whole (holes, or data after its corners)";
+pub(crate) const OUTLINE_NOT_WHOLE: &str = "its outline was not read whole (a corner that is no number, holes, or holes that did not read)";
 
 /// Why a cavity region is not imported.
 pub(crate) const CAVITY: &str = "it defines a cavity, which Signex has no place for";
@@ -566,10 +565,10 @@ mod tests {
         }
     }
 
-    /// #60: a fill on the multi-layer, free or a footprint's, puts no copper
-    /// on the top layer alone: not imported, reported.
+    /// #60, #34: a fill on the multi-layer, free or a footprint's, is copper
+    /// on every signal layer, not on the top layer alone; reported.
     #[test]
-    fn a_multilayer_fill_is_dropped_not_put_on_top_copper() {
+    fn a_multilayer_fill_is_copper_on_every_signal_layer() {
         for owned in [false, true] {
             let mut doc = netted(Layer::TOP, 0.0, 4);
             doc.primitives.fills.push(apcb::Fill {
@@ -587,12 +586,148 @@ mod tests {
             let (board, report) = converted(&doc);
             assert!(board.footprints[0].graphics.is_empty(), "owned {owned}");
             assert!(board.graphics.is_empty(), "owned {owned}");
-            assert!(board.zones.is_empty(), "owned {owned}");
-            let code = "pcb.multilayer_fill_dropped";
-            let dropped: Vec<_> = report.items().iter().filter(|i| i.code == code).collect();
-            assert_eq!(dropped.len(), 1, "owned {owned}");
-            assert_eq!(dropped[0].detail["in_footprint"], owned);
+            let layers: Vec<&str> = board.zones.iter().map(|z| z.layer.as_str()).collect();
+            assert_eq!(layers, ["TopCopper", "BottomCopper"], "owned {owned}");
+            assert!(
+                board.zones.iter().all(|z| z.net_name == "N4"),
+                "owned {owned}"
+            );
+            let code = "pcb.multilayer_fill_copper";
+            let carried: Vec<_> = report.items().iter().filter(|i| i.code == code).collect();
+            assert_eq!(carried.len(), 1, "owned {owned}");
+            assert_eq!(carried[0].detail["fills"], 1);
+            assert_eq!(carried[0].detail["in_footprint"], usize::from(owned));
+            assert_eq!(carried[0].detail["layers"], 2);
+            let dropped = report
+                .items()
+                .iter()
+                .filter(|i| i.code == "pcb.multilayer_fill_dropped");
+            assert_eq!(dropped.count(), 0, "owned {owned}");
         }
+    }
+
+    /// #34: on a stack with a mid layer and a plane, a multi-layer fill is
+    /// copper on top, the mid layer and bottom, never on the plane; its mask
+    /// record opens nothing.
+    #[test]
+    fn a_multilayer_fill_skips_the_planes_and_opens_nothing() {
+        let mut doc = netted(Layer::TOP, 0.0, 4);
+        let (mid1, plane1) = (Layer(2), Layer(39));
+        doc.board.copper_stack = [Layer::TOP, mid1, plane1, Layer::BOTTOM]
+            .iter()
+            .map(|l| (*l, String::new()))
+            .collect();
+        doc.primitives.fills.push(apcb::Fill {
+            common: apcb::Common {
+                layer: Layer::MULTI_LAYER,
+                net: Some(4),
+                ..Default::default()
+            },
+            a: Pt::new(500.0, 500.0),
+            b: Pt::new(540.0, 520.0),
+            rotation: 0.0,
+            expansion_bytes_set: false,
+        });
+        doc.primitive_masks.records = vec![altium_format::pcb_primitive_masks::PrimitiveMask {
+            primitive: altium_format::pcb_primitive_masks::MaskPrimitive::Fill,
+            index: Some(0),
+            solder: altium_format::pcb_primitive_masks::MaskMode::Rule,
+            paste: altium_format::pcb_primitive_masks::MaskMode::Rule,
+        }];
+        let (board, report) = converted(&doc);
+        let solid: Vec<&str> = (board.zones.iter())
+            .filter(|z| z.fill_type == "solid")
+            .map(|z| z.layer.as_str())
+            .collect();
+        assert_eq!(solid, ["TopCopper", "Inner1Copper", "BottomCopper"]);
+        assert!(board.graphics.is_empty(), "no mask or paste opening");
+        let line = (report.items().iter())
+            .find(|i| i.code == "pcb.multilayer_fill_copper")
+            .expect("reported");
+        assert_eq!(line.detail["layers"], 3);
+        assert!(
+            report
+                .items()
+                .iter()
+                .all(|i| i.code != "pcb.copper_openings")
+        );
+    }
+
+    /// A multi-layer fill of `net` over `a`..`b`, of footprint 0 when
+    /// `owned`.
+    fn multilayer_fill(a: Pt, b: Pt, net: u16, owned: bool) -> apcb::Fill {
+        apcb::Fill {
+            common: apcb::Common {
+                layer: Layer::MULTI_LAYER,
+                component: owned.then_some(0),
+                net: Some(net),
+                ..Default::default()
+            },
+            a,
+            b,
+            rotation: 0.0,
+            expansion_bytes_set: false,
+        }
+    }
+
+    /// #34: a bottom part's multi-layer fill over its drilled pad, on the
+    /// pad's net, is a copper drawing of the footprint on every signal
+    /// layer, the inner one too.
+    #[test]
+    fn a_bottom_parts_multilayer_fill_is_a_drawing_on_every_signal_layer() {
+        let mut doc = netted(Layer::BOTTOM, 0.0, 4);
+        doc.board.copper_stack = [Layer::TOP, Layer(2), Layer::BOTTOM]
+            .iter()
+            .map(|l| (*l, String::new()))
+            .collect();
+        let p = &mut doc.primitives.pads[0];
+        (p.common.layer, p.hole, p.plated) = (Layer::MULTI_LAYER, 10.0, true);
+        p.size_mid = Pt::new(20.0, 40.0);
+        let at = p.position;
+        let (a, b) = (
+            Pt::new(at.x - 15.0, at.y - 15.0),
+            Pt::new(at.x + 15.0, at.y + 15.0),
+        );
+        doc.primitives.fills.push(multilayer_fill(a, b, 4, true));
+        let (board, report) = converted(&doc);
+        let mut layers: Vec<&str> = (board.footprints[0].graphics.iter())
+            .map(|g| g.layer.as_str())
+            .collect();
+        layers.sort_unstable();
+        assert_eq!(layers, ["BottomCopper", "Inner1Copper", "TopCopper"]);
+        assert!(board.zones.iter().all(|z| z.fill_type != "solid"));
+        no_loss(&report, "bottom multi-layer fill");
+        assert!(!codes(&report).contains(&"pcb.footprint_fill_zone"));
+    }
+
+    /// #34: a multi-layer fill with no width or height draws nothing and is
+    /// not reported; the one report line counts the fills carried.
+    #[test]
+    fn a_multilayer_fill_with_no_area_draws_nothing() {
+        let mut doc = netted(Layer::TOP, 0.0, 4);
+        let flat = multilayer_fill(Pt::new(500.0, 500.0), Pt::new(540.0, 500.0), 4, false);
+        let real = multilayer_fill(Pt::new(500.0, 600.0), Pt::new(540.0, 620.0), 4, false);
+        doc.primitives
+            .fills
+            .extend([flat.clone(), real.clone(), real]);
+        let (board, report) = converted(&doc);
+        assert_eq!(board.zones.len(), 4, "two fills on two layers");
+        let lines: Vec<_> = (report.items().iter())
+            .filter(|i| i.code == "pcb.multilayer_fill_copper")
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].detail["fills"], 2);
+        assert_eq!(lines[0].detail["in_footprint"], 0);
+        let mut only_flat = netted(Layer::TOP, 0.0, 4);
+        only_flat.primitives.fills.push(flat);
+        let (board, report) = converted(&only_flat);
+        assert!(board.zones.is_empty());
+        assert!(
+            report
+                .items()
+                .iter()
+                .all(|i| !i.code.starts_with("pcb.multilayer_fill"))
+        );
     }
 
     /// A footprint's board cutout (kind 1 or 0, flagged) is its own through

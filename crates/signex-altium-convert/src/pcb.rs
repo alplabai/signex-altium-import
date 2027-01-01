@@ -12,15 +12,15 @@ use std::collections::{BTreeSet, HashMap};
 use altium_format::pcb::{self as apcb, Layer, LayerKind, PadShape as APadShape, PcbDoc};
 use altium_format::sch::Pt;
 use signex_types::pcb::{
-    BoardGraphic, BoardText, DrillDef, Footprint, FpGraphic, LayerDef, NetDef, Pad, PadNet,
-    PadShape, PadType, PcbBoard, PcbSetup, Point, Segment, Via, ViaType,
+    BoardText, DrillDef, Footprint, FpGraphic, LayerDef, NetDef, Pad, PadNet, PadShape, PadType,
+    PcbBoard, PcbSetup, Point, Segment, Via, ViaType,
 };
 use signex_types::property::PcbProperty;
 use uuid::Uuid;
 
 use crate::board_areas::{
-    PlacedPads, RegionRoute, place_fill, place_linked, region_route, report_pad_openings,
-    surface_layers,
+    PlacedPads, RegionRoute, place_fill, place_linked, region_route, report_multilayer_fills,
+    report_pad_openings, surface_layers,
 };
 use crate::board_drawn::{apply_drawn, drawn_openings};
 use crate::board_fonts::FontAsset;
@@ -48,12 +48,15 @@ mod footprint_texts;
 mod footprints;
 mod geometry;
 mod layers;
+mod line_drawings;
 mod mech_pairs;
 mod opening_pads;
 pub(crate) mod pair_rules;
 pub(crate) mod plane_rules;
 mod planes;
+pub(crate) mod pour_pieces;
 pub(crate) mod pour_rules;
+mod region_holes;
 mod region_openings;
 mod removed_rings;
 pub(crate) mod routing_rules;
@@ -62,6 +65,7 @@ pub(crate) mod spacing_rules;
 mod stackup;
 mod text_faces;
 mod text_fonts;
+mod text_mirror;
 mod text_sizes;
 mod via_mask;
 mod vias;
@@ -77,15 +81,18 @@ use copper_arcs::add_copper_arc;
 use footprints::rotate;
 use footprints::{PadLink, convert_pad, footprint, free_pad_holder, lift_free_pads};
 pub(crate) use footprints::{fp_graphic_defaults, fp_local};
+use geometry::outline;
 pub(crate) use geometry::{ARC_STEP_DEG, arc_polyline, is_full, rect_corners};
-use geometry::{arc_points, outline};
 pub(crate) use layers::{LayerNames, UNHELD_PREFIX, report_layer_ids, report_pairs};
+use line_drawings::{Drawing, arc_drawing, line_drawing};
 pub use pair_rules::project_diff_pair_classes;
 use planes::{cut_planes, plane_pours};
+use pour_pieces::{PourLink, imports_as_pour, pour_link, report_kept};
 use pour_rules::PourRules;
 pub use pour_rules::{
     follow_project_edge_rule, outline_rule_text, report_outline_rule_without_project,
 };
+use region_holes::region_zone;
 pub(crate) use zones::zone;
 use zones::{pour, report_dead_copper_touch};
 
@@ -327,6 +334,12 @@ fn convert_board(
             split_planes.extend(t.common.layer.plane_number());
             continue;
         }
+        // A pour's own track (a hatched pour's grid): Signex fills it again.
+        let link = pour_link(doc, &t.common);
+        if link == PourLink::Piece {
+            continue;
+        }
+        report_kept("track", link, report);
         if multilayer::dropped(doc, t.common.layer, t.common.component, "track", report) {
             continue;
         }
@@ -335,37 +348,15 @@ fn convert_board(
             board
                 .segments
                 .push(segment(&frame, t.a, t.b, t.width, layer, t.common.net));
-        } else if let Some(slot) = owner(t.common.component) {
-            let fp = &mut board.footprints[slot];
-            let (a, b) = (
-                fp_local(fp, frame.world(t.a)),
-                fp_local(fp, frame.world(t.b)),
-            );
-            fp.graphics.push(FpGraphic {
-                graphic_type: "line".into(),
-                layer,
-                width: mm(t.width),
-                start: Some(a),
-                end: Some(b),
-                ..fp_graphic_defaults()
-            });
         } else {
-            board.graphics.push(BoardGraphic {
-                uuid: Uuid::new_v4(),
-                text: String::new(),
-                font_size: 0.0,
-                graphic_type: "line".into(),
-                layer,
-                width: mm(t.width),
-                start: Some(frame.world(t.a)),
-                end: Some(frame.world(t.b)),
-                center: None,
-                radius: 0.0,
-                points: Vec::new(),
-                locked: false,
-                end_cap: Default::default(),
-                filled: false,
-            });
+            let slot = owner(t.common.component);
+            let width = mm(t.width);
+            line_drawing(
+                &mut board,
+                &frame,
+                (t.a, t.b),
+                Drawing { slot, layer, width },
+            );
         }
     }
 
@@ -381,6 +372,12 @@ fn convert_board(
             split_planes.extend(a.common.layer.plane_number());
             continue;
         }
+        // A pour's own arc: Signex fills it again.
+        let link = pour_link(doc, &a.common);
+        if link == PourLink::Piece {
+            continue;
+        }
+        report_kept("arc", link, report);
         if multilayer::dropped(doc, a.common.layer, a.common.component, "arc", report) {
             continue;
         }
@@ -389,47 +386,9 @@ fn convert_board(
             add_copper_arc(&mut board, &frame, a, layer, report);
             continue;
         }
-        let full = is_full(a.start, a.end);
-        let (s, m, e) = arc_points(a.center, a.radius, a.start, a.end);
-        let kind = if full { "circle" } else { "arc" };
-        if let Some(slot) = owner(a.common.component) {
-            let fp = &mut board.footprints[slot];
-            let l = |p: Pt| fp_local(fp, frame.world(p));
-            let g = FpGraphic {
-                graphic_type: kind.into(),
-                layer,
-                width: mm(a.width),
-                start: Some(l(s)),
-                end: (!full).then(|| l(e)),
-                center: Some(l(a.center)),
-                mid: (!full).then(|| l(m)),
-                radius: mm(a.radius),
-                ..fp_graphic_defaults()
-            };
-            fp.graphics.push(g);
-        } else {
-            // A board arc has no mid point: it runs from start to end with
-            // the angle rising in the board's Y-down frame. The source
-            // sweeps counter-clockwise with Y up, which the Y flip turns
-            // around, so start and end swap.
-            let (first, last) = if full { (s, e) } else { (e, s) };
-            board.graphics.push(BoardGraphic {
-                uuid: Uuid::new_v4(),
-                text: String::new(),
-                font_size: 0.0,
-                graphic_type: kind.into(),
-                layer,
-                width: mm(a.width),
-                start: Some(frame.world(first)),
-                end: (!full).then(|| frame.world(last)),
-                center: Some(frame.world(a.center)),
-                radius: mm(a.radius),
-                points: Vec::new(),
-                locked: false,
-                end_cap: Default::default(),
-                filled: false,
-            });
-        }
+        let slot = owner(a.common.component);
+        let width = mm(a.width);
+        arc_drawing(&mut board, &frame, a, Drawing { slot, layer, width });
     }
 
     let mut via_spans = vias::ViaSpans::default();
@@ -469,6 +428,7 @@ fn convert_board(
     let mut faces = text_faces::FaceTally::default();
     let mut sizes = text_sizes::TrueTypeSizes::of(font_files);
     let mut fp_texts = footprint_texts::FootprintTexts::default();
+    let mut mirrors = text_mirror::MirrorTally::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;
@@ -518,11 +478,13 @@ fn convert_board(
             (None, _) if !t.text.is_empty() => {
                 let sized = keeps_face.then(|| sizes.place(t)).flatten();
                 let (at, height) = sized.unwrap_or((t.position, t.height));
+                let layer = names.of(t.common.layer);
+                mirrors.count(t, &layer);
                 board.texts.push(BoardText {
                     uuid: Uuid::new_v4(),
                     text: t.text.clone(),
                     position: frame.world(at),
-                    layer: names.of(t.common.layer),
+                    layer,
                     font_size: mm(height),
                     rotation: deg(-t.rotation),
                     locked: false,
@@ -536,7 +498,9 @@ fn convert_board(
     fonts.report(report);
     faces.report(carried, report);
     sizes.report(report);
+    sizes.report_bold(report);
     fp_texts.report(report);
+    mirrors.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);
     // plane voids, once every cutout is known (#3).
@@ -555,6 +519,7 @@ fn convert_board(
             place_fill(f, pts, &placed, &mut board, &names, &mut pending, report);
         }
     }
+    report_multilayer_fills(&p.fills, &placed, &names, report);
 
     let last_pour = doc
         .polygons
@@ -572,6 +537,8 @@ fn convert_board(
         if pts.len() < 3 || multilayer::dropped(doc, poly.layer, None, "pour", report) {
             continue;
         }
+        // The pour pieces are decided on the same test.
+        debug_assert!(imports_as_pour(poly));
         let hatch = poly.params.str("HATCHSTYLE");
         if !hatch.is_empty() && !hatch.eq_ignore_ascii_case("Solid") {
             report.warn(
@@ -600,6 +567,9 @@ fn convert_board(
         if route == RegionRoute::Pour {
             continue;
         }
+        if route != RegionRoute::Keepout {
+            report_kept("region", pour_link(doc, &r.common), report);
+        }
         let pts: Vec<Point> = r.outline.iter().map(|p| frame.world(*p)).collect();
         if route == RegionRoute::TooFewPoints {
             report.warn(
@@ -608,9 +578,12 @@ fn convert_board(
             );
             continue;
         }
-        // A keepout region is a rule, also inside a footprint.
+        // A keepout region is a rule, also inside a footprint; its holes
+        // let copper in (#34).
         if route == RegionRoute::Keepout {
+            let before = region_holes::KeepoutsBefore::of(doc, &r.common, &board);
             keepout_area(doc, &r.common, &pts, keepout_layers, &mut board, report);
+            region_holes::hole_keepouts(before, r, &frame, &mut board, report);
             continue;
         }
         // A footprint's region, or a free one that shapes its pad (#48).
@@ -620,15 +593,19 @@ fn convert_board(
         }
         let solid = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
         if solid && r.common.layer.is_plane() {
-            voids.push((names.of(r.common.layer), pts));
+            let layer = names.of(r.common.layer);
+            region_holes::report_plane_void_islands(r, &layer, report);
+            region_holes::report_outline_unread(r, &layer, "plane_void", report);
+            voids.push((layer, pts));
         } else if solid && r.common.layer.is_copper() {
-            board
-                .zones
-                .push(zone(doc, r.common.net, names.of(r.common.layer), pts));
+            let layer = names.of(r.common.layer);
+            let z = region_zone(doc, r, &frame, layer, pts, report);
+            board.zones.push(z);
         } else {
             place_free(r, pts, doc, &mut board, &names, report);
         }
     }
+    region_holes::report_trailing_bytes(&p.regions, report);
     for owed in pending {
         place_copper(owed, &placed, &mut board, report);
     }
@@ -1293,6 +1270,142 @@ pub(crate) mod tests {
         );
     }
 
+    /// A board with a pour on `layer` over its whole 1000 mil square, the
+    /// board's polygon 0, and net GND.
+    fn poured_board(stack: &[Layer], layer: Layer) -> PcbDoc {
+        let mut doc = stacked(stack);
+        doc.board.outline = square(1000.0);
+        doc.nets = vec!["GND".into()];
+        doc.polygons.push(apcb::Polygon {
+            layer,
+            net: Some(0),
+            vertices: square(1000.0),
+            params: altium_format::Params::parse(b"|POURINDEX=1|"),
+        });
+        doc
+    }
+
+    /// A 10 mil track of net GND across the board at `y` on `layer`, with
+    /// polygon link `polygon`.
+    fn linked_track(layer: Layer, y: f64, polygon: Option<u16>) -> apcb::Track {
+        apcb::Track {
+            common: apcb::Common {
+                layer,
+                net: Some(0),
+                polygon,
+                ..Default::default()
+            },
+            a: Pt::new(100.0, y),
+            b: Pt::new(900.0, y),
+            width: 10.0,
+        }
+    }
+
+    /// The reasons of the board's `pcb.pour_piece_kept` lines, sorted.
+    fn kept_reasons(report: &Report) -> Vec<String> {
+        let mut reasons: Vec<String> = (report.items().iter())
+            .filter(|i| i.code == "pcb.pour_piece_kept")
+            .map(|i| i.detail["reason"].as_str().unwrap_or("").to_owned())
+            .collect();
+        reasons.sort();
+        reasons
+    }
+
+    /// #195: a pour's own tracks and arcs (linked to it on its own signal
+    /// layer, as a hatched pour's grid is) are not imported, as Signex
+    /// fills the pour again. Kept as before: a free track and arc (link
+    /// 0xFFFF), a piece of a plane's outline (0xFFFE), and a keepout, which
+    /// stays a keepout though it is linked. Kept as before with a warning:
+    /// a link past the board's polygons, and one to a pour on another
+    /// layer.
+    #[test]
+    fn a_pours_own_tracks_and_arcs_are_not_imported() {
+        let mut doc = poured_board(&[Layer::TOP, Layer::BOTTOM], Layer::TOP);
+        let mut keepout = linked_track(Layer::TOP, 600.0, Some(0));
+        keepout.common.keepout = true;
+        doc.primitives.tracks = vec![
+            linked_track(Layer::TOP, 100.0, Some(0)),
+            linked_track(Layer::TOP, 200.0, None),
+            linked_track(Layer::TOP, 300.0, Some(apcb::PLANE_OUTLINE_PIECE)),
+            linked_track(Layer::TOP, 400.0, Some(5)),
+            linked_track(Layer::BOTTOM, 500.0, Some(0)),
+            keepout,
+        ];
+        let arc = |polygon: Option<u16>, radius: f64| apcb::Arc {
+            common: linked_track(Layer::TOP, 0.0, polygon).common,
+            center: Pt::new(500.0, 500.0),
+            radius,
+            start: 0.0,
+            end: 90.0,
+            width: 10.0,
+        };
+        doc.primitives.arcs = vec![arc(Some(0), 100.0), arc(None, 200.0)];
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        let mut ys: Vec<f64> = board.segments.iter().map(|s| s.start.y).collect();
+        ys.sort_by(f64::total_cmp);
+        assert_eq!(
+            ys,
+            vec![mm(500.0), mm(600.0), mm(700.0), mm(800.0)],
+            "the other-layer, dangling, 0xFFFE and free tracks"
+        );
+        assert_eq!(board.free.arcs.len(), 1, "the free arc, not the pour's");
+        assert_eq!(board.zones.len(), 2, "the pour and the keepout");
+        assert_eq!(kept_reasons(&report), ["no_pour", "other_layer"]);
+    }
+
+    /// #195 review: a linked track on an internal plane is a split line,
+    /// as before: dropped, said, and the plane counted as split.
+    #[test]
+    fn a_linked_track_on_a_plane_is_a_split_line() {
+        let plane = Layer(39);
+        let mut doc = poured_board(&[Layer::TOP, plane, Layer::BOTTOM], plane);
+        doc.board.params = altium_format::Params::parse(b"|PLANE1NETNAME=GND|");
+        doc.primitives.tracks = vec![linked_track(plane, 500.0, Some(0))];
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert!(board.segments.is_empty());
+        assert!(
+            report
+                .entries()
+                .any(|(m, n)| m == SPLIT_LINE_DROPPED && n == 1)
+        );
+        assert!(kept_reasons(&report).is_empty());
+    }
+
+    /// #195 review: a link to a polygon the import leaves out (fewer than
+    /// three corners) names no pour: the track is free copper, said.
+    #[test]
+    fn a_link_to_a_pour_not_imported_keeps_the_track() {
+        let mut doc = poured_board(&[Layer::TOP, Layer::BOTTOM], Layer::TOP);
+        doc.polygons[0].vertices.truncate(2);
+        doc.primitives.tracks = vec![linked_track(Layer::TOP, 500.0, Some(0))];
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.segments.len(), 1);
+        assert_eq!(kept_reasons(&report), ["no_pour"]);
+    }
+
+    /// #195 review: a region linked past the board's polygons is free
+    /// copper, said; one linked to its pour on the pour's layer is not.
+    #[test]
+    fn a_dangling_region_link_keeps_the_region() {
+        let mut doc = poured_board(&[Layer::TOP, Layer::BOTTOM], Layer::TOP);
+        let region = |polygon: Option<u16>| apcb::Region {
+            common: linked_track(Layer::TOP, 0.0, polygon).common,
+            outline: [(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)]
+                .map(|(x, y)| Pt::new(x, y))
+                .to_vec(),
+            params: altium_format::Params::parse(b"|KIND=0|"),
+            ..Default::default()
+        };
+        doc.primitives.regions = vec![region(Some(0)), region(Some(7))];
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.zones.len(), 2, "the pour and the dangling region");
+        assert_eq!(kept_reasons(&report), ["no_pour"]);
+    }
+
     #[test]
     fn a_plane_pour_is_pulled_back_from_the_board_edge() {
         let mut doc = stacked(&[Layer::TOP, Layer(39), Layer::BOTTOM]);
@@ -1495,7 +1608,7 @@ pub(crate) mod tests {
             reasons,
             [
                 "it does not state kind 0 (copper or an opening)",
-                "its outline was not read whole (holes, or data after its corners)",
+                "its outline was not read whole (a corner that is no number, holes, or holes that did not read)",
             ]
         );
     }
@@ -2329,7 +2442,7 @@ pub(crate) mod tests {
         assert_eq!(why, Some("it touches no pad of its footprint".into()));
     }
 
-    /// An outline not read whole (holes, or data after its corners) is not
+    /// An outline not read whole (a corner that is no number, or holes) is not
     /// taken as a solid opening: reported, as the library refuses it.
     #[test]
     fn a_paste_region_with_holes_is_reported_not_filled() {
@@ -2479,6 +2592,43 @@ pub(crate) mod tests {
         // #148: the part's own keepout, not a board keepout zone.
         assert_eq!(board.footprints[0].keepouts.len(), 1);
         assert!(board.zones.iter().all(|z| z.fill_type != KEEPOUT_FILL));
+    }
+
+    /// #187: free board strings mirrored other than their layer's side are
+    /// still written, and counted once for the board; a footprint's text
+    /// and a string mirrored as its side are not counted.
+    #[test]
+    fn board_strings_mirrored_against_their_side_are_counted_once() {
+        let mut doc = one_pad_board(Layer::TOP, 0.0);
+        let string = |layer, mirrored, component| apcb::Text {
+            common: apcb::Common {
+                layer,
+                component,
+                ..Default::default()
+            },
+            position: Pt::new(500.0, 500.0),
+            height: 60.0,
+            mirrored,
+            text: "logo".into(),
+            ..Default::default()
+        };
+        doc.primitives.texts.extend([
+            string(Layer::BOTTOM_SOLDER, false, None),
+            string(Layer::BOTTOM, false, None),
+            string(Layer::BOTTOM_OVERLAY, true, None),
+            string(Layer::TOP_OVERLAY, false, None),
+            string(Layer::BOTTOM_OVERLAY, false, Some(0)),
+        ]);
+        let mut report = Report::default();
+        let board = convert(&doc, &mut report).expect("converts");
+        assert_eq!(board.texts.len(), 4);
+        let lines: Vec<_> = (report.items().iter())
+            .filter(|i| i.code == "pcb.board_text_mirror_differs")
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].detail["strings"], 2);
+        let layers = serde_json::json!(["BottomCopper", "BottomSolderMask"]);
+        assert_eq!(lines[0].detail["layers"], layers);
     }
 
     #[test]

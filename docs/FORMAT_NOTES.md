@@ -331,7 +331,8 @@ a unit suffix (`1574.8031mil`). Y points up. Coordinates are absolute;
 runs of `[u32 len][params]`.
 
 **Primitive streams** (`Tracks6`, `Arcs6`, `Pads6`, `Vias6`, `Texts6`,
-`Fills6`, `Regions6`) are runs of `[u8 type][u32 len][block]…`. Most types
+`Fills6`, `Regions6`, `ShapeBasedRegions6`) are runs of
+`[u8 type][u32 len][block]...`. Most types
 have one block. Texts have two blocks (main, string) and pads have six
 (name, three reserved, main, size-and-shape).
 
@@ -343,7 +344,7 @@ The common header of every main block:
 | 1 | 1 | flags (bit 2 = *unlocked*; on a pad or a via, bits 5 and 6 = tented top, bottom) |
 | 2 | 1 | flags: on a track, arc, fill or region the value exactly 2 = keepout; on a via bit 1 (0x02) = keepout, bit 0 another flag |
 | 3 | 2 | net index into `Nets6`, `0xFFFF` = none |
-| 5 | 2 | polygon index, `0xFFFF` = none |
+| 5 | 2 | polygon index, `0xFFFF` = none, `0xFFFE` = a piece of an internal plane's outline (not a signal pour's piece; none in the tracks, arcs and fills of the eight boards checked) |
 | 7 | 2 | component index into `Components6`, `0xFFFF` = free |
 | 9 | 4 | reserved |
 
@@ -408,7 +409,7 @@ The type-specific fields that follow, from offset 13:
 | 6 fill | x1, y1, x2, y2; rotation (f64) |
 | 2 pad (main) | x, y; size top/mid/bottom (x, y each); hole; shape top/mid/bottom (u8: 1 round, 2 rect, 3 octagonal); rotation (f64); plated (u8) |
 | 5 text | x, y; height; stroke font (u16); rotation (f64); mirrored (u8); stroke width; is comment (u8); is designator (u8); …; wide-string index (u32 at 115) |
-| 11 region | 5 reserved; `[u32 len][params]`; `u32` count; count × (f64 x, f64 y) |
+| 11 region | 1 reserved; hole count (u16, at 14); 2 reserved; `[u32 len][params]`; `u32` count; that many (f64 x, f64 y) corners; then per hole a `u32` count and that many (f64 x, f64 y) corners (#34); any bytes after the last hole are of unknown meaning, counted and not read. A record that fits the shape-based twin's count + 1 corners of 37 bytes (then the holes) to its end, and not this layout, is not read whole |
 
 The pad size-and-shape block holds 29 mid-layer sizes (the 29 x values,
 then the 29 y values: a pad of unequal sides shows it), 29 mid-layer
@@ -770,11 +771,11 @@ What a text record's position (13, 17) is the anchor of, and which designator or
 - **Shown switches** (component record, `Components6/Data`): `NAMEON` for the designator, `COMMENTON` for the comment, `TRUE` or `FALSE` on the samples. Trimmed and read case-insensitively, `FALSE`, `0`, `NO` and `OFF` are off, anything else on (reference material). Absent, the designator is shown and the comment hidden (reference material; no sample omits them). The text record holds no shown flag, and a hidden designator or comment is still a whole text record: every sample component has one of each.
 - **Which text:** the byte at 41 (is designator) or 40 (is comment), of the component at the record's component index; a text with neither, or of no component, is always shown.
 - **Auto-position keys** `NAMEAUTOPOSITION` and `COMMENTAUTOPOSITION` (0 manual, 1..9 as the justification below): they do not move the saved text, and are not read.
-- **Unframed text** (u8 at 230 is 0): the position is the start of the text's baseline, before the turn. For several lines it is the baseline start of the last line. The justification has no effect unless the snap point applies.
-- **Framed text** (u8 at 230 not 0): the position is the frame's lower-left corner; the frame is 0..width (i32 at 124) by 0..height (i32 at 128), internal units, before the turn, and the lines sit in it by the justification.
+- **Unframed text** (u8 at 230 is 0): the position is the start of the text's baseline, before the turn. For several lines it is the baseline start of the last line. For a single-line TrueType text the start is its first glyph's ink, not its pen, inverted or not (#192; for an inverted one from the anchor rule, not seen on a saved box): on the samples the saved box (width at 124, height at 128) is the ink's extent at the cell scale, from the first glyph's left edge to the last one's right edge, within 0.1 mil. The justification has no effect unless the snap point applies.
+- **Framed text** (u8 at 230 not 0): the position is the frame's lower-left corner; the frame is 0..width (i32 at 124) by 0..height (i32 at 128), internal units, before the turn, and the lines sit in it by the justification. On the samples a TrueType text that is not inverted sits inset by its margin (u32 at 111, the inverted margin field, read though the text is not inverted) on the justified sides: framed left-bottom, the baseline is the margin up from the frame's bottom and the first glyph's stated left edge the margin in from its left, within 0.01 mm; framed left-middle, the first ink is the margin in and the line is centred up. An inverted one sits the same way: on one sample board an inverted string framed centre-middle has its ink, not its advance box, centred across, and inverted pin numbers framed centre-bottom with a 5 mil margin have their baseline 5 mil up from the frame's bottom. A line with no ink (no glyph states a box) is placed by its advance box with no margin, and a negative margin is read as 0; neither is seen on a sample.
 - **Mirror and turn:** mirror first (negate the text's own x about the position), then turn counter-clockwise by the rotation, about the position.
 - **Justification**, a u8 at 132: 1..9, column `(j-1)/3` (left, centre, right), row `(j-1)%3` (top, middle, bottom); 0 or absent is left-bottom. Values past 9 are not described.
-- **Snap point:** when the u8 at 240 (justification valid) is not 0 and neither i32 at 244 (x) nor 248 (y) is `i32::MIN`, the point the justification names on the text's box is put on the snap point. The box is the frame for a framed text; for one line, the ink box from the position (a stroke text grown by its stroke width; the importer reads that as half the width on every side, since strokes are centrelines whose ink reaches half the width past them), grown on every side by the inverted margin unless the text is inverted. On the samples the saved position already matches the snap point for stroke texts; the justification is valid on almost every designator and comment, all centred.
+- **Snap point:** when the u8 at 240 (justification valid) is not 0 and neither i32 at 244 (x) nor 248 (y) is `i32::MIN`, the point the justification names on the text's box is put on the snap point, and the stored position is not used (#190): the text's origin is the snap point less the offset to that point, half the box's width and height in the justification's column and row floored in internal units, mirrored and turned with the text and rounded. The box is the frame for a framed text (0..width by 0..height from its corner). For one line of a TrueType text, it is the glyph boxes from the first ink and the baseline, widened over every space from its pen to its advance, grown on every side by the margin, inverted or not (whether a text that is not inverted is grown is not established). For a footprint's stroke designator or comment, the importer reads the box as the ink box grown by half the stroke width on every side (strokes are centrelines) and by the inverted margin unless the text is inverted (#160). On one sample board a centred, mirrored, inverted TrueType string has its snap point about 20 mm from its stored position, and its knockout is centred on the snap point. On the samples the saved position already matches the snap point for stroke texts; the justification is valid on almost every designator and comment, all centred.
 
 ### Board dimensions
 
@@ -846,6 +847,67 @@ in a placed footprint before searching by place.
   nowhere by the source, and is not imported.
 - **Open:** the units of a `CUSTOM` slot's sizes; the slot is not drawn,
   so only whether a region is drawn there is read.
+
+### Shape-based regions
+
+`ShapeBasedRegions6/Data` is a primitive stream of region records (type
+11) holding the solid pieces of the board's pours' saved fill, with arcs
+on their outlines (#193). It is read into `PcbDoc::shape_regions`, kept
+apart from `Regions6`, and not imported.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 13 | the common header (above); the polygon index names the pour |
+| 13 | 1 | reserved |
+| 14 | 2 | hole count (u16) |
+| 16 | 2 | reserved (meaning not known) |
+| 18 | | `[u32 len][params]` |
+| | 4 | corner count C (u32); C + 1 corners follow, the last closing the ring |
+| | 37 each | corner: u8 arc flag (not 0 = the segment is an arc), i32 x, y, centre x, centre y, radius (1/10000 mil), f64 start, end angle (degrees) |
+| | | per hole: u32 count, then that many (f64 x, f64 y) corners in 1/10000 mil, straight segments only |
+
+Corners and holes are kept as stored: the closing corner stays, and no
+hole is dropped. A record that does not read ends the stream; the
+records before it are kept (`unread`, `error`). A hole that does not
+read leaves the region's holes unknown (`holes_unread`). Records of
+other types are counted (`skipped`), and a type 0 ends the stream; data
+after it counts as one more skipped record.
+
+Region keys (both streams):
+
+| Key | Read as | Meaning |
+|---|---|---|
+| `ISSHAPEBASED` | `stated_shape_based()`, `None` when absent | TRUE on a shape-based record, FALSE on a straight-segment one |
+| `SUBPOLYINDEX` | `sub_polygon_index()` | the sub-polygon number within the pour, -1 off a pour; exact meaning not known |
+
+Twin records: a solid piece is usually saved in both streams. Only a
+`ShapeBasedRegions6` record saying TRUE and a `Regions6` record saying
+FALSE count; a `Regions6` record saying TRUE is left out when the board
+has shape-based records. Pairs match by the primitive GUID table, else
+by layer and identity with contours equal within 100 nm; one of each
+pair is drawn (inferred, not proven). Not applied yet.
+
+Seen in `tests/samples/simple.PcbDoc`: its two shape-based records read
+to their ends with this layout. One is a piece of pour 0, of 18 straight
+corners, that says `ISSHAPEBASED=FALSE` in this stream (so by the rule
+above it does not count); the other is a free cutout (`KIND=1`,
+`SUBPOLYINDEX=-1`, TRUE) whose four sides are arcs. In both the closing
+corner holds the first corner's point, with its arc flag 0.
+
+Pour keys (`Polygons6`):
+
+| Key | Read as | Meaning |
+|---|---|---|
+| `SHELVED` | `Polygon::is_shelved()`, FALSE when absent | kept in the file, not active, draws no copper; its saved pieces may still be there. Carried as Signex `Zone::shelved` |
+| `COPPERINVALIDATE` | `Polygon::copper_invalidated()`, FALSE when absent | changed since its fill was saved, needs a repour; the saved pieces are still what it last poured. Read, not used |
+
+- **Open:** the five header bytes at 9..13 and the two at 16..17 (a
+  union index is believed to sit there); whether a hole of a shape-based
+  record can ever hold arcs (the layout has no arc fields there).
+- An arc corner whose start or end angle is not a finite number is kept
+  as stored, and the region's outline is marked unknown
+  (`outline_unread`); a straight corner's angles are not checked. A
+  region whose holes do not read counts no trailing bytes.
 
 ### Primitive mask and paste openings
 
