@@ -18,7 +18,7 @@ use pcb_geom::{
     project_face_lookup, project_faces,
 };
 use signex_types::pcb_text_face::{GlyphSource, MAX_INVERTED_MARGIN_MM};
-use ttf_parser::{Face, GlyphId, Tag};
+use ttf_parser::{Face, GlyphId, PlatformId, Tag};
 
 use super::footprint_texts::{justification, turned};
 use crate::board_fonts::FontAsset;
@@ -334,7 +334,7 @@ impl Metrics {
         let mut advance = 0.0;
         let mut inked: Option<(f64, f64)> = None;
         for c in content.chars() {
-            let id = face.glyph_index(c).unwrap_or(GlyphId(0));
+            let id = glyph_of(face, c).unwrap_or(GlyphId(0));
             if let Some(ink) = face.tables().glyf.and_then(|glyf| glyf.bbox(id)) {
                 let (left, right) = (
                     advance + f64::from(ink.x_min),
@@ -382,13 +382,34 @@ fn cell_of(face: &Face<'_>) -> (f64, f64) {
 fn cap_of(face: &Face<'_>, h_walkable: bool) -> f64 {
     let stated = face.capital_height().filter(|h| *h > 0).map(f64::from);
     let of_h = || {
-        let id = face.glyph_index('H').filter(|_| h_walkable)?;
+        let id = glyph_of(face, 'H').filter(|_| h_walkable)?;
         let top = face.tables().glyf?.bbox(id)?.y_max;
         (top > 0).then_some(f64::from(top))
     };
     stated
         .or_else(of_h)
         .unwrap_or(f64::from(face.units_per_em()) * CAP_HEIGHT_EM)
+}
+
+/// Where a symbol font keeps its characters in its symbol subtable.
+const SYMBOL_BASE: u32 = 0xF000;
+
+/// `c`'s glyph in `face` as Signex looks it up (Signex #4535): through the
+/// face's Unicode subtables when it has one; else, for a code below
+/// U+0100, at U+F000 plus the code in its Windows symbol subtable
+/// (platform 3, encoding 0), where a symbol font keeps it.
+fn glyph_of(face: &Face<'_>, c: char) -> Option<GlyphId> {
+    let subtables = face.tables().cmap?.subtables;
+    if subtables.into_iter().any(|s| s.is_unicode()) {
+        return face.glyph_index(c);
+    }
+    let code = u32::from(c);
+    if code >= 0x100 {
+        return None;
+    }
+    (subtables.into_iter())
+        .filter(|s| s.platform_id == PlatformId::Windows && s.encoding_id == 0)
+        .find_map(|s| s.glyph_index(SYMBOL_BASE + code))
 }
 
 #[cfg(test)]

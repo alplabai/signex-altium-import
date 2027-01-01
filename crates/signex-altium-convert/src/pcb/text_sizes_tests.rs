@@ -79,11 +79,18 @@ fn os2(version: u16, cap: i16) -> Vec<u8> {
 /// place when `with_h` is false: one Windows Unicode BMP subtable of
 /// format 4.
 fn cmap(with_h: bool) -> Vec<u8> {
-    let code = if with_h { 0x48 } else { 0x41 };
-    let (space, delta) = (2u16.wrapping_sub(0x20), 1u16.wrapping_sub(code));
-    let mut t = words(&[0, 1, 3, 1, 0, 12, 4, 40, 0, 6, 4, 1, 2]);
-    t.extend(words(&[0x20, code, 0xFFFF, 0, 0x20, code, 0xFFFF]));
-    t.extend(words(&[space, delta, 1, 0, 0, 0]));
+    cmap_in(1, 0, if with_h { 0x48 } else { 0x41 })
+}
+
+/// A cmap of one Windows subtable of format 4 in `encoding`, mapping the
+/// space to glyph 2 and `code` to glyph 1, each kept at `base` plus its
+/// code.
+fn cmap_in(encoding: u16, base: u16, code: u16) -> Vec<u8> {
+    let (space, letter) = (base + 0x20, base + code);
+    let (space_delta, delta) = (2u16.wrapping_sub(space), 1u16.wrapping_sub(letter));
+    let mut t = words(&[0, 1, 3, encoding, 0, 12, 4, 40, 0, 6, 4, 1, 2]);
+    t.extend(words(&[space, letter, 0xFFFF, 0, space, letter, 0xFFFF]));
+    t.extend(words(&[space_delta, delta, 1, 0, 0, 0]));
     t
 }
 
@@ -103,6 +110,11 @@ fn glyf_loca() -> (Vec<u8>, Vec<u8>) {
 /// The face; `os2` is its `OS/2` table, if any, and `hhea` its ascender
 /// and descender.
 fn face(os2: Option<Vec<u8>>, hhea: (i16, i16), with_h: bool) -> Vec<u8> {
+    face_with(os2, hhea, cmap(with_h))
+}
+
+/// [`face`] with `cmap` as its character map.
+fn face_with(os2: Option<Vec<u8>>, hhea: (i16, i16), cmap: Vec<u8>) -> Vec<u8> {
     let mut head = vec![0u8; 54];
     head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
     head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
@@ -122,7 +134,7 @@ fn face(os2: Option<Vec<u8>>, hhea: (i16, i16), with_h: bool) -> Vec<u8> {
         tables.push((b"OS/2", os2));
     }
     tables.extend([
-        (b"cmap", cmap(with_h)),
+        (b"cmap", cmap),
         (b"glyf", glyf),
         (b"head", head),
         (b"hhea", hhea_t),
@@ -707,4 +719,35 @@ fn the_metrics_fall_back_as_signex_reads_a_face() {
     assert_eq!(metrics(&no_h).lead, 0.0);
     let stated = face(Some(os2(4, 1500)), (1900, -500), true);
     assert_eq!(metrics(&stated).cap, 1500.0);
+}
+
+/// A symbol font (Signex #4535) has no Unicode character map: it keeps its
+/// "H" at U+F048 in its Windows symbol map, where Signex finds it, so the
+/// "H" is measured from there; a character the map lacks is still glyph 0.
+#[test]
+fn a_symbol_fonts_glyphs_are_found_at_f000_plus_their_code() {
+    let symbol = face_with(Some(os2(1, 0)), (1854, -434), cmap_in(0, 0xF000, 0x48));
+    let parsed = Face::parse(&symbol, 0).expect("a face");
+    let m = Metrics::of(&parsed, "H", true).expect("measured");
+    assert_eq!(
+        (m.cap, m.advance, m.lead, m.inked),
+        (1466.0, 1479.0, 161.0, true)
+    );
+    let lacking = Metrics::of(&parsed, "A", true).expect("measured");
+    assert_eq!((lacking.advance, lacking.inked), (1024.0, false));
+}
+
+/// A framed "H" in a symbol font sits in its frame by its ink, as the same
+/// "H" in a Unicode face does: left-bottom and right-top.
+#[test]
+fn a_symbol_fonts_framed_string_sits_by_its_ink() {
+    let symbol = face_with(Some(os2(4, 1466)), (1854, -434), cmap_in(0, 0xF000, 0x48));
+    let (left, right, _, cap) = h_mils();
+    let right_top = (1395.0 - (right - left), 2095.0 - cap);
+    for (justification, (x, y)) in [(3u8, (1005.0, 2005.0)), (7, right_top)] {
+        let mut report = Report::default();
+        let t = framed(Pt::new(1000.0, 2000.0), justification, false);
+        let (doc, board) = board_with(t, &[asset(symbol.clone())], &mut report);
+        assert_at(&doc, &board, h_centre_for_ink_at(x, y));
+    }
 }
