@@ -731,6 +731,9 @@ except the top expansion: a block shorter than 58 bytes saves none.
   - the rule-mode reading: a rule's saved tenting decides a side, the
     via's bit where it saved none; with no rule matched, the
     follows-rule byte opens both sides at the 4 mil default;
+  - with no rule matched and the follows-rule byte 0, the via's own bits
+    at the 4 mil default on both sides, not its saved values (#196; no
+    corpus via is in this state);
   - the follows-rule byte's place after a thermal table;
   - a fallback shift of 9 for a 330-byte or longer via in the external
     stack mode when the table gives none, which no corpus via needs and

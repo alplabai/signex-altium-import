@@ -359,6 +359,13 @@ fn a_via_with_no_saved_value_takes_the_default() {
     let pads_only = "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil";
     let doc = board(vec![via(0, unsaved)], &[pads_only]);
     assert_eq!(sides(&doc), [side(false, mils(4.0)); 2]);
+    // A mode byte no file shows (7) keeps no saved value: no rule covering
+    // it, it takes the default too, its bits deciding.
+    let unknown = board(vec![via(TOP_BIT, on_rule(7, 1.0, false))], &[pads_only]);
+    assert_eq!(
+        sides(&unknown),
+        [side(true, mils(4.0)), side(false, mils(4.0))]
+    );
 }
 
 /// Case 15: a blind via from the top has no bottom opening, its bottom bit

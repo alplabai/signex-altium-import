@@ -1117,7 +1117,9 @@ requires parameters the part lacks, one `info` item lists them
   expansions. It still keeps its bits, side by side, but both sides now
   take the 4 mil default, as the source does: the saved values are only
   a cache of the rule's. Such a via with no saved value, which stayed on
-  the board's rule, takes the default too. Vias on their own settings,
+  the board's rule, takes the default too, and so does a via with a mode
+  byte no file shows (above 2) that no rule covers, which also stayed on
+  the board's rule with no saved value. Vias on their own settings,
   and those the byte opens, do not change.
 - **Inverted TrueType footprint texts take their margin in their box
   (#191).** A designator or comment text in a TrueType font grew its box
