@@ -253,8 +253,11 @@ fn push_pieces(
 pub(crate) enum NewCopper {
     /// A via: kept off pads and vias of its own net as well.
     Via,
-    /// A track or a teardrop: joins its own net's copper freely.
+    /// A track: joins its own net's copper freely.
     Route,
+    /// Solid copper, as a teardrop is: joins its own net's copper freely;
+    /// a keepout that forbids tracks or pours forbids it.
+    Solid,
 }
 
 /// Whether `shape` of `net` on `layers` comes closer than `clearance`
@@ -308,6 +311,7 @@ pub(crate) struct KeepoutArea {
     pub layers: u32,
     pub forbids_vias: bool,
     pub forbids_routes: bool,
+    pub forbids_solids: bool,
     /// A drilling keepout bars a via on any layer, as the router reads it
     /// (#4355).
     pub drilling: bool,
@@ -329,6 +333,7 @@ impl KeepoutArea {
             // router (#4355).
             forbids_vias: kinds.forbids_via(),
             forbids_routes: kinds.forbids_track(),
+            forbids_solids: kinds.forbids_pour(),
             drilling: kinds.no_drilling,
         })
     }
@@ -353,6 +358,8 @@ impl KeepoutArea {
         match new {
             NewCopper::Via => self.forbids_vias,
             NewCopper::Route => self.forbids_routes,
+            // As a track it rides on, and as the solid zone the check reads.
+            NewCopper::Solid => self.forbids_solids || self.forbids_routes,
         }
     }
 
