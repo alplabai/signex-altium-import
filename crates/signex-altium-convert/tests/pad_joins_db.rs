@@ -48,6 +48,7 @@ fn footprints_with(outline: &[(f64, f64)], params: &[u8]) -> SourceLib {
         outline: outline.iter().map(|&(x, y)| Pt::new(x, y)).collect(),
         params: Params::parse(params),
         outline_lossy: false,
+        holes: Vec::new(),
     });
     SourceLib {
         released: false,

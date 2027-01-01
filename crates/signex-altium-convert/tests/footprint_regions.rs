@@ -53,6 +53,7 @@ fn region(layer: Layer, params: &str, outline: &[(f64, f64)]) -> Region {
         kind: params.i64("KIND").unwrap_or(0),
         params,
         outline_lossy: false,
+        holes: Vec::new(),
     }
 }
 

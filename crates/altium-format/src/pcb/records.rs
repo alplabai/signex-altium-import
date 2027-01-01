@@ -471,7 +471,9 @@ fn text(main: &[u8], string: &[u8], wide: &HashMap<u32, String>, s: &str) -> Res
 pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
     let mut r = Reader::new(b, s);
     let mut common = common(&mut r)?;
-    r.skip(5, "region reserved")?;
+    r.skip(1, "region reserved")?;
+    let hole_count = r.u16("region hole count")?;
+    r.skip(2, "region reserved")?;
     let params = Params::parse(r.block("region params")?);
     // A region on Mechanical 17 and up by `V7_LAYER` (#80; not seen: Medium).
     if let Some(layer) = super::layer_ids::token_layer(&params, &["V7_LAYER"]) {
@@ -494,15 +496,88 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
             outline_lossy = true;
         }
     }
-    // Bytes after the outline (holes, in a layout not read) are not read.
-    outline_lossy |= !r.is_empty();
+    // The holes follow the outline (#34). Holes that do not read whole, or
+    // bytes after them, leave the region not read whole, with no holes.
+    let holes = match region_holes(&mut r, hole_count) {
+        Some(holes) if !outline_lossy && r.is_empty() => usable_holes(holes),
+        _ => {
+            outline_lossy = true;
+            Vec::new()
+        }
+    };
+    outline_lossy |= !holes.is_empty();
     Ok(Region {
         common,
         kind: params.i64("KIND").unwrap_or(0),
         outline,
         params,
         outline_lossy,
+        holes,
     })
+}
+
+/// `count` holes after a region's outline, each a `u32` corner count and
+/// that many (f64 x, f64 y) corners in 1/10000 mil; `None` when one runs
+/// past the record or has a corner that is no number.
+fn region_holes(r: &mut Reader, count: u16) -> Option<Vec<Vec<Pt>>> {
+    let mut holes = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let n = r.u32("region hole corner count").ok()? as usize;
+        let mut hole = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            let x = r.f64("region hole x").ok()? / 10_000.0;
+            let y = r.f64("region hole y").ok()? / 10_000.0;
+            if !(x.is_finite() && y.is_finite()) {
+                return None;
+            }
+            hole.push(Pt::new(x, y));
+        }
+        holes.push(hole);
+    }
+    Some(holes)
+}
+
+/// The holes that cut copper: a closing corner and repeated corners
+/// dropped, a ring stored as several identical laps taken once; a hole of
+/// fewer than 3 corners or of no area (below 1 square unit of 1/10000 mil,
+/// as pours save some) cuts nothing and is left out.
+fn usable_holes(holes: Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
+    const NO_AREA_MIL2: f64 = 1e-8;
+    (holes.into_iter())
+        .map(|mut ring| {
+            ring.dedup();
+            if ring.len() > 1 && ring.first() == ring.last() {
+                ring.pop();
+            }
+            one_lap(ring)
+        })
+        .filter(|ring| ring.len() >= 3 && ring_area(ring).abs() >= NO_AREA_MIL2)
+        .collect()
+}
+
+/// `ring` with a repeat of its first lap left out, when the whole ring is
+/// that lap stored several times.
+fn one_lap(ring: Vec<Pt>) -> Vec<Pt> {
+    let n = ring.len();
+    let lap = (3..n)
+        .filter(|p| n % p == 0)
+        .find(|&p| (p..n).all(|i| ring[i] == ring[i % p]));
+    match lap {
+        Some(p) => ring[..p].to_vec(),
+        None => ring,
+    }
+}
+
+/// The signed area of `ring` (shoelace), in square mils.
+fn ring_area(ring: &[Pt]) -> f64 {
+    let n = ring.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum::<f64>()
+        / 2.0
 }
 
 fn mils(p: &Params, key: &str) -> f64 {

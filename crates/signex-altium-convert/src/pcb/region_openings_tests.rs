@@ -866,3 +866,115 @@ fn a_shrunk_away_track_and_a_pour_track_open_nothing() {
     let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
     assert_eq!(lost["pour_pieces"], 1);
 }
+
+/// A 20 mil square hole in the middle of the 40 mil square region.
+fn hole() -> Vec<Pt> {
+    [
+        (1210.0, 2010.0),
+        (1210.0, 2030.0),
+        (1230.0, 2030.0),
+        (1230.0, 2010.0),
+    ]
+    .iter()
+    .map(|&(x, y)| Pt::new(x, y))
+    .collect()
+}
+
+/// The square region on top copper in no footprint, with `holes`, as the
+/// format reads one: its outline alone is not the region.
+fn free_holed(holes: Vec<Vec<Pt>>) -> apcb::Region {
+    let mut r = region(Layer::TOP);
+    r.common.component = None;
+    r.outline_lossy = true;
+    r.holes = holes;
+    r
+}
+
+/// #34: a free copper region with a hole is solid copper less the hole.
+#[test]
+fn a_free_region_with_a_hole_is_copper_less_the_hole() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.regions.push(free_holed(vec![hole()]));
+    let (board, report) = converted(&doc);
+    let zones: Vec<_> = (board.zones.iter())
+        .filter(|z| z.layer == "TopCopper")
+        .collect();
+    assert_eq!(zones.len(), 1);
+    assert_eq!(zones[0].holes.len(), 1);
+    let want: Vec<Point> = hole().into_iter().map(|p| world_of(&doc, p)).collect();
+    assert_eq!(zones[0].holes[0].len(), want.len());
+    for (got, want) in zones[0].holes[0].iter().zip(&want) {
+        assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
+    }
+    assert!(detail(&report, "pcb.region_holes_not_cut").is_none());
+}
+
+/// #34: a hole that crosses the outline is not cut by Signex: drawn as
+/// copper, reported.
+#[test]
+fn a_hole_across_the_outline_is_reported() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let across: Vec<Pt> = [
+        (1230.0, 2010.0),
+        (1230.0, 2030.0),
+        (1250.0, 2030.0),
+        (1250.0, 2010.0),
+    ]
+    .iter()
+    .map(|&(x, y)| Pt::new(x, y))
+    .collect();
+    doc.primitives
+        .regions
+        .push(free_holed(vec![hole(), across]));
+    let (_, report) = converted(&doc);
+    let line = detail(&report, "pcb.region_holes_not_cut").expect("reported");
+    assert_eq!(
+        (line["holes"].clone(), line["not_cut"].clone()),
+        (2.into(), 1.into())
+    );
+}
+
+/// #34: a free region's hole stays in the copper under its openings: at
+/// expansion 0 (the paste) the drawing opens solid over it, counted; grown
+/// by 11 mil (the mask) the 20 mil hole closes and the opening is solid.
+#[test]
+fn a_free_regions_hole_under_its_openings() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.regions.push(free_holed(vec![hole()]));
+    doc.primitive_masks.records = vec![record(
+        MaskPrimitive::Region,
+        0,
+        MaskMode::Manual(Some(11.0)),
+        MaskMode::Rule,
+    )];
+    let (board, report) = converted(&doc);
+    for layer in ["TopSolderMask", "TopPaste"] {
+        let n = (board.graphics.iter()).filter(|g| g.layer == layer).count();
+        assert_eq!(n, 1, "{layer}");
+    }
+    let approx = detail(&report, "pcb.copper_opening_approximated").expect("reported");
+    assert_eq!(approx["holes_filled"], 1, "the paste only");
+    assert!(detail(&report, "pcb.copper_opening_not_carried").is_none());
+}
+
+/// #34: a footprint's region with holes is still not carried (Signex
+/// footprint drawings hold no holes), nor opened.
+#[test]
+fn a_footprint_region_with_holes_is_not_carried() {
+    let mut r = free_holed(vec![hole()]);
+    r.common.component = Some(0);
+    let mut doc = board_with(
+        Layer::TOP,
+        vec![record(
+            MaskPrimitive::Region,
+            0,
+            MaskMode::Rule,
+            MaskMode::Rule,
+        )],
+    );
+    doc.primitives.regions[0] = r;
+    let (board, report) = converted(&doc);
+    assert!(drawn(&board, "TopSolderMask").is_empty());
+    let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
+    assert_eq!(lost["outline_not_whole"], 1);
+}

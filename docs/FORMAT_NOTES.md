@@ -408,7 +408,7 @@ The type-specific fields that follow, from offset 13:
 | 6 fill | x1, y1, x2, y2; rotation (f64) |
 | 2 pad (main) | x, y; size top/mid/bottom (x, y each); hole; shape top/mid/bottom (u8: 1 round, 2 rect, 3 octagonal); rotation (f64); plated (u8) |
 | 5 text | x, y; height; stroke font (u16); rotation (f64); mirrored (u8); stroke width; is comment (u8); is designator (u8); …; wide-string index (u32 at 115) |
-| 11 region | 5 reserved; `[u32 len][params]`; `u32` count; count × (f64 x, f64 y) |
+| 11 region | 1 reserved; hole count (u16, at 14); 2 reserved; `[u32 len][params]`; `u32` count; that many (f64 x, f64 y) corners; then per hole a `u32` count and that many (f64 x, f64 y) corners (#34) |
 
 The pad size-and-shape block holds 29 mid-layer sizes (the 29 x values,
 then the 29 y values: a pad of unequal sides shows it), 29 mid-layer

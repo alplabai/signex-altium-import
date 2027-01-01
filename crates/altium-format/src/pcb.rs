@@ -616,9 +616,14 @@ pub struct Region {
     pub kind: i64,
     pub outline: Vec<Pt>,
     pub params: Params,
-    /// The outline as read is not the whole of it: a corner was not a
-    /// finite number (left out), or bytes follow the corners.
+    /// The outline alone is not the whole region: a corner was not a
+    /// finite number (left out), its holes or bytes after them did not
+    /// read, or it has holes (`holes` is then not empty).
     pub outline_lossy: bool,
+    /// The holes that cut the region (#34), in the file's frame: only when
+    /// the rest of the record read whole, so a region with holes is
+    /// otherwise whole. Holes that cut nothing are left out.
+    pub holes: Vec<Vec<Pt>>,
 }
 
 impl Region {
@@ -1523,6 +1528,79 @@ mod tests {
                 .unwrap()
                 .outline_lossy
         );
+    }
+
+    /// A region record with `holes` after its outline, the hole count at
+    /// byte 14 as the file stores it, and `tail` after them.
+    fn holed(outline: &[(f64, f64)], holes: &[&[(f64, f64)]], tail: &[u8]) -> Vec<u8> {
+        let ring = |b: &mut Vec<u8>, corners: &[(f64, f64)]| {
+            b.extend_from_slice(&(corners.len() as u32).to_le_bytes());
+            for (x, y) in corners {
+                b.extend_from_slice(&(x * 10_000.0).to_le_bytes());
+                b.extend_from_slice(&(y * 10_000.0).to_le_bytes());
+            }
+        };
+        let mut b = vec![0u8; 13 + 5];
+        b[14..16].copy_from_slice(&(holes.len() as u16).to_le_bytes());
+        let params = b"|KIND=0|";
+        b.extend_from_slice(&(params.len() as u32).to_le_bytes());
+        b.extend_from_slice(params);
+        ring(&mut b, outline);
+        for hole in holes {
+            ring(&mut b, hole);
+        }
+        b.extend_from_slice(tail);
+        b
+    }
+
+    const SQUARE: [(f64, f64); 4] = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+    const HOLE: [(f64, f64); 4] = [(2.0, 2.0), (2.0, 4.0), (4.0, 4.0), (4.0, 2.0)];
+
+    /// #34: the holes after the outline are read; a closing corner and a
+    /// second lap are dropped. A region with holes is otherwise whole.
+    #[test]
+    fn a_regions_holes_follow_its_outline() {
+        let closed = [HOLE[0], HOLE[1], HOLE[2], HOLE[3], HOLE[0]];
+        let twice = [HOLE, HOLE].concat();
+        let r = region(&holed(&SQUARE, &[&closed[..], &twice[..]], &[]), "t").unwrap();
+        assert_eq!(r.outline.len(), 4);
+        assert!(r.outline_lossy, "the outline alone is not the region");
+        assert_eq!(r.holes.len(), 2);
+        let want: Vec<Pt> = HOLE.iter().map(|&(x, y)| Pt::new(x, y)).collect();
+        assert_eq!(r.holes[0], want);
+        assert_eq!(r.holes[1], want);
+    }
+
+    /// #34: holes that cut nothing (fewer than 3 corners, or no area as
+    /// pours save some) are left out, and the region is whole.
+    #[test]
+    fn holes_that_cut_nothing_leave_the_region_whole() {
+        let line: [(f64, f64); 2] = [(2.0, 2.0), (4.0, 4.0)];
+        let tiny = 1e-9 / 10_000.0;
+        let flat = [(5.0, 5.0), (5.0 + tiny, 5.0), (5.0, 5.0 + tiny)];
+        let r = region(&holed(&SQUARE, &[&line[..], &flat[..]], &[]), "t").unwrap();
+        assert!(r.holes.is_empty());
+        assert!(!r.outline_lossy);
+    }
+
+    /// #34: a hole count that runs past the record, a hole corner that is
+    /// no number, or bytes after the holes: not read whole, no holes kept,
+    /// the outline still read.
+    #[test]
+    fn holes_that_do_not_read_whole_are_not_kept() {
+        let mut short = holed(&SQUARE, &[&HOLE], &[]);
+        short.truncate(short.len() - 8);
+        let nan = [(2.0, 2.0), (f64::NAN, 4.0), (4.0, 4.0)];
+        for bytes in [
+            short,
+            holed(&SQUARE, &[&nan], &[]),
+            holed(&SQUARE, &[&HOLE], &[0, 1]),
+        ] {
+            let r = region(&bytes, "t").unwrap();
+            assert!(r.outline_lossy);
+            assert!(r.holes.is_empty());
+            assert_eq!(r.outline.len(), 4);
+        }
     }
 
     /// A main subrecord of `len` zero bytes, its second flag byte `flag`,

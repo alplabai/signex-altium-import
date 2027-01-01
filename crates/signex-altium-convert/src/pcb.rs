@@ -89,7 +89,7 @@ pub use pour_rules::{
     follow_project_edge_rule, outline_rule_text, report_outline_rule_without_project,
 };
 pub(crate) use zones::zone;
-use zones::{pour, report_dead_copper_touch};
+use zones::{pour, region_zone, report_dead_copper_touch};
 
 /// The footprint id of the holder a free pad (one in no component) gets.
 pub(crate) const FREE_PAD_FOOTPRINT: &str = "import:free-pad";
@@ -573,9 +573,9 @@ fn convert_board(
         if solid && r.common.layer.is_plane() {
             voids.push((names.of(r.common.layer), pts));
         } else if solid && r.common.layer.is_copper() {
-            board
-                .zones
-                .push(zone(doc, r.common.net, names.of(r.common.layer), pts));
+            let layer = names.of(r.common.layer);
+            let z = region_zone(doc, r, &frame, layer, pts, report);
+            board.zones.push(z);
         } else {
             place_free(r, pts, doc, &mut board, &names, report);
         }

@@ -136,13 +136,15 @@ pub(super) fn place_region_openings(
             tally.pour_pieces += 1;
             continue;
         }
-        // A region whose record holds holes or arcs the vertex list does
-        // not: its copper is not carried either (OUTLINE_NOT_WHOLE).
-        if matches!(copper, Copper::Region(r) if r.outline_lossy) {
+        let slot = component_slot(doc, common.component);
+        // A region whose record did not read whole, or a footprint's region
+        // with holes: its copper is not carried either (OUTLINE_NOT_WHOLE).
+        // A free region's holes are carried (#34).
+        let whole = |r: &apcb::Region| !r.outline_lossy || (slot.is_none() && !r.holes.is_empty());
+        if matches!(copper, Copper::Region(r) if !whole(r)) {
             tally.outline_not_whole += 1;
             continue;
         }
-        let slot = component_slot(doc, common.component);
         for (side, mode) in [(Side::Solder, rec.solder), (Side::Paste, rec.paste)] {
             if side == Side::Paste && !copper.takes_paste() {
                 continue;
@@ -362,10 +364,17 @@ fn opening(
             if ring.len() < 3 {
                 return Some(Vec::new());
             }
+            let holes: Vec<Vec<Point>> = (r.holes.iter())
+                .map(|h| h.iter().map(|p| frame.world(*p)).collect())
+                .collect();
             if e == 0.0 {
+                // A drawing holds no holes: it opens solid over them.
+                if !holes.is_empty() {
+                    tally.holes_filled += 1;
+                }
                 return Some(vec![ring]);
             }
-            grown(&ring, e * MM_PER_MIL, tally)
+            grown(&ring, &holes, e * MM_PER_MIL, tally)
         }
         Copper::Fill(f) => Some(fill_opening(f, e, frame).into_iter().collect()),
         // Drawn as lines and arcs at their width (`stroke_width`).
@@ -399,17 +408,26 @@ fn fill_opening(f: &apcb::Fill, e: f64, frame: &Frame) -> Option<Vec<Point>> {
     )
 }
 
-/// `ring` (board frame, mm) grown by `by_mm` on every side with round
-/// corners, or shrunk for a negative value: the outer ring of each piece.
-/// A piece the offset leaves with holes (a self-touching outline) opens
-/// solid over them, counted.
-fn grown(ring: &[Point], by_mm: f64, tally: &mut Tally) -> Option<Vec<Vec<Point>>> {
+/// `ring` less its `holes` (board frame, mm) grown by `by_mm` on every
+/// side of each ring with round corners, or shrunk for a negative value:
+/// the outer ring of each piece. A growth narrows each hole and closes one
+/// narrower than twice it. A piece the offset leaves with holes (the
+/// region's, or a self-touching outline's) opens solid over them, counted.
+fn grown(
+    ring: &[Point],
+    holes: &[Vec<Point>],
+    by_mm: f64,
+    tally: &mut Tally,
+) -> Option<Vec<Vec<Point>>> {
     let by = mm_to_nm(by_mm, "opening expansion").ok()?;
-    let nm = (ring.iter())
-        .map(|&p| PointNm::from_mm(p, "opening outline"))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let areas = pcb_geom::normalised(vec![Polygon::new(nm, Vec::new())]);
+    let nm = |ring: &[Point]| {
+        (ring.iter())
+            .map(|&p| PointNm::from_mm(p, "opening outline"))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()
+    };
+    let holes = holes.iter().map(|h| nm(h)).collect::<Option<Vec<_>>>()?;
+    let areas = pcb_geom::normalised(vec![Polygon::new(nm(ring)?, holes)]);
     let pieces = offset(&areas, by);
     if pieces.iter().any(|piece| !piece.holes.is_empty()) {
         tally.holes_filled += 1;
@@ -465,7 +483,7 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
         (
             "holes_filled",
             t.holes_filled,
-            "a grown outline that leaves holes opens solid over them",
+            "an opening left with holes (a region's, or a grown outline's) opens solid over them",
         ),
         (
             "manual_unconfirmed",
@@ -488,7 +506,7 @@ fn report_tally(t: &Tally, cut_short: bool, report: &mut Report) {
         (
             "outline_not_whole",
             t.outline_not_whole,
-            "regions whose holes or arcs the outline does not hold, whose copper is dropped too",
+            "regions not read whole, or footprint regions with holes, whose copper is dropped too",
         ),
         (
             "no_primitive",
