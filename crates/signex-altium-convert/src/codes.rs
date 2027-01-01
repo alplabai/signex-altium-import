@@ -186,6 +186,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.region_cutout_dropped", D),
     ("pcb.region_holes_not_cut", D),
     ("pcb.region_trailing_bytes", I),
+    ("pcb.region_outline_unread", D),
     ("pcb.plane_void_islands_dropped", D),
     ("pcb.footprint_cutout", I),
     ("pcb.footprint_pour_cutout_board", A),

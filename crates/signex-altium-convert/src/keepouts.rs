@@ -75,8 +75,9 @@ pub(crate) fn keepout_line(
 }
 
 /// A keepout arc as one keepout per layer (#3): the band `width` wide about
-/// the arc with round ends; a full circle two overlapping half rings, as a
-/// keepout zone has no holes, or a disk when the width reaches the centre.
+/// the arc with round ends; a full circle two overlapping half rings (kept
+/// so, though a keepout zone may now hold holes), or a disk when the width
+/// reaches the centre.
 /// The edges are drawn outside the true arcs, so the band covers at least
 /// the width. `to_board` places a source point on the board. An arc whose
 /// band would not be simple outlines (its inner edge collapsed, or its

@@ -617,7 +617,8 @@ pub struct Region {
     pub outline: Vec<Pt>,
     pub params: Params,
     /// The outline alone is not the whole region: a corner was not a
-    /// finite number (left out), its holes did not read (`holes_unread`),
+    /// finite number (left out, `outline_unread`), its holes did not read
+    /// (`holes_unread`),
     /// the record holds the shape-based twin's corner layout, or it has
     /// holes (`holes` is then not empty).
     pub outline_lossy: bool,
@@ -627,6 +628,9 @@ pub struct Region {
     /// A hole ran past the record or had a corner that is no number: the
     /// region's holes are not known, and `holes` is empty.
     pub holes_unread: bool,
+    /// An outline corner was not a finite number and is left out of
+    /// `outline`: the outline is not the source's.
+    pub outline_unread: bool,
     /// Bytes after the last hole, of unknown meaning, not read.
     pub trailing_bytes: usize,
 }
@@ -1527,7 +1531,9 @@ mod tests {
         assert!(!ok.outline_lossy);
         assert_eq!(ok.outline.len(), 4);
         let nan = [(0.0, 0.0), (f64::NAN, 0.0), (10.0, 10.0), (0.0, 10.0)];
-        assert!(region(&block(&nan, &[]), "t").unwrap().outline_lossy);
+        let lossy = region(&block(&nan, &[]), "t").unwrap();
+        assert!(lossy.outline_lossy && lossy.outline_unread);
+        assert!(!ok.outline_unread);
         // #34: bytes after the outline (no holes) are data of unknown
         // meaning, counted; the region is whole.
         let tail = region(&block(&square, &[1, 2, 3]), "t").unwrap();
@@ -1588,6 +1594,17 @@ mod tests {
         let r = region(&holed(&SQUARE, &[&two[..], &line[..], &flat[..]], &[]), "t").unwrap();
         assert!(r.holes.is_empty());
         assert!(!r.outline_lossy);
+    }
+
+    /// #34: an outline corner that is no number is left out and marked
+    /// (`outline_unread`); the holes are still read.
+    #[test]
+    fn an_outline_corner_that_is_no_number_is_marked_with_holes_kept() {
+        let nan = [SQUARE[0], (f64::NAN, 0.0), SQUARE[1], SQUARE[2], SQUARE[3]];
+        let r = region(&holed(&nan, &[&HOLE], &[]), "t").unwrap();
+        assert!(r.outline_unread && r.outline_lossy);
+        assert_eq!(r.outline.len(), 4);
+        assert_eq!(r.holes.len(), 1);
     }
 
     /// #34: a hole that crosses itself (a figure eight, whose signed area is

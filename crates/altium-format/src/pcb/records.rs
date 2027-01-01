@@ -487,16 +487,17 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
     let body = &b[r.pos()..];
     let n = r.u32("region vertex count")? as usize;
     let mut outline = Vec::with_capacity(n.min(r.remaining() / 16));
-    let mut outline_lossy = false;
+    let mut outline_unread = false;
     for _ in 0..n {
         let x = r.f64("region x")? / 10_000.0;
         let y = r.f64("region y")? / 10_000.0;
         if x.is_finite() && y.is_finite() {
             outline.push(Pt::new(x, y));
         } else {
-            outline_lossy = true;
+            outline_unread = true;
         }
     }
+    let mut outline_lossy = outline_unread;
     // The holes follow the outline (#34), then bytes of unknown meaning,
     // kept as a count. A hole that does not read leaves no holes.
     let read = region_holes(&mut r, hole_count);
@@ -520,6 +521,7 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
         outline_lossy,
         holes,
         holes_unread: holes_unread && !twin_layout,
+        outline_unread: outline_unread && !twin_layout,
         trailing_bytes,
     })
 }

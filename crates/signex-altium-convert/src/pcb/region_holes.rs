@@ -13,6 +13,7 @@ use super::zones::zone;
 use crate::report::Report;
 
 pub(crate) const REGION_HOLES_NOT_CUT: &str = "region hole(s) Signex does not cut: one crossing or touching the outline, another hole or itself leaves copper (or the keepout) there; one wholly outside the outline cuts nothing in Signex, what the source makes of it is not known; holes that did not read leave the region solid";
+pub(crate) const REGION_OUTLINE_UNREAD: &str = "region outline with a corner that is no number: the corner is left out and the region follows the corners that read";
 pub(crate) const REGION_TRAILING_BYTES: &str =
     "region record(s) with bytes after the last hole, of unknown meaning, not read";
 pub(crate) const PLANE_VOID_ISLANDS: &str = "plane void region(s) with holes: the islands of plane inside the holes are not carried, the void is whole";
@@ -38,7 +39,18 @@ pub(super) fn region_zone(
     let mut z = zone(doc, r.common.net, layer, outline);
     z.holes = world_holes(r, frame);
     report_holes(&z, r.holes_unread, "copper", report);
+    report_outline_unread(r, &z.layer, "copper", report);
     z
+}
+
+/// Report region `r` (on `layer`, as `kind`) whose outline lost a corner
+/// that is no number: it follows the corners that read.
+fn report_outline_unread(r: &apcb::Region, layer: &str, kind: &str, report: &mut Report) {
+    if !r.outline_unread {
+        return;
+    }
+    let detail = serde_json::json!({ "layer": layer, "kind": kind });
+    report.warn_detail("pcb.region_outline_unread", REGION_OUTLINE_UNREAD, detail);
 }
 
 /// Keepout `zones` (one per layer) of region `r` less its holes: copper
@@ -56,6 +68,7 @@ pub(super) fn keepout_holes(
     }
     if let Some(z) = zones.first() {
         report_holes(z, r.holes_unread, "keepout", report);
+        report_outline_unread(r, &z.layer, "keepout", report);
     }
     zones
 }

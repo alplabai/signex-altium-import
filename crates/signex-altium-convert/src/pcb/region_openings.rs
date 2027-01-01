@@ -150,8 +150,8 @@ pub(super) fn place_region_openings(
         // A region whose record did not read whole, or a footprint's region
         // with holes: its copper is not carried either (OUTLINE_NOT_WHOLE).
         // A free region's holes are carried, and without them when they did
-        // not read (#34).
-        let holed = |r: &apcb::Region| !r.holes.is_empty() || r.holes_unread;
+        // not read (#34); not over an outline that lost a corner.
+        let holed = |r: &apcb::Region| (!r.holes.is_empty() || r.holes_unread) && !r.outline_unread;
         let whole = |r: &apcb::Region| !r.outline_lossy || (slot.is_none() && holed(r));
         if matches!(copper, Copper::Region(r) if !whole(r)) {
             tally.outline_not_whole += 1;

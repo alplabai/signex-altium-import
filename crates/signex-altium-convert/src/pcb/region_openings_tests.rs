@@ -1175,3 +1175,48 @@ fn an_opening_past_the_cut_limit_opens_solid() {
     let approx = detail(&report, "pcb.copper_opening_approximated").expect("reported");
     assert_eq!(approx["holes_filled"], 1);
 }
+
+/// #34: an outline corner that is no number, with holes: the copper is
+/// carried without the corner and reported; the openings count it as not
+/// read whole, as before.
+#[test]
+fn an_outline_corner_that_did_not_read_is_reported_and_not_opened() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let mut r = free_holed(vec![hole()]);
+    r.outline_unread = true;
+    doc.primitives.regions.push(r);
+    doc.primitive_masks.records = vec![record(
+        MaskPrimitive::Region,
+        0,
+        MaskMode::Rule,
+        MaskMode::Rule,
+    )];
+    let (board, report) = converted(&doc);
+    assert!(board_drawn(&board, "TopSolderMask").is_empty());
+    let lost = detail(&report, "pcb.copper_opening_not_carried").expect("reported");
+    assert_eq!(lost["outline_not_whole"], 1);
+    let line = detail(&report, "pcb.region_outline_unread").expect("reported");
+    assert_eq!(line["kind"], "copper");
+}
+
+/// #34: the pieces an opening is cut into cover exactly what the holed
+/// piece does (a square less a square hole, cut on whole nm).
+#[test]
+fn cut_pieces_cover_the_holed_piece_exactly() {
+    let ring = |lo: i64, hi: i64| {
+        vec![
+            pcb_geom::PointNm::new(lo, lo),
+            pcb_geom::PointNm::new(hi, lo),
+            pcb_geom::PointNm::new(hi, hi),
+            pcb_geom::PointNm::new(lo, hi),
+        ]
+    };
+    let holed = vec![pcb_geom::Polygon::new(
+        ring(0, 1_000_000),
+        vec![ring(250_000, 750_000)],
+    )];
+    let pieces = pcb_geom::hole_free_pieces(&holed);
+    assert!(pieces.len() >= 2);
+    assert!(pieces.iter().all(|p| p.holes.is_empty()));
+    assert_eq!(super::covered(&pieces), super::covered(&holed));
+}
