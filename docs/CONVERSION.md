@@ -1136,6 +1136,13 @@ requires parameters the part lacks, one `info` item lists them
   Changed test: `only_a_shown_text_counts_as_drawn_in_the_stroke_font`
   checks the hidden comment with barcodes, as a TrueType one is no
   longer drawn in the stroke font; what it asserts is unchanged.
+  Changed test: `converted_board_round_trips_and_matches_the_object_list`
+  expects `simple.PcbDoc` to write the face token, since its designators
+  keep Arial and Calibri, and now checks the fiducial's keepout ring by
+  its two keepout tables in the file instead of by the keepout token.
+  Changed golden: the legacy `simple.PcbDoc.json` gains the board's
+  families line and its unmeasured-texts line (`pcb.text_font_families`,
+  `pcb.text_truetype_unmeasured`).
 
 - **A connect rule for some parts' pads goes to those pads (#200).** A
   polygon connect rule with `HasFootprint('<pattern>')` on the objects'
