@@ -399,6 +399,55 @@ fn an_own_net_rule_above_the_board_wide_one_decides() {
     assert!(report.items().is_empty(), "{:?}", codes(&report));
 }
 
+/// #198: a rule with the pour's own net on both sides covers every object
+/// the pour joins, as `All` on the objects' side does: it decides for the
+/// pour and is not said as a rule for some objects only. With another
+/// net on the objects' side it does not cover the pour, which takes the
+/// next rule.
+#[test]
+fn an_own_net_rule_on_both_sides_decides_unsaid() {
+    let both = |objects: &str| {
+        format!(
+            "{CONNECT}|NAME=Ground|PRIORITY=1|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION={objects}|CONNECTSTYLE=Direct|"
+        )
+    };
+    let all = format!(
+        "{CONNECT}|NAME=PolygonConnect|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|RELIEFCONDUCTORWIDTH=10mil|AIRGAPWIDTH=5mil|RELIEFENTRIES=4|POLYGONRELIEFANGLE=90 Angle|"
+    );
+    for objects in ["InNet('GND')", "InNet('gnd')"] {
+        let own = both(objects);
+        let doc = gnd_board(&[&own, &all], pads(2, 0));
+        let (zone, report) = applied_on(&doc, "GND", "TopCopper");
+        assert!(!zone.thermal_relief, "{objects}");
+        assert!(report.items().is_empty(), "{objects}: {:?}", codes(&report));
+    }
+    // Set per object kind, it is read per kind as the one-sided rule is.
+    let by_kind =
+        gnd_by_kind("Direct").replace("SCOPE2EXPRESSION=All", "SCOPE2EXPRESSION=InNet('GND')");
+    let doc = gnd_board(&[&by_kind, &all], pads(0, 2));
+    let (zone, report) = applied_on(&doc, "GND", "TopCopper");
+    assert!(zone.thermal_relief, "surface pads take the SMD relief");
+    // The rule's 10/10 mil, not the next rule's 5/10 mil.
+    assert_eq!((zone.thermal_gap, zone.thermal_width), (0.254, 0.254));
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+
+    let other = both("InNet('VCC')");
+    let doc = gnd_board(&[&other, &all], pads(2, 0));
+    let (zone, _) = applied_on(&doc, "GND", "TopCopper");
+    assert!(zone.thermal_relief, "the next rule decides");
+    assert_eq!((zone.thermal_gap, zone.thermal_width), (0.127, 0.254));
+
+    // Some objects of the pour's net only: still said.
+    let some = both("IsPad");
+    let doc = gnd_board(&[&some, &all], pads(2, 0));
+    let (zone, report) = applied_on(&doc, "GND", "TopCopper");
+    assert!(zone.thermal_relief, "the next rule decides");
+    assert_eq!(
+        detail(&report, "pcb.pour_connect_scoped")["rules"],
+        serde_json::json!(["Ground"])
+    );
+}
+
 /// #194: a rule for another net's pours does not cover this pour, which
 /// takes the next rule, and nothing is said.
 #[test]

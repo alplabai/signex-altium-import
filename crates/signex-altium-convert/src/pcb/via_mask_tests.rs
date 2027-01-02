@@ -98,6 +98,8 @@ fn codes(report: &Report) -> Vec<&str> {
 }
 
 const ALL_4MIL: &str = "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=4mil";
+/// A rule for pads only: on a board with it alone, no rule covers a via.
+const PADS_ONLY: &str = "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil";
 
 /// Cases 1 to 4: a Manual via is tented side by side by its own bits, with
 /// its own expansion on every side.
@@ -217,17 +219,30 @@ fn a_via_takes_the_narrower_rule_that_covers_it() {
 }
 
 /// Case 14: with no rule matched, the follows-rule byte opens both sides
-/// with the 4 mil default; byte 0 leaves the via its bits and saved value.
+/// with the 4 mil default; byte 0 leaves the via its bits, side by side,
+/// and takes the 4 mil default too, not its saved 2 mil (#196: the saved
+/// value is only a cache). A Manual via keeps its own 2 mil.
 #[test]
 fn a_via_no_rule_covers_follows_its_byte() {
-    let pads_only = "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil";
     let open = board(
         vec![via(TOP_BIT | BOTTOM_BIT, on_rule(1, 2.0, true))],
-        &[pads_only],
+        &[PADS_ONLY],
     );
     assert_eq!(sides(&open), [side(false, mils(4.0)); 2]);
-    let own = board(vec![via(TOP_BIT, on_rule(1, 2.0, false))], &[pads_only]);
-    assert_eq!(sides(&own), [side(true, mils(2.0)), side(false, mils(2.0))]);
+    for (flags, want) in [
+        (TOP_BIT, [true, false]),
+        (BOTTOM_BIT, [false, true]),
+        (TOP_BIT | BOTTOM_BIT, [true, true]),
+    ] {
+        let own = board(vec![via(flags, on_rule(1, 2.0, false))], &[PADS_ONLY]);
+        let got = sides(&own);
+        assert_eq!(got, want.map(|t| side(t, mils(4.0))), "{flags:#x}");
+    }
+    let manual = board(vec![via(TOP_BIT, manual(2.0, None))], &[PADS_ONLY]);
+    assert_eq!(
+        sides(&manual),
+        [side(true, mils(2.0)), side(false, mils(2.0))]
+    );
 }
 
 /// A via whose rule is not known keeps its bits and saved values, reported
@@ -334,16 +349,91 @@ fn a_rule_mode_via_from_its_hole_is_reported() {
 
 /// A rule-mode via whose record saves no top value (it ends before byte
 /// 58) takes no invented 0 mm: with no rule matched and byte 0, both
-/// sides stay on the board's rule.
+/// sides take the 4 mil default, as any via no rule covers (#196; they
+/// stayed on the board's rule before).
 #[test]
-fn a_via_with_no_saved_value_stays_on_the_rule() {
+fn a_via_with_no_saved_value_takes_the_default() {
     let unsaved = ViaMask {
         top: None,
         ..on_rule(0, 0.0, false)
     };
-    let pads_only = "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil";
-    let doc = board(vec![via(0, unsaved)], &[pads_only]);
-    assert_eq!(sides(&doc), [side(false, MaskExpansion::Rule); 2]);
+    let doc = board(vec![via(0, unsaved)], &[PADS_ONLY]);
+    assert_eq!(sides(&doc), [side(false, mils(4.0)); 2]);
+    // A mode byte no file shows (7) keeps no saved value: no rule covering
+    // it, it takes the default too, its bits deciding.
+    let unknown = board(vec![via(TOP_BIT, on_rule(7, 1.0, false))], &[PADS_ONLY]);
+    assert_eq!(
+        sides(&unknown),
+        [side(true, mils(4.0)), side(false, mils(4.0))]
+    );
+}
+
+/// The `pcb.via_mask_cache_differs` lines a conversion of `vias` under
+/// `rules` reports.
+fn cache_lines(vias: Vec<apcb::Via>, rules: &[&str]) -> Vec<crate::report::Item> {
+    let (_, report) = converted(&board(vias, rules));
+    (report.items().iter())
+        .filter(|i| i.code == "pcb.via_mask_cache_differs")
+        .cloned()
+        .collect()
+}
+
+/// #197: a via that follows the rules but saved another expansion than
+/// the one it takes (its rule's, or the default where no rule covers it)
+/// is counted, once for the board, as information.
+#[test]
+fn a_saved_expansion_other_than_the_rules_is_reported_once() {
+    let lines = cache_lines(
+        vec![
+            via(0, on_rule(1, 2.0, false)),
+            via(0, on_rule(0, 4.0, false)),
+            via(0, on_rule(0, 3.0, false)),
+        ],
+        &[ALL_4MIL],
+    );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].severity, crate::report::Severity::Info);
+    assert_eq!(lines[0].detail["count"], 2);
+    assert_eq!(
+        lines[0].message,
+        "2 via(s) follow the solder mask rules but saved a different expansion; the rules' value is used"
+    );
+    let uncovered = cache_lines(vec![via(0, on_rule(0, 2.0, false))], &[PADS_ONLY]);
+    assert_eq!(uncovered.len(), 1, "against the 4 mil default");
+    assert_eq!(uncovered[0].detail["count"], 1);
+    // Only the separate saved bottom differs from the rule's value.
+    let bottom = ViaMask {
+        bottom: Some(2.0),
+        ..on_rule(1, 4.0, false)
+    };
+    let lines = cache_lines(vec![via(0, bottom)], &[ALL_4MIL]);
+    assert_eq!(lines.len(), 1, "the bottom alone");
+    assert_eq!(lines[0].detail["count"], 1);
+}
+
+/// A saved value equal to the one taken, a Manual via, a via with no
+/// saved value and one in a mode byte no file shows are not counted.
+#[test]
+fn a_saved_expansion_the_via_takes_is_not_reported() {
+    const METRIC: &str = "|SCOPE1EXPRESSION=All|PRIORITY=2|EXPANSION=0.1mm";
+    let unsaved = ViaMask {
+        top: None,
+        ..on_rule(0, 0.0, false)
+    };
+    let quiet = [
+        (vec![via(0, on_rule(1, 4.0, false))], ALL_4MIL),
+        (vec![via(0, on_rule(0, 4.0, true))], PADS_ONLY),
+        (vec![via(0, manual(2.0, Some(1.0)))], ALL_4MIL),
+        (vec![via(0, unsaved)], ALL_4MIL),
+        (vec![via(0, unsaved)], PADS_ONLY),
+        (vec![via(0, on_rule(7, 1.0, false))], ALL_4MIL),
+        // A metric rule against the saved 3.937 mil (39370 units): the
+        // same within the tolerance.
+        (vec![via(0, on_rule(1, 3.937, false))], METRIC),
+    ];
+    for (i, (vias, rule)) in quiet.into_iter().enumerate() {
+        assert!(cache_lines(vias, &[rule]).is_empty(), "case {i}");
+    }
 }
 
 /// Case 15: a blind via from the top has no bottom opening, its bottom bit
@@ -365,7 +455,6 @@ fn a_blind_via_opens_only_the_side_it_reaches() {
 #[test]
 fn via_sides_keep_their_tenting_through_a_save_and_a_load() {
     use signex_types::format::SnxPcb;
-    let pads_only = "|SCOPE1EXPRESSION=IsPad|PRIORITY=1|EXPANSION=1mil";
     let mut blind = via(0, manual(4.0, None));
     blind.end_layer = Layer(2);
     let mut vias: Vec<apcb::Via> = [TOP_BIT | BOTTOM_BIT, TOP_BIT, BOTTOM_BIT, 0]
@@ -382,7 +471,7 @@ fn via_sides_keep_their_tenting_through_a_save_and_a_load() {
         [false, false],
         [false, true],
     ];
-    let (board, _) = converted(&board(vias, &[pads_only]));
+    let (board, _) = converted(&board(vias, &[PADS_ONLY]));
     let tenting = |b: &PcbBoard| -> Vec<[bool; 2]> {
         (b.vias.iter())
             .map(|v| [v.attributes.top.tented, v.attributes.bottom.tented])

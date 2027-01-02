@@ -36,6 +36,9 @@ pub(super) struct ViaMasks {
     covers: Vec<Cover>,
     /// The board's solder mask value: what a side on the rule takes.
     board: MaskValue,
+    /// How many vias follow the rules but saved another expansion than
+    /// the one they take ([`saved_differs`]).
+    cache_differs: usize,
 }
 
 impl ViaMasks {
@@ -59,7 +62,14 @@ impl ViaMasks {
                 };
             }
         }
-        ViaMasks { covers, board }
+        let cache_differs = (covers.iter().zip(vias))
+            .filter(|(c, v)| saved_differs(v, **c, &doc.rules.rules))
+            .count();
+        ViaMasks {
+            covers,
+            board,
+            cache_differs,
+        }
     }
 
     /// The mask settings via `i` of `doc` (`v`), spanning `start` to
@@ -96,6 +106,16 @@ impl ViaMasks {
     /// with a count, as the pads' `pcb.rule_tenting_unused` is, since the
     /// rules cut off are not seen.
     pub(super) fn report(&self, report: &mut Report) {
+        if self.cache_differs > 0 {
+            let count = self.cache_differs;
+            report.warn_detail(
+                "pcb.via_mask_cache_differs",
+                format!(
+                    "{count} via(s) follow the solder mask rules but saved a different expansion; the rules' value is used"
+                ),
+                serde_json::json!({ "count": count }),
+            );
+        }
         let count = (self.covers.iter())
             .filter(|c| **c == Cover::Unknown("unread"))
             .count();
@@ -171,17 +191,38 @@ fn decide(v: &apcb::Via, cover: Cover, rules: &[Rule]) -> Decided {
                 ..kept(unknown.into_iter().filter(|u| u.0).map(|u| u.1).collect())
             }
         }
-        // The "tenting follows rule" byte opens a via no rule covers.
-        Cover::Default if m.follows_rule => Decided {
-            tented: [false, false],
+        // A via no rule covers takes the 4 mil default on both sides, its
+        // saved values being only a cache (#196). The "tenting follows
+        // rule" byte opens it; at 0 its own bits decide.
+        Cover::Default => Decided {
+            tented: if m.follows_rule { [false, false] } else { bits },
             mils: [Some(default_mils(MaskKind::Solder)); 2],
             ..kept(Vec::new())
         },
-        Cover::Default => kept(Vec::new()),
         // Rules that do not read whole are said once for all vias.
         Cover::Unknown("unread") => kept(Vec::new()),
         Cover::Unknown(why) => kept(vec![why]),
     }
+}
+
+/// Whether via `v`, which follows the rules under `cover`, saved on a side
+/// another expansion than the one it takes there: its rule's, or the
+/// 4 mil default where no rule covers it (#197). The saved values are only
+/// a cache. A via on its own settings, one whose rule is not known, one in
+/// a mode byte no file shows, and a side with no saved value are not
+/// compared; a side that keeps its saved value (its rule's does not read)
+/// is the same.
+fn saved_differs(v: &apcb::Via, cover: Cover, rules: &[Rule]) -> bool {
+    if !matches!(cover, Cover::Rule(_) | Cover::Default) || v.mask.mode > 1 {
+        return false;
+    }
+    let saved = [v.mask.top, v.mask.bottom_mils()];
+    let taken = decide(v, cover, rules).mils;
+    let length = |mils: f64| MaskValue::Length { mm: mm(mils) };
+    (saved.into_iter().zip(taken)).any(|side| match side {
+        (Some(s), Some(t)) => !same(length(s), length(t)),
+        _ => false,
+    })
 }
 
 /// A side's expansion of `mils` (`None`: the board's rule). A value the

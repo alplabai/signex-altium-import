@@ -1,6 +1,6 @@
 //! A region's holes on the board (#34): cut from free copper and from
 //! keepouts, reported where Signex does not cut one, where they did not
-//! read, and where a plane void's islands are not carried. Mapping:
+//! read (a plane void's islands: `plane_islands`). Mapping:
 //! `docs/CONVERSION.md`, "Fill on copper, free copper region".
 
 use altium_format::pcb as apcb;
@@ -16,7 +16,6 @@ pub(crate) const REGION_HOLES_NOT_CUT: &str = "region hole(s) Signex does not cu
 pub(crate) const REGION_OUTLINE_UNREAD: &str = "region outline with a corner that is no number: the corner is left out and the region follows the corners that read";
 pub(crate) const REGION_TRAILING_BYTES: &str =
     "region record(s) with bytes after the last hole, of unknown meaning, not read";
-pub(crate) const PLANE_VOID_ISLANDS: &str = "plane void region(s) with holes: the islands of plane inside the holes are not carried, the void is whole";
 
 /// `r`'s holes in the board frame.
 pub(super) fn world_holes(r: &apcb::Region, frame: &Frame) -> Vec<Vec<Point>> {
@@ -162,7 +161,7 @@ pub(super) fn report_holes(z: &Zone, unread: bool, kind: &str, report: &mut Repo
 }
 
 /// Why hole `i` of `z` is not cut, as the report names it.
-fn reason(z: &Zone, i: usize, problem: HoleProblem) -> &'static str {
+pub(super) fn reason(z: &Zone, i: usize, problem: HoleProblem) -> &'static str {
     match problem {
         HoleProblem::Malformed => "malformed",
         HoleProblem::NotFinite => "not_finite",
@@ -206,18 +205,4 @@ pub(super) fn report_trailing_bytes(regions: &[apcb::Region], report: &mut Repor
         "bytes": with.iter().sum::<usize>(),
     });
     report.warn_detail("pcb.region_trailing_bytes", REGION_TRAILING_BYTES, detail);
-}
-
-/// Report a plane void region `r` on `layer` whose holes (islands of
-/// plane) are not carried.
-pub(super) fn report_plane_void_islands(r: &apcb::Region, layer: &str, report: &mut Report) {
-    if r.holes.is_empty() && !r.holes_unread {
-        return;
-    }
-    let detail = serde_json::json!({
-        "layer": layer,
-        "islands": r.holes.len(),
-        "unread": r.holes_unread,
-    });
-    report.warn_detail("pcb.plane_void_islands_dropped", PLANE_VOID_ISLANDS, detail);
 }

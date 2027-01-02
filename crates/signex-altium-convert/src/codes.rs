@@ -278,6 +278,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.via_mask_mode_unknown", A),
     ("pcb.via_mask_rule_unknown", A),
     ("pcb.via_mask_from_hole_dropped", A),
+    ("pcb.via_mask_cache_differs", I),
     ("pcb.opening_region_link_mismatch", A),
     ("pcb.pad_paste_drawn", A),
     ("pcb.pad_mask_drawn_unread", A),
