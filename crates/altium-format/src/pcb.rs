@@ -646,6 +646,10 @@ pub struct Region {
     /// An outline corner was not a finite number and is left out of
     /// `outline`: the outline is not the source's.
     pub outline_unread: bool,
+    /// The record holds its shape-based twin's corner layout (37-byte
+    /// corners), which the 16-byte reading does not read whole: `outline`
+    /// is not the source's and `holes` is empty.
+    pub twin_layout: bool,
     /// Bytes after the last hole, of unknown meaning, not read.
     pub trailing_bytes: usize,
 }

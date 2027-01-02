@@ -156,9 +156,77 @@ fn a_straight_record_saying_shape_based_counts_only_with_no_shape_based_stream()
         stored_fill(&doc, 0, &frame).is_ok(),
         "no shape-based stream"
     );
-    // A free shape-based record (a cutout) puts the stream on the board.
+    // A free shape-based record (a cutout) puts the stream on the board:
+    // the record is left out as a twin's copy, so the pour is poured again.
     doc.shape_regions.regions = vec![ShapeRegion::default()];
-    assert_eq!(stored_fill(&doc, 0, &frame), Err(NotCarried::NoPieces));
+    assert_eq!(stored_fill(&doc, 0, &frame), Err(NotCarried::ShapeBased));
+}
+
+/// #193 r1: a pour one of whose pieces the twin rule leaves out is poured
+/// again, never carried with the rest, which would lose that copper.
+#[test]
+fn a_pour_missing_a_twin_left_out_is_poured_again_not_carried_in_part() {
+    let mut doc = board(&[Layer::TOP]);
+    let kept = piece_of(0, Layer::TOP, square(1100.0, 1100.0, 300.0), vec![]);
+    let mut left_out = piece_of(0, Layer::TOP, square(1500.0, 1500.0, 300.0), vec![]);
+    left_out.params = Params::parse(b"|KIND=0|ISSHAPEBASED=TRUE|");
+    doc.primitives.regions = vec![kept, left_out];
+    // A shape-based record on the board, but no twin of the pour's.
+    doc.shape_regions.regions = vec![ShapeRegion::default()];
+    let mut report = Report::default();
+    let board = crate::pcb::convert(&doc, &mut report).expect("converts");
+    let pour = (board.zones.iter())
+        .find(|z| z.fill_type == "pour")
+        .expect("the pour");
+    assert_eq!(pour.source_fill, None);
+    let said = not_carried(&report);
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].detail["shape_based"], 1, "{}", said[0].detail);
+}
+
+/// #193 r1: a shape-based stream that stopped reading may hide a piece
+/// that counts, so no pour with pieces is carried.
+#[test]
+fn a_shape_based_stream_read_in_part_carries_no_fill() {
+    let mut doc = board(&[Layer::TOP]);
+    doc.primitives.regions = vec![piece_of(
+        0,
+        Layer::TOP,
+        square(1100.0, 1100.0, 300.0),
+        vec![],
+    )];
+    doc.shape_regions.unread = true;
+    let frame = Frame::for_doc(&doc);
+    assert_eq!(stored_fill(&doc, 0, &frame), Err(NotCarried::Unread));
+}
+
+/// #193 r1: a board cutout, a record in its twin's layout and a piece of
+/// another net are no copper of the pour; a piece that states no net takes
+/// the pour's, as every piece in the files seen does.
+#[test]
+fn only_copper_of_the_pours_net_read_whole_is_its_fill() {
+    let ring = square(1100.0, 1100.0, 300.0);
+    let mut cutout = piece_of(0, Layer::TOP, ring.clone(), vec![]);
+    cutout.params = Params::parse(b"|KIND=0|ISSHAPEBASED=FALSE|ISBOARDCUTOUT=TRUE|");
+    let mut twin = piece_of(0, Layer::TOP, ring.clone(), vec![]);
+    (twin.twin_layout, twin.outline_lossy) = (true, true);
+    let mut other_net = piece_of(0, Layer::TOP, ring.clone(), vec![]);
+    other_net.common.net = Some(1);
+    for (why, piece) in [("cutout", cutout), ("twin", twin), ("net", other_net)] {
+        let mut doc = board(&[Layer::TOP]);
+        doc.nets.push("VCC".into());
+        doc.primitives.regions = vec![piece];
+        let got = stored_fill(&doc, 0, &Frame::for_doc(&doc));
+        assert_eq!(got, Err(NotCarried::Unread), "{why}");
+    }
+    let mut no_net = piece_of(0, Layer::TOP, ring, vec![]);
+    no_net.common.net = None;
+    let mut doc = board(&[Layer::TOP]);
+    doc.primitives.regions = vec![no_net];
+    assert_eq!(
+        stored_fill(&doc, 0, &Frame::for_doc(&doc)).map(|p| p.len()),
+        Ok(1)
+    );
 }
 
 #[test]

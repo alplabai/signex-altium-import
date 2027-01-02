@@ -894,7 +894,10 @@ The converter applies the rule to a pour's stored fill (#193): a
 `Regions6` piece of the pour counts unless it says TRUE on a board with
 shape-based records (a piece that states no `ISSHAPEBASED` counts). A
 pour with a counting `ShapeBasedRegions6` piece carries no stored fill,
-since pairs are not matched yet. On the eight sample boards checked,
+since pairs are not matched yet, and neither does a pour one of whose
+`Regions6` pieces the rule leaves out (its twin is not read as a fill),
+nor any pour when the shape-based stream did not read to its end. A pour
+is carried whole or not at all. On the eight sample boards checked,
 every pour piece is a `Regions6` record saying FALSE (KIND 0, the ring
 not closed on its first corner), and its shape-based twin says FALSE
 too, so no pair needs matching there.

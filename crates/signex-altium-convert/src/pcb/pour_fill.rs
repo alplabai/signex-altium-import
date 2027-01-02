@@ -86,11 +86,14 @@ fn stored_fill(
     index: usize,
     frame: &Frame,
 ) -> Result<Vec<SourceFillPiece>, NotCarried> {
-    if doc.polygons.get(index).is_some_and(is_hatched) {
+    let Some(poly) = doc.polygons.get(index) else {
+        return Err(NotCarried::NoPieces);
+    };
+    if is_hatched(poly) {
         return Err(NotCarried::Hatched);
     }
-    let shape_based = &doc.shape_regions.regions;
-    let counted_shape_based = shape_based.iter().any(|r| {
+    let shape_based = &doc.shape_regions;
+    let counted_shape_based = shape_based.regions.iter().any(|r| {
         r.stated_shape_based() == Some(true)
             && !super::is_keepout(&r.common)
             && is_piece_of(doc, &r.common, index)
@@ -98,19 +101,25 @@ fn stored_fill(
     if counted_shape_based {
         return Err(NotCarried::ShapeBased);
     }
-    // A straight-segment record saying TRUE is its shape-based twin's
-    // copy, left out when the board has shape-based records.
-    let counts = |r: &apcb::Region| r.stated_shape_based() != Some(true) || shape_based.is_empty();
-    let pieces: Vec<SourceFillPiece> = (doc.primitives.regions.iter())
+    let linked: Vec<&apcb::Region> = (doc.primitives.regions.iter())
         .filter(|r| region_route(r, doc) == RegionRoute::Pour && is_piece_of(doc, &r.common, index))
-        .filter(|r| counts(r))
-        .map(|r| piece(r, frame))
-        .collect::<Result<_, _>>()?;
-    if pieces.is_empty() {
-        Err(NotCarried::NoPieces)
-    } else {
-        Ok(pieces)
+        .collect();
+    if linked.is_empty() {
+        return Err(NotCarried::NoPieces);
     }
+    // The stream's unread tail may hold a piece that counts.
+    if shape_based.unread {
+        return Err(NotCarried::Unread);
+    }
+    // A straight-segment record saying TRUE is its shape-based twin's copy,
+    // left out when the board has shape-based records; that twin is not
+    // read as a fill yet, so the pour is poured again, never carried in
+    // part.
+    let twin_left_out = |r: &&apcb::Region| r.stated_shape_based() == Some(true);
+    if !shape_based.regions.is_empty() && linked.iter().any(twin_left_out) {
+        return Err(NotCarried::ShapeBased);
+    }
+    linked.into_iter().map(|r| piece(r, poly, frame)).collect()
 }
 
 /// Whether `common` is a piece of the imported pour of polygon `index`.
@@ -118,11 +127,13 @@ fn is_piece_of(doc: &PcbDoc, common: &apcb::Common, index: usize) -> bool {
     common.pour().map(usize::from) == Some(index) && pour_link(doc, common) == PourLink::Piece
 }
 
-/// Region `r` as a fill piece, or why it cannot be one. A record read
-/// with a lossy outline and no holes holds its shape-based twin's corners.
-fn piece(r: &apcb::Region, frame: &Frame) -> Result<SourceFillPiece, NotCarried> {
-    let twin_layout = r.outline_lossy && r.holes.is_empty();
-    if r.kind != 0 || r.outline_unread || r.holes_unread || twin_layout {
+/// Region `r` of pour `poly` as a fill piece, or why it cannot be one.
+fn piece(
+    r: &apcb::Region,
+    poly: &apcb::Polygon,
+    frame: &Frame,
+) -> Result<SourceFillPiece, NotCarried> {
+    if !is_read_copper(r, poly) {
         return Err(NotCarried::Unread);
     }
     let mut outline: Vec<_> = r.outline.iter().map(|p| frame.world(*p)).collect();
@@ -130,10 +141,19 @@ fn piece(r: &apcb::Region, frame: &Frame) -> Result<SourceFillPiece, NotCarried>
     if outline.len() > 1 && outline.first() == outline.last() {
         outline.pop();
     }
-    let holes = (r.holes.iter())
-        .map(|ring| ring.iter().map(|p| frame.world(*p)).collect())
-        .collect();
+    let holes = super::region_holes::world_holes(r, frame);
     Ok(SourceFillPiece { outline, holes })
+}
+
+/// Whether `r` read whole as copper of pour `poly`: a copper region, not a
+/// board cutout, its outline and holes read, and no net of its own but the
+/// pour's. A piece states no net in the files seen and takes the pour's;
+/// one of another net would short the two.
+fn is_read_copper(r: &apcb::Region, poly: &apcb::Polygon) -> bool {
+    let copper = r.kind == 0 && !r.params.bool("ISBOARDCUTOUT");
+    let read = !(r.outline_unread || r.holes_unread || r.twin_layout);
+    let net = r.common.net.is_none() || r.common.net == poly.net;
+    copper && read && net
 }
 
 #[cfg(test)]
