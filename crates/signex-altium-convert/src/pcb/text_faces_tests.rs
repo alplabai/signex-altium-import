@@ -92,9 +92,7 @@ fn a_truetype_board_string_keeps_its_face() {
         })]
     );
     let stroke = details(&report, "pcb.text_font_stroke");
-    assert_eq!(stroke.len(), 1);
-    assert_eq!(stroke[0]["truetype"], 0);
-    assert_eq!(stroke[0]["barcodes"], 1);
+    assert_eq!(stroke, [serde_json::json!({ "barcodes": 1 })]);
     assert!(details(&report, "pcb.text_knockout_box").is_empty());
 }
 
@@ -117,26 +115,27 @@ fn a_board_strings_face_round_trips_on_1_27() {
     assert_eq!(face.inverted_margin, Some(0.254));
 }
 
-/// #145: a board whose strings are all stroke text, and whose TrueType
-/// texts are footprint texts, writes no face key, keeps its older token
-/// and says nothing new; the footprint text is still counted as drawn with
-/// the stroke font.
+/// #145: a board whose strings and footprint free texts are all stroke
+/// text writes no face key, keeps its older token and says nothing new.
 #[test]
 fn a_board_without_truetype_strings_keeps_its_output() {
     let mut doc = one_pad_board(Layer::TOP, 0.0);
-    let mut on_part = string(TextFont::TrueType, Some("Arial"), "PART");
+    let mut on_part = string(TextFont::Stroke, None, "PART");
     on_part.common.component = Some(0);
     on_part.inverted = true;
     doc.primitives.texts = vec![string(TextFont::Stroke, None, "REV"), on_part];
     let mut report = Report::default();
     let board = convert(&doc, &mut report).expect("converts");
     assert!(board.texts.iter().all(|t| t.face.is_default()));
+    let mut graphics = board.footprints[0].graphics.iter();
+    assert!(graphics.all(|g| g.text_style.is_default()));
     let text = SnxPcb::new(board).write_string().expect("writes");
     assert_ne!(token(&text), Some("snxpcb/1.27"), "{text}");
+    let free_text_token = signex_types::format::SNXPCB_FORMAT_FOOTPRINT_FREE_TEXT;
+    assert_ne!(token(&text), Some(free_text_token), "{text}");
     assert!(!text.contains("font ="), "{text}");
     assert!(details(&report, "pcb.text_font_families").is_empty());
-    let stroke = details(&report, "pcb.text_font_stroke");
-    assert_eq!(stroke[0]["truetype"], 1);
+    assert!(details(&report, "pcb.text_font_stroke").is_empty());
 }
 
 /// #145 and its review: an inverted string with a saved knockout box, and

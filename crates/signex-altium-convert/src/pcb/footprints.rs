@@ -39,6 +39,7 @@ pub(crate) fn fp_graphic_defaults() -> FpGraphic {
         position: None,
         rotation: 0.0,
         fill: String::new(),
+        text_style: Default::default(),
     }
 }
 

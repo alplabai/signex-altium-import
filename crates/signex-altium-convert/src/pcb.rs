@@ -15,6 +15,7 @@ use signex_types::pcb::{
     BoardText, DrillDef, Footprint, FpGraphic, LayerDef, NetDef, Pad, PadNet, PadShape, PadType,
     PcbBoard, PcbSetup, Point, Segment, Via, ViaType,
 };
+use signex_types::pcb_text_face::FreeTextStyle;
 use signex_types::property::PcbProperty;
 use uuid::Uuid;
 
@@ -426,23 +427,23 @@ fn convert_board(
     via_masks.report(report);
     rings.report(report);
 
-    // TrueType, inverted and barcode texts drawn in the stroke font (#126):
-    // only the texts that are imported, with something to draw. A board
-    // string (#145) and a designator or comment (#203) keep their TrueType
-    // face instead.
+    // Barcodes drawn in the stroke font (#126): only the texts that are
+    // imported, with something to draw. A board string (#145), a designator
+    // or comment (#203) and a footprint's free text (#214) keep their
+    // TrueType face.
     let mut fonts = text_fonts::FontTally::default();
     let mut faces = text_faces::FaceTally::default();
     let mut sizes = text_sizes::TrueTypeSizes::of(font_files);
-    let mut fp_sizes = sizes.for_footprint_texts();
+    let mut fp_sizes = sizes.for_kind(text_faces::TextKind::DesignatorOrComment);
+    let mut free_sizes = sizes.for_kind(text_faces::TextKind::FreeText);
     let mut fp_texts = footprint_texts::FootprintTexts::default();
-    let mut fp_mirrors = text_mirror::FootprintTextMirrors::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;
         }
         let slot = owner(t.common.component);
         let fp_field = slot.and(footprint_texts::field_of(t));
-        let keeps_face = (slot.is_none() || fp_field.is_some()) && text_faces::carried(t);
+        let keeps_face = text_faces::carried(t);
         // A hidden designator or comment is not drawn, by Signex or the
         // source (#160).
         let drawn = match (slot, fp_field) {
@@ -452,6 +453,17 @@ fn convert_board(
         if !t.text.is_empty() && !keeps_face && drawn {
             fonts.add(t);
         }
+        // A board string and a footprint's free text (#214): a TrueType one
+        // is sized by its cap height and centred on its anchor, as Signex
+        // draws both (#180). Only a designator or comment has a field.
+        let string = fp_field.is_none() && !t.text.is_empty();
+        let measuring = match slot {
+            Some(_) => &mut free_sizes,
+            None => &mut sizes,
+        };
+        let sized = (string && keeps_face).then(|| measuring.place(t));
+        let sized = sized.flatten();
+        let (at, height) = sized.unwrap_or((t.position, t.height));
         match (slot, fp_field) {
             // The designator and comment become the footprint's Reference
             // and Value properties (#160).
@@ -466,29 +478,36 @@ fn convert_board(
                     sizes: &mut fp_sizes,
                 },
             ),
+            // A footprint's free text keeps its face and its own mirror by
+            // the board string rules (#214).
             (Some(slot), None) => {
                 let fp = &mut board.footprints[slot];
-                fp_mirrors.count(fp, t);
-                let pos = fp_local(fp, frame.world(t.position));
+                let text_style = if string {
+                    FreeTextStyle {
+                        face: faces.free_text_face(t),
+                        mirrored: text_mirror::own_footprint_mirror(t, fp),
+                        drawn_glyphs: None,
+                    }
+                } else {
+                    FreeTextStyle::default()
+                };
+                let pos = fp_local(fp, frame.world(at));
                 let rotation = text_own_turn(fp, comp_rotation(slot), t.rotation);
                 fp.graphics.push(FpGraphic {
                     graphic_type: "text".into(),
                     layer: names.of(t.common.layer),
                     width: mm(t.stroke_width),
                     text: t.text.clone(),
-                    font_size: mm(t.height),
+                    font_size: mm(height),
                     position: Some(pos),
                     rotation,
+                    text_style,
                     ..fp_graphic_defaults()
                 });
             }
             // Altium turns counter-clockwise with Y up; on the Y-down board
-            // the same visual turn is negative, as for footprints. A
-            // TrueType string is sized by its cap height and centred on its
-            // anchor, as Signex draws it (#180).
-            (None, _) if !t.text.is_empty() => {
-                let sized = keeps_face.then(|| sizes.place(t)).flatten();
-                let (at, height) = sized.unwrap_or((t.position, t.height));
+            // the same visual turn is negative, as for footprints.
+            (None, _) if string => {
                 let layer = names.of(t.common.layer);
                 let mirrored = text_mirror::own_mirror(t, &layer);
                 board.texts.push(BoardText {
@@ -513,8 +532,9 @@ fn convert_board(
     sizes.report_bold(report);
     fp_sizes.report(report);
     fp_sizes.report_bold(report);
+    free_sizes.report(report);
+    free_sizes.report_bold(report);
     fp_texts.report(report);
-    fp_mirrors.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);
     // plane voids, once every cutout is known (#3).

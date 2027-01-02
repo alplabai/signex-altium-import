@@ -1,6 +1,7 @@
 //! #209: a free board string carries its source mirror only where it
 //! differs from its layer's side, and a board that needs none keeps its
-//! older token and bytes.
+//! older token and bytes. #214: a footprint's free text, where it differs
+//! from its part's side.
 
 use altium_format::pcb::{Common, Layer, Text};
 use altium_format::sch::Pt;
@@ -139,41 +140,45 @@ fn one_string_against_its_side_saves_the_mirror_token_and_round_trips() {
     assert!(!report.items().iter().any(|i| i.code.contains("mirror")));
 }
 
-/// The footprint text count of a one-pad part on `side` with own texts
-/// `(mirrored, text)`, none a designator or comment.
-fn footprint_mirrors_said(side: Layer, texts: &[(bool, &str)]) -> Vec<serde_json::Value> {
+/// The own mirror of each free text `(layer, mirrored)` of a one-pad part
+/// on `side`, none a designator or comment, and the report.
+fn footprint_mirrors(side: Layer, texts: &[(Layer, bool)]) -> (Vec<Option<bool>>, Report) {
     let mut doc = one_pad_board(side, 0.0);
     doc.primitives
         .texts
-        .extend(texts.iter().map(|&(mirrored, text)| Text {
+        .extend(texts.iter().map(|&(layer, mirrored)| Text {
             common: Common {
-                layer: Layer::TOP_OVERLAY,
+                layer,
                 component: Some(0),
                 ..Default::default()
             },
             height: 60.0,
             mirrored,
-            text: text.into(),
+            text: "T".into(),
             ..Default::default()
         }));
     let mut report = Report::default();
-    convert(&doc, &mut report).expect("converts");
-    (report.items().iter())
-        .filter(|i| i.code == "pcb.footprint_text_mirror_differs")
-        .map(|i| i.detail.clone())
-        .collect()
+    let board = convert(&doc, &mut report).expect("converts");
+    let graphics = board.footprints[0].graphics.iter();
+    let texts = graphics.filter(|g| g.graphic_type == "text");
+    (texts.map(|g| g.text_style.mirrored).collect(), report)
 }
 
-/// A footprint's own text sets no mirror: one mirrored other than its
-/// part's side is counted once per board; one by its side, or empty, is not.
+/// #214: a footprint's free text carries its flag only where it differs
+/// from its part's side, whatever the text's own layer, as Signex mirrors
+/// it by the part's side; nothing is reported.
 #[test]
-fn a_footprint_text_mirrored_against_its_part_is_counted() {
-    let by_side = [(true, "B"), (false, "")];
-    assert!(footprint_mirrors_said(Layer::BOTTOM, &by_side).is_empty());
-    assert!(footprint_mirrors_said(Layer::TOP, &[(false, "T")]).is_empty());
-    let against = [(false, "B"), (false, "C"), (true, "D")];
-    let said = footprint_mirrors_said(Layer::BOTTOM, &against);
-    assert_eq!(said, [serde_json::json!({ "texts": 2 })]);
-    let said = footprint_mirrors_said(Layer::TOP, &[(true, "T")]);
-    assert_eq!(said, [serde_json::json!({ "texts": 1 })]);
+fn a_footprint_text_carries_a_mirror_only_against_its_part() {
+    let on_both = [
+        (Layer::TOP_OVERLAY, false),
+        (Layer::TOP_OVERLAY, true),
+        (Layer::BOTTOM_OVERLAY, false),
+        (Layer::BOTTOM_OVERLAY, true),
+    ];
+    let (top, report) = footprint_mirrors(Layer::TOP, &on_both);
+    assert_eq!(top, [None, Some(true), None, Some(true)]);
+    assert!(!report.items().iter().any(|i| i.code.contains("mirror")));
+    let (bottom, report) = footprint_mirrors(Layer::BOTTOM, &on_both);
+    assert_eq!(bottom, [Some(false), None, Some(false), None]);
+    assert!(!report.items().iter().any(|i| i.code.contains("mirror")));
 }
