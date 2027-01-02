@@ -435,7 +435,6 @@ fn convert_board(
     let mut sizes = text_sizes::TrueTypeSizes::of(font_files);
     let mut fp_sizes = sizes.for_footprint_texts();
     let mut fp_texts = footprint_texts::FootprintTexts::default();
-    let mut mirrors = text_mirror::MirrorTally::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;
@@ -489,7 +488,7 @@ fn convert_board(
                 let sized = keeps_face.then(|| sizes.place(t)).flatten();
                 let (at, height) = sized.unwrap_or((t.position, t.height));
                 let layer = names.of(t.common.layer);
-                mirrors.count(t, &layer);
+                let mirrored = text_mirror::own_mirror(t, &layer);
                 board.texts.push(BoardText {
                     uuid: Uuid::new_v4(),
                     text: t.text.clone(),
@@ -499,7 +498,7 @@ fn convert_board(
                     rotation: deg(-t.rotation),
                     locked: false,
                     face: faces.face(t),
-                    mirrored: None,
+                    mirrored,
                     drawn_glyphs: None,
                 });
             }
@@ -513,7 +512,6 @@ fn convert_board(
     fp_sizes.report(report);
     fp_sizes.report_bold(report);
     fp_texts.report(report);
-    mirrors.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);
     // plane voids, once every cutout is known (#3).
@@ -2625,11 +2623,11 @@ pub(crate) mod tests {
         assert!(board.zones.iter().all(|z| z.fill_type != KEEPOUT_FILL));
     }
 
-    /// #187: free board strings mirrored other than their layer's side are
-    /// still written, and counted once for the board; a footprint's text
-    /// and a string mirrored as its side are not counted.
+    /// #187, #209: free board strings mirrored other than their layer's
+    /// side carry their source flag, strings mirrored as their side stay
+    /// unset, and nothing is said; a footprint's text is no board string.
     #[test]
-    fn board_strings_mirrored_against_their_side_are_counted_once() {
+    fn board_strings_mirrored_against_their_side_carry_their_flag() {
         let mut doc = one_pad_board(Layer::TOP, 0.0);
         let string = |layer, mirrored, component| apcb::Text {
             common: apcb::Common {
@@ -2652,14 +2650,22 @@ pub(crate) mod tests {
         ]);
         let mut report = Report::default();
         let board = convert(&doc, &mut report).expect("converts");
-        assert_eq!(board.texts.len(), 4);
-        let lines: Vec<_> = (report.items().iter())
-            .filter(|i| i.code == "pcb.board_text_mirror_differs")
+        let own: Vec<_> = (board.texts.iter())
+            .map(|t| (t.layer.as_str(), t.mirrored))
             .collect();
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].detail["strings"], 2);
-        let layers = serde_json::json!(["BottomCopper", "BottomSolderMask"]);
-        assert_eq!(lines[0].detail["layers"], layers);
+        assert_eq!(
+            own,
+            [
+                ("BottomSolderMask", Some(false)),
+                ("BottomCopper", Some(false)),
+                ("BottomSilkscreen", None),
+                ("TopSilkscreen", None),
+            ]
+        );
+        let said: Vec<_> = (report.items().iter())
+            .filter(|i| i.code.contains("mirror"))
+            .collect();
+        assert!(said.is_empty(), "{said:?}");
     }
 
     #[test]
