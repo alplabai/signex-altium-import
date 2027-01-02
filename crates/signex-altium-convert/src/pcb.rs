@@ -426,10 +426,12 @@ fn convert_board(
 
     // TrueType, inverted and barcode texts drawn in the stroke font (#126):
     // only the texts that are imported, with something to draw. A board
-    // string keeps its TrueType face instead (#145).
+    // string (#145) and a designator or comment (#203) keep their TrueType
+    // face instead.
     let mut fonts = text_fonts::FontTally::default();
     let mut faces = text_faces::FaceTally::default();
     let mut sizes = text_sizes::TrueTypeSizes::of(font_files);
+    let mut fp_sizes = sizes.for_footprint_texts();
     let mut fp_texts = footprint_texts::FootprintTexts::default();
     let mut mirrors = text_mirror::MirrorTally::default();
     for t in &p.texts {
@@ -437,10 +439,10 @@ fn convert_board(
             continue;
         }
         let slot = owner(t.common.component);
-        let keeps_face = slot.is_none() && text_faces::carried(t);
+        let fp_field = slot.and(footprint_texts::field_of(t));
+        let keeps_face = (slot.is_none() || fp_field.is_some()) && text_faces::carried(t);
         // A hidden designator or comment is not drawn, by Signex or the
         // source (#160).
-        let fp_field = slot.and(footprint_texts::field_of(t));
         let drawn = match (slot, fp_field) {
             (Some(slot), Some(field)) => footprint_texts::shown(&doc.components[slot], field).0,
             _ => true,
@@ -456,8 +458,11 @@ fn convert_board(
                 &doc.components[slot],
                 t,
                 field,
-                &frame,
-                &names,
+                (&frame, &names),
+                footprint_texts::TextFaces {
+                    tally: &mut faces,
+                    sizes: &mut fp_sizes,
+                },
             ),
             (Some(slot), None) => {
                 let fp = &mut board.footprints[slot];
@@ -502,6 +507,8 @@ fn convert_board(
     faces.report(carried, report);
     sizes.report(report);
     sizes.report_bold(report);
+    fp_sizes.report(report);
+    fp_sizes.report_bold(report);
     fp_texts.report(report);
     mirrors.report(report);
 

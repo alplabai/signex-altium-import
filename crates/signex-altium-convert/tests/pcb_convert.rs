@@ -86,13 +86,20 @@ fn converted_board_round_trips_and_matches_the_object_list() {
     let board = signex_altium_convert::pcb::convert(&doc, &mut report).expect("converts");
 
     let text = SnxPcb::new(board).write_string().unwrap();
-    // The fiducial owns its keepout ring (#148), content the keepout token
-    // holds.
+    // The designators keep their TrueType faces (Arial, Calibri; #203), the
+    // highest need of the board, so it writes the face token, which also
+    // holds the keepout content below.
     assert!(
-        text.contains(signex_types::format::SNXPCB_FORMAT_KEEPOUT_KINDS),
+        text.contains(signex_types::format::SNXPCB_FORMAT_FOOTPRINT_TEXT_FACES),
         "{}",
         text.lines().next().unwrap_or_default()
     );
+    // The fiducial owns its keepout ring (#148), written as its own two
+    // keepout tables in the file.
+    let ring_tables = (text.lines())
+        .filter(|l| l.starts_with("[[extras.footprints.") && l.ends_with(".keepouts]]"))
+        .count();
+    assert_eq!(ring_tables, 2, "the fiducial's keepout ring in the file");
     let board = SnxPcb::parse(&text).unwrap().board;
 
     assert_eq!(board.footprints.len(), 3);

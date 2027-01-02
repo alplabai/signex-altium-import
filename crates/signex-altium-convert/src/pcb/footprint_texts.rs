@@ -13,7 +13,8 @@ use signex_types::pcb::Footprint;
 use signex_types::property::PcbProperty;
 use signex_types::schematic::HAlign;
 
-use super::text_sizes::margin_of;
+use super::text_faces::{FaceTally, carried};
+use super::text_sizes::{Measured, TrueTypeSizes, margin_of};
 use super::{Frame, LayerNames};
 use crate::report::Report;
 use crate::units::{deg, mm};
@@ -51,6 +52,14 @@ pub(super) fn shown(c: &Component, field: BoardTextField) -> (bool, bool) {
     }
 }
 
+/// What a designator or comment takes its face and TrueType size from
+/// (#203): the board's face tally, shared with its board strings, and the
+/// sizes measured for footprint texts.
+pub(super) struct TextFaces<'a> {
+    pub(super) tally: &'a mut FaceTally,
+    pub(super) sizes: &'a mut TrueTypeSizes,
+}
+
 /// What the board's designator and comment texts carry or lose.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct FootprintTexts {
@@ -75,21 +84,26 @@ pub(super) struct FootprintTexts {
 
 impl FootprintTexts {
     /// Add `t`, the `field` text of component `c`, to footprint `fp` as its
-    /// property.
+    /// property, with its face (#203). A TrueType text Signex can measure
+    /// is sized by its cap height and centred on its anchor, as a board
+    /// string is (#180); any other keeps its saved height and the stroke
+    /// anchor.
     pub(super) fn place(
         &mut self,
         fp: &mut Footprint,
         c: &Component,
         t: &Text,
         field: BoardTextField,
-        frame: &Frame,
-        names: &LayerNames,
+        (frame, names): (&Frame, &LayerNames),
+        faces: TextFaces<'_>,
     ) {
         if pcb_geom::property_index(fp, field).is_some() {
             self.extra += 1;
             return;
         }
-        let (anchor, justify) = self.anchor(t);
+        let drawn = drawn_text(fp, t, field);
+        let measured = carried(t).then(|| faces.sizes.measure(&drawn));
+        let (anchor, justify, height) = self.placement(t, measured.as_ref());
         let local = local_text_position(fp, frame.world(anchor));
         let rotation = local_text_rotation(fp, deg(-t.rotation));
         let (Ok(local), Ok(rotation)) = (local, rotation) else {
@@ -97,6 +111,9 @@ impl FootprintTexts {
             return;
         };
         let (is_shown, absent) = shown(c, field);
+        if let Some(measured) = &measured {
+            self.count_measured(&drawn, measured, is_shown, faces.sizes);
+        }
         self.switch_absent += usize::from(absent);
         match field {
             BoardTextField::Designator => self.designators += 1,
@@ -107,21 +124,50 @@ impl FootprintTexts {
         } else {
             self.hidden += 1;
         }
-        let value = match field {
-            BoardTextField::Designator => fp.reference.clone(),
-            BoardTextField::Comment => fp.value.clone(),
-        };
-        let height = mm(t.height);
+        let height = mm(height);
         fp.properties.push(PcbProperty {
             key: field.key().into(),
-            value,
+            value: drawn.text,
             position: Some(local),
             rotation,
             layer: Some(names.of(t.common.layer)),
             font_size: (height.is_finite() && height > 0.0).then_some(height),
             hidden: !is_shown,
             justify,
+            face: faces.tally.footprint_face(t),
+            drawn_glyphs: None,
         });
+    }
+
+    /// The anchor (source coordinates), justification and height of `t`:
+    /// measured, centred at its cap height (#203); else the stroke anchor
+    /// and the saved height.
+    fn placement(&mut self, t: &Text, measured: Option<&Measured>) -> (Pt, HAlign, f64) {
+        match measured.and_then(Measured::placed) {
+            Some((at, cap)) => (at, HAlign::Center, cap),
+            None => {
+                let (anchor, justify) = self.anchor(t);
+                (anchor, justify, t.height)
+            }
+        }
+    }
+
+    /// Count placed TrueType text `drawn`, measured as `measured`: an
+    /// unknown justification it is placed by, and, when it is shown, the
+    /// board's size lines (a hidden text is not drawn, #160).
+    fn count_measured(
+        &mut self,
+        drawn: &Text,
+        measured: &Measured,
+        is_shown: bool,
+        sizes: &mut TrueTypeSizes,
+    ) {
+        if measured.placed().is_some() && measured.unknown_justification() {
+            self.unknown_justification += 1;
+        }
+        if is_shown {
+            sizes.count(drawn, measured);
+        }
     }
 
     /// What a shown text draws other than the source.
@@ -264,6 +310,20 @@ impl FootprintTexts {
                 }),
             );
         }
+    }
+}
+
+/// `t` with the text Signex draws for `field` of `fp`: the property's
+/// value, which can differ from the record's (a source designator, a
+/// comment's parameter), so it is the value that is measured (#203).
+fn drawn_text(fp: &Footprint, t: &Text, field: BoardTextField) -> Text {
+    let value = match field {
+        BoardTextField::Designator => &fp.reference,
+        BoardTextField::Comment => &fp.value,
+    };
+    Text {
+        text: value.clone(),
+        ..t.clone()
     }
 }
 
