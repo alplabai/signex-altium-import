@@ -37,8 +37,13 @@ const WIN_ASCENT_AT: usize = 74;
 enum Unmeasured {
     /// No face of the font files registers its family.
     NoFace,
-    /// The face has no TrueType outlines, so Signex draws the stroke font.
+    /// The face has neither TrueType nor CFF outlines, so Signex draws the
+    /// stroke font.
     NoOutlines,
+    /// Signex does not draw the string from the face's CFF outlines (a
+    /// glyph past its bounds, or a character the face lacks), so it draws
+    /// the stroke font.
+    OutlinesRefused,
     /// The face's cell height is not above 0.
     ZeroCell,
     /// Its height is not above 0, or its height or rotation not finite.
@@ -52,6 +57,7 @@ impl Unmeasured {
         match self {
             Unmeasured::NoFace => "no_face",
             Unmeasured::NoOutlines => "no_outlines",
+            Unmeasured::OutlinesRefused => "outlines_refused",
             Unmeasured::ZeroCell => "zero_cell",
             Unmeasured::UnusableValues => "unusable_values",
             Unmeasured::MultiLine => "multi_line",
@@ -226,17 +232,7 @@ impl TrueTypeSizes {
         let (file, index) = (picked.id().file.clone(), picked.id().index);
         let bytes = Arc::clone(self.bytes.get(&file).ok_or(Unmeasured::NoFace)?);
         let face = Face::parse(&bytes, index).map_err(|_| Unmeasured::NoOutlines)?;
-        if face.tables().glyf.is_none() {
-            return Err(Unmeasured::NoOutlines);
-        }
-        // The "H" is drawn once per face, and only when its cap height is
-        // not stated.
-        let stated = face.capital_height().is_some_and(|h| h > 0);
-        let walkable = stated
-            || *(self.walkable)
-                .entry((file, index))
-                .or_insert_with(|| h_walkable(&bytes, index));
-        let metrics = Metrics::of(&face, &t.text, walkable).ok_or(Unmeasured::ZeroCell)?;
+        let metrics = self.metrics_of(&face, &bytes, (file, index), t)?;
         // Mils per font unit: the cell height is drawn at the text's height.
         let scale = t.height / metrics.cell;
         let (width, cap) = (metrics.advance * scale, metrics.cap * scale);
@@ -258,6 +254,34 @@ impl TrueTypeSizes {
         // other from its position.
         let origin = snapped_origin(t, &metrics, scale).unwrap_or(t.position);
         Ok((turned(t, origin, along - lead, up), cap, bold_regular))
+    }
+
+    /// `t`'s metrics in `face`, face `at` (file and index) of font file
+    /// `bytes`: from its TrueType glyphs' stated boxes, else from its CFF
+    /// glyphs as Signex draws them (#206); `NoOutlines` when it has
+    /// neither.
+    fn metrics_of(
+        &mut self,
+        face: &Face<'_>,
+        bytes: &[u8],
+        at: (String, u32),
+        t: &Text,
+    ) -> Result<Metrics, Unmeasured> {
+        if face.tables().glyf.is_none() {
+            if face.tables().cff.is_none() {
+                return Err(Unmeasured::NoOutlines);
+            }
+            return cff::metrics(face, bytes, at.1, t);
+        }
+        // The "H" is drawn once per face, and only when its cap height is
+        // not stated.
+        let stated = face.capital_height().is_some_and(|h| h > 0);
+        let index = at.1;
+        let walkable = stated
+            || *(self.walkable)
+                .entry(at)
+                .or_insert_with(|| h_walkable(bytes, index));
+        Metrics::of(face, &t.text, walkable).ok_or(Unmeasured::ZeroCell)
     }
 
     /// The centre of the line's box (its advance width by its cap height)
@@ -378,6 +402,16 @@ fn h_walkable(bytes: &[u8], index: u32) -> bool {
     draw_glyphs(bytes, index, source).is_ok()
 }
 
+/// A glyph's ink box, font units: across from its pen, up from the
+/// baseline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GlyphBox {
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+}
+
 /// What a string's size and anchor are worked out from, in font units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Metrics {
@@ -409,15 +443,38 @@ impl Metrics {
     /// `face`'s metrics for a line of `content`, its "H" measured only
     /// when `h_walkable`; `None` when its cell height is not above zero.
     fn of(face: &Face<'_>, content: &str, h_walkable: bool) -> Option<Self> {
+        // The box each glyph states, as `cap_of` reads it: walking its
+        // outline here would skip Signex's bound on its parts.
+        let glyf = face.tables().glyf;
+        let stated = |id: GlyphId, _: char| {
+            let b = glyf?.bbox(id)?;
+            let [x_min, x_max, y_min, y_max] = [b.x_min, b.x_max, b.y_min, b.y_max].map(f64::from);
+            Some(GlyphBox {
+                x_min,
+                x_max,
+                y_min,
+                y_max,
+            })
+        };
+        Self::laid_out(face, content, cap_of(face, h_walkable), stated)
+    }
+
+    /// `face`'s metrics for a line of `content` with cap height `cap`, each
+    /// glyph's box (font units, from its pen and the baseline) from
+    /// `box_of`; `None` when its cell height is not above zero.
+    fn laid_out(
+        face: &Face<'_>,
+        content: &str,
+        cap: f64,
+        mut box_of: impl FnMut(GlyphId, char) -> Option<GlyphBox>,
+    ) -> Option<Self> {
         let (ascent, descent) = cell_of(face);
         let cell = ascent + descent.max(0.0);
         if cell <= 0.0 {
             return None;
         }
-        // Each glyph's pen start and the left and right edges of the box it
-        // states, as `cap_of` reads it: walking its outline here would skip
-        // Signex's bound on its parts. A glyph with no box (a space) has no
-        // ink.
+        // Each glyph's pen start and the left and right edges of its box. A
+        // glyph with no box (a space) has no ink.
         let mut advance = 0.0;
         let mut inked: Option<(f64, f64)> = None;
         let mut span: Option<(f64, f64)> = None;
@@ -428,14 +485,11 @@ impl Metrics {
         for c in content.chars() {
             let id = glyph_of(face, c).unwrap_or(GlyphId(0));
             let pen_advance = f64::from(face.glyph_hor_advance(id).unwrap_or(0));
-            if let Some(ink) = face.tables().glyf.and_then(|glyf| glyf.bbox(id)) {
-                let (left, right) = (
-                    advance + f64::from(ink.x_min),
-                    advance + f64::from(ink.x_max),
-                );
+            if let Some(ink) = box_of(id, c) {
+                let (left, right) = (advance + ink.x_min, advance + ink.x_max);
                 inked = Some(inked.map_or((left, right), |(first, _)| (first, right)));
                 span = widen(span, left, right);
-                rise = widen(rise, f64::from(ink.y_min), f64::from(ink.y_max));
+                rise = widen(rise, ink.y_min, ink.y_max);
             } else {
                 span = widen(span, advance, advance + pen_advance);
             }
@@ -445,7 +499,7 @@ impl Metrics {
         let (lead, trail) = inked.map_or((0.0, 0.0), |(left, right)| (left, advance - right));
         Some(Self {
             cell,
-            cap: cap_of(face, h_walkable),
+            cap,
             advance,
             lead,
             trail,
@@ -556,6 +610,9 @@ fn glyph_of(face: &Face<'_>, c: char) -> Option<GlyphId> {
         .filter(|s| s.platform_id == PlatformId::Windows && s.encoding_id == 0)
         .find_map(|s| s.glyph_index(SYMBOL_BASE + code))
 }
+
+#[path = "text_sizes_cff.rs"]
+mod cff;
 
 #[cfg(test)]
 #[path = "text_sizes_tests.rs"]

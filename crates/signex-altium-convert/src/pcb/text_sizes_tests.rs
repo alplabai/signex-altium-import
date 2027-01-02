@@ -24,6 +24,9 @@ use crate::pcb::tests::one_pad_board;
 use crate::report::Report;
 use crate::units::mm;
 
+#[path = "text_sizes_cff_tests.rs"]
+mod cff;
+
 /// The face's cell height, font units.
 const CELL: f64 = 1854.0 + 434.0;
 /// The text height of #180, mils (1.524 mm).
