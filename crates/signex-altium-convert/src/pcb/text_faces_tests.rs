@@ -159,7 +159,12 @@ fn a_saved_knockout_box_and_a_huge_margin_are_said() {
     assert_eq!(face_of(&board, "BOX").inverted_margin, Some(0.0));
     assert_eq!(
         details(&report, "pcb.text_knockout_box"),
-        [serde_json::json!({"saved_box": 1, "box_carried": 0, "margin_capped": 1})]
+        [serde_json::json!({
+            "saved_box": 1,
+            "box_carried": 0,
+            "box_unmeasured_justification": 0,
+            "margin_capped": 1,
+        })]
     );
 }
 
@@ -244,37 +249,84 @@ fn the_families_line_names_only_the_families_not_carried() {
     assert!(details(&report, "pcb.text_font_families").is_empty());
 }
 
-/// A TrueType string `words`, framed `frame` mils when set, inverted or
-/// not, with the saved-box byte `flag`.
-fn framed(words: &str, frame: Option<(f64, f64)>, inverted: bool, flag: bool) -> Text {
+/// Justification bytes: centre-middle and centre-bottom, whose saved box is
+/// measured; left-top and right-bottom, not measured.
+const CENTRE_MIDDLE: u8 = 5;
+const CENTRE_BOTTOM: u8 = 6;
+const LEFT_TOP: u8 = 1;
+const RIGHT_BOTTOM: u8 = 9;
+
+/// A TrueType string `words` justified `j`, framed `frame` mils when set,
+/// inverted or not, with the saved-box byte `flag`.
+fn framed(words: &str, j: u8, frame: Option<(f64, f64)>, inverted: bool, flag: bool) -> Text {
     let mut t = string(TextFont::TrueType, Some("Face"), words);
     (t.inverted, t.inverted_box) = (inverted, flag);
     t.anchor = TextAnchor {
         frame,
-        justification: 5,
+        justification: j,
         snap: None,
     };
     t
 }
 
 /// #4585: an inverted string with the saved-box byte set carries its frame
-/// as the face's saved box, mm (100 x 50 mil = 2.54 x 1.27 mm); without
-/// the byte, or not inverted, it carries none.
+/// as the face's saved box, mm (100 x 50 mil = 2.54 x 1.27 mm), centre-
+/// middle or centre-bottom; without the byte, or not inverted, it carries
+/// none.
 #[test]
 fn an_inverted_string_with_a_saved_box_carries_its_frame() {
     let mut tally = FaceTally::default();
     let frame = Some((100.0, 50.0));
-    let face = tally.face(&framed("BOX", frame, true, true));
     let want = InvertedBox {
         width: 2.54,
         height: 1.27,
     };
-    assert_eq!(face.inverted_box, Some(want));
-    let face = tally.face(&framed("GROWN", frame, true, false));
+    for j in [CENTRE_MIDDLE, CENTRE_BOTTOM] {
+        let face = tally.face(&framed("BOX", j, frame, true, true));
+        assert_eq!(face.inverted_box, Some(want), "justification {j}");
+    }
+    let face = tally.face(&framed("GROWN", CENTRE_MIDDLE, frame, true, false));
     assert!(face.inverted && face.inverted_box.is_none(), "{face:?}");
-    let face = tally.face(&framed("PLAIN", frame, false, true));
+    let face = tally.face(&framed("PLAIN", CENTRE_MIDDLE, frame, false, true));
     assert!(!face.inverted && face.inverted_box.is_none(), "{face:?}");
-    assert_eq!((tally.saved_box, tally.box_carried), (1, 1));
+    assert_eq!((tally.saved_box, tally.box_carried), (2, 2));
+    assert_eq!(tally.box_unmeasured_justification, 0);
+}
+
+/// #4585 review: a usable saved box of a justification not measured yet
+/// (left-top, right-bottom, and 0, the block ending before the byte) is
+/// not carried and is counted apart, in the detail and the line.
+#[test]
+fn a_saved_box_of_an_unmeasured_justification_is_not_carried() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    let frame = Some((100.0, 50.0));
+    doc.primitives.texts = vec![
+        framed("BOX", CENTRE_MIDDLE, frame, true, true),
+        framed("TOP", LEFT_TOP, frame, true, true),
+        framed("CORNER", RIGHT_BOTTOM, frame, true, true),
+        framed("CUT", 0, frame, true, true),
+        framed("LOOSE", CENTRE_MIDDLE, None, true, true),
+    ];
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    assert!(face_of(&board, "BOX").inverted_box.is_some());
+    for words in ["TOP", "CORNER", "CUT", "LOOSE"] {
+        assert_eq!(face_of(&board, words).inverted_box, None, "{words}");
+    }
+    let detail = serde_json::json!({
+        "saved_box": 5,
+        "box_carried": 1,
+        "box_unmeasured_justification": 3,
+        "margin_capped": 0,
+    });
+    assert_eq!(details(&report, "pcb.text_knockout_box"), [detail]);
+    let item = (report.items().iter()).find(|i| i.code == "pcb.text_knockout_box");
+    assert_eq!(
+        item.expect("the line").message,
+        "inverted board strings: 5 have a saved knockout box, 1 drawn as that box \
+         centred on the ink, 3 as the glyphs plus the margin (their justification is \
+         not yet measured) and 1 as the glyphs plus the margin"
+    );
 }
 
 /// #4585: an unframed string, and a frame Signex does not draw (a side of
@@ -285,10 +337,10 @@ fn an_inverted_string_with_a_saved_box_carries_its_frame() {
 fn only_a_usable_frame_is_carried_and_the_line_counts_it() {
     let mut doc = one_pad_board(Layer::TOP, 0.0);
     doc.primitives.texts = vec![
-        framed("BOX", Some((200.0, 40.0)), true, true),
-        framed("LOOSE", None, true, true),
-        framed("FLAT", Some((200.0, 0.0)), true, true),
-        framed("HUGE", Some((50_000.0, 40.0)), true, true),
+        framed("BOX", CENTRE_MIDDLE, Some((200.0, 40.0)), true, true),
+        framed("LOOSE", CENTRE_MIDDLE, None, true, true),
+        framed("FLAT", CENTRE_MIDDLE, Some((200.0, 0.0)), true, true),
+        framed("HUGE", CENTRE_MIDDLE, Some((50_000.0, 40.0)), true, true),
     ];
     let mut report = Report::default();
     let board = convert(&doc, &mut report).expect("converts");
@@ -302,7 +354,12 @@ fn only_a_usable_frame_is_carried_and_the_line_counts_it() {
     }
     assert_eq!(
         details(&report, "pcb.text_knockout_box"),
-        [serde_json::json!({"saved_box": 4, "box_carried": 1, "margin_capped": 0})]
+        [serde_json::json!({
+            "saved_box": 4,
+            "box_carried": 1,
+            "box_unmeasured_justification": 0,
+            "margin_capped": 0,
+        })]
     );
     let item = (report.items().iter()).find(|i| i.code == "pcb.text_knockout_box");
     assert_eq!(
@@ -320,7 +377,7 @@ fn only_a_usable_frame_is_carried_and_the_line_counts_it() {
 #[test]
 fn the_line_says_when_every_saved_box_is_carried() {
     let mut tally = FaceTally::default();
-    tally.face(&framed("BOX", Some((100.0, 50.0)), true, true));
+    tally.face(&framed("BOX", CENTRE_MIDDLE, Some((100.0, 50.0)), true, true));
     let mut report = Report::default();
     tally.report(&BTreeSet::new(), &mut report);
     let item = (report.items().iter()).find(|i| i.code == "pcb.text_knockout_box");

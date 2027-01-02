@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use altium_format::pcb::{Text, TextFont};
 use signex_types::pcb_text_face::{BoardTextFace, InvertedBox, MAX_INVERTED_MARGIN_MM};
 
+use super::footprint_texts::justification;
 use crate::report::Report;
 use crate::units::mm;
 
@@ -70,6 +71,9 @@ pub(super) struct FaceTally {
     /// Of `saved_box`, those whose box is carried as the face's
     /// `inverted_box`.
     pub(super) box_carried: usize,
+    /// Of `saved_box`, those with a box Signex draws that is not carried
+    /// because their justification is not in [`MEASURED_BOX_PLACES`].
+    pub(super) box_unmeasured_justification: usize,
     /// Inverted strings whose margin was more than Signex draws.
     pub(super) margin_capped: usize,
     /// Of the texts counted in `saved_box` or `margin_capped`, those of
@@ -139,12 +143,23 @@ impl FaceTally {
             }
             face.inverted_margin = margin.filter(|m| *m <= MAX_INVERTED_MARGIN_MM);
             if t.inverted_box {
-                self.saved_box += 1;
-                face.inverted_box = saved_box(t);
-                self.box_carried += usize::from(face.inverted_box.is_some());
+                face.inverted_box = self.saved_box_of(t);
             }
         }
         face
+    }
+
+    /// The saved box inverted text `t` carries, counted: its usable frame
+    /// when its justification is one of [`MEASURED_BOX_PLACES`], else None.
+    fn saved_box_of(&mut self, t: &Text) -> Option<InvertedBox> {
+        self.saved_box += 1;
+        let saved = saved_box(t);
+        let measured = justification(t.anchor.justification)
+            .is_some_and(|place| MEASURED_BOX_PLACES.contains(&place));
+        let carried = saved.filter(|_| measured);
+        self.box_carried += usize::from(carried.is_some());
+        self.box_unmeasured_justification += usize::from(saved.is_some() && !measured);
+        carried
     }
 
     /// The board's lines: the families to add to the project's fonts, and
@@ -220,6 +235,7 @@ impl FaceTally {
                 serde_json::json!({
                     "saved_box": self.saved_box,
                     "box_carried": self.box_carried,
+                    "box_unmeasured_justification": self.box_unmeasured_justification,
                     "margin_capped": self.margin_capped,
                 }),
             );
@@ -227,18 +243,33 @@ impl FaceTally {
     }
 
     /// The knockout line's part for the saved boxes: those carried are
-    /// drawn as the box centred on the ink, the rest (unframed, or a box
-    /// Signex does not draw) as the glyphs plus the margin.
+    /// drawn as the box centred on the ink; those of a justification not
+    /// measured yet, and the rest (unframed, or a box Signex does not
+    /// draw), as the glyphs plus the margin. Only the counts above 0 are
+    /// named; one that covers them all reads "N have ..., drawn as ...".
     fn saved_box_part(&self) -> String {
-        const CARRIED: &str = "drawn as that box centred on the ink";
-        const GROWN: &str = "the glyphs plus the margin";
         let (all, carried) = (self.saved_box, self.box_carried);
+        let unmeasured = self.box_unmeasured_justification;
+        let groups = [
+            (carried, "that box centred on the ink"),
+            (
+                unmeasured,
+                "the glyphs plus the margin (their justification is not yet measured)",
+            ),
+            (all - carried - unmeasured, "the glyphs plus the margin"),
+        ];
         let head = format!("{all} have a saved knockout box");
-        match carried {
-            0 => format!("{head}, drawn as {GROWN}"),
-            c if c == all => format!("{head}, {CARRIED}"),
-            c => format!("{head}, {c} {CARRIED} and {} as {GROWN}", all - c),
+        let shown: Vec<_> = groups.into_iter().filter(|(n, _)| *n > 0).collect();
+        if let [(_, how)] = shown.as_slice() {
+            return format!("{head}, drawn as {how}");
         }
+        let parts: Vec<String> = (shown.iter().enumerate())
+            .map(|(i, (n, how))| match i {
+                0 => format!("{n} drawn as {how}"),
+                _ => format!("{n} as {how}"),
+            })
+            .collect();
+        format!("{head}, {}", listed(&parts))
     }
 
     /// What the texts whose knockout differs are, as the line names them.
@@ -263,6 +294,12 @@ impl FaceTally {
         listed(&parts)
     }
 }
+
+/// The justifications, as (column, row) of [`justification`], whose saved
+/// box is carried: centre-middle (5) and centre-bottom (6). Measured: the
+/// knockout is centred on the ink, as Signex draws the box. The others are
+/// not measured yet, so their box is not carried.
+const MEASURED_BOX_PLACES: [(u8, u8); 2] = [(1, 1), (1, 2)];
 
 /// The saved knockout box of inverted text `t`, mm: its frame (width at
 /// 124 along the line, height at 128 across it). None when the text is not

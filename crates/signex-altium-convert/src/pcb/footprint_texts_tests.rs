@@ -544,6 +544,40 @@ fn a_designators_margin_over_the_cap_is_unset_and_said() {
     );
 }
 
+/// #4585: an inverted TrueType designator framed centre-middle with the
+/// saved-box byte set carries its frame as the face's saved box, mm
+/// (150 x 60 mil = 3.81 x 1.524 mm), and the board writes the box token.
+#[test]
+fn a_designators_saved_box_is_carried() {
+    let mut t = fp_text(
+        BoardTextField::Designator,
+        Pt::new(1100.0, 2000.0),
+        Layer::TOP_OVERLAY,
+    );
+    t.font = TextFont::TrueType;
+    t.font_name = Some("Face".into());
+    (t.inverted, t.inverted_box) = (true, true);
+    t.anchor = TextAnchor {
+        frame: Some((150.0, 60.0)),
+        justification: 5,
+        snap: None,
+    };
+    let (board, report) = converted(&board_with(Layer::TOP, &[], vec![t]));
+    let face = property(&board, BoardTextField::Designator).face;
+    let want = signex_types::pcb_text_face::InvertedBox {
+        width: 3.81,
+        height: 1.524,
+    };
+    assert_eq!(face.inverted_box, Some(want), "{face:?}");
+    let detail = &details(&report, "pcb.text_knockout_box")[0];
+    assert_eq!(detail["saved_box"], 1);
+    assert_eq!(detail["box_carried"], 1);
+    let text = SnxPcb::new(board).write_string().expect("writes");
+    let token = text.lines().next().and_then(|l| l.split('"').nth(1));
+    let want_token = signex_types::format::SNXPCB_FORMAT_INVERTED_BOX;
+    assert_eq!(token, Some(want_token), "{text}");
+}
+
 /// #160: the carried properties round-trip through the board file with
 /// their place, layer, height, justification and shown state.
 #[test]
