@@ -69,6 +69,7 @@ fn a_truetype_board_string_keeps_its_face() {
             italic: true,
             inverted: true,
             inverted_margin: Some(0.127),
+            inverted_box: None,
         }
     );
     assert_eq!(

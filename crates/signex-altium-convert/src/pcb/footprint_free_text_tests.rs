@@ -75,6 +75,7 @@ fn a_footprint_text_keeps_each_field_of_its_face() {
         italic: true,
         inverted: true,
         inverted_margin: Some(mm(10.0)),
+        inverted_box: None,
     };
     assert_eq!(style.face, want);
     assert_eq!(style.face, board.texts[0].face, "the board string's face");
