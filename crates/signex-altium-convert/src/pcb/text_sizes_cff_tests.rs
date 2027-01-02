@@ -119,12 +119,21 @@ fn cff_face(os2: Vec<u8>, with_cff: bool) -> Vec<u8> {
 }
 
 /// The built face with `cff` as its CFF table, if any, and with its glyf
-/// and loca tables when `with_glyf`; `os2` is its `OS/2` table.
+/// and loca tables when `with_glyf`; `os2` is its `OS/2` table. Its box is
+/// the "H" box's.
 fn face_of(os2: Vec<u8>, cff: Option<Vec<u8>>, with_glyf: bool) -> Vec<u8> {
+    face_boxed(os2, cff, with_glyf, 161)
+}
+
+/// [`face_of`] with its box starting at `x_min`, font units.
+fn face_boxed(os2: Vec<u8>, cff: Option<Vec<u8>>, with_glyf: bool, x_min: i16) -> Vec<u8> {
     let mut head = vec![0u8; 54];
     head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
     head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
     head[18..20].copy_from_slice(&2048u16.to_be_bytes());
+    for (at, v) in [(36, x_min), (38, 0), (40, 1317), (42, 1466)] {
+        head[at..at + 2].copy_from_slice(&v.to_be_bytes());
+    }
     head[50..52].copy_from_slice(&1u16.to_be_bytes());
     let mut hhea = vec![0u8; 36];
     hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
@@ -225,7 +234,11 @@ fn a_face_with_both_outline_kinds_is_measured_by_its_truetype_ones() {
     let off = (truetype.1.x - both.1.x).hypot(truetype.1.y - both.1.y);
     assert!(off < 1e-9, "{truetype:?} {both:?}");
     // The CFF face alone is placed elsewhere: the check can see the shift.
-    let cff_only = placed(face_of(os2(4, 1466), Some(cff(shifted)), false));
+    // Its box starts at the shifted "H" (400), as a face's box starts at
+    // its glyphs; with the "H" box's 161 the drift (#208) would undo the
+    // shift exactly.
+    let cff_only = face_boxed(os2(4, 1466), Some(cff(shifted)), false, 400);
+    let cff_only = placed(cff_only);
     let off = (truetype.1.x - cff_only.1.x).hypot(truetype.1.y - cff_only.1.y);
     assert!(off > 1e-3, "{truetype:?} {cff_only:?}");
 }
@@ -309,6 +322,90 @@ fn a_cff_line_with_a_space_is_placed_as_in_the_truetype_face() {
     assert!((truetype.0 - cff.0).abs() < 1e-6, "{truetype:?} {cff:?}");
     let off = (truetype.1.x - cff.1.x).hypot(truetype.1.y - cff.1.y);
     assert!(off < 1e-6, "{truetype:?} {cff:?}");
+}
+
+/// The "H" string `t` in the CFF face whose box starts at `x_min`: the
+/// board text made from it, the board's document and the font.
+fn drawn_in_box(t: &Text, x_min: i16) -> (PcbDoc, BoardText, Vec<u8>) {
+    let font = face_boxed(os2(4, 1466), Some(cff(h_box())), false, x_min);
+    let mut report = Report::default();
+    let (doc, board) = board_with(t.clone(), &[asset(font.clone())], &mut report);
+    assert_eq!(why_unmeasured(&report), None);
+    (doc, board.texts[0].clone(), font)
+}
+
+/// The strings of #208's cases, each with the way its line runs in x: plain,
+/// framed left-bottom, centred and right-bottom, snapped unframed, snapped
+/// framed left-middle and inverted, and mirrored.
+fn drift_cases() -> Vec<(Text, f64)> {
+    let at = Pt::new(1000.0, 2000.0);
+    let snap = Some(Pt::new(1200.0, 2100.0));
+    let mut snapped = string(at, Layer::TOP_OVERLAY);
+    (snapped.anchor.justification, snapped.anchor.snap) = (5, snap);
+    let mut framed_snapped = framed(at, 2, true);
+    framed_snapped.anchor.snap = snap;
+    let mut mirrored = string(at, Layer::BOTTOM_OVERLAY);
+    mirrored.mirrored = true;
+    let framed_in = |j| (framed(at, j, false), 1.0);
+    vec![
+        (string(at, Layer::TOP_OVERLAY), 1.0),
+        framed_in(3),
+        framed_in(5),
+        framed_in(9),
+        (snapped, 1.0),
+        (framed_snapped, 1.0),
+        (mirrored, -1.0),
+    ]
+}
+
+/// #208: the source lays a CFF line out as a TrueType one (box, frame, snap
+/// point), then draws its ink as if the pen stood at the face's box left
+/// edge. A face whose box starts 270 units before the pen, the "H" inked
+/// 161 units past it, draws the line 431 units further along than a face
+/// whose box starts at the "H": in every column, snapped or not, mirrored
+/// (the other way) or not.
+#[test]
+fn a_cff_line_is_drawn_from_its_faces_box() {
+    for (t, way) in drift_cases() {
+        let (at_ink, before) = (drawn_in_box(&t, 161).1, drawn_in_box(&t, -270).1);
+        let (at_ink, before) = (at_ink.position, before.position);
+        let want = way * 431.0 * unit_mm();
+        assert!(
+            (before.x - at_ink.x - want).abs() < NEAR,
+            "{:?}: {at_ink:?} {before:?}",
+            t.anchor
+        );
+        assert!((before.y - at_ink.y).abs() < NEAR, "{at_ink:?} {before:?}");
+    }
+}
+
+/// On the face whose box starts 270 units before the pen, a plain "H"
+/// draws its first ink 431 units (its left side bearing less the box's
+/// edge) past its position, on its baseline.
+#[test]
+fn a_cff_lines_first_ink_is_its_drift_past_its_position() {
+    let at = Pt::new(1000.0, 2000.0);
+    let (doc, text, font) = drawn_in_box(&string(at, Layer::TOP_OVERLAY), -270);
+    let base = Frame::for_doc(&doc).world(at);
+    let got = ink(text, &font);
+    assert!(
+        (got[0] - (base.x + 431.0 * unit_mm())).abs() < NEAR,
+        "{got:?} {base:?}"
+    );
+    assert!((got[3] - base.y).abs() < NEAR, "{got:?} {base:?}");
+}
+
+/// A line with no ink (a space) is not moved by its face's box, framed or
+/// not.
+#[test]
+fn a_cff_line_with_no_ink_is_not_moved_by_its_faces_box() {
+    let at = Pt::new(1000.0, 2000.0);
+    for mut t in [string(at, Layer::TOP_OVERLAY), framed(at, 3, false)] {
+        t.text = " ".into();
+        let (at_ink, before) = (drawn_in_box(&t, 161).1, drawn_in_box(&t, -270).1);
+        let (at_ink, before) = (at_ink.position, before.position);
+        assert!((before.x - at_ink.x).abs() < NEAR, "{at_ink:?} {before:?}");
+    }
 }
 
 /// A face with neither TrueType nor CFF outlines keeps the saved height

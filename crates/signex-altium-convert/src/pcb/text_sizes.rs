@@ -262,7 +262,9 @@ impl TrueTypeSizes {
         // A justified string is placed from its snap point (#190), any
         // other from its position.
         let origin = snapped_origin(t, &metrics, scale).unwrap_or(t.position);
-        Ok((turned(t, origin, along - lead, up), cap, bold_regular))
+        // A CFF line's ink is drawn further along than its layout (#208).
+        let along = along - lead + metrics.drift * scale;
+        Ok((turned(t, origin, along, up), cap, bold_regular))
     }
 
     /// `t`'s metrics in `face`, face `at` (file and index) of font file
@@ -434,6 +436,11 @@ struct Metrics {
     /// first glyph that states a box, past the advances before it; 0 when
     /// no glyph states one.
     lead: f64,
+    /// How far along its line the source draws the line's ink past where
+    /// its layout (box, frame, snap point) puts it: 0 in a TrueType glyph
+    /// face; in a CFF face, `lead` less the left edge of the face's box,
+    /// and 0 for a line with no ink, framed or not (#208).
+    drift: f64,
     /// How far the line's end is past its ink: the advances past the right
     /// edge of the last glyph that states a box; 0 when none states one.
     trail: f64,
@@ -511,6 +518,7 @@ impl Metrics {
             cap,
             advance,
             lead,
+            drift: 0.0,
             trail,
             inked: inked.is_some(),
             span: span.unwrap_or_default(),
