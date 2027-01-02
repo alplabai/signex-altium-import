@@ -431,7 +431,7 @@ fn convert_board(
     let mut fonts = text_fonts::FontTally::default();
     let mut faces = text_faces::FaceTally::default();
     let mut sizes = text_sizes::TrueTypeSizes::of(font_files);
-    let mut fp_sizes = text_sizes::TrueTypeSizes::of(font_files).for_footprint_texts();
+    let mut fp_sizes = sizes.for_footprint_texts();
     let mut fp_texts = footprint_texts::FootprintTexts::default();
     let mut mirrors = text_mirror::MirrorTally::default();
     for t in &p.texts {

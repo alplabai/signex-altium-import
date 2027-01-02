@@ -8,13 +8,15 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use altium_format::pcb::{Common, Layer, PcbDoc, Text, TextFont};
+use altium_format::params::Params;
+use altium_format::pcb::{Common, Layer, PcbDoc, Text, TextAnchor, TextFont};
 use altium_format::sch::Pt;
-use pcb_geom::{board_text_ink, draw_glyphs, nm_to_mm};
+use pcb_geom::{BoardTextField, board_text_ink, draw_glyphs, footprint_text, nm_to_mm};
 use signex_types::image_asset::content_hash;
 use signex_types::pcb::{BoardText, PcbBoard};
 use signex_types::pcb_text_face::GlyphSource;
 use signex_types::project::{FontEmbedding, FontFace, project_font_asset_path};
+use signex_types::schematic::HAlign;
 
 use super::*;
 use crate::pcb::Frame;
@@ -385,6 +387,21 @@ fn an_unknown_justification_is_placed_left_bottom_and_counted() {
     let want = Frame::for_doc(&doc).world(centre);
     let got = board.texts[0].position;
     assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9);
+    let line = (report.items().iter()).find(|i| i.code == "pcb.text_truetype_unmeasured");
+    let detail = &line.expect("the line").detail;
+    assert_eq!(detail["strings"], 0);
+    assert_eq!(detail["unknown_justification"], 1);
+}
+
+/// #203 review: an unframed string with a snap point and a justification
+/// the format does not define is placed from its position, and counted.
+#[test]
+fn an_unknown_justification_with_a_snap_point_is_counted() {
+    let mut report = Report::default();
+    let mut t = string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+    t.anchor.snap = Some(Pt::new(1200.0, 2100.0));
+    t.anchor.justification = 12;
+    board_with(t, &[asset(sans())], &mut report);
     let line = (report.items().iter()).find(|i| i.code == "pcb.text_truetype_unmeasured");
     let detail = &line.expect("the line").detail;
     assert_eq!(detail["strings"], 0);
@@ -1056,28 +1073,35 @@ fn a_framed_justified_string_sits_in_its_frame_from_its_snap_point() {
     assert_close_at(&doc, &board, h_centre_for_ink_at(x, y));
 }
 
-/// #203: a TrueType designator in a face at hand is sized by its cap
-/// height and centred on its anchor as the same free board string is, so
-/// its ink falls where the source's does, and it keeps its family.
-#[test]
-fn a_truetype_designator_is_sized_and_placed_as_a_board_string() {
-    use pcb_geom::{BoardTextField, footprint_text};
-    use signex_types::schematic::HAlign;
-    let at = Pt::new(1100.0, 2000.0);
+/// `t` on the one-pad board whose component is on `side` with params
+/// `params`, converted with the built face.
+fn on_side(side: Layer, params: &[(&str, &str)], t: Text, report: &mut Report) -> PcbBoard {
+    let mut doc = one_pad_board(side, 0.0);
+    doc.components[0].params = Params::from_pairs(params.iter().copied());
+    doc.primitives.texts = vec![t];
     let files = [asset(sans())];
-    let mut report = Report::default();
-    let (_, free) = board_with(string(at, Layer::TOP_OVERLAY), &files, &mut report);
-    let mut designator = string(at, Layer::TOP_OVERLAY);
-    designator.common.component = Some(0);
-    designator.is_designator = true;
-    let (_, placed) = board_with(designator, &files, &mut report);
+    crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &BTreeSet::new(), &files, report)
+        .expect("converts")
+}
+
+/// `t` as component 0's `field` text.
+fn of_component(mut t: Text, field: BoardTextField) -> Text {
+    t.common.component = Some(0);
+    t.is_designator = field == BoardTextField::Designator;
+    t.is_comment = field == BoardTextField::Comment;
+    t
+}
+
+/// Assert that `placed`'s designator is sized and placed as `free`'s one
+/// board string: the same cap height, anchor and family, centred.
+fn assert_placed_as_string(free: &PcbBoard, placed: &PcbBoard) {
     let fp = &placed.footprints[0];
     let property = (fp.properties.iter())
         .find(|p| p.key == BoardTextField::Designator.key())
         .expect("carried");
     assert_eq!(property.face.font.as_deref(), Some("Built"));
     assert_eq!(property.justify, HAlign::Center);
-    let want = free.texts[0].clone();
+    let want = &free.texts[0];
     let got_size = property.font_size.expect("a size");
     assert!((got_size - want.font_size).abs() < 1e-9, "{got_size}");
     let text = footprint_text(fp, BoardTextField::Designator)
@@ -1086,6 +1110,118 @@ fn a_truetype_designator_is_sized_and_placed_as_a_board_string() {
     let anchor = text.placement.anchor.to_mm();
     let off = (anchor.x - want.position.x).hypot(anchor.y - want.position.y);
     assert!(off < 1e-4, "{anchor:?} vs {:?}", want.position);
-    let unmeasured = report.items().iter();
-    assert!(unmeasured.all(|i| i.code != "pcb.text_truetype_unmeasured"));
+}
+
+/// #203: a TrueType designator in a face at hand is sized by its cap
+/// height and centred on its anchor as the same free board string is, so
+/// its ink falls where the source's does, and it keeps its family.
+#[test]
+fn a_truetype_designator_is_sized_and_placed_as_a_board_string() {
+    let at = Pt::new(1100.0, 2000.0);
+    let mut report = Report::default();
+    let free = on_side(Layer::TOP, &[], string(at, Layer::TOP_OVERLAY), &mut report);
+    let designator = of_component(string(at, Layer::TOP_OVERLAY), BoardTextField::Designator);
+    let placed = on_side(Layer::TOP, &[], designator, &mut report);
+    assert_placed_as_string(&free, &placed);
+    let items = report.items();
+    assert!(
+        !items
+            .iter()
+            .any(|i| i.code == "pcb.text_truetype_unmeasured")
+    );
+}
+
+/// #203: turned, and mirrored on a bottom-side footprint, a measured
+/// designator still lands where the same board string does.
+#[test]
+fn a_turned_or_bottom_designator_is_placed_as_a_board_string() {
+    let at = Pt::new(1100.0, 2000.0);
+    let cases = [
+        (Layer::TOP, Layer::TOP_OVERLAY, 30.0, false),
+        (Layer::BOTTOM, Layer::BOTTOM_OVERLAY, 90.0, true),
+    ];
+    for (side, layer, rotation, mirrored) in cases {
+        let mut t = string(at, layer);
+        (t.rotation, t.mirrored) = (rotation, mirrored);
+        let mut report = Report::default();
+        let free = on_side(side, &[], t.clone(), &mut report);
+        let designator = of_component(t, BoardTextField::Designator);
+        assert_placed_as_string(&free, &on_side(side, &[], designator, &mut report));
+    }
+}
+
+/// #203: Signex draws the component's source designator, not the
+/// record's text, so that is what is measured: the property lands where a
+/// board string of the drawn value does.
+#[test]
+fn a_designator_is_measured_by_the_value_drawn() {
+    let at = Pt::new(1100.0, 2000.0);
+    let mut report = Report::default();
+    let mut drawn = string(at, Layer::TOP_OVERLAY);
+    drawn.text = "R1".into();
+    let free = on_side(Layer::TOP, &[], drawn, &mut report);
+    let mut record = string(at, Layer::TOP_OVERLAY);
+    record.text = "R1_CH1".into();
+    let designator = of_component(record, BoardTextField::Designator);
+    let params = [("SOURCEDESIGNATOR", "R1")];
+    let placed = on_side(Layer::TOP, &params, designator, &mut report);
+    assert_eq!(placed.footprints[0].reference, "R1");
+    assert_placed_as_string(&free, &placed);
+}
+
+/// #203: a measured designator placed by a snap point with a
+/// justification the format does not define is counted among the
+/// designators drawn otherwise, as a stroke one is, and not in the
+/// TrueType line.
+#[test]
+fn a_measured_designators_unknown_justification_is_counted() {
+    let mut t = of_component(
+        string(Pt::new(1100.0, 2000.0), Layer::TOP_OVERLAY),
+        BoardTextField::Designator,
+    );
+    t.anchor = TextAnchor {
+        frame: None,
+        justification: 12,
+        snap: Some(Pt::new(1200.0, 2100.0)),
+    };
+    let mut report = Report::default();
+    on_side(Layer::TOP, &[], t, &mut report);
+    let items = report.items();
+    let line = (items.iter())
+        .find(|i| i.code == "pcb.footprint_text_approximated")
+        .expect("the approximated line");
+    assert_eq!(line.detail["unknown_justification"], 1);
+    assert!(
+        !items
+            .iter()
+            .any(|i| i.code == "pcb.text_truetype_unmeasured")
+    );
+}
+
+/// #203: a bold designator with no bold face at hand is said to be drawn
+/// regular, named as a designator or comment text; a hidden bold comment
+/// is not drawn, so it is not counted.
+#[test]
+fn only_a_shown_bold_designator_is_said_to_be_drawn_regular() {
+    let at = Pt::new(1100.0, 2000.0);
+    let mut shown = of_component(string(at, Layer::TOP_OVERLAY), BoardTextField::Designator);
+    shown.bold = true;
+    let mut hidden = of_component(string(at, Layer::TOP_OVERLAY), BoardTextField::Comment);
+    hidden.bold = true;
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.texts = vec![shown, hidden];
+    let mut report = Report::default();
+    let files = [asset(sans())];
+    crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &BTreeSet::new(), &files, &mut report)
+        .expect("converts");
+    let items = report.items();
+    let line = (items.iter())
+        .find(|i| i.code == "pcb.text_bold_drawn_regular")
+        .expect("the bold line");
+    assert!(
+        line.message
+            .starts_with("1 bold TrueType designator or comment texts"),
+        "{}",
+        line.message
+    );
 }

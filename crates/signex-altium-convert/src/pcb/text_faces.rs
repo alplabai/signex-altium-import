@@ -34,6 +34,11 @@ pub(super) struct FaceTally {
     pub(super) saved_box: usize,
     /// Inverted strings whose margin was more than Signex draws.
     pub(super) margin_capped: usize,
+    /// Of the texts counted in `saved_box` or `margin_capped`, the board
+    /// strings and the designators or comments: the knockout line names
+    /// only these.
+    knockout_strings: usize,
+    knockout_texts: usize,
 }
 
 impl FaceTally {
@@ -45,7 +50,9 @@ impl FaceTally {
         if carried(t) {
             self.strings += 1;
         }
-        self.face_of(t)
+        let face = self.face_of(t);
+        self.knockout_strings += usize::from(self.knockout_differs(t));
+        face
     }
 
     /// The face of footprint designator or comment `t`, by the same rules
@@ -54,7 +61,19 @@ impl FaceTally {
         if carried(t) {
             self.texts += 1;
         }
-        self.face_of(t)
+        let face = self.face_of(t);
+        self.knockout_texts += usize::from(self.knockout_differs(t));
+        face
+    }
+
+    /// Whether carried text `t`'s knockout is drawn differently: counted
+    /// in `saved_box` or `margin_capped` by [`face_of`](Self::face_of).
+    fn knockout_differs(&self, t: &Text) -> bool {
+        let capped = t
+            .inverted_margin
+            .map(mm)
+            .is_some_and(|m| m > MAX_INVERTED_MARGIN_MM);
+        carried(t) && t.inverted && (t.inverted_box || capped)
     }
 
     fn face_of(&mut self, t: &Text) -> BoardTextFace {
@@ -166,9 +185,9 @@ impl FaceTally {
         }
     }
 
-    /// What the carried texts are, as a line names them.
+    /// What the texts whose knockout differs are, as the line names them.
     fn subjects(&self) -> &'static str {
-        match (self.strings, self.texts) {
+        match (self.knockout_strings, self.knockout_texts) {
             (_, 0) => "board strings",
             (0, _) => "designator or comment texts",
             _ => "board strings and designator or comment texts",

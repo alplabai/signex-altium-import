@@ -591,3 +591,26 @@ fn the_carried_texts_round_trip() {
         assert!((now.rotation - was.rotation).abs() < 1e-9, "{field:?}");
     }
 }
+
+/// #203: a designator's TrueType face is written as `snxpcb/1.32` and
+/// reads back unchanged.
+#[test]
+fn a_designators_face_survives_a_write_and_read() {
+    let mut t = fp_text(
+        BoardTextField::Designator,
+        Pt::new(1100.0, 2000.0),
+        Layer::TOP_OVERLAY,
+    );
+    t.font = TextFont::TrueType;
+    t.font_name = Some("Arial".into());
+    (t.bold, t.italic, t.inverted) = (true, true, true);
+    t.inverted_margin = Some(10.0);
+    let (board, _) = converted(&board_with(Layer::TOP, &[], vec![t]));
+    let was = property(&board, BoardTextField::Designator);
+    assert!(!was.face.is_default());
+    let text = SnxPcb::new(board).write_string().expect("writes");
+    assert!(text.contains("snxpcb/1.32"), "the token");
+    let back = SnxPcb::parse(&text).expect("reads").board;
+    let now = property(&back, BoardTextField::Designator);
+    assert_eq!(now.face, was.face);
+}

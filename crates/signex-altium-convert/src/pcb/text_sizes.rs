@@ -81,6 +81,30 @@ pub(super) struct TrueTypeSizes {
     footprint_texts: bool,
 }
 
+/// One TrueType text measured ([`TrueTypeSizes::measure`]), and what it
+/// adds to the board's lines once it is counted.
+pub(super) struct Measured {
+    /// The anchor (mils, board space) and cap height, or why not.
+    placed: Result<(Pt, f64), Unmeasured>,
+    /// Bold, drawn from a face that is not bold.
+    bold_regular: bool,
+    /// Placed by a justification the format does not define.
+    unknown_justification: bool,
+}
+
+impl Measured {
+    /// The anchor and cap height; `None` when the text keeps its saved
+    /// height and position.
+    pub(super) fn placed(&self) -> Option<(Pt, f64)> {
+        self.placed.as_ref().ok().copied()
+    }
+
+    /// Whether it is placed by a justification the format does not define.
+    pub(super) fn unknown_justification(&self) -> bool {
+        self.unknown_justification
+    }
+}
+
 /// How far a line's ink is in from its advance box at each end, mils.
 #[derive(Debug, Clone, Copy, Default)]
 struct InkEnds {
@@ -105,10 +129,16 @@ impl TrueTypeSizes {
         sizes
     }
 
-    /// These sizes, for footprint designators and comments (#203).
-    pub(super) fn for_footprint_texts(mut self) -> Self {
-        self.footprint_texts = true;
-        self
+    /// Sizes over the same faces, with nothing counted yet, for footprint
+    /// designators and comments (#203): the files are not read again.
+    pub(super) fn for_footprint_texts(&self) -> Self {
+        Self {
+            files: self.files.clone(),
+            bytes: self.bytes.clone(),
+            walkable: self.walkable.clone(),
+            footprint_texts: true,
+            ..Self::default()
+        }
     }
 
     /// What the measured texts are, as the lines name them.
@@ -125,22 +155,58 @@ impl TrueTypeSizes {
     /// `None` when it cannot be measured, and the string keeps its saved
     /// height and position. Those are counted for the report.
     pub(super) fn place(&mut self, t: &Text) -> Option<(Pt, f64)> {
-        match self.measured(t) {
-            Ok(placed) => Some(placed),
-            Err(why) => {
-                // Only a missing face names a font to add.
-                if matches!(why, Unmeasured::NoFace)
-                    && let Some(family) = &t.font_name
-                {
-                    self.families.insert(family.clone());
-                }
-                *self.unmeasured.entry(why).or_default() += 1;
-                None
-            }
+        let measured = self.measure(t);
+        self.count(t, &measured);
+        measured.placed()
+    }
+
+    /// `t` measured as [`place`](Self::place) measures it, counted in no
+    /// line: [`count`](Self::count) adds it once it is drawn.
+    pub(super) fn measure(&mut self, t: &Text) -> Measured {
+        let placed = self.measured(t);
+        // A measured text with a frame or a snap point is placed by its
+        // justification; one the format does not define is taken as
+        // left-bottom.
+        let justified = t.anchor.frame.is_some() || t.anchor.snap.is_some();
+        let unknown_justification =
+            placed.is_ok() && justified && justification(t.anchor.justification).is_none();
+        let bold_regular = placed.as_ref().is_ok_and(|&(_, _, regular)| regular);
+        Measured {
+            placed: placed.map(|(at, cap, _)| (at, cap)),
+            bold_regular,
+            unknown_justification,
         }
     }
 
-    fn measured(&mut self, t: &Text) -> Result<(Pt, f64), Unmeasured> {
+    /// Count measured text `t` in the board's lines. A designator's or
+    /// comment's unknown justification is the footprint texts' to count
+    /// (`pcb.footprint_text_approximated`).
+    pub(super) fn count(&mut self, t: &Text, measured: &Measured) {
+        let why = match measured.placed {
+            Ok(_) => {
+                if measured.bold_regular {
+                    self.bold_drawn_regular += 1;
+                    self.bold_families.extend(t.font_name.clone());
+                }
+                if measured.unknown_justification && !self.footprint_texts {
+                    self.unknown_justification += 1;
+                }
+                return;
+            }
+            Err(why) => why,
+        };
+        // Only a missing face names a font to add.
+        if matches!(why, Unmeasured::NoFace)
+            && let Some(family) = &t.font_name
+        {
+            self.families.insert(family.clone());
+        }
+        *self.unmeasured.entry(why).or_default() += 1;
+    }
+
+    /// The anchor, the cap height, and whether a bold text is drawn from
+    /// a face that is not bold.
+    fn measured(&mut self, t: &Text) -> Result<(Pt, f64, bool), Unmeasured> {
         if t.text.contains(['\n', '\r']) {
             return Err(Unmeasured::MultiLine);
         }
@@ -176,15 +242,12 @@ impl TrueTypeSizes {
         let (width, cap) = (metrics.advance * scale, metrics.cap * scale);
         // Signex draws the face as it is; the source emboldens one that is
         // not bold.
-        if t.bold && !picked.is_bold() {
-            self.bold_drawn_regular += 1;
-            self.bold_families.extend(t.font_name.clone());
-        }
+        let bold_regular = t.bold && !picked.is_bold();
         let ink = metrics.inked.then_some(InkEnds {
             lead: metrics.lead * scale,
             trail: metrics.trail * scale,
         });
-        let (along, up) = self.line_centre(t, width, cap, ink);
+        let (along, up) = Self::line_centre(t, width, cap, ink);
         // Unframed, the first ink starts at the origin, not the pen,
         // inverted or not (#192); framed, the origin is the frame's corner.
         let lead = match t.anchor.frame {
@@ -194,7 +257,7 @@ impl TrueTypeSizes {
         // A justified string is placed from its snap point (#190), any
         // other from its position.
         let origin = snapped_origin(t, &metrics, scale).unwrap_or(t.position);
-        Ok((turned(t, origin, along - lead, up), cap))
+        Ok((turned(t, origin, along - lead, up), cap, bold_regular))
     }
 
     /// The centre of the line's box (its advance width by its cap height)
@@ -208,15 +271,12 @@ impl TrueTypeSizes {
     /// justified sides (#189). A line with no ink (`None`) sits by its box,
     /// with no margin, and a margin over the knockout's cap is taken as 0,
     /// as the knockout takes it. A justification the format does not define
-    /// is counted and taken as left-bottom.
-    fn line_centre(&mut self, t: &Text, width: f64, cap: f64, ink: Option<InkEnds>) -> (f64, f64) {
+    /// is taken as left-bottom ([`measure`](Self::measure) counts it).
+    fn line_centre(t: &Text, width: f64, cap: f64, ink: Option<InkEnds>) -> (f64, f64) {
         let Some((frame_w, frame_h)) = t.anchor.frame else {
             return (width / 2.0, cap / 2.0);
         };
-        let (column, row) = justification(t.anchor.justification).unwrap_or_else(|| {
-            self.unknown_justification += 1;
-            (0, 2)
-        });
+        let (column, row) = justification(t.anchor.justification).unwrap_or((0, 2));
         let inset = ink.and(margin_of(t)).unwrap_or(0.0);
         let ink = ink.unwrap_or_default();
         let along = match column {
@@ -259,7 +319,7 @@ impl TrueTypeSizes {
         if self.unknown_justification > 0 {
             parts.push(format!(
                 "{} have a justification the format does not define, placed from their \
-                 frame's lower-left corner",
+                 frame's lower-left corner, or unframed from their position",
                 self.unknown_justification
             ));
         }
