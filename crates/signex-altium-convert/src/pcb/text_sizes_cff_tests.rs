@@ -119,12 +119,21 @@ fn cff_face(os2: Vec<u8>, with_cff: bool) -> Vec<u8> {
 }
 
 /// The built face with `cff` as its CFF table, if any, and with its glyf
-/// and loca tables when `with_glyf`; `os2` is its `OS/2` table.
+/// and loca tables when `with_glyf`; `os2` is its `OS/2` table. Its box is
+/// the "H" box's.
 fn face_of(os2: Vec<u8>, cff: Option<Vec<u8>>, with_glyf: bool) -> Vec<u8> {
+    face_boxed(os2, cff, with_glyf, 161)
+}
+
+/// [`face_of`] with its box starting at `x_min`, font units.
+fn face_boxed(os2: Vec<u8>, cff: Option<Vec<u8>>, with_glyf: bool, x_min: i16) -> Vec<u8> {
     let mut head = vec![0u8; 54];
     head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
     head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
     head[18..20].copy_from_slice(&2048u16.to_be_bytes());
+    for (at, v) in [(36, x_min), (38, 0), (40, 1317), (42, 1466)] {
+        head[at..at + 2].copy_from_slice(&v.to_be_bytes());
+    }
     head[50..52].copy_from_slice(&1u16.to_be_bytes());
     let mut hhea = vec![0u8; 36];
     hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
@@ -309,6 +318,30 @@ fn a_cff_line_with_a_space_is_placed_as_in_the_truetype_face() {
     assert!((truetype.0 - cff.0).abs() < 1e-6, "{truetype:?} {cff:?}");
     let off = (truetype.1.x - cff.1.x).hypot(truetype.1.y - cff.1.y);
     assert!(off < 1e-6, "{truetype:?} {cff:?}");
+}
+
+/// #208: the source starts a CFF line at its face's box, not its first ink.
+/// A face whose box starts 270 units before the pen, with the "H" inked
+/// 161 units past it, places the line 431 units further along than a face
+/// whose box starts at the "H"; unframed and framed left-bottom alike.
+#[test]
+fn a_cff_line_starts_at_its_faces_box() {
+    let placed = |t: &Text, x_min: i16| {
+        let font = face_boxed(os2(4, 1466), Some(cff(h_box())), false, x_min);
+        let mut report = Report::default();
+        let (_, board) = board_with(t.clone(), &[asset(font)], &mut report);
+        assert_eq!(why_unmeasured(&report), None);
+        board.texts[0].position
+    };
+    let unframed = string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+    for t in [unframed, framed(Pt::new(1000.0, 2000.0), 3, false)] {
+        let (at_ink, before) = (placed(&t, 161), placed(&t, -270));
+        assert!(
+            (before.x - at_ink.x - 431.0 * unit_mm()).abs() < NEAR,
+            "{at_ink:?} {before:?}"
+        );
+        assert!((before.y - at_ink.y).abs() < NEAR, "{at_ink:?} {before:?}");
+    }
 }
 
 /// A face with neither TrueType nor CFF outlines keeps the saved height

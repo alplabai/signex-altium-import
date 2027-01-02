@@ -430,9 +430,10 @@ struct Metrics {
     cap: f64,
     /// The line's advance width, the width Signex centres on the anchor.
     advance: f64,
-    /// How far the line's ink starts past the pen: the left edge of the
-    /// first glyph that states a box, past the advances before it; 0 when
-    /// no glyph states one.
+    /// How far past the pen the source starts the line: the left edge of
+    /// the first glyph that states a box, past the advances before it; 0
+    /// when no glyph states one. In a CFF face, the left edge of the face's
+    /// box (#208).
     lead: f64,
     /// How far the line's end is past its ink: the advances past the right
     /// edge of the last glyph that states a box; 0 when none states one.
