@@ -1153,8 +1153,8 @@ fn a_footprint_keepouts_hole_is_reported_not_cut() {
     assert_eq!(d["reasons"], serde_json::json!(["footprint_keepout"]));
 }
 
-/// #34: a plane void region with holes is reported: its islands of plane
-/// are not carried.
+/// #34: a plane void region with holes on a plane outside the stack is a
+/// keepout: its islands of plane are not carried, reported (#185).
 #[test]
 fn a_plane_voids_islands_are_reported() {
     let mut doc = one_pad_board(Layer::TOP, 0.0);
@@ -1164,7 +1164,8 @@ fn a_plane_voids_islands_are_reported() {
     doc.primitives.regions.push(r);
     let (_, report) = converted(&doc);
     let line = detail(&report, "pcb.plane_void_islands_dropped").expect("reported");
-    assert_eq!(line["islands"], 1);
+    assert_eq!(line["not_carried"], 1);
+    assert_eq!(line["reasons"], serde_json::json!(["no_plane"]));
 }
 
 /// #34: bytes after a region's holes are reported once, with their count.
