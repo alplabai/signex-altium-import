@@ -3,7 +3,7 @@
 //! and the cap height is the one Signex draws the face at: a glyph's
 //! advance over its drawn width. Sizing and placement then follow the
 //! TrueType rules (`docs/CONVERSION.md`, "Size and anchor"), except that
-//! the line starts at the face's box, not its first ink (#208).
+//! the line's ink is drawn further along by its drift (#208).
 
 use std::collections::BTreeMap;
 
@@ -205,10 +205,15 @@ pub(super) fn metrics(
     let cap = (chars.iter().find_map(cap_of)).ok_or(Unmeasured::OutlinesRefused)?;
     let box_of = |_: GlyphId, c: char| chars.get(&c).and_then(|drawn| glyph_box(drawn, cap));
     let metrics = Metrics::laid_out(face, &t.text, cap, box_of).ok_or(Unmeasured::ZeroCell)?;
-    // The source starts a CFF line at the left edge of its face's box, not
-    // at its first ink (#208).
-    let lead = f64::from(face.global_bounding_box().x_min);
-    let metrics = Metrics { lead, ..metrics };
+    // The source lays a CFF line out as a TrueType one, then draws its ink
+    // as if the pen stood at the face's box left edge (#208).
+    let x_min = f64::from(face.global_bounding_box().x_min);
+    let drift = if metrics.inked {
+        metrics.lead - x_min
+    } else {
+        0.0
+    };
+    let metrics = Metrics { drift, ..metrics };
     let drawn_size = mm(t.height * metrics.cap / metrics.cell);
     if !cache.line_draws(bytes, at, &t.text, drawn_size) {
         return Err(Unmeasured::OutlinesRefused);

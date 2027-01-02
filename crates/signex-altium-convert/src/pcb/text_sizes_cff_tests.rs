@@ -320,27 +320,87 @@ fn a_cff_line_with_a_space_is_placed_as_in_the_truetype_face() {
     assert!(off < 1e-6, "{truetype:?} {cff:?}");
 }
 
-/// #208: the source starts a CFF line at its face's box, not its first ink.
-/// A face whose box starts 270 units before the pen, with the "H" inked
-/// 161 units past it, places the line 431 units further along than a face
-/// whose box starts at the "H"; unframed and framed left-bottom alike.
+/// The "H" string `t` in the CFF face whose box starts at `x_min`: the
+/// board text made from it, the board's document and the font.
+fn drawn_in_box(t: &Text, x_min: i16) -> (PcbDoc, BoardText, Vec<u8>) {
+    let font = face_boxed(os2(4, 1466), Some(cff(h_box())), false, x_min);
+    let mut report = Report::default();
+    let (doc, board) = board_with(t.clone(), &[asset(font.clone())], &mut report);
+    assert_eq!(why_unmeasured(&report), None);
+    (doc, board.texts[0].clone(), font)
+}
+
+/// The strings of #208's cases, each with the way its line runs in x: plain,
+/// framed left-bottom, centred and right-bottom, snapped unframed, snapped
+/// framed left-middle and inverted, and mirrored.
+fn drift_cases() -> Vec<(Text, f64)> {
+    let at = Pt::new(1000.0, 2000.0);
+    let snap = Some(Pt::new(1200.0, 2100.0));
+    let mut snapped = string(at, Layer::TOP_OVERLAY);
+    (snapped.anchor.justification, snapped.anchor.snap) = (5, snap);
+    let mut framed_snapped = framed(at, 2, true);
+    framed_snapped.anchor.snap = snap;
+    let mut mirrored = string(at, Layer::BOTTOM_OVERLAY);
+    mirrored.mirrored = true;
+    let framed_in = |j| (framed(at, j, false), 1.0);
+    vec![
+        (string(at, Layer::TOP_OVERLAY), 1.0),
+        framed_in(3),
+        framed_in(5),
+        framed_in(9),
+        (snapped, 1.0),
+        (framed_snapped, 1.0),
+        (mirrored, -1.0),
+    ]
+}
+
+/// #208: the source lays a CFF line out as a TrueType one (box, frame, snap
+/// point), then draws its ink as if the pen stood at the face's box left
+/// edge. A face whose box starts 270 units before the pen, the "H" inked
+/// 161 units past it, draws the line 431 units further along than a face
+/// whose box starts at the "H": in every column, snapped or not, mirrored
+/// (the other way) or not.
 #[test]
-fn a_cff_line_starts_at_its_faces_box() {
-    let placed = |t: &Text, x_min: i16| {
-        let font = face_boxed(os2(4, 1466), Some(cff(h_box())), false, x_min);
-        let mut report = Report::default();
-        let (_, board) = board_with(t.clone(), &[asset(font)], &mut report);
-        assert_eq!(why_unmeasured(&report), None);
-        board.texts[0].position
-    };
-    let unframed = string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
-    for t in [unframed, framed(Pt::new(1000.0, 2000.0), 3, false)] {
-        let (at_ink, before) = (placed(&t, 161), placed(&t, -270));
+fn a_cff_line_is_drawn_from_its_faces_box() {
+    for (t, way) in drift_cases() {
+        let (at_ink, before) = (drawn_in_box(&t, 161).1, drawn_in_box(&t, -270).1);
+        let (at_ink, before) = (at_ink.position, before.position);
+        let want = way * 431.0 * unit_mm();
         assert!(
-            (before.x - at_ink.x - 431.0 * unit_mm()).abs() < NEAR,
-            "{at_ink:?} {before:?}"
+            (before.x - at_ink.x - want).abs() < NEAR,
+            "{:?}: {at_ink:?} {before:?}",
+            t.anchor
         );
         assert!((before.y - at_ink.y).abs() < NEAR, "{at_ink:?} {before:?}");
+    }
+}
+
+/// On the face whose box starts 270 units before the pen, a plain "H"
+/// draws its first ink 431 units (its left side bearing less the box's
+/// edge) past its position, on its baseline.
+#[test]
+fn a_cff_lines_first_ink_is_its_drift_past_its_position() {
+    let at = Pt::new(1000.0, 2000.0);
+    let (doc, text, font) = drawn_in_box(&string(at, Layer::TOP_OVERLAY), -270);
+    let base = Frame::for_doc(&doc).world(at);
+    let got = ink(text, &font);
+    assert!(
+        (got[0] - (base.x + 431.0 * unit_mm())).abs() < NEAR,
+        "{got:?} {base:?}"
+    );
+    assert!((got[3] - base.y).abs() < NEAR, "{got:?} {base:?}");
+}
+
+/// A line with no ink (a space) is not moved by its face's box, framed or
+/// not.
+#[test]
+fn a_cff_line_with_no_ink_is_not_moved_by_its_faces_box() {
+    let at = Pt::new(1000.0, 2000.0);
+    for mut t in [string(at, Layer::TOP_OVERLAY), framed(at, 3, false)] {
+        t.text = " ".into();
+        let (at_ink, before) = (drawn_in_box(&t, 161).1, drawn_in_box(&t, -270).1);
+        let (at_ink, before) = (at_ink.position, before.position);
+        assert!((before.x - at_ink.x).abs() < NEAR, "{at_ink:?} {before:?}");
     }
 }
 
