@@ -3,7 +3,10 @@
 //! charstring in place of its glyf outline: the same cell, advances and
 //! cap height, built table by table. No font file is added.
 
-use pcb_geom::MAX_BOARD_GLYPH_POINTS;
+use pcb_geom::{
+    GlyphFault, MAX_BOARD_GLYPH_POINTS, MAX_GLYPH_POINTS, draw_glyphs_counted, glyph_charge,
+};
+use signex_types::pcb_text_face::GlyphSource;
 
 use super::*;
 use crate::pcb::text_sizes::cff::CffCache;
@@ -442,6 +445,65 @@ fn six_hundred_cff_strings_on_one_board_are_all_measured() {
         assert!(sizes.measure(&t).placed().is_some(), "string {i}");
     }
     assert_eq!(sizes.cff.borrow().draws(), 601);
+}
+
+/// `content` at cap height `size_mm` as Signex draws it in face 0 of
+/// `font`, within a whole string's bound.
+fn counted(font: &[u8], content: &str, size_mm: f64) -> (Option<GlyphFault>, usize) {
+    let source = GlyphSource {
+        content: content.into(),
+        family: String::new(),
+        bold: false,
+        italic: false,
+        size_mm,
+    };
+    let (drawn, charged) = draw_glyphs_counted(font, 0, source, MAX_GLYPH_POINTS);
+    (drawn.err(), charged)
+}
+
+/// #212: a drawn string is charged the points Signex's counted draw walked
+/// for it, the charge of the board's own bound; a curved "O" ring walks
+/// points along its curves, a missing character walks none.
+#[test]
+fn a_drawn_cff_string_is_charged_as_signex_counts_it() {
+    let ring = face_of(os2(4, 1466), Some(cff(o_ring())), false);
+    let boxed = cff_face(os2(4, 1466), true);
+    for (font, content) in [(&ring, "H"), (&ring, "HH H"), (&boxed, "H"), (&boxed, "HA")] {
+        let (fault, walked) = counted(font, content, 1.0);
+        assert_eq!(fault, None, "{content}");
+        let charged = CffCache::default().charge_of(font, 0, content, 1.0);
+        assert_eq!(charged, walked, "{content}");
+    }
+    assert!(CffCache::default().charge_of(&ring, 0, "H", 1.0) > 0);
+    assert_eq!(CffCache::default().charge_of(&boxed, 0, "HA", 1.0), 0);
+}
+
+/// #212: a refused string is charged what Signex's board bound charges the
+/// refusal: a line walked past a string's bound (500 rings at 195 mm) the
+/// whole bound, one longer than the 512 characters Signex draws a string
+/// with the whole bound too, and a face with no outlines nothing, as no
+/// glyph was walked.
+#[test]
+fn a_refused_cff_string_is_charged_as_signex_counts_it() {
+    let ring = face_of(os2(4, 1466), Some(cff(o_ring())), false);
+    let bare = cff_face(os2(4, 1466), false);
+    let (rings, long) = ("H".repeat(500), "H".repeat(513));
+    let cases = [
+        (&ring, rings.as_str(), 195.0, GlyphFault::TooComplex),
+        (&ring, long.as_str(), 1.0, GlyphFault::TooComplex),
+        (&bare, "H", 1.0, GlyphFault::NoOutlines),
+    ];
+    for (font, content, size, fault) in cases {
+        let (refused, walked) = counted(font, content, size);
+        assert_eq!(refused.as_ref(), Some(&fault), "{fault:?}");
+        assert_eq!(walked, glyph_charge(&fault, MAX_GLYPH_POINTS), "{fault:?}");
+        let charged = CffCache::default().charge_of(font, 0, content, size);
+        assert_eq!(charged, walked, "{fault:?}");
+    }
+    let charged =
+        |font: &[u8], content: &str, size| CffCache::default().charge_of(font, 0, content, size);
+    assert_eq!(charged(&ring, &rings, 195.0), MAX_GLYPH_POINTS);
+    assert_eq!(charged(&bare, "H", 1.0), 0);
 }
 
 /// Past the board's draw count no more CFF texts are measured, however few

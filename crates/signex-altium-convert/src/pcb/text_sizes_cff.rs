@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use altium_format::pcb::Text;
-use pcb_geom::{MAX_BOARD_GLYPH_POINTS, MAX_GLYPH_POINTS, draw_glyphs};
-use signex_types::pcb_text_face::{DrawnGlyphs, GlyphRegion, GlyphSource};
+use pcb_geom::{MAX_BOARD_GLYPH_POINTS, MAX_GLYPH_POINTS, draw_glyphs_counted};
+use signex_types::pcb_text_face::{DrawnGlyphs, GlyphSource};
 use ttf_parser::{Face, GlyphId};
 
 use super::{GlyphBox, Metrics, Unmeasured, glyph_of};
@@ -61,8 +61,8 @@ enum CharDraw {
 
 /// What a board's CFF texts were measured with. Each character is drawn
 /// once per face and size and each line checked once per size. Every draw
-/// is charged the points it gave (a refused one the most a string may
-/// walk) against one board's bound, as Signex bounds a board's glyphs, and
+/// is charged what Signex's board bound charges it (the points it walked, a
+/// refusal its `glyph_charge`) against one board's bound, and
 /// counted against [`MAX_DRAWS`]; once either is spent, no more texts are
 /// measured.
 #[derive(Debug, Clone, Default)]
@@ -107,6 +107,21 @@ impl CffCache {
         self.points
     }
 
+    /// What drawing `content` from face `index` of `bytes` at `size_mm`
+    /// charged the board.
+    #[cfg(test)]
+    pub(super) fn charge_of(
+        &mut self,
+        bytes: &[u8],
+        index: u32,
+        content: &str,
+        size_mm: f64,
+    ) -> usize {
+        let before = self.points;
+        self.draw(bytes, index, content, size_mm);
+        self.points - before
+    }
+
     /// `content` drawn from face `index` of `bytes` at cap height
     /// `size_mm`, charged to the board.
     fn draw(&mut self, bytes: &[u8], index: u32, content: &str, size_mm: f64) -> Draw {
@@ -121,11 +136,14 @@ impl CffCache {
             italic: false,
             size_mm,
         };
-        let Ok(glyphs) = draw_glyphs(bytes, index, source) else {
-            self.points = (self.points).saturating_add(MAX_GLYPH_POINTS);
+        // Charged as Signex's board bound charges it: the points walked, a
+        // refusal its `glyph_charge`. Drawn within a whole string's bound,
+        // as Signex draws a string it owes on a later pass.
+        let (drawn, charged) = draw_glyphs_counted(bytes, index, source, MAX_GLYPH_POINTS);
+        self.points = (self.points).saturating_add(charged);
+        let Ok(glyphs) = drawn else {
             return Draw::Refused;
         };
-        self.points = (self.points).saturating_add(points_of(&glyphs));
         match glyphs.miss {
             Some(_) => Draw::Missing,
             None => Draw::Drawn(Box::new(glyphs)),
@@ -219,12 +237,6 @@ pub(super) fn metrics(
         return Err(Unmeasured::OutlinesRefused);
     }
     Ok(metrics)
-}
-
-/// The outline points of `glyphs`' regions.
-fn points_of(glyphs: &DrawnGlyphs) -> usize {
-    let region = |r: &GlyphRegion| r.outline.len() + r.holes.iter().map(Vec::len).sum::<usize>();
-    glyphs.regions.iter().map(region).sum()
 }
 
 /// A character drawn at cap height `size_mm`, per mm of cap height.
