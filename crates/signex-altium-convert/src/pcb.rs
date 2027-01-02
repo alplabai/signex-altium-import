@@ -499,6 +499,7 @@ fn convert_board(
                     rotation: deg(-t.rotation),
                     locked: false,
                     face: faces.face(t),
+                    mirrored: None,
                     drawn_glyphs: None,
                 });
             }
