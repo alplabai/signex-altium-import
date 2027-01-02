@@ -237,6 +237,8 @@ impl TrueTypeSizes {
             return Err(Unmeasured::NoFace);
         };
         let (file, index) = (picked.id().file.clone(), picked.id().index);
+        // Read before measuring: `picked` borrows the file list.
+        let picked_bold = picked.is_bold();
         let bytes = Arc::clone(self.bytes.get(&file).ok_or(Unmeasured::NoFace)?);
         let face = Face::parse(&bytes, index).map_err(|_| Unmeasured::NoOutlines)?;
         let metrics = self.metrics_of(&face, &bytes, (file, index), t)?;
@@ -245,7 +247,7 @@ impl TrueTypeSizes {
         let (width, cap) = (metrics.advance * scale, metrics.cap * scale);
         // Signex draws the face as it is; the source emboldens one that is
         // not bold.
-        let bold_regular = t.bold && !picked.is_bold();
+        let bold_regular = t.bold && !picked_bold;
         let ink = metrics.inked.then_some(InkEnds {
             lead: metrics.lead * scale,
             trail: metrics.trail * scale,
