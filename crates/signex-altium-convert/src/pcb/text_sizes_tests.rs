@@ -668,9 +668,9 @@ fn only_the_first_glyphs_bearing_starts_the_line_at_the_position() {
 }
 
 /// An inverted string's first ink (not its pen) is on the position
-/// (#192), as the source draws it. Signex's knockout (the advance box by
-/// the cap height, grown by the margin, not the source's ink box) then
-/// starts the first glyph's bearing left of it.
+/// (#192), as the source draws it. Signex's knockout (the ink across by
+/// the cap height, grown by the margin, signex #4541) then starts the
+/// margin left of it.
 #[test]
 fn an_inverted_strings_box_stands_on_its_baseline() {
     let font = sans();
@@ -681,16 +681,15 @@ fn an_inverted_strings_box_stands_on_its_baseline() {
     t.inverted_margin = Some(5.0);
     let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
     let base = Frame::for_doc(&doc).world(at);
-    let (cap, width, margin) = (1466.0 * unit_mm(), 1479.0 * unit_mm(), mm(5.0));
-    let left = 161.0 * unit_mm();
+    let (cap, margin) = (1466.0 * unit_mm(), mm(5.0));
+    let ink_w = (1317.0 - 161.0) * unit_mm();
     let want = [
-        base.x - left - margin,
+        base.x - margin,
         base.y - cap - margin,
-        base.x - left + width + margin,
+        base.x + ink_w + margin,
         base.y + margin,
     ];
     assert_near(ink(board.texts[0].clone(), &font), want);
-    let ink_w = (1317.0 - 161.0) * unit_mm();
     let glyphs = [base.x, base.y - cap, base.x + ink_w, base.y];
     assert_near(glyph_ink(&board.texts[0], &font), glyphs);
 }
@@ -722,9 +721,9 @@ fn an_inverted_string_starts_its_ink_at_its_position() {
 }
 
 /// #192, mirrored: the first ink is still on the position, and the line
-/// runs to the left of it. Signex's knockout (the advance box, not the
-/// source's ink box) runs from the far side of the line's advance to the
-/// bearing right of the position.
+/// runs to the left of it. Signex's knockout (the ink box grown by the
+/// margin, signex #4541) runs from the margin past the line's far ink to
+/// the margin right of the position.
 #[test]
 fn a_mirrored_inverted_string_runs_left_from_its_ink() {
     let font = sans();
@@ -734,16 +733,15 @@ fn a_mirrored_inverted_string_runs_left_from_its_ink() {
     t.mirrored = true;
     let (doc, board) = board_with(t, &[asset(font.clone())], &mut report);
     let base = Frame::for_doc(&doc).world(at);
-    let (cap, width, margin) = (1466.0 * unit_mm(), 1479.0 * unit_mm(), mm(5.0));
-    let left = 161.0 * unit_mm();
+    let (cap, margin) = (1466.0 * unit_mm(), mm(5.0));
+    let ink_w = (1317.0 - 161.0) * unit_mm();
     let want = [
-        base.x + left - width - margin,
+        base.x - ink_w - margin,
         base.y - cap - margin,
-        base.x + left + margin,
+        base.x + margin,
         base.y + margin,
     ];
     assert_near(ink(board.texts[0].clone(), &font), want);
-    let ink_w = (1317.0 - 161.0) * unit_mm();
     let glyphs = [base.x - ink_w, base.y - cap, base.x, base.y];
     assert_near(glyph_ink(&board.texts[0], &font), glyphs);
 }

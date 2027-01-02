@@ -146,6 +146,7 @@ pub(crate) fn zone(doc: &PcbDoc, net: Option<u16>, layer: String, outline: Vec<P
         remove_dead_islands: false,
         shelved: false,
         unfilled: false,
+        source_fill: None,
         uuid: Uuid::new_v4(),
         net,
         net_name,

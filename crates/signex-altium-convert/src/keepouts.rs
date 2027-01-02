@@ -399,6 +399,7 @@ fn keepout_zone(layer: String, outline: Vec<Point>) -> Zone {
         remove_dead_islands: false,
         shelved: false,
         unfilled: false,
+        source_fill: None,
         uuid: Uuid::new_v4(),
         net: 0,
         net_name: String::new(),
