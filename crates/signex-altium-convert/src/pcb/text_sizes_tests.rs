@@ -27,6 +27,9 @@ use crate::units::mm;
 #[path = "text_sizes_cff_tests.rs"]
 mod cff;
 
+#[path = "footprint_free_text_tests.rs"]
+mod free_text;
+
 /// The face's cell height, font units.
 const CELL: f64 = 1854.0 + 434.0;
 /// The text height of #180, mils (1.524 mm).
