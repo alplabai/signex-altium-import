@@ -531,6 +531,7 @@ pub(super) fn region(b: &[u8], s: &str) -> Result<Region> {
         holes,
         holes_unread: holes_unread && !twin_layout,
         outline_unread: outline_unread && !twin_layout,
+        twin_layout,
         trailing_bytes,
     })
 }

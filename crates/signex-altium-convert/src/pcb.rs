@@ -55,6 +55,7 @@ pub(crate) mod pair_rules;
 mod plane_islands;
 pub(crate) mod plane_rules;
 mod planes;
+mod pour_fill;
 pub(crate) mod pour_pieces;
 pub(crate) mod pour_rules;
 mod region_holes;
@@ -89,6 +90,7 @@ use line_drawings::{Drawing, arc_drawing, line_drawing};
 pub use pair_rules::project_diff_pair_classes;
 use plane_islands::PlaneVoid;
 use planes::{cut_planes, plane_pours};
+use pour_fill::{StoredFills, is_hatched};
 use pour_pieces::{PourLink, imports_as_pour, pour_link, report_kept};
 use pour_rules::PourRules;
 use pour_rules::pad_connect::give_pad_thermals;
@@ -543,7 +545,8 @@ fn convert_board(
         .unwrap_or(0)
         .max(0);
     let mut pour_rules = PourRules::read(doc);
-    for poly in &doc.polygons {
+    let mut stored_fills = StoredFills::default();
+    for (index, poly) in doc.polygons.iter().enumerate() {
         let pts: Vec<Point> = outline(&poly.vertices)
             .into_iter()
             .map(|p| frame.world(p))
@@ -553,8 +556,7 @@ fn convert_board(
         }
         // The pour pieces are decided on the same test.
         debug_assert!(imports_as_pour(poly));
-        let hatch = poly.params.str("HATCHSTYLE");
-        if !hatch.is_empty() && !hatch.eq_ignore_ascii_case("Solid") {
+        if is_hatched(poly) {
             report.warn(
                 "pcb.pour_hatch_solid",
                 "hatched polygon pour imported as a solid pour",
@@ -562,8 +564,10 @@ fn convert_board(
         }
         let mut zone = pour(doc, poly, last_pour, names.of(poly.layer), pts, report);
         pour_rules.apply(&mut zone);
+        stored_fills.carry(doc, index, &frame, &mut zone);
         board.zones.push(zone);
     }
+    stored_fills.report(report);
     let pad_thermals = pour_rules.take_pad_thermals();
     pour_rules.report(report);
     report_dead_copper_touch(&board.zones, report);

@@ -11,7 +11,8 @@
 //! when the board has shape-based records. A pair is matched by the
 //! primitive GUID table, else by the same layer and identity with
 //! contours equal within 100 nm. One of each pair is drawn, never both
-//! (inferred, not proven). Nothing here applies the rule yet.
+//! (inferred, not proven). The converter applies the rule to a pour's
+//! stored fill; this module only reads.
 
 use super::records::{region_head, region_holes};
 use super::{Common, coord, pt};
