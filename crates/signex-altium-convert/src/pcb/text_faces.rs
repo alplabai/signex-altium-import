@@ -25,6 +25,8 @@ pub(super) fn carried(t: &Text) -> bool {
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct FaceTally {
     pub(super) strings: usize,
+    /// Footprint designators and comments carried with a face (#203).
+    pub(super) texts: usize,
     /// The families, each once, sorted.
     pub(super) families: BTreeSet<String>,
     pub(super) unknown_kinds: usize,
@@ -32,6 +34,11 @@ pub(super) struct FaceTally {
     pub(super) saved_box: usize,
     /// Inverted strings whose margin was more than Signex draws.
     pub(super) margin_capped: usize,
+    /// Of the texts counted in `saved_box` or `margin_capped`, the board
+    /// strings and the designators or comments: the knockout line names
+    /// only these.
+    knockout_strings: usize,
+    knockout_texts: usize,
 }
 
 impl FaceTally {
@@ -40,10 +47,39 @@ impl FaceTally {
     /// [`carried`] has the default face; an inverted stroke text is drawn
     /// plainly by the source, so it is not inverted here either.
     pub(super) fn face(&mut self, t: &Text) -> BoardTextFace {
+        if carried(t) {
+            self.strings += 1;
+        }
+        let face = self.face_of(t);
+        self.knockout_strings += usize::from(self.knockout_differs(t));
+        face
+    }
+
+    /// The face of footprint designator or comment `t`, by the same rules
+    /// as a board string's (#203).
+    pub(super) fn footprint_face(&mut self, t: &Text) -> BoardTextFace {
+        if carried(t) {
+            self.texts += 1;
+        }
+        let face = self.face_of(t);
+        self.knockout_texts += usize::from(self.knockout_differs(t));
+        face
+    }
+
+    /// Whether carried text `t`'s knockout is drawn differently: counted
+    /// in `saved_box` or `margin_capped` by [`face_of`](Self::face_of).
+    fn knockout_differs(&self, t: &Text) -> bool {
+        let capped = t
+            .inverted_margin
+            .map(mm)
+            .is_some_and(|m| m > MAX_INVERTED_MARGIN_MM);
+        carried(t) && t.inverted && (t.inverted_box || capped)
+    }
+
+    fn face_of(&mut self, t: &Text) -> BoardTextFace {
         if !carried(t) {
             return BoardTextFace::default();
         }
-        self.strings += 1;
         if matches!(t.font, TextFont::Other(_)) {
             self.unknown_kinds += 1;
         }
@@ -78,7 +114,7 @@ impl FaceTally {
     /// fonts hold (#168), is not named; with none left there is no
     /// families line.
     pub(super) fn report(&self, carried: &BTreeSet<String>, report: &mut Report) {
-        if self.strings == 0 {
+        if self.strings + self.texts == 0 {
             return;
         }
         let (held, families): (Vec<&str>, Vec<&str>) = (self.families.iter())
@@ -92,10 +128,10 @@ impl FaceTally {
 
     fn report_families(&self, families: &[&str], held: &[&str], report: &mut Report) {
         let mut message = format!(
-            "{} board string(s) keep their TrueType face ({}); Signex reads font files \
-             only from the project's fonts folder, so add these families there or the \
-             strings are drawn with the stroke font",
-            self.strings,
+            "{} keep their TrueType face ({}); Signex reads font files only from the \
+             project's fonts folder, so add these families there or they are drawn with \
+             the stroke font",
+            counted(self.strings, self.texts),
             families.join(", ")
         );
         if self.unknown_kinds > 0 {
@@ -109,6 +145,9 @@ impl FaceTally {
             "families": families,
             "unknown_kinds": self.unknown_kinds,
         });
+        if self.texts > 0 {
+            detail["footprint_texts"] = serde_json::json!(self.texts);
+        }
         if !held.is_empty() {
             message.push_str(&format!(
                 "; the project's fonts already hold {}",
@@ -137,13 +176,32 @@ impl FaceTally {
         if !parts.is_empty() {
             report.warn_detail(
                 "pcb.text_knockout_box",
-                format!("inverted board strings: {}", parts.join("; ")),
+                format!("inverted {}: {}", self.subjects(), parts.join("; ")),
                 serde_json::json!({
                     "saved_box": self.saved_box,
                     "margin_capped": self.margin_capped,
                 }),
             );
         }
+    }
+
+    /// What the texts whose knockout differs are, as the line names them.
+    fn subjects(&self) -> &'static str {
+        match (self.knockout_strings, self.knockout_texts) {
+            (_, 0) => "board strings",
+            (0, _) => "designator or comment texts",
+            _ => "board strings and designator or comment texts",
+        }
+    }
+}
+
+/// `strings` board strings and `texts` footprint designators or comments,
+/// as a line counts them; each kind named only when there is one.
+pub(super) fn counted(strings: usize, texts: usize) -> String {
+    match (strings, texts) {
+        (s, 0) => format!("{s} board string(s)"),
+        (0, t) => format!("{t} designator or comment text(s)"),
+        (s, t) => format!("{s} board string(s) and {t} designator or comment text(s)"),
     }
 }
 
