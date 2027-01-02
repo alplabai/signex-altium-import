@@ -1,7 +1,7 @@
-use altium_format::pcb::{Layer, Text, TextFont};
-use signex_types::format::SnxPcb;
+use altium_format::pcb::{Layer, Text, TextAnchor, TextFont};
+use signex_types::format::{SNXPCB_FORMAT_INVERTED_BOX, SnxPcb};
 use signex_types::pcb::PcbBoard;
-use signex_types::pcb_text_face::BoardTextFace;
+use signex_types::pcb_text_face::{BoardTextFace, InvertedBox};
 
 use super::*;
 use crate::pcb::convert;
@@ -159,7 +159,7 @@ fn a_saved_knockout_box_and_a_huge_margin_are_said() {
     assert_eq!(face_of(&board, "BOX").inverted_margin, Some(0.0));
     assert_eq!(
         details(&report, "pcb.text_knockout_box"),
-        [serde_json::json!({"saved_box": 1, "margin_capped": 1})]
+        [serde_json::json!({"saved_box": 1, "box_carried": 0, "margin_capped": 1})]
     );
 }
 
@@ -242,4 +242,91 @@ fn the_families_line_names_only_the_families_not_carried() {
     crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &all, &[], &mut report)
         .expect("converts");
     assert!(details(&report, "pcb.text_font_families").is_empty());
+}
+
+/// A TrueType string `words`, framed `frame` mils when set, inverted or
+/// not, with the saved-box byte `flag`.
+fn framed(words: &str, frame: Option<(f64, f64)>, inverted: bool, flag: bool) -> Text {
+    let mut t = string(TextFont::TrueType, Some("Face"), words);
+    (t.inverted, t.inverted_box) = (inverted, flag);
+    t.anchor = TextAnchor {
+        frame,
+        justification: 5,
+        snap: None,
+    };
+    t
+}
+
+/// #4585: an inverted string with the saved-box byte set carries its frame
+/// as the face's saved box, mm (100 x 50 mil = 2.54 x 1.27 mm); without
+/// the byte, or not inverted, it carries none.
+#[test]
+fn an_inverted_string_with_a_saved_box_carries_its_frame() {
+    let mut tally = FaceTally::default();
+    let frame = Some((100.0, 50.0));
+    let face = tally.face(&framed("BOX", frame, true, true));
+    let want = InvertedBox {
+        width: 2.54,
+        height: 1.27,
+    };
+    assert_eq!(face.inverted_box, Some(want));
+    let face = tally.face(&framed("GROWN", frame, true, false));
+    assert!(face.inverted && face.inverted_box.is_none(), "{face:?}");
+    let face = tally.face(&framed("PLAIN", frame, false, true));
+    assert!(!face.inverted && face.inverted_box.is_none(), "{face:?}");
+    assert_eq!((tally.saved_box, tally.box_carried), (1, 1));
+}
+
+/// #4585: an unframed string, and a frame Signex does not draw (a side of
+/// 0, or past 1000 mm), carry no saved box; the knockout line counts the
+/// carried boxes apart from the rest, and the board writes the box token
+/// and reads the box back.
+#[test]
+fn only_a_usable_frame_is_carried_and_the_line_counts_it() {
+    let mut doc = one_pad_board(Layer::TOP, 0.0);
+    doc.primitives.texts = vec![
+        framed("BOX", Some((200.0, 40.0)), true, true),
+        framed("LOOSE", None, true, true),
+        framed("FLAT", Some((200.0, 0.0)), true, true),
+        framed("HUGE", Some((50_000.0, 40.0)), true, true),
+    ];
+    let mut report = Report::default();
+    let board = convert(&doc, &mut report).expect("converts");
+    let want = InvertedBox {
+        width: 5.08,
+        height: 1.016,
+    };
+    assert_eq!(face_of(&board, "BOX").inverted_box, Some(want));
+    for words in ["LOOSE", "FLAT", "HUGE"] {
+        assert_eq!(face_of(&board, words).inverted_box, None, "{words}");
+    }
+    assert_eq!(
+        details(&report, "pcb.text_knockout_box"),
+        [serde_json::json!({"saved_box": 4, "box_carried": 1, "margin_capped": 0})]
+    );
+    let item = (report.items().iter()).find(|i| i.code == "pcb.text_knockout_box");
+    assert_eq!(
+        item.expect("the line").message,
+        "inverted board strings: 4 have a saved knockout box, 1 drawn as that box \
+         centred on the ink and 3 as the glyphs plus the margin"
+    );
+    let text = SnxPcb::new(board).write_string().expect("writes");
+    assert_eq!(token(&text), Some(SNXPCB_FORMAT_INVERTED_BOX), "{text}");
+    let back = SnxPcb::parse(&text).expect("reads").board;
+    assert_eq!(face_of(&back, "BOX").inverted_box, Some(want));
+}
+
+/// #4585: when every saved box is carried, the line says so.
+#[test]
+fn the_line_says_when_every_saved_box_is_carried() {
+    let mut tally = FaceTally::default();
+    tally.face(&framed("BOX", Some((100.0, 50.0)), true, true));
+    let mut report = Report::default();
+    tally.report(&BTreeSet::new(), &mut report);
+    let item = (report.items().iter()).find(|i| i.code == "pcb.text_knockout_box");
+    assert_eq!(
+        item.expect("the line").message,
+        "inverted board strings: 1 have a saved knockout box, drawn as that box centred \
+         on the ink"
+    );
 }

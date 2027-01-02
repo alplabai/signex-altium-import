@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use altium_format::pcb::{Text, TextFont};
-use signex_types::pcb_text_face::{BoardTextFace, MAX_INVERTED_MARGIN_MM};
+use signex_types::pcb_text_face::{BoardTextFace, InvertedBox, MAX_INVERTED_MARGIN_MM};
 
 use crate::report::Report;
 use crate::units::mm;
@@ -67,6 +67,9 @@ pub(super) struct FaceTally {
     pub(super) unknown_kinds: usize,
     /// Inverted strings whose knockout box is the saved text box.
     pub(super) saved_box: usize,
+    /// Of `saved_box`, those whose box is carried as the face's
+    /// `inverted_box`.
+    pub(super) box_carried: usize,
     /// Inverted strings whose margin was more than Signex draws.
     pub(super) margin_capped: usize,
     /// Of the texts counted in `saved_box` or `margin_capped`, those of
@@ -137,6 +140,8 @@ impl FaceTally {
             face.inverted_margin = margin.filter(|m| *m <= MAX_INVERTED_MARGIN_MM);
             if t.inverted_box {
                 self.saved_box += 1;
+                face.inverted_box = saved_box(t);
+                self.box_carried += usize::from(face.inverted_box.is_some());
             }
         }
         face
@@ -199,10 +204,7 @@ impl FaceTally {
     fn report_knockouts(&self, report: &mut Report) {
         let mut parts = Vec::new();
         if self.saved_box > 0 {
-            parts.push(format!(
-                "{} have a saved knockout box, drawn as the glyphs plus the margin",
-                self.saved_box
-            ));
+            parts.push(self.saved_box_part());
         }
         if self.margin_capped > 0 {
             parts.push(format!(
@@ -217,9 +219,25 @@ impl FaceTally {
                 format!("inverted {}: {}", self.subjects(), parts.join("; ")),
                 serde_json::json!({
                     "saved_box": self.saved_box,
+                    "box_carried": self.box_carried,
                     "margin_capped": self.margin_capped,
                 }),
             );
+        }
+    }
+
+    /// The knockout line's part for the saved boxes: those carried are
+    /// drawn as the box centred on the ink, the rest (unframed, or a box
+    /// Signex does not draw) as the glyphs plus the margin.
+    fn saved_box_part(&self) -> String {
+        const CARRIED: &str = "drawn as that box centred on the ink";
+        const GROWN: &str = "the glyphs plus the margin";
+        let (all, carried) = (self.saved_box, self.box_carried);
+        let head = format!("{all} have a saved knockout box");
+        match carried {
+            0 => format!("{head}, drawn as {GROWN}"),
+            c if c == all => format!("{head}, {CARRIED}"),
+            c => format!("{head}, {c} {CARRIED} and {} as {GROWN}", all - c),
         }
     }
 
@@ -244,6 +262,19 @@ impl FaceTally {
             .collect();
         listed(&parts)
     }
+}
+
+/// The saved knockout box of inverted text `t`, mm: its frame (width at
+/// 124 along the line, height at 128 across it). None when the text is not
+/// framed, or the box is one Signex does not draw
+/// ([`InvertedBox::is_usable`]).
+fn saved_box(t: &Text) -> Option<InvertedBox> {
+    let (width, height) = t.anchor.frame?;
+    let saved = InvertedBox {
+        width: mm(width),
+        height: mm(height),
+    };
+    saved.is_usable().then_some(saved)
 }
 
 /// `parts` as a sentence lists them: "a", "a and b", "a, b and c".
