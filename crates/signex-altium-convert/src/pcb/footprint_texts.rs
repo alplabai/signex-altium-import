@@ -121,6 +121,7 @@ impl FootprintTexts {
             font_size: (height.is_finite() && height > 0.0).then_some(height),
             hidden: !is_shown,
             justify,
+            ..Default::default()
         });
     }
 
