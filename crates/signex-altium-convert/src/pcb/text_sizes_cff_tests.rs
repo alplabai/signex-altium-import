@@ -234,7 +234,11 @@ fn a_face_with_both_outline_kinds_is_measured_by_its_truetype_ones() {
     let off = (truetype.1.x - both.1.x).hypot(truetype.1.y - both.1.y);
     assert!(off < 1e-9, "{truetype:?} {both:?}");
     // The CFF face alone is placed elsewhere: the check can see the shift.
-    let cff_only = placed(face_of(os2(4, 1466), Some(cff(shifted)), false));
+    // Its box starts at the shifted "H" (400), as a face's box starts at
+    // its glyphs; with the "H" box's 161 the drift (#208) would undo the
+    // shift exactly.
+    let cff_only = face_boxed(os2(4, 1466), Some(cff(shifted)), false, 400);
+    let cff_only = placed(cff_only);
     let off = (truetype.1.x - cff_only.1.x).hypot(truetype.1.y - cff_only.1.y);
     assert!(off > 1e-3, "{truetype:?} {cff_only:?}");
 }

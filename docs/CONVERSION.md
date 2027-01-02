@@ -1127,7 +1127,9 @@ requires parameters the part lacks, one `info` item lists them
   `text_sizes_cff_tests.rs` now states the "H" box as the face's box (it
   stated none), so the existing CFF placement tests keep their
   expectations; the two built `Metrics` in `text_sizes_tests.rs` gain the
-  new field. New tests: `a_cff_line_is_drawn_from_its_faces_box`,
+  new field; in `a_face_with_both_outline_kinds_is_measured_by_its_truetype_ones`
+  the CFF-only face's box now starts at its shifted "H", so its check that
+  it is placed elsewhere still sees the shift. New tests: `a_cff_line_is_drawn_from_its_faces_box`,
   `a_cff_lines_first_ink_is_its_drift_past_its_position`,
   `a_cff_line_with_no_ink_is_not_moved_by_its_faces_box`.
 - **Board strings in a CFF face are measured (#206).** A TrueType
