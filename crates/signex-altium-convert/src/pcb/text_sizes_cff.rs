@@ -19,14 +19,10 @@ use crate::units::mm;
 /// 0.001 mm at the drawn size, so a smaller size walks fewer points.
 const MEASURE_MM: f64 = 1.0;
 
-/// The points every draw is charged at the least, for the face read (and
-/// an "H" walk, when the face states no cap height) it pays even when it
-/// draws nothing. (Signex's own count of the points walked is not public.)
-const DRAW_CHARGE: usize = 1024;
-
-/// The points every draw is charged per character on top of the points it
-/// gave: the outline walk that leaves no point behind.
-const CHAR_CHARGE: usize = 64;
+/// The most draws one board's CFF texts are measured with. Every draw reads
+/// the face again (and walks its "H" when it states no cap height), work
+/// the points it gave do not show, so draws are counted on their own.
+const MAX_DRAWS: usize = 4096;
 
 /// The most characters Signex draws one string with; a longer one it draws
 /// in the stroke font.
@@ -52,25 +48,28 @@ enum Draw {
     Refused,
 }
 
-/// What a character drew as: each is drawn once per face, and a refusal is
+/// What a character drew as, per face. A drawing is kept with its size and
+/// drawn again for a larger text, whose flattening is finer; a refusal is
 /// kept with its size, since a smaller size may still draw.
 #[derive(Debug, Clone, Copy)]
 enum CharDraw {
-    Drawn(DrawnChar),
+    Drawn(DrawnChar, f64),
     Missing,
     RefusedAt(f64),
 }
 
 /// What a board's CFF texts were measured with. Each character is drawn
-/// once per face and each line checked once per size, and every draw is
-/// charged what it drew (a refused one the most a string may walk) against
-/// one board's bound, as Signex bounds a board's glyphs; once that is
-/// spent, no more texts are measured.
+/// once per face and size and each line checked once per size. Every draw
+/// is charged the points it gave (a refused one the most a string may
+/// walk) against one board's bound, as Signex bounds a board's glyphs, and
+/// counted against [`MAX_DRAWS`]; once either is spent, no more texts are
+/// measured.
 #[derive(Debug, Clone, Default)]
 pub(super) struct CffCache {
     chars: BTreeMap<(FaceAt, char), CharDraw>,
     lines: BTreeMap<(FaceAt, String, u64), bool>,
     points: usize,
+    draws: usize,
 }
 
 impl CffCache {
@@ -81,6 +80,18 @@ impl CffCache {
             points,
             ..Self::default()
         }
+    }
+
+    /// Use up the board's draws, keeping what was drawn.
+    #[cfg(test)]
+    pub(super) fn use_all_draws(&mut self) {
+        self.draws = self.draws.max(MAX_DRAWS);
+    }
+
+    /// The draws made so far.
+    #[cfg(test)]
+    pub(super) fn draws(&self) -> usize {
+        self.draws
     }
 
     /// Spend the rest of the board's bound, keeping what was drawn.
@@ -98,9 +109,10 @@ impl CffCache {
     /// `content` drawn from face `index` of `bytes` at cap height
     /// `size_mm`, charged to the board.
     fn draw(&mut self, bytes: &[u8], index: u32, content: &str, size_mm: f64) -> Draw {
-        if self.points >= MAX_BOARD_GLYPH_POINTS {
+        if self.points >= MAX_BOARD_GLYPH_POINTS || self.draws >= MAX_DRAWS {
             return Draw::Refused;
         }
+        self.draws += 1;
         let source = GlyphSource {
             content: content.into(),
             family: String::new(),
@@ -108,15 +120,11 @@ impl CffCache {
             italic: false,
             size_mm,
         };
-        let floor = (content.chars().count())
-            .saturating_mul(CHAR_CHARGE)
-            .saturating_add(DRAW_CHARGE);
         let Ok(glyphs) = draw_glyphs(bytes, index, source) else {
-            self.points = (self.points).saturating_add(MAX_GLYPH_POINTS.max(floor));
+            self.points = (self.points).saturating_add(MAX_GLYPH_POINTS);
             return Draw::Refused;
         };
-        let charge = points_of(&glyphs).max(floor);
-        self.points = (self.points).saturating_add(charge);
+        self.points = (self.points).saturating_add(points_of(&glyphs));
         match glyphs.miss {
             Some(_) => Draw::Missing,
             None => Draw::Drawn(Box::new(glyphs)),
@@ -124,23 +132,27 @@ impl CffCache {
     }
 
     /// Character `c` of face `at`, drawn at `size_mm` unless it was drawn
-    /// before, or refused at that size or a smaller one.
+    /// before at that size or a larger one, or refused at that size or a
+    /// smaller one. A drawing at a smaller size that cannot be redrawn at
+    /// this one stands, kept at this size so it is not tried again.
     fn char_of(&mut self, bytes: &[u8], at: &FaceAt, c: char, size_mm: f64) -> Option<DrawnChar> {
         let key = (at.clone(), c);
-        match self.chars.get(&key) {
-            Some(CharDraw::Drawn(drawn)) => return Some(*drawn),
+        let before = match self.chars.get(&key) {
+            Some(CharDraw::Drawn(drawn, drawn_at)) if *drawn_at >= size_mm => return Some(*drawn),
+            Some(CharDraw::Drawn(drawn, _)) => Some(*drawn),
             Some(CharDraw::Missing) => return None,
             Some(CharDraw::RefusedAt(refused)) if *refused <= size_mm => return None,
-            _ => {}
-        }
-        let drawn = match self.draw(bytes, at.1, &c.to_string(), size_mm) {
-            Draw::Drawn(glyphs) => CharDraw::Drawn(per_mm(&glyphs, size_mm)),
-            Draw::Missing => CharDraw::Missing,
-            Draw::Refused => CharDraw::RefusedAt(size_mm),
+            _ => None,
+        };
+        let drawn = match (self.draw(bytes, at.1, &c.to_string(), size_mm), before) {
+            (Draw::Drawn(glyphs), _) => CharDraw::Drawn(per_mm(&glyphs, size_mm), size_mm),
+            (Draw::Missing, _) => CharDraw::Missing,
+            (Draw::Refused, Some(drawn)) => CharDraw::Drawn(drawn, size_mm),
+            (Draw::Refused, None) => CharDraw::RefusedAt(size_mm),
         };
         self.chars.insert(key, drawn);
         match drawn {
-            CharDraw::Drawn(drawn) => Some(drawn),
+            CharDraw::Drawn(drawn, _) => Some(drawn),
             _ => None,
         }
     }

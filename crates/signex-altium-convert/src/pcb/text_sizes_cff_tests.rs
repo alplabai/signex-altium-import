@@ -332,3 +332,30 @@ fn a_face_signex_draws_no_glyphs_from_keeps_the_saved_height() {
         );
     }
 }
+
+/// A dense board is measured whole: 600 four-character strings, each
+/// checked at its own size (a line draw apiece), stay well inside both of
+/// the board's bounds.
+#[test]
+fn six_hundred_cff_strings_on_one_board_are_all_measured() {
+    let (mut sizes, mut t) = cff_sizes();
+    t.text = "HHHH".into();
+    for i in 0..600 {
+        t.height = HEIGHT + f64::from(i) * 0.5;
+        assert!(sizes.measure(&t).placed().is_some(), "string {i}");
+    }
+    assert_eq!(sizes.cff.borrow().draws(), 601);
+}
+
+/// Past the board's draw count no more CFF texts are measured, however few
+/// points the draws gave; a string already checked still is.
+#[test]
+fn the_draw_count_bounds_a_boards_cff_texts() {
+    let (mut sizes, mut t) = cff_sizes();
+    assert!(sizes.measure(&t).placed().is_some());
+    sizes.cff.borrow_mut().use_all_draws();
+    assert!(sizes.measure(&t).placed().is_some());
+    t.height = HEIGHT * 2.0;
+    let measured = sizes.measure(&t);
+    assert!(matches!(measured.placed, Err(Unmeasured::OutlinesRefused)));
+}
