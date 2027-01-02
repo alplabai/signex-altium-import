@@ -377,7 +377,13 @@ fn only_a_usable_frame_is_carried_and_the_line_counts_it() {
 #[test]
 fn the_line_says_when_every_saved_box_is_carried() {
     let mut tally = FaceTally::default();
-    tally.face(&framed("BOX", CENTRE_MIDDLE, Some((100.0, 50.0)), true, true));
+    tally.face(&framed(
+        "BOX",
+        CENTRE_MIDDLE,
+        Some((100.0, 50.0)),
+        true,
+        true,
+    ));
     let mut report = Report::default();
     tally.report(&BTreeSet::new(), &mut report);
     let item = (report.items().iter()).find(|i| i.code == "pcb.text_knockout_box");
