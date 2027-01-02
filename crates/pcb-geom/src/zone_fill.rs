@@ -15,7 +15,8 @@
 //! an unfilled one (`Zone::is_unfilled_pour`, #2506) neither, and is listed
 //! as [`Unfilled::UntilRepour`]. A pour's corners (#2578) shape its outline
 //! before the cut-outs, and a hatched pour (#2579) is hatched before its
-//! islands are dropped (`shape`).
+//! islands are dropped (`shape`). A pour that holds its source file's fill
+//! (`Zone::source_fill`, #4540) fills with that copper as it is (`source`).
 //! Rules and what is not modelled: `docs/PCB_TOOLS.md`, "Polygon Pour".
 
 mod affected;
@@ -29,6 +30,7 @@ mod plan;
 mod refill;
 mod relief;
 mod shape;
+mod source;
 mod splice;
 
 pub use affected::zones_affected_by;
@@ -39,6 +41,7 @@ pub use refill::{
     zone_fills_after_on,
 };
 pub use shape::shaped_outline_mm;
+pub use source::source_fills_touched;
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -65,9 +68,23 @@ pub struct ZoneFill {
     /// The islands the pour's island rules dropped: no copper, but what a
     /// refill near a change starts from (#4139).
     pub islands: Vec<Polygon>,
+    /// The copper before the island rules, when they trimmed a piece (a
+    /// small island a spoke joined to a larger one, #4558); empty when
+    /// `pieces` and `islands` make it up. A refill starts from it.
+    pub joined: Vec<Polygon>,
 }
 
 impl ZoneFill {
+    /// The copper a refill near a change starts from: the pour's copper
+    /// with its spokes, before the island rules.
+    fn refill_base(&self) -> Vec<&Polygon> {
+        if self.joined.is_empty() {
+            self.pieces.iter().chain(&self.islands).collect()
+        } else {
+            self.joined.iter().collect()
+        }
+    }
+
     /// The copper area of the fill, in mm².
     pub fn area_mm2(&self) -> f64 {
         let twice: i128 = self.pieces.iter().map(Polygon::twice_area).sum();
@@ -133,6 +150,9 @@ pub struct ZoneFills {
     fills: Vec<ZoneFill>,
     /// `(index in PcbBoard::zones, zone, why)`, in board order.
     unfilled: Vec<(usize, Uuid, Unfilled)>,
+    /// The pours whose fill is the copper their source file stored (#4540),
+    /// in board order.
+    source_fills: Vec<Uuid>,
     /// The pockets whose depth the stack cannot place (#3206), which took
     /// the copper of every layer; empty on a board with no pour to fill.
     unresolved_pockets: Vec<Uuid>,
@@ -154,6 +174,12 @@ impl ZoneFills {
             .iter()
             .find(|(at, _, _)| *at == index)
             .map(|(_, _, why)| *why)
+    }
+
+    /// The pours whose fill is the copper their source file stored, not
+    /// poured here (#4540, `Zone::source_fill`), in board order.
+    pub fn source_fills(&self) -> &[Uuid] {
+        &self.source_fills
     }
 
     /// Every pour with no fill: its index, id and why.
@@ -420,8 +446,7 @@ fn fill_pour(
         if was.zone != zone {
             return None;
         }
-        let copper: Vec<&Polygon> = fill.pieces.iter().chain(&fill.islands).collect();
-        nearby::copper_after(zone, &copper, &was.cut().ok()?, &cut, inside)
+        nearby::copper_after(zone, &fill.refill_base(), &was.cut().ok()?, &cut, inside)
     });
     let copper = match near {
         Some(copper) => copper,
@@ -429,14 +454,15 @@ fn fill_pour(
         None => cut.copper(zone, inside)?,
     };
     let layers = run.layers();
-    let (pieces, islands) = islands::drop_islands(run.board, zone, layers, copper);
+    let kept = islands::drop_islands(run.board, zone, layers, copper, &cut.reliefs);
     Ok(ZoneFill {
         zone: zone.uuid,
         index: run.index,
         net: zone.net,
         layers,
-        pieces,
-        islands,
+        pieces: kept.pieces,
+        islands: kept.islands,
+        joined: kept.joined,
     })
 }
 

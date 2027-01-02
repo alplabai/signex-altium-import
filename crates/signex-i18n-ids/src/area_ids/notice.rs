@@ -8,6 +8,7 @@ define_ids! {
     NOTICE_VERSION_CONTROL_PAUSED = "notice-version-control-paused";
     NOTICE_LINK_FAILED = "notice-link-failed";
     NOTICE_ANNOTATE_REFUSED = "notice-annotate-refused";
+    NOTICE_ANNOTATE_INCOMPLETE = "notice-annotate-incomplete";
     NOTICE_DELETE_REFUSED = "notice-delete-refused";
     NOTICE_EXCLUDE_REFUSED = "notice-exclude-refused";
     NOTICE_QUIT_HELD = "notice-quit-held";
@@ -73,6 +74,7 @@ define_ids! {
     NOTICE_CHILD_SHEET_NO_FOLDER = "notice-child-sheet-no-folder";
     NOTICE_PASTE_READ_ONLY = "notice-paste-read-only";
     NOTICE_EDIT_LEASE_REFUSED = "notice-edit-lease-refused";
+    NOTICE_EXTENSIONS_CAME_LATE = "notice-extensions-came-late";
     NOTICE_EXCLUDE_NOT_A_PAGE = "notice-exclude-not-a-page";
     NOTICE_DELETE_PLACED_ELSEWHERE = "notice-delete-placed-elsewhere";
     NOTICE_DELETE_PLACEMENT_UNKNOWN = "notice-delete-placement-unknown";
@@ -114,6 +116,10 @@ define_ids! {
     NOTICE_RUN_REFUSED = "notice-run-refused";
     NOTICE_RUN_WOULD_SKIP = "notice-run-would-skip";
     NOTICE_RUN_SKIPPED_READ_ONLY = "notice-run-skipped-read-only";
+    NOTICE_RUN_SKIPPED_HELD = "notice-run-skipped-held";
+    NOTICE_RUN_UNREAD_SHEETS = "notice-run-unread-sheets";
+    NOTICE_RUN_UNREAD_DUPLICATES = "notice-run-unread-duplicates";
+    NOTICE_RUN_UNREAD_AND_MORE = "notice-run-unread-and-more";
     NOTICE_RUN_PROJECT_MOVING = "notice-run-project-moving";
     NOTICE_REPLACE_PROJECT_MOVING = "notice-replace-project-moving";
     NOTICE_REPLACE_REFUSED_WHY = "notice-replace-refused-why";
@@ -175,12 +181,20 @@ define_ids! {
     NOTICE_SYNC_PINS_REMOVED = "notice-sync-pins-removed";
     NOTICE_SYNC_PINS_UPDATED = "notice-sync-pins-updated";
     NOTICE_SYNC_PINS_MATCH = "notice-sync-pins-match";
+    NOTICE_IMPORT_GRAPHICS_SKIPPED = "notice-import-graphics-skipped";
+    NOTICE_DESIGN_BLOCK_SKIPPED = "notice-design-block-skipped";
+    NOTICE_DESIGN_BLOCK_UNCOUNTED = "notice-design-block-uncounted";
     // chrome-copy-help
     NOTICE_SAVE_FAILED_EDITS_KEPT = "notice-save-failed-edits-kept";
     NOTICE_SAVE_FAILED_FILE = "notice-save-failed-file";
+    NOTICE_SAVE_REFUSED_LIBRARY_READ_ONLY = "notice-save-refused-library-read-only";
+    NOTICE_SAVE_REFUSED_NEWER_FORMAT = "notice-save-refused-newer-format";
+    NOTICE_SAVE_REFUSED_REPAIRED = "notice-save-refused-repaired";
+    NOTICE_SAVE_REFUSED_STALE = "notice-save-refused-stale";
     NOTICE_PROJECT_READ_ONLY_SAVE = "notice-project-read-only-save";
     NOTICE_PROJECT_READ_ONLY_RENAME = "notice-project-read-only-rename";
     NOTICE_PROJECT_READ_ONLY_ADD = "notice-project-read-only-add";
     NOTICE_PROJECT_READ_ONLY_ADD_EXISTING = "notice-project-read-only-add-existing";
     NOTICE_PROJECT_READ_ONLY_REMOVE = "notice-project-read-only-remove";
+    NOTICE_BOARD_VIAS_COVERED_WITHOUT_TENTING = "notice-board-vias-covered-without-tenting";
 }

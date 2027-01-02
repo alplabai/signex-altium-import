@@ -13,6 +13,9 @@ use crate::format_version::FormatVersionError;
 
 mod annotate_undo;
 mod annotation;
+mod board_limit;
+#[cfg(test)]
+mod board_limit_tests;
 mod bom_alternates;
 mod bom_settings;
 #[cfg(test)]
@@ -74,6 +77,10 @@ mod variants;
 mod variants_tests;
 pub use annotate_undo::AnnotateUndo;
 pub use annotation::{AnnotationSettings, AnnotationState};
+pub use board_limit::{
+    BOARD_COORDINATE_LIMIT_DEFAULT_MM, BOARD_COORDINATE_LIMIT_KEY, BOARD_COORDINATE_LIMIT_MAX_MM,
+    is_usable_board_coordinate_limit,
+};
 pub use bom_alternates::{
     BOM_LINE_OVERAGE_KEY, BomAlternateProblem, BomFixedCell, BomLineAlternates, BomPickRule,
     BomVariantPick, MAX_BOM_KEY_CHARS, MAX_BOM_OVERAGE, MPN_LINE_PREFIX, REFS_LINE_PREFIX,
@@ -333,8 +340,7 @@ pub struct ProjectData {
     /// Component libraries referenced by this project. Project-open
     /// auto-mounts every entry; the project tree renders each as a
     /// `Libraries ▸ <name>.snxlib` node. `#[serde(default)]` so old
-    /// `.snxprj` files (and `.standard_pro` files which know nothing
-    /// about Signex libraries) load with an empty list.
+    /// `.snxprj` files load with an empty list.
     #[serde(default)]
     pub libraries: Vec<LibraryEntry>,
     /// v0.22 — opt-in local Git versioning for this project's design
@@ -532,9 +538,7 @@ pub enum ProjectError {
         #[source]
         source: std::io::Error,
     },
-    #[error(
-        "unsupported project file extension: .{0} (Signex Community only opens .snxprj; convert Standard projects with the signex-standard-import companion)"
-    )]
+    #[error("unsupported project file extension: .{0} (Signex opens .snxprj projects)")]
     UnsupportedExtension(String),
     #[error(
         "project file {path} looks like JSON but could not be parsed ({reason}); \
@@ -586,10 +590,7 @@ fn check_format_token(path: &Path, token: Option<&Value>) -> Result<String, Proj
 ///    (probe for `<name>.snxsch` / `<name>.snxpcb`). We keep that
 ///    fallback so existing projects keep loading.
 ///
-/// Standard project files (`.standard_pro`) are not supported in Signex
-/// Community. Users running Standard projects use the optional
-/// `signex-standard-import` GPL-3.0 companion tool to convert their files
-/// first.
+/// A file with any other extension is refused without being read.
 pub fn parse_project(path: &Path) -> Result<ProjectData, ProjectError> {
     let ext = path
         .extension()

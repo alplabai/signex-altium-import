@@ -64,6 +64,9 @@ pub(super) fn convert_blankets<'a>(
             include_edge_nets: false,
             board_pour: None,
             display: Default::default(),
+            color: None,
+            fill: None,
+            line_style: None,
         };
         out.push(Placed {
             source: b,

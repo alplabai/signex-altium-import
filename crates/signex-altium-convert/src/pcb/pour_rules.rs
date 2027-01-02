@@ -3,10 +3,15 @@
 //! and the gap it keeps from the board outline. Mapping and limits:
 //! `docs/CONVERSION.md`, "Pour rules".
 
+use std::collections::BTreeMap;
+
 use altium_format::params::parse_length_mils;
 use altium_format::pcb::{Layer, PcbDoc};
 use altium_format::pcb_rules::Rule;
 use signex_sketch::geom::{Point2, point_in_polygon};
+use signex_types::pad_thermal::PadThermal;
+
+use crate::rule_scope::PadFacts;
 use signex_types::pcb::{PcbBoard, Zone};
 use signex_types::schematic::Point;
 
@@ -179,19 +184,34 @@ pub(crate) struct PourRules<'a> {
     connect: Vec<&'a Rule>,
     outline: Vec<&'a Rule>,
     notes: Notes,
+    /// A pad's own connect style and relief values from a rule for its
+    /// part (#200), by the pad's place in the file.
+    pad_thermals: BTreeMap<usize, PadThermal>,
+    /// What each pad is as a scope asks it, by its place in the file; only
+    /// read when a connect rule is for some parts' pads.
+    facts: Vec<PadFacts>,
 }
 
 impl<'a> PourRules<'a> {
     pub(crate) fn read(doc: &'a PcbDoc) -> Self {
         let rules = &doc.rules.rules;
+        let connect = of_kind(rules, POLYGON_CONNECT);
         Self {
             doc,
             frame: Frame::for_doc(doc),
             clearance: of_kind(rules, CLEARANCE),
-            connect: of_kind(rules, POLYGON_CONNECT),
+            facts: pad_connect::facts_for(doc, &connect),
+            connect,
             outline: of_kind(rules, OUTLINE_CLEARANCE),
             notes: Notes::default(),
+            pad_thermals: BTreeMap::new(),
         }
+    }
+
+    /// The pads the rules give values of their own, by their place in the
+    /// file, once every pour is applied.
+    pub(crate) fn take_pad_thermals(&mut self) -> BTreeMap<usize, PadThermal> {
+        std::mem::take(&mut self.pad_thermals)
     }
 
     /// Set `zone`'s clearance, board-edge clearance and relief from the
@@ -325,9 +345,11 @@ impl<'a> PourRules<'a> {
     /// `All` or `InNet` of its net on the other, as the pour joins only
     /// its own net's objects (#198). A rule for another net's pour does
     /// not cover it. A rule for vias only that joins them directly is what
-    /// Signex does already; any other rule for some objects only is
-    /// reported.
+    /// Signex does already; a rule above it for the pads of some placed
+    /// parts goes to those pads (`pad_connect`, #200); any other rule for
+    /// some objects only is reported.
     fn connect(&mut self, zone: &mut Zone) {
+        let mut by_part: Vec<pad_connect::PartRule<'_>> = Vec::new();
         for rule in self.connect.clone() {
             let (s1, s2) = (scope(rule, 1), scope(rule, 2));
             let (f1, f2) = (
@@ -340,9 +362,16 @@ impl<'a> PourRules<'a> {
             {
                 let kind = self.pad_kind(rule, zone);
                 self.relief(rule, kind, zone);
+                self.part_pads(&by_part, zone);
                 return;
             }
             if f1 == Fit::No || f2 == Fit::No {
+                continue;
+            }
+            if f2 == Fit::Yes
+                && let Some(part) = pad_connect::part_rule(rule)
+            {
+                by_part.push(part);
                 continue;
             }
             let vias_direct = s1.eq_ignore_ascii_case("IsVia")
@@ -352,6 +381,7 @@ impl<'a> PourRules<'a> {
                 push_once(&mut self.notes.connect_scoped, name(rule));
             }
         }
+        self.part_pads(&by_part, zone);
     }
 
     /// The key prefix of the values this pour takes from `rule` (#194):
@@ -364,10 +394,7 @@ impl<'a> PourRules<'a> {
     /// through-hole values. Signex joins vias directly: a via style that is
     /// set and is not Direct is said.
     fn pad_kind(&mut self, rule: &Rule, zone: &Zone) -> &'static str {
-        let per_kind = [THROUGH, SURFACE, VIA]
-            .iter()
-            .any(|kind| rule.params.get(&format!("{kind}CONNECTSTYLE")).is_some());
-        if rule.params.get("CONNECTSTYLE").is_some() || !per_kind {
+        if !per_kind(rule) {
             return "";
         }
         let via = style(rule, VIA);
@@ -391,11 +418,21 @@ impl<'a> PourRules<'a> {
     }
 
     /// How many plated through-hole and surface pads of `zone`'s net meet
-    /// its layer inside it: their centre inside its outline and in none of
-    /// its holes.
+    /// its layer inside it ([`Self::pads_in`]).
     fn pads_meeting(&self, zone: &Zone) -> (usize, usize) {
+        let pads = self.pads_in(zone);
+        let through = pads.iter().filter(|(_, through)| *through).count();
+        (through, pads.len() - through)
+    }
+
+    /// The pads of `zone`'s net that meet its layer inside it, by their
+    /// place in the file, each with whether it is a plated through-hole
+    /// pad: their centre inside its outline and in none of its holes.
+    /// Plated through-hole pads meet every layer, surface pads only their
+    /// own; an unplated hole is never joined.
+    fn pads_in(&self, zone: &Zone) -> Vec<(usize, bool)> {
         let Some(net) = (self.doc.nets.iter()).position(|n| *n == zone.net_name) else {
-            return (0, 0);
+            return Vec::new();
         };
         let side = match zone.layer.as_str() {
             "TopCopper" => Some(Layer::TOP),
@@ -411,18 +448,19 @@ impl<'a> PourRules<'a> {
             let p = Point2::new(p.x, p.y);
             point_in_polygon(p, &outline) && !holes.iter().any(|h| point_in_polygon(p, h))
         };
-        let pads = self.doc.primitives.pads.iter();
-        let of_net = pads.filter(|p| p.common.net.map(usize::from) == Some(net));
-        let (mut through, mut surface) = (0, 0);
-        for pad in of_net.filter(|p| inside(self.frame.world(p.position))) {
-            // An unplated hole is never joined, so it counts as neither.
+        let pads = self.doc.primitives.pads.iter().enumerate();
+        let of_net = pads.filter(|(_, p)| p.common.net.map(usize::from) == Some(net));
+        let mut out = Vec::new();
+        for (i, pad) in of_net.filter(|(_, p)| inside(self.frame.world(p.position))) {
             if pad.hole > 0.0 {
-                through += usize::from(pad.plated);
+                if pad.plated {
+                    out.push((i, true));
+                }
             } else if side == Some(pad.common.layer) {
-                surface += 1;
+                out.push((i, false));
             }
         }
-        (through, surface)
+        out
     }
 
     fn relief(&mut self, rule: &Rule, kind: &str, zone: &mut Zone) {
@@ -560,6 +598,15 @@ const THROUGH: &str = "THPAD.";
 const SURFACE: &str = "SMDPAD.";
 const VIA: &str = "VIA.";
 
+/// Whether a connect rule sets its values per object kind: it has no plain
+/// `CONNECTSTYLE` and a style for some kind.
+fn per_kind(rule: &Rule) -> bool {
+    rule.params.get("CONNECTSTYLE").is_none()
+        && [THROUGH, SURFACE, VIA]
+            .iter()
+            .any(|kind| rule.params.get(&format!("{kind}CONNECTSTYLE")).is_some())
+}
+
 /// A connect rule's style, with the key prefix of one object kind, or
 /// none.
 fn style(rule: &Rule, kind: &str) -> String {
@@ -611,8 +658,8 @@ pub(crate) const CLEARANCE_SCOPED: &str = "a clearance rule that covers only som
 pub(crate) const CLEARANCE_BY_OBJECT: &str = "a pour's clearance differs by object kind in the \
      source; the pour keeps the widest to all copper";
 pub(crate) const CONNECT_SCOPED: &str = "a pour connect rule for some pads or vias only, or \
-     one that relieves vias, is not carried: each pour joins every pad of its net one way, and \
-     its vias directly";
+     one that relieves vias, is not carried: each pour joins the pads it gives no style of their \
+     own one way, and its vias directly";
 pub(crate) const CONNECT_BY_KIND: &str = "a pour meets through-hole and surface pads its \
      connect rule joins differently: the pour joins all its pads as the kind with more pads";
 pub(crate) const RELIEF_SPOKES: &str = "a pour's relief spoke count or angle is not carried: \
@@ -732,6 +779,9 @@ pub fn report_outline_rule_without_project(doc: &PcbDoc, report: &mut Report) {
         );
     }
 }
+
+#[path = "pour_pad_connect.rs"]
+pub(super) mod pad_connect;
 
 #[cfg(test)]
 #[path = "pour_rules_tests.rs"]
