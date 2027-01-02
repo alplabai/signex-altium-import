@@ -8,7 +8,9 @@
 //! `cap_height_units`, which is not public, and must move in step with it.
 //! Mapping: `docs/CONVERSION.md`, "Board text fonts".
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use altium_format::pcb::Text;
@@ -76,8 +78,9 @@ pub(super) struct TrueTypeSizes {
     /// Whether each face's "H" may be walked ([`h_walkable`]), by file and
     /// index.
     walkable: BTreeMap<(String, u32), bool>,
-    /// The CFF characters drawn so far and the board's glyph bound (#206).
-    cff: cff::CffCache,
+    /// The CFF characters drawn so far and the board's glyph bound (#206),
+    /// one for the board strings and the footprint texts alike.
+    cff: Rc<RefCell<cff::CffCache>>,
     unmeasured: BTreeMap<Unmeasured, usize>,
     families: BTreeSet<String>,
     unknown_justification: usize,
@@ -144,8 +147,8 @@ impl TrueTypeSizes {
             files: self.files.clone(),
             bytes: self.bytes.clone(),
             walkable: self.walkable.clone(),
-            // What the board strings spent of the bound stays spent.
-            cff: self.cff.clone(),
+            // Shared, not copied: both passes spend the one board bound.
+            cff: Rc::clone(&self.cff),
             footprint_texts: true,
             ..Self::default()
         }
@@ -275,7 +278,7 @@ impl TrueTypeSizes {
             if face.tables().cff.is_none() {
                 return Err(Unmeasured::NoOutlines);
             }
-            return cff::metrics(&mut self.cff, face, bytes, &at, t);
+            return cff::metrics(&mut self.cff.borrow_mut(), face, bytes, &at, t);
         }
         // The "H" is drawn once per face, and only when its cap height is
         // not stated.

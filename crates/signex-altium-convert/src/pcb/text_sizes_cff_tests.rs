@@ -3,7 +3,10 @@
 //! charstring in place of its glyf outline: the same cell, advances and
 //! cap height, built table by table. No font file is added.
 
+use pcb_geom::MAX_BOARD_GLYPH_POINTS;
+
 use super::*;
+use crate::pcb::text_sizes::cff::CffCache;
 
 /// A charstring number: one byte in the short range, else a 16-bit one.
 fn num(n: i32) -> Vec<u8> {
@@ -47,16 +50,31 @@ fn index(items: &[Vec<u8>]) -> Vec<u8> {
     bytes
 }
 
-/// A name-keyed CFF table of glyph 0 (empty), glyph 1 (the "H" box from
-/// (161, 0) to (1317, 1466)) and glyph 2 (the space, empty), its Private
-/// DICT naming empty local subroutines right after it.
-fn cff() -> Vec<u8> {
-    let h = [
-        op(&[161, 0], 21),
-        op(&[1156, 0, 0, 1466, -1156, 0], 5),
-        vec![14],
-    ]
-    .concat();
+/// The "H" box from (161, 0) to (1317, 1466), as a charstring.
+fn h_box() -> Vec<u8> {
+    let outline = [op(&[161, 0], 21), op(&[1156, 0, 0, 1466, -1156, 0], 5)];
+    [outline.concat(), vec![14]].concat()
+}
+
+/// An "O" ring of four curves through (161, 733), (739, 1466), (1317, 733)
+/// and (739, 0), as a charstring: its ink is the "H" box's, reached only at
+/// the curves' ends, where they run along its edges.
+fn o_ring() -> Vec<u8> {
+    let curves = [
+        [0, 405, 253, 328, 325, 0],
+        [325, 0, 253, -328, 0, -405],
+        [0, -405, -253, -328, -325, 0],
+        [-325, 0, -253, 328, 0, 405],
+    ];
+    let curves: Vec<i32> = curves.concat();
+    [op(&[161, 733], 21), op(&curves, 8), vec![14]].concat()
+}
+
+/// A name-keyed CFF table of glyph 0 (empty), glyph 1 (mapped to "H") and
+/// glyph 2 (the space, empty), its Private
+/// DICT naming empty local subroutines right after it. `h` is glyph 1's
+/// charstring ([`h_box`], [`o_ring`]).
+fn cff(h: Vec<u8>) -> Vec<u8> {
     let glyphs = [vec![14], h, vec![14]];
     let (header, name, strings, gsubrs) = (
         vec![1, 0, 4, 4],
@@ -93,13 +111,21 @@ fn cff() -> Vec<u8> {
     .concat()
 }
 
-/// The built face with CFF outlines (or none, when `with_cff` is false) in
-/// place of its glyf and loca tables; `os2` is its `OS/2` table.
+/// The built face with its "H" box as CFF outlines (or none, when
+/// `with_cff` is false) in place of its glyf and loca tables; `os2` is its
+/// `OS/2` table.
 fn cff_face(os2: Vec<u8>, with_cff: bool) -> Vec<u8> {
+    face_of(os2, with_cff.then(|| cff(h_box())), false)
+}
+
+/// The built face with `cff` as its CFF table, if any, and with its glyf
+/// and loca tables when `with_glyf`; `os2` is its `OS/2` table.
+fn face_of(os2: Vec<u8>, cff: Option<Vec<u8>>, with_glyf: bool) -> Vec<u8> {
     let mut head = vec![0u8; 54];
     head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
     head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
     head[18..20].copy_from_slice(&2048u16.to_be_bytes());
+    head[50..52].copy_from_slice(&1u16.to_be_bytes());
     let mut hhea = vec![0u8; 36];
     hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
     hhea[4..6].copy_from_slice(&1854i16.to_be_bytes());
@@ -108,18 +134,23 @@ fn cff_face(os2: Vec<u8>, with_cff: bool) -> Vec<u8> {
     let mut maxp = 0x0000_5000u32.to_be_bytes().to_vec();
     maxp.extend(3u16.to_be_bytes());
     let mut tables: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
-    if with_cff {
-        tables.push((b"CFF ", cff()));
+    if let Some(cff) = cff {
+        tables.push((b"CFF ", cff));
+    }
+    tables.extend([(b"OS/2", os2), (b"cmap", cmap(true))]);
+    let (glyf, loca) = glyf_loca();
+    if with_glyf {
+        tables.push((b"glyf", glyf));
     }
     tables.extend([
-        (b"OS/2", os2),
-        (b"cmap", cmap(true)),
         (b"head", head),
         (b"hhea", hhea),
         (b"hmtx", words(&[1024, 0, 1479, 161, 569, 0])),
-        (b"maxp", maxp),
-        (b"name", name()),
     ]);
+    if with_glyf {
+        tables.push((b"loca", loca));
+    }
+    tables.extend([(b"maxp", maxp), (b"name", name())]);
     font_of(&tables)
 }
 
@@ -135,25 +166,130 @@ fn why_unmeasured(report: &Report) -> Option<serde_json::Value> {
 #[test]
 fn a_cff_h_is_sized_and_placed_as_a_truetype_one() {
     for table in [os2(4, 1466), os2(1, 0)] {
-        let font = cff_face(table, true);
-        let mut report = Report::default();
-        let at = Pt::new(1000.0, 2000.0);
-        let (doc, board) = board_with(
-            string(at, Layer::TOP_OVERLAY),
-            &[asset(font.clone())],
-            &mut report,
-        );
-        let text = board.texts[0].clone();
-        let cap = mm(1466.0 * HEIGHT / CELL);
-        assert!((text.font_size - cap).abs() < 1e-6, "{}", text.font_size);
-        let base = Frame::for_doc(&doc).world(at);
-        let ink_w = (1317.0 - 161.0) * unit_mm();
-        assert_near(
-            ink(text, &font),
-            [base.x, base.y - cap, base.x + ink_w, base.y],
-        );
-        assert_eq!(why_unmeasured(&report), None);
+        assert_sized_as_the_truetype_h(face_of(table, Some(cff(h_box())), false));
     }
+}
+
+/// An "H" in `font`, whose glyph's ink is the "H" box, draws 0.98 mm tall
+/// from the baseline, its left edge on the position, unreported.
+fn assert_sized_as_the_truetype_h(font: Vec<u8>) {
+    let mut report = Report::default();
+    let at = Pt::new(1000.0, 2000.0);
+    let (doc, board) = board_with(
+        string(at, Layer::TOP_OVERLAY),
+        &[asset(font.clone())],
+        &mut report,
+    );
+    let text = board.texts[0].clone();
+    let cap = mm(1466.0 * HEIGHT / CELL);
+    assert!((text.font_size - cap).abs() < 1e-6, "{}", text.font_size);
+    let base = Frame::for_doc(&doc).world(at);
+    let ink_w = (1317.0 - 161.0) * unit_mm();
+    assert_near(
+        ink(text, &font),
+        [base.x, base.y - cap, base.x + ink_w, base.y],
+    );
+    assert_eq!(why_unmeasured(&report), None);
+}
+
+/// A curved glyph is measured by the ink Signex walks it to: an "O" ring
+/// with the "H" box's extremes sits and draws as the "H" does, with its cap
+/// height stated or measured from the ring.
+#[test]
+fn a_curved_cff_glyph_is_measured_by_its_walked_ink() {
+    for table in [os2(4, 1466), os2(1, 0)] {
+        assert_sized_as_the_truetype_h(face_of(table, Some(cff(o_ring())), false));
+    }
+}
+
+/// A face with both TrueType and CFF outlines is measured by its TrueType
+/// ones, as Signex draws it: its CFF "H", shifted right, moves nothing.
+#[test]
+fn a_face_with_both_outline_kinds_is_measured_by_its_truetype_ones() {
+    let shifted = [
+        op(&[400, 0], 21),
+        op(&[917, 0, 0, 1466, -917, 0], 5),
+        vec![14],
+    ]
+    .concat();
+    let placed = |font: Vec<u8>| {
+        let mut report = Report::default();
+        let t = string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+        let (_, board) = board_with(t, &[asset(font)], &mut report);
+        assert_eq!(why_unmeasured(&report), None);
+        (board.texts[0].font_size, board.texts[0].position)
+    };
+    let both = face_of(os2(4, 1466), Some(cff(shifted.clone())), true);
+    let (truetype, both) = (placed(sans()), placed(both));
+    assert!((truetype.0 - both.0).abs() < 1e-9, "{truetype:?} {both:?}");
+    let off = (truetype.1.x - both.1.x).hypot(truetype.1.y - both.1.y);
+    assert!(off < 1e-9, "{truetype:?} {both:?}");
+    // The CFF face alone is placed elsewhere: the check can see the shift.
+    let cff_only = placed(face_of(os2(4, 1466), Some(cff(shifted)), false));
+    let off = (truetype.1.x - cff_only.1.x).hypot(truetype.1.y - cff_only.1.y);
+    assert!(off > 1e-3, "{truetype:?} {cff_only:?}");
+}
+
+/// A line whose characters each draw at the measuring size but which, at
+/// the size it is drawn at, walks past Signex's bounds (500 rings at about
+/// 195 mm) keeps its saved height (`outlines_refused`).
+#[test]
+fn a_line_past_the_bounds_at_its_drawn_size_keeps_the_saved_height() {
+    let font = face_of(os2(4, 1466), Some(cff(o_ring())), false);
+    let mut t = string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+    t.text = "H".repeat(500);
+    t.height = 12_000.0;
+    let mut report = Report::default();
+    let (_, board) = board_with(t, &[asset(font)], &mut report);
+    assert_eq!(board.texts[0].font_size, mm(12_000.0));
+    let want = serde_json::json!({"outlines_refused": 1});
+    assert_eq!(why_unmeasured(&report), Some(want));
+}
+
+/// The sizes of a board with the CFF "H" face, and an "H" string.
+fn cff_sizes() -> (TrueTypeSizes, Text) {
+    let font = cff_face(os2(4, 1466), true);
+    let t = string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+    (TrueTypeSizes::of(&[asset(font)]), t)
+}
+
+/// Past the board's glyph bound no more CFF texts are measured: the string
+/// keeps its saved height and is counted `outlines_refused`.
+#[test]
+fn a_spent_glyph_bound_leaves_a_cff_string_unmeasured() {
+    let (mut sizes, t) = cff_sizes();
+    *sizes.cff.borrow_mut() = CffCache::spent(MAX_BOARD_GLYPH_POINTS);
+    let measured = sizes.measure(&t);
+    assert!(measured.placed().is_none());
+    assert!(matches!(measured.placed, Err(Unmeasured::OutlinesRefused)));
+    sizes.count(&t, &measured);
+    let mut report = Report::default();
+    sizes.report(&mut report);
+    let want = serde_json::json!({"outlines_refused": 1});
+    assert_eq!(why_unmeasured(&report), Some(want));
+}
+
+/// A string measured before the bound was spent is measured again from
+/// what was drawn, at no charge.
+#[test]
+fn a_string_measured_before_the_bound_is_spent_costs_nothing_again() {
+    let (mut sizes, t) = cff_sizes();
+    let first = sizes.measure(&t).placed().expect("measured");
+    sizes.cff.borrow_mut().spend_all();
+    let spent = sizes.cff.borrow().points();
+    assert_eq!(sizes.measure(&t).placed(), Some(first));
+    assert_eq!(sizes.cff.borrow().points(), spent);
+}
+
+/// The board strings and the footprint texts spend one bound: once the
+/// board strings spent it, a footprint text is not measured.
+#[test]
+fn the_footprint_texts_share_the_board_strings_glyph_bound() {
+    let (sizes, t) = cff_sizes();
+    let mut footprint = sizes.for_footprint_texts();
+    sizes.cff.borrow_mut().spend_all();
+    let measured = footprint.measure(&t);
+    assert!(matches!(measured.placed, Err(Unmeasured::OutlinesRefused)));
 }
 
 /// A CFF face measures a line as a TrueType one does: a framed "H H" sits
