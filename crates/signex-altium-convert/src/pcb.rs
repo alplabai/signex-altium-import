@@ -434,7 +434,8 @@ fn convert_board(
     let mut fonts = text_fonts::FontTally::default();
     let mut faces = text_faces::FaceTally::default();
     let mut sizes = text_sizes::TrueTypeSizes::of(font_files);
-    let mut fp_sizes = sizes.for_footprint_texts();
+    let mut fp_sizes = sizes.for_kind(text_faces::TextKind::DesignatorOrComment);
+    let mut free_sizes = sizes.for_kind(text_faces::TextKind::FreeText);
     let mut fp_texts = footprint_texts::FootprintTexts::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
@@ -456,7 +457,12 @@ fn convert_board(
         // is sized by its cap height and centred on its anchor, as Signex
         // draws both (#180). Only a designator or comment has a field.
         let string = fp_field.is_none() && !t.text.is_empty();
-        let sized = (string && keeps_face).then(|| sizes.place(t)).flatten();
+        let measuring = match slot {
+            Some(_) => &mut free_sizes,
+            None => &mut sizes,
+        };
+        let sized = (string && keeps_face).then(|| measuring.place(t));
+        let sized = sized.flatten();
         let (at, height) = sized.unwrap_or((t.position, t.height));
         match (slot, fp_field) {
             // The designator and comment become the footprint's Reference
@@ -478,7 +484,7 @@ fn convert_board(
                 let fp = &mut board.footprints[slot];
                 let text_style = if string {
                     FreeTextStyle {
-                        face: faces.face(t),
+                        face: faces.free_text_face(t),
                         mirrored: text_mirror::own_footprint_mirror(t, fp),
                         drawn_glyphs: None,
                     }
@@ -526,6 +532,8 @@ fn convert_board(
     sizes.report_bold(report);
     fp_sizes.report(report);
     fp_sizes.report_bold(report);
+    free_sizes.report(report);
+    free_sizes.report_bold(report);
     fp_texts.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);

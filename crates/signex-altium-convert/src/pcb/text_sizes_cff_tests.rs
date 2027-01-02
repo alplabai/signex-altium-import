@@ -302,7 +302,7 @@ fn a_string_measured_before_the_bound_is_spent_costs_nothing_again() {
 #[test]
 fn the_footprint_texts_share_the_board_strings_glyph_bound() {
     let (sizes, t) = cff_sizes();
-    let mut footprint = sizes.for_footprint_texts();
+    let mut footprint = sizes.for_kind(TextKind::DesignatorOrComment);
     sizes.cff.borrow_mut().spend_all();
     let measured = footprint.measure(&t);
     assert!(matches!(measured.placed, Err(Unmeasured::OutlinesRefused)));

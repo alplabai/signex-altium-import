@@ -131,6 +131,8 @@ fn a_board_without_truetype_strings_keeps_its_output() {
     assert!(graphics.all(|g| g.text_style.is_default()));
     let text = SnxPcb::new(board).write_string().expect("writes");
     assert_ne!(token(&text), Some("snxpcb/1.27"), "{text}");
+    let free_text_token = signex_types::format::SNXPCB_FORMAT_FOOTPRINT_FREE_TEXT;
+    assert_ne!(token(&text), Some(free_text_token), "{text}");
     assert!(!text.contains("font ="), "{text}");
     assert!(details(&report, "pcb.text_font_families").is_empty());
     assert!(details(&report, "pcb.text_font_stroke").is_empty());

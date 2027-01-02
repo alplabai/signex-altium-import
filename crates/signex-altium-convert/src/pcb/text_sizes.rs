@@ -23,6 +23,7 @@ use signex_types::pcb_text_face::{GlyphSource, MAX_INVERTED_MARGIN_MM};
 use ttf_parser::{Face, GlyphId, PlatformId, Tag};
 
 use super::footprint_texts::{justification, turned};
+use super::text_faces::TextKind;
 use crate::board_fonts::FontAsset;
 use crate::report::Report;
 use crate::units::mm;
@@ -87,9 +88,8 @@ pub(super) struct TrueTypeSizes {
     /// Bold strings drawn from a face that is not bold, and their families.
     bold_drawn_regular: usize,
     bold_families: BTreeSet<String>,
-    /// Whether the texts measured are footprint designators and comments
-    /// (#203), not board strings: the lines name them so.
-    footprint_texts: bool,
+    /// What the texts measured are (#203, #214): the lines name them so.
+    kind: TextKind,
 }
 
 /// One TrueType text measured ([`TrueTypeSizes::measure`]), and what it
@@ -140,27 +140,24 @@ impl TrueTypeSizes {
         sizes
     }
 
-    /// Sizes over the same faces, with nothing counted yet, for footprint
-    /// designators and comments (#203): the files are not read again.
-    pub(super) fn for_footprint_texts(&self) -> Self {
+    /// Sizes over the same faces, with nothing counted yet, for texts of
+    /// `kind`: designators and comments (#203) or footprint free texts
+    /// (#214). The files are not read again.
+    pub(super) fn for_kind(&self, kind: TextKind) -> Self {
         Self {
             files: self.files.clone(),
             bytes: self.bytes.clone(),
             walkable: self.walkable.clone(),
-            // Shared, not copied: both passes spend the one board bound.
+            // Shared, not copied: every pass spends the one board bound.
             cff: Rc::clone(&self.cff),
-            footprint_texts: true,
+            kind,
             ..Self::default()
         }
     }
 
     /// What the measured texts are, as the lines name them.
     fn subjects(&self) -> &'static str {
-        if self.footprint_texts {
-            "designator or comment texts"
-        } else {
-            "board strings"
-        }
+        self.kind.plural()
     }
 
     /// The anchor (mils, board space) and cap height (mils) Signex draws
@@ -201,7 +198,8 @@ impl TrueTypeSizes {
                     self.bold_drawn_regular += 1;
                     self.bold_families.extend(t.font_name.clone());
                 }
-                if measured.unknown_justification && !self.footprint_texts {
+                let designator = self.kind == TextKind::DesignatorOrComment;
+                if measured.unknown_justification && !designator {
                     self.unknown_justification += 1;
                 }
                 return;

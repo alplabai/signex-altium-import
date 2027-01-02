@@ -21,12 +21,47 @@ pub(super) fn carried(t: &Text) -> bool {
     matches!(t.font, TextFont::TrueType | TextFont::Other(_))
 }
 
+/// The kinds of text a board's text lines count apart: board strings,
+/// designators and comments (#203), footprint free texts (#214).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextKind {
+    #[default]
+    BoardString,
+    DesignatorOrComment,
+    FreeText,
+}
+
+impl TextKind {
+    const ALL: [TextKind; 3] = [
+        TextKind::BoardString,
+        TextKind::DesignatorOrComment,
+        TextKind::FreeText,
+    ];
+
+    /// The kind as a line names several of it.
+    pub(super) fn plural(self) -> &'static str {
+        match self {
+            TextKind::BoardString => "board strings",
+            TextKind::DesignatorOrComment => "designator or comment texts",
+            TextKind::FreeText => "footprint free texts",
+        }
+    }
+
+    /// `n` texts of the kind, as a line counts them.
+    fn counted(self, n: usize) -> String {
+        match self {
+            TextKind::BoardString => format!("{n} board string(s)"),
+            TextKind::DesignatorOrComment => format!("{n} designator or comment text(s)"),
+            TextKind::FreeText => format!("{n} footprint free text(s)"),
+        }
+    }
+}
+
 /// What board strings carried with a face need or lose, one board.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct FaceTally {
-    pub(super) strings: usize,
-    /// Footprint designators and comments carried with a face (#203).
-    pub(super) texts: usize,
+    /// Texts carried with a face, by [`TextKind`].
+    carried: [usize; 3],
     /// The families, each once, sorted.
     pub(super) families: BTreeSet<String>,
     pub(super) unknown_kinds: usize,
@@ -34,11 +69,9 @@ pub(super) struct FaceTally {
     pub(super) saved_box: usize,
     /// Inverted strings whose margin was more than Signex draws.
     pub(super) margin_capped: usize,
-    /// Of the texts counted in `saved_box` or `margin_capped`, the board
-    /// strings and the designators or comments: the knockout line names
-    /// only these.
-    knockout_strings: usize,
-    knockout_texts: usize,
+    /// Of the texts counted in `saved_box` or `margin_capped`, those of
+    /// each [`TextKind`]: the knockout line names only these.
+    knockouts: [usize; 3],
 }
 
 impl FaceTally {
@@ -47,23 +80,24 @@ impl FaceTally {
     /// [`carried`] has the default face; an inverted stroke text is drawn
     /// plainly by the source, so it is not inverted here either.
     pub(super) fn face(&mut self, t: &Text) -> BoardTextFace {
-        if carried(t) {
-            self.strings += 1;
-        }
-        let face = self.face_of(t);
-        self.knockout_strings += usize::from(self.knockout_differs(t));
-        face
+        self.face_as(t, TextKind::BoardString)
     }
 
     /// The face of footprint designator or comment `t`, by the same rules
     /// as a board string's (#203).
     pub(super) fn footprint_face(&mut self, t: &Text) -> BoardTextFace {
-        if carried(t) {
-            self.texts += 1;
-        }
-        let face = self.face_of(t);
-        self.knockout_texts += usize::from(self.knockout_differs(t));
-        face
+        self.face_as(t, TextKind::DesignatorOrComment)
+    }
+
+    /// The face of footprint free text `t`, by the same rules (#214).
+    pub(super) fn free_text_face(&mut self, t: &Text) -> BoardTextFace {
+        self.face_as(t, TextKind::FreeText)
+    }
+
+    fn face_as(&mut self, t: &Text, kind: TextKind) -> BoardTextFace {
+        self.carried[kind as usize] += usize::from(carried(t));
+        self.knockouts[kind as usize] += usize::from(self.knockout_differs(t));
+        self.face_of(t)
     }
 
     /// Whether carried text `t`'s knockout is drawn differently: counted
@@ -114,7 +148,7 @@ impl FaceTally {
     /// fonts hold (#168), is not named; with none left there is no
     /// families line.
     pub(super) fn report(&self, carried: &BTreeSet<String>, report: &mut Report) {
-        if self.strings + self.texts == 0 {
+        if self.carried.iter().sum::<usize>() == 0 {
             return;
         }
         let (held, families): (Vec<&str>, Vec<&str>) = (self.families.iter())
@@ -131,9 +165,10 @@ impl FaceTally {
             "{} keep their TrueType face ({}); Signex reads font files only from the \
              project's fonts folder, so add these families there or they are drawn with \
              the stroke font",
-            counted(self.strings, self.texts),
+            self.counted(),
             families.join(", ")
         );
+        let [strings, texts, free_texts] = self.carried;
         if self.unknown_kinds > 0 {
             message.push_str(&format!(
                 "; {} of them of a font kind the format does not define, read as TrueType",
@@ -141,12 +176,15 @@ impl FaceTally {
             ));
         }
         let mut detail = serde_json::json!({
-            "strings": self.strings,
+            "strings": strings,
             "families": families,
             "unknown_kinds": self.unknown_kinds,
         });
-        if self.texts > 0 {
-            detail["footprint_texts"] = serde_json::json!(self.texts);
+        if texts > 0 {
+            detail["footprint_texts"] = serde_json::json!(texts);
+        }
+        if free_texts > 0 {
+            detail["free_texts"] = serde_json::json!(free_texts);
         }
         if !held.is_empty() {
             message.push_str(&format!(
@@ -186,22 +224,34 @@ impl FaceTally {
     }
 
     /// What the texts whose knockout differs are, as the line names them.
-    fn subjects(&self) -> &'static str {
-        match (self.knockout_strings, self.knockout_texts) {
-            (_, 0) => "board strings",
-            (0, _) => "designator or comment texts",
-            _ => "board strings and designator or comment texts",
+    fn subjects(&self) -> String {
+        let kinds = TextKind::ALL.into_iter();
+        let shown = kinds.filter(|k| self.knockouts[*k as usize] > 0);
+        let names: Vec<String> = shown.map(|k| k.plural().to_string()).collect();
+        if names.is_empty() {
+            return TextKind::BoardString.plural().into();
         }
+        listed(&names)
+    }
+
+    /// The texts carried with a face, as a line counts them; each kind
+    /// named only when there is one.
+    fn counted(&self) -> String {
+        let kinds = TextKind::ALL.into_iter();
+        let counts = kinds.map(|k| (k, self.carried[k as usize]));
+        let parts: Vec<String> = (counts.filter(|(_, n)| *n > 0))
+            .map(|(k, n)| k.counted(n))
+            .collect();
+        listed(&parts)
     }
 }
 
-/// `strings` board strings and `texts` footprint designators or comments,
-/// as a line counts them; each kind named only when there is one.
-pub(super) fn counted(strings: usize, texts: usize) -> String {
-    match (strings, texts) {
-        (s, 0) => format!("{s} board string(s)"),
-        (0, t) => format!("{t} designator or comment text(s)"),
-        (s, t) => format!("{s} board string(s) and {t} designator or comment text(s)"),
+/// `parts` as a sentence lists them: "a", "a and b", "a, b and c".
+fn listed(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 

@@ -19,12 +19,25 @@ use crate::units::mm;
 /// `texts` converted on a one-pad part on `side` turned by `rotation`,
 /// with `files` at hand.
 fn converted(side: Layer, rotation: f64, texts: Vec<Text>, files: &[FontAsset]) -> PcbBoard {
+    said(side, rotation, texts, files).0
+}
+
+/// [`converted`], and what the import said.
+fn said(side: Layer, rotation: f64, texts: Vec<Text>, files: &[FontAsset]) -> (PcbBoard, Report) {
     let mut doc = one_pad_board(side, rotation);
     doc.primitives.texts = texts;
     let carried = Default::default();
-    let report = &mut Report::default();
-    crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &carried, files, report)
-        .expect("converts")
+    let mut report = Report::default();
+    let board =
+        crate::pcb::convert_document_carrying(&doc, "B.PcbDoc", &carried, files, &mut report)
+            .expect("converts");
+    (board, report)
+}
+
+/// The message of the one line of `code`.
+fn message<'a>(report: &'a Report, code: &str) -> &'a str {
+    let item = report.items().iter().find(|i| i.code == code);
+    &item.unwrap_or_else(|| panic!("a {code} line")).message
 }
 
 /// `t` as a free text of the board's one footprint.
@@ -95,16 +108,11 @@ fn a_footprint_text_without_a_face_sets_nothing() {
     assert_eq!(texts[1].text_style, family_only);
 }
 
-/// The board string a TrueType "H" turned by 30 degrees draws as, and the
-/// one the same record draws as when it is a free text of a part on `side`
-/// turned by 75 degrees, mirrored as the source draws it on `side`.
-fn both_placed(side: Layer, mirrored: bool) -> (BoardText, BoardText, Vec<u8>) {
+/// The board string a TrueType "H" on `layer` turned by 30 degrees draws
+/// as, and the one the same record draws as when it is a free text of a
+/// part on `side` turned by 75 degrees, with the source's `mirrored` flag.
+fn both_placed(side: Layer, layer: Layer, mirrored: bool) -> (BoardText, BoardText, Vec<u8>) {
     let font = sans();
-    let layer = if side == Layer::BOTTOM {
-        Layer::BOTTOM_OVERLAY
-    } else {
-        Layer::TOP_OVERLAY
-    };
     let mut t = string(Pt::new(1040.0, 1980.0), layer);
     (t.rotation, t.mirrored) = (30.0, mirrored);
     let files = [asset(font.clone())];
@@ -135,17 +143,63 @@ fn assert_same_string(board: &BoardText, free: &BoardText, font: &[u8]) {
 #[test]
 fn a_footprint_text_on_a_top_part_is_placed_as_a_board_string() {
     for mirrored in [false, true] {
-        let (board, free, font) = both_placed(Layer::TOP, mirrored);
+        let (board, free, font) = both_placed(Layer::TOP, Layer::TOP_OVERLAY, mirrored);
         assert_same_string(&board, &free, &font);
     }
 }
 
 /// On a bottom part, through its flip and turn, and with a mirror against
-/// the part's side too.
+/// the part's side too; also a text on the top overlay of a bottom part,
+/// whose layer's side and part's side differ.
 #[test]
 fn a_footprint_text_on_a_bottom_part_is_placed_as_a_board_string() {
-    for mirrored in [true, false] {
-        let (board, free, font) = both_placed(Layer::BOTTOM, mirrored);
-        assert_same_string(&board, &free, &font);
+    for layer in [Layer::BOTTOM_OVERLAY, Layer::TOP_OVERLAY] {
+        for mirrored in [true, false] {
+            let (board, free, font) = both_placed(Layer::BOTTOM, layer, mirrored);
+            assert_same_string(&board, &free, &font);
+        }
     }
+}
+
+/// The board's text lines count footprint free texts apart and name them
+/// so: the families line, the knockout line, and, with a face at hand,
+/// the bold-regular line; with none, the unmeasured line.
+#[test]
+fn the_text_lines_name_footprint_free_texts() {
+    let mut t = string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+    (t.bold, t.inverted, t.inverted_box) = (true, true, true);
+    let (_, report) = said(Layer::TOP, 0.0, vec![on_part(t.clone())], &[]);
+    let opens = |code: &str, want: &str| {
+        let line = message(&report, code);
+        assert!(line.starts_with(want), "{line}");
+    };
+    opens("pcb.text_font_families", "1 footprint free text(s) keep");
+    opens("pcb.text_knockout_box", "inverted footprint free texts:");
+    let unmeasured = "TrueType footprint free texts: 1 keep";
+    opens("pcb.text_truetype_unmeasured", unmeasured);
+    let (_, report) = said(Layer::TOP, 0.0, vec![on_part(t)], &[asset(sans())]);
+    let bold = message(&report, "pcb.text_bold_drawn_regular");
+    let want = "1 bold TrueType footprint free texts";
+    assert!(bold.starts_with(want), "{bold}");
+}
+
+/// A board string and a free text together are each counted by kind, in
+/// the message and the detail.
+#[test]
+fn a_board_string_and_a_free_text_are_counted_apart() {
+    let mut t = string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+    t.inverted = true;
+    t.inverted_box = true;
+    let (_, report) = said(Layer::TOP, 0.0, vec![t.clone(), on_part(t)], &[]);
+    let families = message(&report, "pcb.text_font_families");
+    let want = "1 board string(s) and 1 footprint free text(s) keep";
+    assert!(families.starts_with(want), "{families}");
+    let knockout = message(&report, "pcb.text_knockout_box");
+    let want = "inverted board strings and footprint free texts:";
+    assert!(knockout.starts_with(want), "{knockout}");
+    let mut items = report.items().iter();
+    let line = items.find(|i| i.code == "pcb.text_font_families");
+    let detail = &line.expect("the families line").detail;
+    assert_eq!(detail["strings"], 1);
+    assert_eq!(detail["free_texts"], 1);
 }
