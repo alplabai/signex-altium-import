@@ -888,7 +888,16 @@ Twin records: a solid piece is usually saved in both streams. Only a
 FALSE count; a `Regions6` record saying TRUE is left out when the board
 has shape-based records. Pairs match by the primitive GUID table, else
 by layer and identity with contours equal within 100 nm; one of each
-pair is drawn (inferred, not proven). Not applied yet.
+pair is drawn (inferred, not proven).
+
+The converter applies the rule to a pour's stored fill (#193): a
+`Regions6` piece of the pour counts unless it says TRUE on a board with
+shape-based records (a piece that states no `ISSHAPEBASED` counts). A
+pour with a counting `ShapeBasedRegions6` piece carries no stored fill,
+since pairs are not matched yet. On the eight sample boards checked,
+every pour piece is a `Regions6` record saying FALSE (KIND 0, the ring
+not closed on its first corner), and its shape-based twin says FALSE
+too, so no pair needs matching there.
 
 Seen in `tests/samples/simple.PcbDoc`: its two shape-based records read
 to their ends with this layout. One is a piece of pour 0, of 18 straight

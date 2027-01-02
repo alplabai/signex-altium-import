@@ -1,6 +1,7 @@
 //! A pour's own saved pieces (#195): the regions, tracks and arcs whose
-//! polygon link names a pour. Signex fills the pour again, so a piece of a
-//! pour it imports, on that pour's copper layer, is left out. Any
+//! polygon link names a pour. A piece of a pour it imports, on that pour's
+//! copper layer, is left out of the free copper: a solid pour's region
+//! pieces are its stored fill (`pour_fill`, #193). Any
 //! other link keeps the primitive on its old path, as free copper or a
 //! drawing; a link to no imported pour, or to a pour on another layer, is
 //! said.

@@ -14,7 +14,8 @@ pub(super) const POUR_FILL: &str = "pour";
 
 /// A polygon pour as a Signex pour: its net, its pour order as the
 /// priority, and the board's clearance rule (a 0 clearance defers to it);
-/// Signex refills it rather than taking the poured copper as drawn.
+/// the copper the source file stored for it is its stored fill
+/// (`pour_fill`) until Signex pours it again.
 ///
 /// Altium pours the lowest `POURINDEX` first, and later pours give way to
 /// it; Signex fills the highest priority first. So the priority counts
