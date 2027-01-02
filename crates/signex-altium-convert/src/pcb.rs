@@ -435,6 +435,7 @@ fn convert_board(
     let mut sizes = text_sizes::TrueTypeSizes::of(font_files);
     let mut fp_sizes = sizes.for_footprint_texts();
     let mut fp_texts = footprint_texts::FootprintTexts::default();
+    let mut fp_mirrors = text_mirror::FootprintTextMirrors::default();
     for t in &p.texts {
         if multilayer::text_dropped(doc, t, report) {
             continue;
@@ -467,6 +468,7 @@ fn convert_board(
             ),
             (Some(slot), None) => {
                 let fp = &mut board.footprints[slot];
+                fp_mirrors.count(fp, t);
                 let pos = fp_local(fp, frame.world(t.position));
                 let rotation = text_own_turn(fp, comp_rotation(slot), t.rotation);
                 fp.graphics.push(FpGraphic {
@@ -512,6 +514,7 @@ fn convert_board(
     fp_sizes.report(report);
     fp_sizes.report_bold(report);
     fp_texts.report(report);
+    fp_mirrors.report(report);
 
     // Footprint copper, decided once regions have shaped their pads (#61);
     // plane voids, once every cutout is known (#3).

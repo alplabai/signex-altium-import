@@ -241,6 +241,8 @@ pub const CODES: &[(&str, Severity)] = &[
     // Board string faces (#145).
     ("pcb.text_font_families", A),
     ("pcb.text_knockout_box", A),
+    // A footprint text's mirror (#209).
+    ("pcb.footprint_text_mirror_differs", A),
     // TrueType board string size and anchor (#180).
     ("pcb.text_truetype_unmeasured", A),
     ("pcb.text_bold_drawn_regular", A),
