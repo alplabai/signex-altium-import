@@ -68,6 +68,7 @@ impl LibraryAdapter for ReadOnlyAdapter {
         self.inner.library_file_path()
     }
 
+    #[cfg(feature = "local-git")]
     fn held_file_stamp(&self) -> Option<crate::DiskStamp> {
         self.inner.held_file_stamp()
     }

@@ -934,6 +934,7 @@ pub trait LibraryAdapter: Send + Sync {
     /// The stamp of the `.snxlib` file as it was last read or written here.
     /// A file that cannot be read keeps the older copy, and this with it
     /// (#4566). `None` for a library that keeps no such file.
+    #[cfg(feature = "local-git")]
     fn held_file_stamp(&self) -> Option<crate::DiskStamp> {
         None
     }
