@@ -203,3 +203,83 @@ fn a_board_string_and_a_free_text_are_counted_apart() {
     assert_eq!(detail["strings"], 1);
     assert_eq!(detail["free_texts"], 1);
 }
+
+/// The `pcb.text_truetype_unmeasured` lines whose message opens `subject`.
+fn unmeasured_lines<'a>(report: &'a Report, subject: &str) -> Vec<&'a serde_json::Value> {
+    let opens = format!("TrueType {subject}:");
+    let lines = report.items().iter();
+    let lines = lines.filter(|i| i.code == "pcb.text_truetype_unmeasured");
+    lines
+        .filter(|i| i.message.starts_with(&opens))
+        .map(|i| &i.detail)
+        .collect()
+}
+
+/// A framed free text with a justification the format does not define,
+/// measured in a face at hand, is counted once, in the free texts' own
+/// unmeasured line, not in the board strings' one.
+#[test]
+fn a_free_texts_unknown_justification_is_counted_in_its_own_line() {
+    let mut t = on_part(string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY));
+    t.anchor.frame = Some((400.0, 100.0));
+    t.anchor.justification = 12;
+    let (_, report) = said(Layer::TOP, 0.0, vec![t], &[asset(sans())]);
+    let free = unmeasured_lines(&report, "footprint free texts");
+    assert_eq!(free.len(), 1, "{:?}", report.items());
+    assert_eq!(free[0]["strings"], 0);
+    assert_eq!(free[0]["unknown_justification"], 1);
+    assert!(unmeasured_lines(&report, "board strings").is_empty());
+    let all = report.items().iter();
+    let unmeasured = all.filter(|i| i.code == "pcb.text_truetype_unmeasured");
+    assert_eq!(unmeasured.count(), 1);
+}
+
+/// A TrueType text with an inverted saved box, as a board string, the
+/// board's one designator (`designator`) or a free text of its part.
+fn boxed(on_footprint: bool, designator: bool) -> Text {
+    let mut t = string(Pt::new(1000.0, 2000.0), Layer::TOP_OVERLAY);
+    (t.inverted, t.inverted_box) = (true, true);
+    if on_footprint {
+        t = on_part(t);
+    }
+    t.is_designator = designator;
+    t
+}
+
+/// A board string, a designator and a free text: the families and
+/// knockout lines count and name all three kinds.
+#[test]
+fn the_text_lines_list_all_three_kinds() {
+    let texts = vec![boxed(false, false), boxed(true, true), boxed(true, false)];
+    let (_, report) = said(Layer::TOP, 0.0, texts, &[]);
+    assert_eq!(
+        message(&report, "pcb.text_font_families"),
+        "1 board string(s), 1 designator or comment text(s) and 1 footprint free text(s) \
+         keep their TrueType face (Built); Signex reads font files only from the project's \
+         fonts folder, so add these families there or they are drawn with the stroke font"
+    );
+    assert_eq!(
+        message(&report, "pcb.text_knockout_box"),
+        "inverted board strings, designator or comment texts and footprint free texts: \
+         3 have a saved knockout box, drawn as the glyphs plus the margin"
+    );
+}
+
+/// With no free text, the families and knockout lines read exactly as
+/// they did before #214 (the words of 3eca541).
+#[test]
+fn the_text_lines_of_a_board_without_free_texts_are_unchanged() {
+    let texts = vec![boxed(false, false), boxed(true, true)];
+    let (_, report) = said(Layer::TOP, 0.0, texts, &[]);
+    assert_eq!(
+        message(&report, "pcb.text_font_families"),
+        "1 board string(s) and 1 designator or comment text(s) keep their TrueType face \
+         (Built); Signex reads font files only from the project's fonts folder, so add \
+         these families there or they are drawn with the stroke font"
+    );
+    assert_eq!(
+        message(&report, "pcb.text_knockout_box"),
+        "inverted board strings and designator or comment texts: 2 have a saved knockout \
+         box, drawn as the glyphs plus the margin"
+    );
+}
