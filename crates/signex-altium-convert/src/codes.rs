@@ -126,6 +126,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("pcb.pour_clearance_by_object", A),
     ("pcb.pour_connect_scoped", A),
     ("pcb.pour_connect_by_kind", A),
+    ("pcb.pad_connect_plane", A),
     ("pcb.pour_relief_spokes", A),
     ("pcb.pour_rule_unread", A),
     ("pcb.edge_clearance_scoped", D),

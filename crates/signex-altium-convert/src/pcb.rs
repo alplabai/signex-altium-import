@@ -91,6 +91,7 @@ use plane_islands::PlaneVoid;
 use planes::{cut_planes, plane_pours};
 use pour_pieces::{PourLink, imports_as_pour, pour_link, report_kept};
 use pour_rules::PourRules;
+use pour_rules::pad_connect::give_pad_thermals;
 pub use pour_rules::{
     follow_project_edge_rule, outline_rule_text, report_outline_rule_without_project,
 };
@@ -556,15 +557,14 @@ fn convert_board(
         pour_rules.apply(&mut zone);
         board.zones.push(zone);
     }
-    // A connect rule for some parts' pads gives them their own (#200).
-    for (i, thermal) in pour_rules.take_pad_thermals() {
-        if let Some((slot, k)) = placed.at[i] {
-            board.footprints[slot].pads[k].thermal = thermal;
-        }
-    }
+    let pad_thermals = pour_rules.take_pad_thermals();
     pour_rules.report(report);
     report_dead_copper_touch(&board.zones, report);
     let planes = plane_pours(doc, &names, &board.outline, &split_planes, report);
+    // A connect rule for some parts' pads gives them their own, where the
+    // planes agree (#200).
+    let at = &placed.at;
+    give_pad_thermals(pad_thermals, doc, at, &planes, &mut board, report);
     // The plane pours themselves, for their voids: a polygon pour on a
     // plane layer comes first in the zones but is not the plane.
     let plane_ids: Vec<Uuid> = planes.iter().map(|z| z.uuid).collect();

@@ -683,10 +683,18 @@ fn a_rule_for_one_parts_pads_gives_them_their_own_relief() {
     assert_eq!(pads, BTreeMap::from([(0, relief)]));
     assert!(report.items().is_empty(), "{:?}", codes(&report));
 
-    // The pattern is matched letter case aside, as a net name is.
-    let doc = encoder_board(&encoder_rules(&ENCODER.to_ascii_lowercase()));
-    let (_, pads, _) = applied_with_pads(&doc, "GND");
-    assert_eq!(pads, BTreeMap::from([(0, relief)]));
+    // The pattern is matched as every scope is: letter case aside, and
+    // `*` and `?` as wildcards.
+    for pattern in [
+        ENCODER.to_ascii_lowercase().as_str(),
+        "PEC11R*",
+        "pec11r-4215?-S0024",
+    ] {
+        let doc = encoder_board(&encoder_rules(pattern));
+        let (_, pads, report) = applied_with_pads(&doc, "GND");
+        assert_eq!(pads, BTreeMap::from([(0, relief)]), "{pattern}");
+        assert!(report.items().is_empty(), "{pattern}: {:?}", codes(&report));
+    }
 
     // On the board the encoder's pad carries it, the resistor's none.
     let mut doc = encoder_board(&encoder_rules(ENCODER));
@@ -767,4 +775,46 @@ fn a_part_rule_is_read_on_the_pads_side_only() {
         detail(&report, "pcb.pour_connect_scoped")["rules"],
         serde_json::json!(["PolygonConnect_1"])
     );
+}
+
+/// #200 review: a pad's own connect style holds for every pour of its
+/// net, the planes too. A plane of the pad's net that joins it as the
+/// pad's values do keeps them on the pad; one that would then join it
+/// otherwise (here Direct on its plane rules) leaves the pad following
+/// the pours, and the board says so.
+#[test]
+fn a_part_rule_yields_to_a_plane_it_would_change() {
+    let doc = encoder_board(&encoder_rules(ENCODER));
+    let (_, pads, _) = applied_with_pads(&doc, "GND");
+    let plane = |relieved: bool| {
+        let mut z = crate::pcb::zone(
+            &doc,
+            Some(0),
+            "Inner2Copper".into(),
+            square(-1000.0, 1000.0),
+        );
+        z.fill_type = "pour".into();
+        z.thermal_relief = relieved;
+        z.thermal_gap = 0.254;
+        z.thermal_width = 0.254;
+        z
+    };
+    let at = [Some((0, 0)), Some((1, 0))];
+    for (relieved, kept) in [(true, true), (false, false)] {
+        let mut board = crate::pcb::convert(&doc, &mut Report::default()).expect("converts");
+        let mut report = Report::default();
+        let planes = [plane(relieved)];
+        pad_connect::give_pad_thermals(pads.clone(), &doc, &at, &planes, &mut board, &mut report);
+        let thermal = board.footprints[0].pads[0].thermal;
+        assert_eq!(thermal.connect == PadConnect::Relief, kept, "{relieved}");
+        assert!(board.footprints[1].pads[0].thermal.is_rule());
+        if kept {
+            assert!(report.items().is_empty(), "{:?}", codes(&report));
+        } else {
+            assert!(thermal.is_rule());
+            let pads = &detail(&report, "pcb.pad_connect_plane")["pads"];
+            assert_eq!(pads[0]["pad"], "1");
+            assert_eq!(pads[0]["plane"], "Inner2Copper");
+        }
+    }
 }

@@ -74,6 +74,25 @@ fn compiled(text: &str) -> Compiled {
     }
 }
 
+/// A scope that is one `HasFootprint(...)` and nothing else (#200), read
+/// as every scope here is: `*` and `?` patterns, letter case folded.
+#[derive(Debug, Clone)]
+pub(crate) struct FootprintScope(eval::Scope);
+
+impl FootprintScope {
+    /// The scope `text` is, when it is exactly one `HasFootprint(...)`.
+    pub(crate) fn of(text: &str) -> Option<Self> {
+        let scope = eval::compile(&parse::parse(text).ok()?).ok()?;
+        matches!(scope, eval::Scope::Of(eval::Of::Footprint, _)).then_some(Self(scope))
+    }
+
+    /// Whether the pad of facts `f` is in a part the scope names; a pad
+    /// whose footprint name is not known is in none.
+    pub(crate) fn holds(&self, f: &PadFacts) -> bool {
+        self.0.holds(f) == Ok(true)
+    }
+}
+
 /// One enabled rule of a kind, in the order the rules are tried.
 struct Candidate {
     /// Its place among the board's rules.

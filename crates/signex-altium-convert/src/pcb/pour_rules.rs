@@ -10,6 +10,8 @@ use altium_format::pcb::{Layer, PcbDoc};
 use altium_format::pcb_rules::Rule;
 use signex_sketch::geom::{Point2, point_in_polygon};
 use signex_types::pad_thermal::PadThermal;
+
+use crate::rule_scope::PadFacts;
 use signex_types::pcb::{PcbBoard, Zone};
 use signex_types::schematic::Point;
 
@@ -185,16 +187,21 @@ pub(crate) struct PourRules<'a> {
     /// A pad's own connect style and relief values from a rule for its
     /// part (#200), by the pad's place in the file.
     pad_thermals: BTreeMap<usize, PadThermal>,
+    /// What each pad is as a scope asks it, by its place in the file; only
+    /// read when a connect rule is for some parts' pads.
+    facts: Vec<PadFacts>,
 }
 
 impl<'a> PourRules<'a> {
     pub(crate) fn read(doc: &'a PcbDoc) -> Self {
         let rules = &doc.rules.rules;
+        let connect = of_kind(rules, POLYGON_CONNECT);
         Self {
             doc,
             frame: Frame::for_doc(doc),
             clearance: of_kind(rules, CLEARANCE),
-            connect: of_kind(rules, POLYGON_CONNECT),
+            facts: pad_connect::facts_for(doc, &connect),
+            connect,
             outline: of_kind(rules, OUTLINE_CLEARANCE),
             notes: Notes::default(),
             pad_thermals: BTreeMap::new(),
@@ -342,7 +349,7 @@ impl<'a> PourRules<'a> {
     /// parts goes to those pads (`pad_connect`, #200); any other rule for
     /// some objects only is reported.
     fn connect(&mut self, zone: &mut Zone) {
-        let mut by_part: Vec<&Rule> = Vec::new();
+        let mut by_part: Vec<pad_connect::PartRule<'_>> = Vec::new();
         for rule in self.connect.clone() {
             let (s1, s2) = (scope(rule, 1), scope(rule, 2));
             let (f1, f2) = (
@@ -361,8 +368,10 @@ impl<'a> PourRules<'a> {
             if f1 == Fit::No || f2 == Fit::No {
                 continue;
             }
-            if f2 == Fit::Yes && pad_connect::has_footprint(&s1).is_some() {
-                by_part.push(rule);
+            if f2 == Fit::Yes
+                && let Some(part) = pad_connect::part_rule(rule)
+            {
+                by_part.push(part);
                 continue;
             }
             let vias_direct = s1.eq_ignore_ascii_case("IsVia")
@@ -649,8 +658,8 @@ pub(crate) const CLEARANCE_SCOPED: &str = "a clearance rule that covers only som
 pub(crate) const CLEARANCE_BY_OBJECT: &str = "a pour's clearance differs by object kind in the \
      source; the pour keeps the widest to all copper";
 pub(crate) const CONNECT_SCOPED: &str = "a pour connect rule for some pads or vias only, or \
-     one that relieves vias, is not carried: each pour joins every pad of its net one way, and \
-     its vias directly";
+     one that relieves vias, is not carried: each pour joins the pads it gives no style of their \
+     own one way, and its vias directly";
 pub(crate) const CONNECT_BY_KIND: &str = "a pour meets through-hole and surface pads its \
      connect rule joins differently: the pour joins all its pads as the kind with more pads";
 pub(crate) const RELIEF_SPOKES: &str = "a pour's relief spoke count or angle is not carried: \
@@ -772,7 +781,7 @@ pub fn report_outline_rule_without_project(doc: &PcbDoc, report: &mut Report) {
 }
 
 #[path = "pour_pad_connect.rs"]
-mod pad_connect;
+pub(super) mod pad_connect;
 
 #[cfg(test)]
 #[path = "pour_rules_tests.rs"]
