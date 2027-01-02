@@ -15,7 +15,7 @@ pub(super) fn rotate(v: Point, deg: f64) -> Point {
 pub(crate) fn fp_local(fp: &Footprint, world: Point) -> Point {
     let d = Point::new(world.x - fp.position.x, world.y - fp.position.y);
     let l = rotate(d, -fp.rotation);
-    let l = if fp.layer == "BottomCopper" {
+    let l = if fp.is_bottom_side() {
         Point::new(-l.x, l.y)
     } else {
         l

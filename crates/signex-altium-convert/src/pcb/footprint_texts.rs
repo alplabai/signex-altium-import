@@ -172,7 +172,7 @@ impl FootprintTexts {
 
     /// What a shown text draws other than the source.
     fn count_drawn(&mut self, fp: &Footprint, t: &Text) {
-        if t.mirrored != (fp.layer == "BottomCopper") {
+        if t.mirrored != fp.is_bottom_side() {
             self.mirror_differs += 1;
         }
         let ours = text_stroke_width_mm(mm(t.height));

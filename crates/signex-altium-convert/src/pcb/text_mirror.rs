@@ -28,7 +28,7 @@ impl FootprintTextMirrors {
     /// Count text `t` of footprint `fp` when it draws something and its
     /// flag is not its side's.
     pub(super) fn count(&mut self, fp: &Footprint, t: &Text) {
-        if !t.text.is_empty() && t.mirrored != (fp.layer == "BottomCopper") {
+        if !t.text.is_empty() && t.mirrored != fp.is_bottom_side() {
             self.texts += 1;
         }
     }
