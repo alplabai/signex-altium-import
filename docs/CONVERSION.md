@@ -835,7 +835,7 @@ A free board text (one that belongs to no footprint) the source draws in a TrueT
 
 Once per board with such strings a line names the families to add to the project's fonts (`pcb.text_font_families`): in a project import, only those not copied from the board's embedded fonts, compared without case, and no line when every family was copied. One counts the knockouts drawn differently (`pcb.text_knockout_box`).
 
-**Mirror (#187).** Signex draws a board string mirrored exactly when its layer is on the bottom side, and keeps no mirror of its own (signex #4503). The source keeps a mirror flag per string, stroke or TrueType. A free board string whose flag differs from its layer's side, such as an unmirrored string on a bottom layer, is written as the others and drawn as the side mirrors: its line box lands where the source has it, its glyphs flipped about it. Once per board such strings are counted (`pcb.board_text_mirror_differs`, detail `strings`, `layers`).
+**Mirror (#187, #209).** The source keeps a mirror flag per string, stroke or TrueType. Signex draws a board string mirrored on a bottom-side layer and unmirrored on any other, unless the string sets its own mirror (`mirrored`, signex #4503). A free board string whose flag differs from its layer's side, such as an unmirrored string on a bottom layer or a mirrored one on a top or mechanical layer, is written with its flag as its own mirror, and the board is written as `snxpcb/1.33`. A string whose flag matches its side sets no mirror, so a board whose strings all follow their side keeps its bytes and its older token. Nothing is reported. A footprint's designator and comment cannot set a mirror of their own: Signex mirrors them by their footprint's side, and one mirrored otherwise is still counted (`pcb.footprint_text_approximated`, `mirror_differs`, #160). A footprint's other texts cannot either: Signex mirrors them by their footprint's side too, so one mirrored otherwise is drawn as the side mirrors, and once per board such texts are counted (`pcb.footprint_text_mirror_differs`, detail `texts`; a text with nothing to draw is not counted).
 
 A footprint's designator and comment keep their face as a board string does (#203, "Designator and comment texts" below). A footprint's other texts have no face in Signex, and no text has a barcode. Those are drawn with Signex's stroke font (#126), and once per board a line says what is drawn differently (`pcb.text_font_stroke`):
 - the footprint texts in a TrueType font, and their fonts, each named once;
@@ -955,7 +955,7 @@ writing can still leave the files written before it. A single board
 track ends land on a pad of their own net and how many only on another
 net's pad (see `docs/APP_INTEGRATION.md`).
 
-The vendored Signex crates are those of signex trunk 4958518b5. A board
+The vendored Signex crates are those of signex trunk 8ce689ca0. A board
 is written with the lowest `.snxpcb` revision its content needs; a board
 with a pad's own mask or paste value or a mask expansion rule other than
 none needs `snxpcb/1.17`.
@@ -1117,6 +1117,27 @@ requires parameters the part lacks, one `info` item lists them
 
 ## Behaviour changes
 
+- **A board string keeps its own mirror (#209).** A free board string
+  whose mirror flag differs from its layer's side, such as an unmirrored
+  logo on a bottom layer, was drawn as the side mirrors, its glyphs
+  flipped about their place, and counted in
+  `pcb.board_text_mirror_differs`. It now carries its flag as its own
+  mirror (signex #4503), is drawn as the source draws it, and its board
+  is written as `snxpcb/1.33`; the code is gone. A board whose strings
+  all follow their side writes the same bytes and token as before. The
+  vendored Signex crates moved to signex trunk 8ce689ca0, which also
+  brings the pin pad lists; the conversion leaves those at their
+  defaults. A footprint's own text (not a designator or comment)
+  mirrored other than its footprint's side, drawn as the side mirrors
+  with nothing said, is now counted
+  (`pcb.footprint_text_mirror_differs`). Changed tests: `board_strings_mirrored_against_their_side_are_counted_once`
+  (in `pcb.rs`) is now `board_strings_mirrored_against_their_side_carry_their_flag`,
+  which checks each string's own mirror and that no mirror line is
+  said, as the strings it counted are now carried. The tally's unit
+  tests `only_a_mirror_other_than_the_side_is_counted` and
+  `nothing_counted_reports_nothing` went with the tally; the four side
+  and flag cases they covered are now
+  `only_a_flag_other_than_the_side_is_carried`.
 - **A CFF line is drawn from its face's box (#208).** A board string,
   designator or comment measured in a CFF face was placed with its first
   ink where a TrueType one's is. The source draws a CFF line's ink further
@@ -1378,7 +1399,7 @@ requires parameters the part lacks, one `info` item lists them
   as an unmirrored logo on the bottom copper or mask, was drawn as the
   side mirrors, its glyphs flipped, with nothing reported. It is drawn the
   same way and now counted once per board
-  (`pcb.board_text_mirror_differs`).
+  (`pcb.board_text_mirror_differs`, removed in #209).
 - **Plain TrueType board strings start their ink at the position.** An
   unframed, not inverted TrueType board string was placed with its pen at
   the source's position, so its ink started one left side bearing of its
@@ -2751,7 +2772,7 @@ rule; a free pad names none.
 | `pcb.embedded_fonts` | info | Once per project whose boards embed font files (#168): each one copied into the project's fonts folder and listed in its font list; the line names each family, style and file written (detail `fonts`: `family`, `style`, `file`, `full_name`) |
 | `pcb.embedded_font_skipped` | dropped | An embedded font record that gives no font file is not copied, and the import goes on (#168; detail `document`, `record`, `full_name`, `family`, `style`, `why`: `no_family`, `payload_over_cap`, `not_zlib`, `payload_cut_short`, `file_over_cap`, `not_a_font`, `restricted`, `permission_unread`, `project_limit`, or `not_listed` with detail `file` for a file the project font list refused, which is not written) |
 | `pcb.embedded_fonts_unread` | dropped | Once per board whose embedded font storage does not read whole (#168): records from the one cut short on are not read; bytes past the header's count are not read (detail `document`, `error`, `cut_at_record`, `past_count_bytes`) |
-| `pcb.board_text_mirror_differs` | approximated | Once per board with free board strings mirrored other than their layer's side, drawn as the side mirrors with their glyphs flipped about their place (#187; detail `strings`, `layers`) |
+| `pcb.footprint_text_mirror_differs` | approximated | Once per board with footprint texts other than designators and comments mirrored other than their footprint's side: a footprint text sets no mirror of its own, so they are drawn as the side mirrors (#209; detail `texts`) |
 | `pcb.text_knockout_box` | approximated | Once per board with inverted board strings (#145) or designators and comments (#203) whose knockout is drawn differently; the message names which: `saved_box` strings whose source box is the saved text box, drawn as glyphs plus margin; `margin_capped` strings with a margin over 100 mm, drawn with Signex's default margin; the message names only the counts above 0 |
 | `pcb.text_truetype_unmeasured` | approximated | Once per board for free TrueType board strings, and once for TrueType designators and comments (#203, the message names which), that are not measured, or (board strings only; a designator's or comment's is counted in `pcb.footprint_text_approximated`) are placed by a frame or snap point with a justification the format does not define (#180): the first keep the source's height and position, so they draw larger than in the source and off its baseline (detail `strings`, `families` of the `no_face` strings each once and sorted, `why`: counts of `no_face`, `no_outlines`, `outlines_refused`, `zero_cell`, `unusable_values`, `multi_line` above 0, `unknown_justification`) |
 | `pcb.text_bold_drawn_regular` | approximated | Once per board for bold free TrueType board strings, and once for bold TrueType designators and comments (#203, the message names which), drawn from a face that is not bold, because the project has no bold face of their family (#180): Signex draws them regular, where the source emboldens the face (detail `strings`, `families` each once and sorted) |

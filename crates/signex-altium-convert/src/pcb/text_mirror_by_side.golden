@@ -1,0 +1,80 @@
+format = "snxpcb/1.4"
+pcb_id = "<uuid0>"
+version = 1
+generator = "signex-import"
+thickness = 1.6
+
+
+[stackup]
+layers = [
+    "TopCopper",
+    "BottomCopper",
+]
+layer_types = [
+    "signal",
+    "signal",
+]
+
+[stackup.setup]
+grid_size = 1.27
+trace_width = 0.25
+via_diameter = 0.6
+via_drill = 0.3
+clearance = 0.2
+track_min_width = 0.1
+via_min_diameter = 0.4
+via_min_drill = 0.2
+
+[footprints]
+content = """
+uuid                                  ref  library  pos_x  pos_y    rotation  layer      value
+<uuid1>  ""   SOT23    0      1270000  0         TopCopper  ""
+"""
+
+[pads]
+content = """
+uuid                                  footprint_ref                         pin  pos_x    pos_y     size_x  size_y   pad_type  shape  layers                            drill  net_number  net_name  roundrect_ratio
+<uuid2>  <uuid1>  1    2540000  -1270000  508000  1016000  smd       oval   TopCopper,TopPaste,TopSolderMask  0      0           ""        0
+"""
+
+[tracks]
+content = """
+uuid  net  layer  width  start_x  start_y  end_x  end_y
+"""
+
+[vias]
+content = """
+uuid  net  pos_x  pos_y  drill  diameter  layers  via_type
+"""
+
+[extras.footprints.<uuid1>]
+footprint_id = "SOT23"
+locked = false
+graphics = []
+properties = []
+
+[extras.board]
+outline = []
+graphics = []
+
+[[extras.board.texts]]
+uuid = "<uuid3>"
+text = "logo"
+layer = "BottomSilkscreen"
+font_size = 1.524
+rotation = -0.0
+
+[extras.board.texts.position]
+x = -12.7
+y = 39.37
+
+[[extras.board.texts]]
+uuid = "<uuid4>"
+text = "logo"
+layer = "TopSilkscreen"
+font_size = 1.524
+rotation = -0.0
+
+[extras.board.texts.position]
+x = -12.7
+y = 39.37

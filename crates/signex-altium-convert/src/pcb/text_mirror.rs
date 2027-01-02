@@ -1,91 +1,63 @@
-//! Board strings whose mirror Signex does not keep (#187). Signex draws a
-//! board string mirrored exactly when its layer is on the bottom side; the
-//! source keeps a mirror flag per string. A string whose flag differs from
-//! its layer's side is drawn mirrored the other way, its glyphs flipped
-//! about its place: counted and reported once per board. Mapping:
-//! `docs/CONVERSION.md`, "Board text fonts" (mirror).
-
-use std::collections::BTreeSet;
+//! A free board string's own mirror (#209). Signex draws a board string
+//! mirrored on a bottom-side layer unless the string sets its own mirror
+//! (signex #4503); the source keeps a mirror flag per string. A string
+//! whose flag differs from its layer's side carries the flag, and one that
+//! follows its side stays unset, so its board keeps its older token.
+//! A footprint's other texts set no mirror of their own, so one mirrored
+//! other than its footprint's side is counted ([`FootprintTextMirrors`]).
+//! Mapping: `docs/CONVERSION.md`, "Board text fonts" (mirror).
 
 use altium_format::pcb::Text;
 use signex_types::format::parse_pcb_layer;
+use signex_types::pcb::Footprint;
 use signex_types::pcb_layer::BoardSide;
 
 use crate::report::Report;
 
-pub(super) const BOARD_TEXT_MIRROR_DIFFERS: &str = "board string(s) mirrored other than their layer's side are drawn as the side mirrors (mirrored on the bottom, not on top): their glyphs come out flipped about their place";
+const FOOTPRINT_TEXT_MIRROR_DIFFERS: &str = "footprint text(s) other than designators and comments mirrored other than their footprint's side are drawn as the side mirrors (mirrored on a bottom part, not on a top one)";
 
-/// The board strings of one board whose mirror Signex does not keep.
+/// A footprint's texts, other than its designator and comment, whose
+/// source mirror differs from their footprint's side, which Signex draws
+/// them by.
 #[derive(Debug, Default, PartialEq)]
-pub(super) struct MirrorTally {
-    strings: usize,
-    /// Their layers, each once, sorted.
-    layers: BTreeSet<String>,
+pub(super) struct FootprintTextMirrors {
+    texts: usize,
 }
 
-impl MirrorTally {
-    /// Count string `t`, written on layer token `layer`, when its mirror
-    /// flag is not the one Signex draws it with.
-    pub(super) fn count(&mut self, t: &Text, layer: &str) {
-        if t.mirrored == drawn_mirrored(layer) {
-            return;
+impl FootprintTextMirrors {
+    /// Count text `t` of footprint `fp` when it draws something and its
+    /// flag is not its side's.
+    pub(super) fn count(&mut self, fp: &Footprint, t: &Text) {
+        if !t.text.is_empty() && t.mirrored != (fp.layer == "BottomCopper") {
+            self.texts += 1;
         }
-        self.strings += 1;
-        self.layers.insert(layer.to_owned());
     }
 
-    /// One line for the board, when any string was counted.
+    /// One line for the board, when any text was counted.
     pub(super) fn report(&self, report: &mut Report) {
-        if self.strings == 0 {
+        if self.texts == 0 {
             return;
         }
-        let detail = serde_json::json!({ "strings": self.strings, "layers": self.layers });
         report.warn_detail(
-            "pcb.board_text_mirror_differs",
-            BOARD_TEXT_MIRROR_DIFFERS,
-            detail,
+            "pcb.footprint_text_mirror_differs",
+            FOOTPRINT_TEXT_MIRROR_DIFFERS,
+            serde_json::json!({ "texts": self.texts }),
         );
     }
 }
 
-/// Whether Signex draws a board string on layer token `layer` mirrored:
-/// on a bottom-side layer, as it reads the layer's side.
-fn drawn_mirrored(layer: &str) -> bool {
+/// The mirror string `t`, written on layer token `layer`, sets of its own:
+/// its source flag when that is not the one its side gives, else `None`.
+pub(super) fn own_mirror(t: &Text, layer: &str) -> Option<bool> {
+    (t.mirrored != side_mirrors(layer)).then_some(t.mirrored)
+}
+
+/// Whether Signex mirrors a string on layer token `layer` by its side:
+/// on a bottom-side layer, as pcb-geom reads the layer's side.
+fn side_mirrors(layer: &str) -> bool {
     parse_pcb_layer(layer).and_then(|l| l.side()) == Some(BoardSide::Bottom)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text(mirrored: bool) -> Text {
-        Text {
-            mirrored,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn only_a_mirror_other_than_the_side_is_counted() {
-        let mut tally = MirrorTally::default();
-        tally.count(&text(true), "BottomCopper");
-        tally.count(&text(false), "TopSilkscreen");
-        assert_eq!(tally, MirrorTally::default());
-        tally.count(&text(false), "BottomSolderMask");
-        tally.count(&text(false), "BottomCopper");
-        tally.count(&text(true), "TopSilkscreen");
-        assert_eq!(tally.strings, 3);
-        let layers: Vec<&str> = tally.layers.iter().map(String::as_str).collect();
-        assert_eq!(
-            layers,
-            ["BottomCopper", "BottomSolderMask", "TopSilkscreen"]
-        );
-    }
-
-    #[test]
-    fn nothing_counted_reports_nothing() {
-        let mut report = Report::default();
-        MirrorTally::default().report(&mut report);
-        assert!(report.is_empty());
-    }
-}
+#[path = "text_mirror_tests.rs"]
+mod tests;
