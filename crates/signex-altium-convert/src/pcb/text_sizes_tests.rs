@@ -1055,3 +1055,37 @@ fn a_framed_justified_string_sits_in_its_frame_from_its_snap_point() {
     let (x, y) = (900.0 + 395.0 - (right - left), 2300.0 + 95.0 - cap);
     assert_close_at(&doc, &board, h_centre_for_ink_at(x, y));
 }
+
+/// #203: a TrueType designator in a face at hand is sized by its cap
+/// height and centred on its anchor as the same free board string is, so
+/// its ink falls where the source's does, and it keeps its family.
+#[test]
+fn a_truetype_designator_is_sized_and_placed_as_a_board_string() {
+    use pcb_geom::{BoardTextField, footprint_text};
+    use signex_types::schematic::HAlign;
+    let at = Pt::new(1100.0, 2000.0);
+    let files = [asset(sans())];
+    let mut report = Report::default();
+    let (_, free) = board_with(string(at, Layer::TOP_OVERLAY), &files, &mut report);
+    let mut designator = string(at, Layer::TOP_OVERLAY);
+    designator.common.component = Some(0);
+    designator.is_designator = true;
+    let (_, placed) = board_with(designator, &files, &mut report);
+    let fp = &placed.footprints[0];
+    let property = (fp.properties.iter())
+        .find(|p| p.key == BoardTextField::Designator.key())
+        .expect("carried");
+    assert_eq!(property.face.font.as_deref(), Some("Built"));
+    assert_eq!(property.justify, HAlign::Center);
+    let want = free.texts[0].clone();
+    let got_size = property.font_size.expect("a size");
+    assert!((got_size - want.font_size).abs() < 1e-9, "{got_size}");
+    let text = footprint_text(fp, BoardTextField::Designator)
+        .expect("the property")
+        .expect("placed");
+    let anchor = text.placement.anchor.to_mm();
+    let off = (anchor.x - want.position.x).hypot(anchor.y - want.position.y);
+    assert!(off < 1e-4, "{anchor:?} vs {:?}", want.position);
+    let unmeasured = report.items().iter();
+    assert!(unmeasured.all(|i| i.code != "pcb.text_truetype_unmeasured"));
+}

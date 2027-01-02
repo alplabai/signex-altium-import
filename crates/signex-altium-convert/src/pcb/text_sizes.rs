@@ -76,6 +76,9 @@ pub(super) struct TrueTypeSizes {
     /// Bold strings drawn from a face that is not bold, and their families.
     bold_drawn_regular: usize,
     bold_families: BTreeSet<String>,
+    /// Whether the texts measured are footprint designators and comments
+    /// (#203), not board strings: the lines name them so.
+    footprint_texts: bool,
 }
 
 /// How far a line's ink is in from its advance box at each end, mils.
@@ -100,6 +103,21 @@ impl TrueTypeSizes {
                 .insert(file.path.clone(), Arc::clone(&file.bytes));
         }
         sizes
+    }
+
+    /// These sizes, for footprint designators and comments (#203).
+    pub(super) fn for_footprint_texts(mut self) -> Self {
+        self.footprint_texts = true;
+        self
+    }
+
+    /// What the measured texts are, as the lines name them.
+    fn subjects(&self) -> &'static str {
+        if self.footprint_texts {
+            "designator or comment texts"
+        } else {
+            "board strings"
+        }
     }
 
     /// The anchor (mils, board space) and cap height (mils) Signex draws
@@ -250,7 +268,7 @@ impl TrueTypeSizes {
             .collect();
         report.warn_detail(
             "pcb.text_truetype_unmeasured",
-            format!("TrueType board strings: {}", parts.join("; ")),
+            format!("TrueType {}: {}", self.subjects(), parts.join("; ")),
             serde_json::json!({
                 "strings": strings,
                 "families": self.families,
@@ -271,9 +289,10 @@ impl TrueTypeSizes {
         report.warn_detail(
             "pcb.text_bold_drawn_regular",
             format!(
-                "{} bold TrueType board string(s) are drawn regular: no bold face of {} \
-                 is in the project's fonts, and Signex does not embolden a face",
+                "{} bold TrueType {} are drawn regular: no bold face of {} is in the \
+                 project's fonts, and Signex does not embolden a face",
                 self.bold_drawn_regular,
+                self.subjects(),
                 families.join(", ")
             ),
             serde_json::json!({

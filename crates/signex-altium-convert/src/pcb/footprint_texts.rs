@@ -13,7 +13,8 @@ use signex_types::pcb::Footprint;
 use signex_types::property::PcbProperty;
 use signex_types::schematic::HAlign;
 
-use super::text_sizes::margin_of;
+use super::text_faces::{FaceTally, carried};
+use super::text_sizes::{TrueTypeSizes, margin_of};
 use super::{Frame, LayerNames};
 use crate::report::Report;
 use crate::units::{deg, mm};
@@ -51,6 +52,14 @@ pub(super) fn shown(c: &Component, field: BoardTextField) -> (bool, bool) {
     }
 }
 
+/// What a designator or comment takes its face and TrueType size from
+/// (#203): the board's face tally, shared with its board strings, and the
+/// sizes measured for footprint texts.
+pub(super) struct TextFaces<'a> {
+    pub(super) tally: &'a mut FaceTally,
+    pub(super) sizes: &'a mut TrueTypeSizes,
+}
+
 /// What the board's designator and comment texts carry or lose.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct FootprintTexts {
@@ -75,21 +84,31 @@ pub(super) struct FootprintTexts {
 
 impl FootprintTexts {
     /// Add `t`, the `field` text of component `c`, to footprint `fp` as its
-    /// property.
+    /// property, with its face (#203). A TrueType text Signex can measure
+    /// is sized by its cap height and centred on its anchor, as a board
+    /// string is (#180); any other keeps its saved height and the stroke
+    /// anchor.
     pub(super) fn place(
         &mut self,
         fp: &mut Footprint,
         c: &Component,
         t: &Text,
         field: BoardTextField,
-        frame: &Frame,
-        names: &LayerNames,
+        (frame, names): (&Frame, &LayerNames),
+        mut faces: TextFaces<'_>,
     ) {
         if pcb_geom::property_index(fp, field).is_some() {
             self.extra += 1;
             return;
         }
-        let (anchor, justify) = self.anchor(t);
+        let sized = carried(t).then(|| faces.sizes.place(t)).flatten();
+        let (anchor, justify, height) = match sized {
+            Some((at, cap)) => (at, HAlign::Center, cap),
+            None => {
+                let (anchor, justify) = self.anchor(t);
+                (anchor, justify, t.height)
+            }
+        };
         let local = local_text_position(fp, frame.world(anchor));
         let rotation = local_text_rotation(fp, deg(-t.rotation));
         let (Ok(local), Ok(rotation)) = (local, rotation) else {
@@ -111,7 +130,7 @@ impl FootprintTexts {
             BoardTextField::Designator => fp.reference.clone(),
             BoardTextField::Comment => fp.value.clone(),
         };
-        let height = mm(t.height);
+        let height = mm(height);
         fp.properties.push(PcbProperty {
             key: field.key().into(),
             value,
@@ -121,7 +140,8 @@ impl FootprintTexts {
             font_size: (height.is_finite() && height > 0.0).then_some(height),
             hidden: !is_shown,
             justify,
-            ..Default::default()
+            face: faces.tally.footprint_face(t),
+            drawn_glyphs: None,
         });
     }
 

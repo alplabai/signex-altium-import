@@ -5,11 +5,13 @@ use pcb_geom::{BoardTextField, footprint_text, property_index, property_text_lay
 use signex_types::format::SnxPcb;
 use signex_types::pcb::PcbBoard;
 use signex_types::pcb_layer::{PcbLayer, TechnicalLayer};
+use signex_types::property::PcbProperty;
 use signex_types::schematic::HAlign;
 
 use crate::pcb::convert;
 use crate::pcb::tests::one_pad_board;
 use crate::report::Report;
+use crate::units::mm;
 
 /// `field`'s text of the one footprint, 50 mil high with Signex's stroke
 /// width (0.15 of the height), its baseline starting at `at`.
@@ -424,22 +426,122 @@ fn a_second_designator_of_one_component_is_said() {
 
 /// #160 (#126 line): a hidden designator or comment is not drawn, so it is
 /// not counted among the texts drawn in the stroke font; a shown one is.
+/// Barcodes: a TrueType designator or comment keeps its face since #203.
 #[test]
 fn only_a_shown_text_counts_as_drawn_in_the_stroke_font() {
     let at = Pt::new(1100.0, 2000.0);
-    let truetype = |field| {
+    let barcode = |field| {
         let mut t = fp_text(field, at, Layer::TOP_OVERLAY);
-        t.font = TextFont::TrueType;
-        t.font_name = Some("Arial".into());
+        t.font = TextFont::Barcode;
         t
     };
     let texts = vec![
-        truetype(BoardTextField::Designator),
-        truetype(BoardTextField::Comment),
+        barcode(BoardTextField::Designator),
+        barcode(BoardTextField::Comment),
     ];
     let (_, report) = converted(&board_with(Layer::TOP, &[], texts));
     let line = &details(&report, "pcb.text_font_stroke")[0];
-    assert_eq!(line["truetype"], 1, "the hidden comment is not drawn");
+    assert_eq!(line["barcodes"], 1, "the hidden comment is not drawn");
+}
+
+/// The property `field` of the one footprint.
+fn property(board: &PcbBoard, field: BoardTextField) -> PcbProperty {
+    (board.footprints[0].properties.iter())
+        .find(|p| p.key == field.key())
+        .cloned()
+        .expect("carried")
+}
+
+/// #203: a TrueType designator or comment keeps its family, bold, italic,
+/// knockout and margin, by the board string rules (#145), and is not
+/// counted among the texts drawn in the stroke font. The families line
+/// counts it as a designator or comment text; with no face at hand it is
+/// reported unmeasured as one.
+#[test]
+fn a_truetype_designator_keeps_its_face() {
+    let mut t = fp_text(
+        BoardTextField::Designator,
+        Pt::new(1100.0, 2000.0),
+        Layer::TOP_OVERLAY,
+    );
+    t.font = TextFont::TrueType;
+    t.font_name = Some("Arial".into());
+    (t.bold, t.italic, t.inverted) = (true, true, true);
+    t.inverted_margin = Some(10.0);
+    let (board, report) = converted(&board_with(Layer::TOP, &[], vec![t]));
+    let face = property(&board, BoardTextField::Designator).face;
+    assert_eq!(face.font.as_deref(), Some("Arial"));
+    assert!(face.bold && face.italic && face.inverted, "{face:?}");
+    assert_eq!(face.inverted_margin, Some(mm(10.0)));
+    assert!(details(&report, "pcb.text_font_stroke").is_empty());
+    let families = &details(&report, "pcb.text_font_families")[0];
+    assert_eq!(families["strings"], 0);
+    assert_eq!(families["footprint_texts"], 1);
+    let unmeasured = (report.items().iter())
+        .find(|i| i.code == "pcb.text_truetype_unmeasured")
+        .expect("unmeasured");
+    assert!(
+        (unmeasured.message).starts_with("TrueType designator or comment texts: 1 keep"),
+        "{}",
+        unmeasured.message
+    );
+}
+
+/// #203: a stroke designator and an inverted stroke comment keep the
+/// default face, as a board string does: the source draws an inverted
+/// stroke text plainly.
+#[test]
+fn a_stroke_designator_keeps_the_default_face() {
+    let designator = fp_text(
+        BoardTextField::Designator,
+        Pt::new(1100.0, 2000.0),
+        Layer::TOP_OVERLAY,
+    );
+    let mut comment = fp_text(
+        BoardTextField::Comment,
+        Pt::new(1100.0, 2100.0),
+        Layer::TOP_OVERLAY,
+    );
+    comment.inverted = true;
+    let switches = [("COMMENTON", "TRUE")];
+    let (board, report) = converted(&board_with(
+        Layer::TOP,
+        &switches,
+        vec![designator, comment],
+    ));
+    for field in BoardTextField::ALL {
+        assert!(property(&board, field).face.is_default(), "{field:?}");
+    }
+    assert!(details(&report, "pcb.text_font_families").is_empty());
+}
+
+/// #203: an inverted TrueType designator whose margin is over what Signex
+/// draws keeps Signex's default margin, and the knockout line names
+/// designator or comment texts.
+#[test]
+fn a_designators_margin_over_the_cap_is_unset_and_said() {
+    let mut t = fp_text(
+        BoardTextField::Designator,
+        Pt::new(1100.0, 2000.0),
+        Layer::TOP_OVERLAY,
+    );
+    t.font = TextFont::TrueType;
+    t.font_name = Some("Arial".into());
+    t.inverted = true;
+    t.inverted_margin = Some(10_000.0);
+    let (board, report) = converted(&board_with(Layer::TOP, &[], vec![t]));
+    let face = property(&board, BoardTextField::Designator).face;
+    assert!(face.inverted && face.inverted_margin.is_none(), "{face:?}");
+    let line = (report.items().iter())
+        .find(|i| i.code == "pcb.text_knockout_box")
+        .expect("the knockout line");
+    assert_eq!(line.detail["margin_capped"], 1);
+    assert!(
+        line.message
+            .starts_with("inverted designator or comment texts:"),
+        "{}",
+        line.message
+    );
 }
 
 /// #160: the carried properties round-trip through the board file with
