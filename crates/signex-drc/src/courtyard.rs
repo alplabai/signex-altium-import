@@ -15,7 +15,7 @@ use pcb_geom::{ItemRef, Polygon, Shape, Side, courtyard_outline, intersection};
 use crate::findings::mm;
 use crate::near::{CutShapes, near_pairs};
 use crate::user_rules::LimitKind;
-use crate::{DrcRules, Violation, ViolationKind};
+use crate::{DrcRules, Violation};
 
 pub(crate) fn violations(board: &PcbBoard, rules: &DrcRules) -> Vec<Violation> {
     let (limit, rule) = match rules.board_limit(LimitKind::MinCourtyardGap) {
@@ -36,15 +36,22 @@ pub(crate) fn violations(board: &PcbBoard, rules: &DrcRules) -> Vec<Violation> {
         let Some((gap, at)) = cut.gap_under(i, j, limit) else {
             continue;
         };
+        let overlap_nm = match gap {
+            ..=0 => overlap_depth(&shapes[i], &shapes[j]),
+            _ => 0,
+        };
         // At a gap of 0 courtyards may touch; only shared area is a finding.
-        if limit <= 0 && overlap_depth(&shapes[i], &shapes[j]) == 0 {
+        if limit <= 0 && overlap_nm == 0 {
             continue;
         }
-        let mut items = vec![
-            ItemRef::Footprint(parts[i].0.uuid),
-            ItemRef::Footprint(parts[j].0.uuid),
+        let (mut first, mut second) = (parts[i].0, parts[j].0);
+        if second.uuid < first.uuid {
+            std::mem::swap(&mut first, &mut second);
+        }
+        let items = vec![
+            ItemRef::Footprint(first.uuid),
+            ItemRef::Footprint(second.uuid),
         ];
-        items.sort_unstable();
         found.push(Violation {
             kind: LimitKind::MinCourtyardGap.violation(),
             items,
@@ -56,6 +63,10 @@ pub(crate) fn violations(board: &PcbBoard, rules: &DrcRules) -> Vec<Violation> {
             keepout: None,
             rule: rule.clone(),
             length_group: None,
+            courtyard: Some(CourtyardPair {
+                parts: vec![first.reference.clone(), second.reference.clone()],
+                overlap_nm,
+            }),
         });
     }
     found
@@ -74,43 +85,42 @@ pub(crate) fn overlap_depth(a: &Shape, b: &Shape) -> i64 {
         .unwrap_or(0)
 }
 
+/// The parts of a courtyard finding and how far their courtyards overlap,
+/// as the check found them: what [`describe`] and the DRC panel's row both
+/// word (#4116), so a row matches the report it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CourtyardPair {
+    /// The parts' references, in the finding's item order.
+    pub parts: Vec<String>,
+    /// How far the courtyards overlap ([`overlap_depth`]); 0 when they only
+    /// touch, and for a gap finding (measured above 0).
+    pub overlap_nm: i64,
+}
+
 /// `courtyards of U1 and U2 overlap by 0.5 mm` (or `courtyard gap 0.1 mm,
-/// needs 0.25 mm, U1 / U2`) for a courtyard finding on `board`; `None` for
-/// any other finding.
-pub fn describe_on(board: &PcbBoard, v: &Violation) -> Option<String> {
-    if v.kind != ViolationKind::CourtyardOverlap {
-        return None;
-    }
-    let parts: Vec<&Footprint> = (v.items.iter())
-        .filter_map(|item| match *item {
-            ItemRef::Footprint(id) => board.footprints.iter().find(|f| f.uuid == id),
-            _ => None,
-        })
-        .collect();
-    let names: Vec<&str> = parts.iter().map(|f| f.reference.as_str()).collect();
+/// needs 0.25 mm, U1 / U2`) for a courtyard finding; `None` for any other
+/// finding.
+pub fn describe(v: &Violation) -> Option<String> {
+    let pair = v.courtyard.as_ref()?;
     if v.measured_nm > 0 {
         return Some(format!(
             "courtyard gap {} mm, needs {} mm, {}",
             mm(v.measured_nm),
             mm(v.required_nm),
-            names.join(" / ")
+            pair.parts.join(" / ")
         ));
     }
-    let outline = |f: &Footprint| courtyard_outline(f).ok().flatten();
-    let depth = match parts.as_slice() {
-        [a, b] => outline(a)
-            .zip(outline(b))
-            .map_or(0, |(a, b)| overlap_depth(&a, &b)),
-        _ => 0,
-    };
-    let pair = match names.as_slice() {
+    let names = match pair.parts.as_slice() {
         [a, b] => format!("{a} and {b}"),
-        _ => names.join(" and "),
+        _ => pair.parts.join(" and "),
     };
-    Some(if depth > 0 {
-        format!("courtyards of {pair} overlap by {} mm", mm(depth))
+    Some(if pair.overlap_nm > 0 {
+        format!(
+            "courtyards of {names} overlap by {} mm",
+            mm(pair.overlap_nm)
+        )
     } else {
-        format!("courtyards of {pair} touch")
+        format!("courtyards of {names} touch")
     })
 }
 

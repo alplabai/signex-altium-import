@@ -392,7 +392,7 @@ fn worded(
         crate::rooms::describe_on(pcb, v)
             .or_else(|| crate::bodies::describe_on(pcb, v))
             .or_else(|| crate::outside_board::describe_on(pcb, v))
-            .or_else(|| crate::courtyard::describe_on(pcb, v))
+            .or_else(|| crate::courtyard::describe(v))
             .or_else(|| crate::length_groups::describe_on(pcb, v))
     })
     .map(|named| format!("{named}{rule}"))
@@ -527,6 +527,10 @@ pub fn item_id(item: &ItemRef) -> String {
         | ItemRef::Room(id) => id.to_string(),
         ItemRef::FootprintText { footprint, field } => format!("{footprint}/{}", field.id()),
         ItemRef::FootprintGraphic { footprint, index } => format!("{footprint}/graphic/{index}"),
+        // Ends in the `text=` operand of `set_footprint_text` (#4582).
+        ItemRef::FreeText { footprint, index } => {
+            format!("{footprint}/{}", pcb_geom::free_text_name(*index))
+        }
     }
 }
 
@@ -544,6 +548,7 @@ pub(crate) fn item_label(item: &ItemRef) -> String {
         ItemRef::FootprintText { .. } => "text",
         ItemRef::Room(_) => "room",
         ItemRef::FootprintGraphic { .. } => "footprint drawing",
+        ItemRef::FreeText { .. } => "footprint text",
     };
     format!("{kind} {}", item_id(item))
 }

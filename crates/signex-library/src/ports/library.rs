@@ -144,6 +144,11 @@ pub enum LibraryQuestion {
     /// The files its commits had to leave out since the last answer that told
     /// of them. Each is told of once.
     HeldBack,
+    /// The stamp of the `.snxlib` file the answers come from: an older one
+    /// than the file has now when that could not be read. Only a `local-git`
+    /// build has the stamp's type.
+    #[cfg(feature = "local-git")]
+    HeldStamp,
 }
 
 #[non_exhaustive]
@@ -169,6 +174,8 @@ pub enum LibraryReply {
     Classes(Vec<ClassEntry>),
     Uncommitted(Option<UncommittedChanges>),
     HeldBack(Vec<HeldBackFile>),
+    #[cfg(feature = "local-git")]
+    HeldStamp(Option<crate::DiskStamp>),
 }
 
 /// A row of a library, by its table.
