@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[cfg(test)]
-use crate::format_version::{FormatVersion, FormatVersionError};
+use crate::format_version::FormatVersion;
+use crate::format_version::FormatVersionError;
 use crate::pcb::{PcbBoard, Zone};
 use crate::schematic::SchematicSheet;
 
@@ -22,6 +23,7 @@ mod board_dimension;
 mod board_dimension_tokens;
 mod board_free;
 mod board_layout_plan;
+mod board_legend_clip;
 mod board_mask_expansion;
 mod board_options;
 mod board_panel;
@@ -200,6 +202,8 @@ mod refinement_tests;
 #[cfg(test)]
 mod removed_rings_tests;
 #[cfg(test)]
+mod sch_looks_tests;
+#[cfg(test)]
 mod sheet_font_tests;
 #[cfg(test)]
 mod sheet_frame_tests;
@@ -234,6 +238,8 @@ mod version_tests;
 #[cfg(test)]
 mod via_plating_tests;
 #[cfg(test)]
+mod via_tenting_note_tests;
+#[cfg(test)]
 mod wire_color_tests;
 #[cfg(test)]
 mod zone_blanket_tests;
@@ -253,12 +259,14 @@ pub use error::{FormatError, RepeatedUuidSite};
 pub use header_id::document_id_in_header;
 pub use load_repair::{KeptPad, RepairedObject, SheetLoadRepair};
 pub use net_parameter_repair::drop_unusable_net_parameters;
+pub use pcb_row_columns::vias_covered_without_tenting_cell;
 pub use pcb_rows::{
     PcbFootprintRow, PcbPadRow, PcbTrackRow, PcbViaRow, parse_pcb_layer, pcb_layer_token,
 };
 pub use pcb_token::{
     SNXPCB_FORMAT_BOARD_SKETCH_TARGETS, SNXPCB_FORMAT_KEEPOUT_KINDS, SNXPCB_FORMAT_LAYER_COLORS,
-    SNXPCB_FORMAT_POCKETS, SNXPCB_FORMAT_POUR_NECKS, SNXPCB_FORMAT_ROOMS, SNXPCB_FORMAT_V1,
+    SNXPCB_FORMAT_LEGEND_CLIP, SNXPCB_FORMAT_PAD_CONNECT, SNXPCB_FORMAT_POCKETS,
+    SNXPCB_FORMAT_POUR_NECKS, SNXPCB_FORMAT_ROOMS, SNXPCB_FORMAT_SOURCE_FILLS, SNXPCB_FORMAT_V1,
     SNXPCB_FORMAT_V1_8, SNXPCB_FORMAT_V1_9, SNXPCB_FORMAT_V1_10, SNXPCB_FORMAT_V1_11,
     SNXPCB_FORMAT_V1_12, SNXPCB_FORMAT_V1_13, SNXPCB_FORMAT_V1_15, SNXPCB_FORMAT_V1_16,
     SNXPCB_FORMAT_V1_17, SNXPCB_FORMAT_V1_18, SNXPCB_FORMAT_V1_19, SNXPCB_FORMAT_V1_20,
@@ -273,8 +281,9 @@ pub use sch_token::{
     SNXSCH_FORMAT_DIRECTIVE_LOOK, SNXSCH_FORMAT_EXPLICIT_NO_FILL, SNXSCH_FORMAT_FIELD_TEXTS,
     SNXSCH_FORMAT_NET_PARAMETERS, SNXSCH_FORMAT_NO_ERC_RULES, SNXSCH_FORMAT_NOTE_STYLE,
     SNXSCH_FORMAT_PIN_INSIDE_MARKS, SNXSCH_FORMAT_PROJECT_BODIES, SNXSCH_FORMAT_REFINEMENT,
-    SNXSCH_FORMAT_SHEET_FONTS, SNXSCH_FORMAT_SYMBOL_IMAGES, SNXSCH_FORMAT_TEXT_STYLE,
-    SNXSCH_FORMAT_TIMING_DIAGRAMS, SNXSCH_FORMAT_V1, SNXSCH_VERSION, snxsch_token,
+    SNXSCH_FORMAT_SCH_LOOKS, SNXSCH_FORMAT_SHEET_FONTS, SNXSCH_FORMAT_SYMBOL_IMAGES,
+    SNXSCH_FORMAT_TEXT_STYLE, SNXSCH_FORMAT_TIMING_DIAGRAMS, SNXSCH_FORMAT_V1, SNXSCH_VERSION,
+    snxsch_token,
 };
 pub use sheet_template::{
     CUSTOM_PAGE_TOKEN, MAX_TEMPLATE_CELLS, MAX_TEMPLATE_FIELDS, SNXSHT_FORMAT_V1, SNXSHT_VERSION,
@@ -419,11 +428,16 @@ impl SnxSchematic {
         self.write_with(body_storage::plan(&self.sheet, storage)?)
     }
 
+    /// Refuse a save of `sheet` when a newer minor wrote it: the writer's own
+    /// check, for a caller that asks before it writes.
+    pub fn refuse_save_of(sheet: &SchematicSheet) -> Result<(), FormatVersionError> {
+        (sheet.unknown.newer_minor_source.as_deref())
+            .map_or(Ok(()), |source| SNXSCH_VERSION.refuse_save(source))
+    }
+
     fn write_with(&self, bodies: body_storage::BodyWrite<'_>) -> Result<String, FormatError> {
         SNXSCH_VERSION.refuse_save(&self.format)?;
-        if let Some(src) = &self.sheet.unknown.newer_minor_source {
-            SNXSCH_VERSION.refuse_save(src)?;
-        }
+        Self::refuse_save_of(&self.sheet)?;
         uuid_repair::refuse_repeated_extras_keys(&self.sheet)?;
         let mut out = String::new();
 

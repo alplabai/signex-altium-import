@@ -1,14 +1,18 @@
-//! Thermal relief spokes (#2580, #2593): a pour with Thermal Relief on keeps
-//! each pad of its net on its layer clear by an air gap and joins it through
-//! spokes, the pad's own values winning over the pour's
-//! (`Zone::pour_relief`). Rules: `docs/PCB_TOOLS.md`, "Thermal relief".
+//! Thermal relief spokes (#2580, #2593): a pour keeps each relieved pad of
+//! its net on its layer clear by an air gap and joins it through spokes. The
+//! pour's Thermal Relief switch or the pad's connect style (#4559) says which
+//! pads are relieved, and the pad's own values win over the pour's
+//! (`Zone::pour_relief`). A plated pad is relieved only on the layers
+//! where it has a land (#4518). Rules: `docs/PCB_TOOLS.md`, "Thermal
+//! relief".
 
 use std::collections::HashMap;
 
-use signex_types::pad_thermal::{PadThermal, Relief};
+use signex_types::pad_thermal::Relief;
 use signex_types::pcb::{Footprint, Pad, PadType, PcbBoard, Zone};
 use signex_types::pcb_free::free_pad_frame;
 
+use crate::bare_hole::landless_layers;
 use crate::copper::{pad_pieces, pieces_on};
 use crate::rect::RectNm;
 use crate::region::{Polygon, intersection, union};
@@ -29,10 +33,11 @@ pub(super) struct Reliefs {
 }
 
 /// The reliefs of `zone`'s pads on `layers` that can reach the fill; none
-/// when the pour joins its pads solidly or has no net.
+/// for a pad the pour joins solidly, and none at all for a zone that has no
+/// net or is no pour.
 pub(super) fn reliefs(board: &PcbBoard, zone: &Zone, layers: u32, reach: RectNm) -> Reliefs {
     let mut out = Reliefs::default();
-    if zone.net == 0 || zone.pour_relief(&PadThermal::RULE).is_none() {
+    if zone.net == 0 || !zone.is_pour() {
         return out;
     }
     let frame = free_pad_frame();
@@ -46,8 +51,13 @@ pub(super) fn reliefs(board: &PcbBoard, zone: &Zone, layers: u32, reach: RectNm)
         if net != zone.net || pad.pad_type == PadType::NpThru {
             continue;
         }
-        if let Some(relief) = zone.pour_relief(&pad.thermal) {
-            relieve(footprint, pad, relief, layers, reach, &mut out);
+        // Where the pad has no land its drill is cleared instead
+        // (`obstacles`), so no spoke reaches into the hole.
+        let landed = layers & !landless_layers(footprint, pad);
+        if landed != 0
+            && let Some(relief) = zone.pour_relief(&pad.thermal)
+        {
+            relieve(footprint, pad, relief, landed, reach, &mut out);
         }
     }
     out
@@ -144,7 +154,8 @@ fn edges(polygon: &Polygon) -> impl Iterator<Item = (PointNm, PointNm)> + '_ {
         .flat_map(|ring| (0..ring.len()).map(|i| (ring[i], ring[(i + 1) % ring.len()])))
 }
 
-fn overlap(a: &Polygon, b: &Polygon) -> bool {
+/// Whether `a` and `b` share copper.
+pub(super) fn overlap(a: &Polygon, b: &Polygon) -> bool {
     !intersection(std::slice::from_ref(a), std::slice::from_ref(b)).is_empty()
 }
 

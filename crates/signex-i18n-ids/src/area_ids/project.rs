@@ -80,6 +80,25 @@ define_ids! {
     PROJECT_FAB_OUTPUTS_UNREAD_ON_OPEN = "project-fab-outputs-unread-on-open";
     PROJECT_ROUTER_TOOL_UNREAD_ON_OPEN = "project-router-tool-unread-on-open";
     PROJECT_MIN_SLOT_UNREAD_ON_OPEN = "project-min-slot-unread-on-open";
+    PROJECT_BOARD_LIMIT_UNREAD_ON_OPEN = "project-board-limit-unread-on-open";
+    PROJECT_BOARD_LIMIT_OUTSIDE_ON_OPEN = "project-board-limit-outside-on-open";
+    PROJECT_BOARD_LIMIT_PART_FOOTPRINT = "project-board-limit-part-footprint";
+    PROJECT_BOARD_LIMIT_PART_TRACK = "project-board-limit-part-track";
+    PROJECT_BOARD_LIMIT_PART_VIA = "project-board-limit-part-via";
+    PROJECT_BOARD_LIMIT_PART_ZONE = "project-board-limit-part-zone";
+    PROJECT_BOARD_LIMIT_PART_TEXT = "project-board-limit-part-text";
+    PROJECT_BOARD_LIMIT_PART_ARC = "project-board-limit-part-arc";
+    PROJECT_BOARD_LIMIT_PART_FREE_PAD = "project-board-limit-part-free-pad";
+    PROJECT_BOARD_LIMIT_PART_DIMENSION = "project-board-limit-part-dimension";
+    PROJECT_BOARD_LIMIT_PART_DRAWING = "project-board-limit-part-drawing";
+    PROJECT_BOARD_LIMIT_PART_ROOM = "project-board-limit-part-room";
+    PROJECT_BOARD_LIMIT_PART_OUTLINE = "project-board-limit-part-outline";
+    PROJECT_BOARD_LIMIT_PART_ORIGIN = "project-board-limit-part-origin";
+    PROJECT_BOARD_LIMIT_PART_SKETCH_POINT = "project-board-limit-part-sketch-point";
+    PROJECT_BOARD_LIMIT_PART_KEEPOUT = "project-board-limit-part-keepout";
+    PROJECT_BOARD_LIMIT_PART_CUTOUT = "project-board-limit-part-cutout";
+    PROJECT_BOARD_LIMIT_PART_HOLE = "project-board-limit-part-hole";
+    PROJECT_BOARD_LIMIT_PART_V_SCORE = "project-board-limit-part-v-score";
     PROJECT_PARAMETER_RENAME_REFERENCES = "project-parameter-rename-references";
     PROJECT_PARAMETER_SHOWS = "project-parameter-shows";
     PROJECT_PARAMETER_ERROR = "project-parameter-error";
@@ -347,6 +366,9 @@ define_ids! {
     VARIANT_MANAGER_PARAMETER_VALUE = "variant-manager-parameter-value";
     VARIANT_MANAGER_PARAMETER_FOOTPRINT = "variant-manager-parameter-footprint";
     VARIANT_MANAGER_SETTINGS_UNREADABLE = "variant-manager-settings-unreadable";
+    VARIANT_VALUE_PART_REPLACED = "variant-value-part-replaced";
+    VARIANT_VALUE_PART_GONE = "variant-value-part-gone";
+    VARIANT_VALUE_KEPT = "variant-value-kept";
     PROJECT_VARIANTS_CHANNEL_COPIES = "project-variants-channel-copies";
     PROJECT_VARIANTS_CHANNEL_MIXED = "project-variants-channel-mixed";
     VARIANT_MANAGER_EVERY_CHANNEL = "variant-manager-every-channel";
@@ -355,6 +377,7 @@ define_ids! {
     VARIANT_MANAGER_EVERY_CHANNEL_AS_ON_SHEETS = "variant-manager-every-channel-as-on-sheets";
     // The Variant Manager's part edits as catalog commands (#3038).
     VARIANT_COMMAND_NO_PART = "variant-command-no-part";
+    VARIANT_COMMAND_PART_NOT_FOUND = "variant-command-part-not-found";
     VARIANT_COMMAND_BAD_SCOPE = "variant-command-bad-scope";
     VARIANT_COMMAND_NOT_REPEATED = "variant-command-not-repeated";
     VARIANT_COMMAND_ALTERNATE_NEEDS_MPN = "variant-command-alternate-needs-mpn";
@@ -437,6 +460,7 @@ define_ids! {
     VARIANT_EDIT_PARAMETERS_NOTE = "variant-edit-parameters-note";
     VARIANT_EDIT_VALUE_DONE = "variant-edit-value-done";
     VARIANT_EDIT_RESET_DONE = "variant-edit-reset-done";
+    VARIANT_EDIT_NOTHING_SET = "variant-edit-nothing-set";
     VARIANT_MARK_ALT = "variant-mark-alt";
     VARIANT_MARK_ALT_HEAD = "variant-mark-alt-head";
     VARIANT_MARK_VALUE = "variant-mark-value";
@@ -516,6 +540,7 @@ define_ids! {
     PROJECT_FONTS_NOT_LOADED_NOT_HASHED = "project-fonts-not-loaded-not-hashed";
     PROJECT_FONTS_NOT_LOADED_FAMILY_ABSENT = "project-fonts-not-loaded-family-absent";
     PROJECT_FONTS_NOT_LOADED_NAMES_CUT = "project-fonts-not-loaded-names-cut";
+    PROJECT_FONTS_NOT_LOADED_LINK_OUT = "project-fonts-not-loaded-link-out";
     // Block diagram from the sheet hierarchy (#2968).
     PROJECT_BLOCK_DIAGRAM_GENERATED = "project-block-diagram-generated";
     PROJECT_BLOCK_DIAGRAM_CHANGES = "project-block-diagram-changes";
@@ -532,6 +557,7 @@ define_ids! {
     PROJECT_BLOCK_DIAGRAM_EXISTS = "project-block-diagram-exists";
     PROJECT_BLOCK_DIAGRAM_UNREADABLE = "project-block-diagram-unreadable";
     PROJECT_BLOCK_DIAGRAM_NOT_WRITTEN = "project-block-diagram-not-written";
+    PROJECT_BLOCK_DIAGRAM_CHANGED_SINCE = "project-block-diagram-changed-since";
     PROJECT_BLOCK_DIAGRAM_READ_ONLY = "project-block-diagram-read-only";
     PROJECT_BLOCK_DIAGRAM_NOT_RUN = "project-block-diagram-not-run";
     PROJECT_BLOCK_DIAGRAM_APPLIED_IN_TAB = "project-block-diagram-applied-in-tab";
@@ -595,4 +621,18 @@ define_ids! {
     PROJECT_FONTS_PICKER_SCANNING = "project-fonts-picker-scanning";
     PROJECT_FONTS_PICKER_EMPTY = "project-fonts-picker-empty";
     PROJECT_FONTS_SCAN_FAILED = "project-fonts-scan-failed";
+    // A family a schematic export could not draw from its project file (#4410)
+    PROJECT_FONTS_EXPORT_NOT_TRUETYPE = "project-fonts-export-not-truetype";
+    PROJECT_FONTS_EXPORT_UNREADABLE = "project-fonts-export-unreadable";
+    PROJECT_FONTS_EXPORT_DAMAGED = "project-fonts-export-damaged";
+    PROJECT_FONTS_EXPORT_NOT_EMBEDDABLE = "project-fonts-export-not-embeddable";
+    PROJECT_FONTS_EXPORT_NO_SUBSETTING = "project-fonts-export-no-subsetting";
+    PROJECT_FONTS_EXPORT_BITMAP_ONLY = "project-fonts-export-bitmap-only";
+    PROJECT_FONTS_EXPORT_TOO_MANY = "project-fonts-export-too-many";
+    PROJECT_FONTS_EXPORT_TOO_LARGE = "project-fonts-export-too-large";
+    PROJECT_FONTS_EXPORT_VARIABLE_WEIGHT = "project-fonts-export-variable-weight";
+    PROJECT_FONTS_EXPORT_NO_BOLD = "project-fonts-export-no-bold";
+    PROJECT_FONTS_EXPORT_NOT_READ = "project-fonts-export-not-read";
+    // Print Preview texts past a page's outline points (#4480)
+    PROJECT_FONTS_PREVIEW_PAST_BUDGET = "project-fonts-preview-past-budget";
 }
