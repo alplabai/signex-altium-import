@@ -2,6 +2,9 @@ use altium_format::Params;
 use altium_format::pcb::{Layer, PcbDoc};
 use altium_format::pcb_rules::{Rule, Rules};
 use altium_format::sch::Pt;
+use std::collections::BTreeMap;
+
+use signex_types::pad_thermal::{PadConnect, PadThermal};
 use signex_types::pcb::{PCB_THERMAL_BRIDGE_MM, PCB_THERMAL_GAP_MM, Zone};
 use signex_types::schematic::Point;
 
@@ -139,7 +142,7 @@ fn connect_rules_the_pour_cannot_hold_are_said() {
         "{CONNECT}|NAME=Two|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|RELIEFCONDUCTORWIDTH=10mil|AIRGAPWIDTH=10mil|RELIEFENTRIES=2|POLYGONRELIEFANGLE=45 Angle|"
     );
     let part = format!(
-        "{CONNECT}|NAME=Knob|PRIORITY=1|SCOPE1EXPRESSION=HasFootprint('KNOB')|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|"
+        "{CONNECT}|NAME=Knob|PRIORITY=1|SCOPE1EXPRESSION=InComponent('ENC1')|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|"
     );
     let (zone, report) = applied(&board_with(&[&two, &part]), "0V");
     assert!(zone.thermal_relief);
@@ -610,4 +613,158 @@ fn an_unreadable_outline_value_for_pours_is_said() {
         .iter()
         .filter(|i| i.code == "pcb.pour_rule_unread");
     assert_eq!(items.count(), 2);
+}
+
+/// The footprint pattern of the encoder ENC1 on the issue's board (#200).
+const ENCODER: &str = "PEC11R-4215K-S0024";
+
+/// The issue's rules (#200): the encoder's pads relieved by 10 mil by
+/// 10 mil, 4 spokes at 90 degrees, above every pad joined directly.
+fn encoder_rules(pattern: &str) -> [String; 2] {
+    [
+        format!(
+            "{CONNECT}|NAME=PolygonConnect_1|PRIORITY=1|SCOPE1EXPRESSION=HasFootprint('{pattern}')|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|RELIEFCONDUCTORWIDTH=10mil|AIRGAPWIDTH=10mil|RELIEFENTRIES=4|POLYGONRELIEFANGLE=90 Angle|"
+        ),
+        format!(
+            "{CONNECT}|NAME=PolygonConnect|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Direct|RELIEFCONDUCTORWIDTH=10mil|AIRGAPWIDTH=10mil|RELIEFENTRIES=4|POLYGONRELIEFANGLE=90 Angle|"
+        ),
+    ]
+}
+
+/// Two through-hole pads of net GND, the first of the encoder, the second
+/// of a resistor, with `rules`.
+fn encoder_board(rules: &[String]) -> PcbDoc {
+    let rules: Vec<&str> = rules.iter().map(String::as_str).collect();
+    let mut doc = gnd_board(&rules, pads(2, 0));
+    let part = |pattern: &str| altium_format::pcb::Component {
+        position: Pt::new(1000.0, 2000.0),
+        pattern: pattern.into(),
+        ..Default::default()
+    };
+    doc.components = vec![part(ENCODER), part("R0603")];
+    for (i, pad) in doc.primitives.pads.iter_mut().enumerate() {
+        pad.common.component = Some(i as u16);
+        pad.name = "1".into();
+        pad.size_top = Pt::new(60.0, 60.0);
+        pad.size_bottom = Pt::new(60.0, 60.0);
+    }
+    doc
+}
+
+/// An inner pour of `net` over every pad, the rules applied: the pour, the
+/// pads given values of their own, and what the board says.
+fn applied_with_pads(doc: &PcbDoc, net: &str) -> (Zone, BTreeMap<usize, PadThermal>, Report) {
+    let mut zone = crate::pcb::zone(doc, None, "Inner1Copper".into(), square(-1000.0, 1000.0));
+    zone.fill_type = "pour".into();
+    zone.net_name = net.into();
+    let mut rules = PourRules::read(doc);
+    rules.apply(&mut zone);
+    let pads = rules.take_pad_thermals();
+    let mut report = Report::default();
+    rules.report(&mut report);
+    (zone, pads, report)
+}
+
+/// #200: a connect rule for one part's pads above the rule for every pad.
+/// The pour takes the rule for every pad (Direct); the encoder's pad takes
+/// the relief as its own; the resistor's pad follows the pour. Nothing is
+/// said: the rule is carried.
+#[test]
+fn a_rule_for_one_parts_pads_gives_them_their_own_relief() {
+    let doc = encoder_board(&encoder_rules(ENCODER));
+    let (zone, pads, report) = applied_with_pads(&doc, "GND");
+    assert!(!zone.thermal_relief);
+    let relief = PadThermal {
+        air_gap: Some(0.254),
+        spoke_width: Some(0.254),
+        spokes: Some(4),
+        connect: PadConnect::Relief,
+    };
+    assert_eq!(pads, BTreeMap::from([(0, relief)]));
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+
+    // The pattern is matched letter case aside, as a net name is.
+    let doc = encoder_board(&encoder_rules(&ENCODER.to_ascii_lowercase()));
+    let (_, pads, _) = applied_with_pads(&doc, "GND");
+    assert_eq!(pads, BTreeMap::from([(0, relief)]));
+
+    // On the board the encoder's pad carries it, the resistor's none.
+    let mut doc = encoder_board(&encoder_rules(ENCODER));
+    let vertices = [
+        (-500.0, -500.0),
+        (5000.0, -500.0),
+        (5000.0, 5000.0),
+        (-500.0, 5000.0),
+    ]
+    .iter()
+    .map(|&(x, y)| altium_format::pcb::Vertex {
+        at: Pt::new(x, y),
+        arc: None,
+    })
+    .collect();
+    doc.polygons.push(altium_format::pcb::Polygon {
+        layer: Layer::TOP,
+        net: Some(0),
+        vertices,
+        params: Params::parse(b"|POURINDEX=1|"),
+    });
+    let board = crate::pcb::convert(&doc, &mut Report::default()).expect("converts");
+    assert!(!board.zones[0].thermal_relief);
+    assert_eq!(board.footprints[0].pads[0].thermal, relief);
+    assert!(board.footprints[1].pads[0].thermal.is_rule());
+}
+
+/// #200: a part rule that joins its pads as the pour does gives them
+/// nothing of their own; one whose pattern names no part on the board
+/// gives nothing to any pad. Neither is said: nothing of it is lost.
+#[test]
+fn a_part_rule_that_changes_no_pad_gives_none_and_is_unsaid() {
+    let [_, direct] = encoder_rules(ENCODER);
+    let same = direct
+        .replace("NAME=PolygonConnect|PRIORITY=2", "NAME=Part|PRIORITY=1")
+        .replace(
+            "SCOPE1EXPRESSION=All",
+            &format!("SCOPE1EXPRESSION=HasFootprint('{ENCODER}')"),
+        );
+    let doc = encoder_board(&[same, direct]);
+    let (zone, pads, report) = applied_with_pads(&doc, "GND");
+    assert!(!zone.thermal_relief);
+    assert!(pads.is_empty(), "{pads:?}");
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+
+    let doc = encoder_board(&encoder_rules("KNOB"));
+    let (zone, pads, report) = applied_with_pads(&doc, "GND");
+    assert!(!zone.thermal_relief);
+    assert!(pads.is_empty(), "{pads:?}");
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+}
+
+/// #200: a part rule for another net's pours covers none of this one's
+/// pads; `HasFootprint` on the pour's side is still not read, and is said.
+#[test]
+fn a_part_rule_is_read_on_the_pads_side_only() {
+    let [relief, direct] = encoder_rules(ENCODER);
+    let other_net = relief.replace("SCOPE2EXPRESSION=All", "SCOPE2EXPRESSION=InNet('3V3')");
+    let doc = encoder_board(&[other_net, direct.clone()]);
+    let (_, pads, report) = applied_with_pads(&doc, "GND");
+    assert!(pads.is_empty(), "{pads:?}");
+    assert!(report.items().is_empty(), "{:?}", codes(&report));
+
+    let pour_side = relief
+        .replace(
+            &format!("SCOPE1EXPRESSION=HasFootprint('{ENCODER}')"),
+            "SCOPE1EXPRESSION=All",
+        )
+        .replace(
+            "SCOPE2EXPRESSION=All",
+            &format!("SCOPE2EXPRESSION=HasFootprint('{ENCODER}')"),
+        );
+    let doc = encoder_board(&[pour_side, direct]);
+    let (zone, pads, report) = applied_with_pads(&doc, "GND");
+    assert!(!zone.thermal_relief);
+    assert!(pads.is_empty(), "{pads:?}");
+    assert_eq!(
+        detail(&report, "pcb.pour_connect_scoped")["rules"],
+        serde_json::json!(["PolygonConnect_1"])
+    );
 }

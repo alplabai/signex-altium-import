@@ -556,6 +556,12 @@ fn convert_board(
         pour_rules.apply(&mut zone);
         board.zones.push(zone);
     }
+    // A connect rule for some parts' pads gives them their own (#200).
+    for (i, thermal) in pour_rules.take_pad_thermals() {
+        if let Some((slot, k)) = placed.at[i] {
+            board.footprints[slot].pads[k].thermal = thermal;
+        }
+    }
     pour_rules.report(report);
     report_dead_copper_touch(&board.zones, report);
     let planes = plane_pours(doc, &names, &board.outline, &split_planes, report);
