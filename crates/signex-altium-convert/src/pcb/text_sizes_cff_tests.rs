@@ -463,7 +463,9 @@ fn counted(font: &[u8], content: &str, size_mm: f64) -> (Option<GlyphFault>, usi
 
 /// #212: a drawn string is charged the points Signex's counted draw walked
 /// for it, the charge of the board's own bound; a curved "O" ring walks
-/// points along its curves, a missing character walks none.
+/// points along its curves, a missing character walks none. This pins the
+/// wiring to the counted draw; that the counted draw equals the board bound's
+/// charge is pinned upstream in pcb-geom, whose tests do not run here.
 #[test]
 fn a_drawn_cff_string_is_charged_as_signex_counts_it() {
     let ring = face_of(os2(4, 1466), Some(cff(o_ring())), false);

@@ -702,7 +702,7 @@ const PLANE_VOID: &str =
 /// Y up, Signex's run the other way on its Y-down board, and on a
 /// bottom-side footprint (mirrored) the own turn counts the other way again.
 fn text_own_turn(fp: &Footprint, comp_rotation: f64, text_rotation: f64) -> f64 {
-    if fp.layer == "BottomCopper" {
+    if fp.is_bottom_side() {
         deg(text_rotation - comp_rotation)
     } else {
         deg(comp_rotation - text_rotation)

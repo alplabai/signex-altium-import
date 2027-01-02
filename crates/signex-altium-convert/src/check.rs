@@ -34,7 +34,7 @@ impl PlacedPad<'_> {
 /// Where Signex puts a footprint-local point: x mirrored on the bottom
 /// side, turned by the plain rotation matrix, moved to the footprint.
 pub fn signex_world(fp: &Footprint, local: Point) -> Point {
-    let p = if fp.layer == "BottomCopper" {
+    let p = if fp.is_bottom_side() {
         Point::new(-local.x, local.y)
     } else {
         local
